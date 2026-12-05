@@ -18,7 +18,7 @@ tick), `ratification_dispatch.rs` (the two sessions),
 - [Marker format](#marker-format)
 - [Reading the markers: `ratification-lane status`](#reading-the-markers-ratification-lane-status)
 - [The gate](#the-gate)
-- [Author/operator identity collision](#authoroperator-identity-collision)
+- [The post-merge veto](#the-post-merge-veto)
 - [Trust model](#trust-model)
 - [Independence rule](#independence-rule)
 <!-- toc:end -->
@@ -67,7 +67,11 @@ them. Selection also honors `champion.ratificationPaths` / `ratificationPhrases`
    backed off ([Attempt bound](#attempt-bound-15315)), are dispatched (#14797),
    `ratification-ee` and `ratification-market`, in that order when both are
    missing. Each prompt is, in order: the pinned instructions, the PR
-   reference, for a market review of a public repo the public-sources-only
+   reference, **Loom's note on where the session runs** (#16371: it starts
+   in the workspace's primary checkout; read the PR's tree through
+   `./.loom/scripts/pr-worktree.sh <PR>` or `git show` / `git diff` at the
+   named head, never `git checkout` / `git switch` / `gh pr checkout` there),
+   for a market review of a public repo the public-sources-only
    line, and last **Loom's lane output contract** (#15315) — one line saying
    that Loom posts the final message (so no comment and no
    `scripts/ratify-key.sh`), that the review starts at the key's review
@@ -461,25 +465,23 @@ every tick — and the markers exist in two formats. The read-only report
 loom-daemon ratification-lane status <PR> [--repo owner/name] [--root PATH]
 ```
 
-fetches the PR's current head and author, its complete, paginated comment
-history (trusted authors only, `.loom/docs/comment-trust.md`) and its review
-history, then prints the reviewed head, the author, and one row per key: the
+fetches the PR's current head and author and its complete, paginated comment
+history (trusted authors only, `.loom/docs/comment-trust.md`), then prints the
+reviewed head, the author, and one row per key: the
 **effective** marker — the review to read first — with a link, its verdict and
 its reviewer, one indented `superseded` link for every other eligible marker
 at the same head, and an explicit `MISSING` line when a complete read finds no
-marker for a key. Then it reads [the gate](#the-gate) off them: the operator
-approval it counts on this head, `GATE: PASS` or `GATE: HOLD` with what it
-waits on, and — when the author is an operator — the
-[author/operator collision](#authoroperator-identity-collision) and the path
-past it. An on-demand report also works for historical PR threads where both
-keys are already present and the lane has stopped posting. The command
+marker for a key. Then it reads [the gate](#the-gate) off them: `GATE: PASS`,
+naming the [post-merge veto](#the-post-merge-veto), or `GATE: HOLD` with what
+it waits on. An on-demand report also works for historical PR threads where
+both keys are already present and the lane has stopped posting. The command
 performs only reads: it never dispatches, posts, edits, minimises or deletes
-anything, and it never releases a hold. If the PR head, the comment history or
-the review history cannot be read (including a torn later page or a malformed
-record), it reports the error and exits non-zero rather than guessing.
+anything, and it never releases a hold. If the PR head or the comment history
+cannot be read (including a torn later page or a malformed record), it reports
+the error and exits non-zero rather than guessing.
 
-Its three reads (`ratification.pr_head`, `ratification.pr_comments`,
-`ratification.pr_reviews`) are **Gate** reads of the reader router, unlike the
+Its two reads (`ratification.pr_head`, `ratification.pr_comments`) are
+**Gate** reads of the reader router, unlike the
 lane's own: the headroom reserve (`shedPct`) never sheds them, only a reader
 that is actually out of budget or withdrawn does (#15928).
 
@@ -554,8 +556,7 @@ ee: MISSING — no trusted ee marker names this head
 market: effective 2026-11-20T19:14:25Z https://github.com/example-org/part-repo/pull/98#issuecomment-7048390167 (RATIFY-KEY) verdict=adequate-for-catalog reviewer=01a1fa5f-0873-7071-a338-184a562cfa55
   superseded 2026-11-20T19:00:37Z https://github.com/example-org/part-repo/pull/98#issuecomment-7048105117 (ratify:key, legacy)
 
-Operator approval: none on this head — no operator other than the author has a standing APPROVED review here.
-GATE: HOLD — waiting on: ee key, operator approval.
+GATE: HOLD — waiting on: ee key.
 ```
 
 The RATIFY-KEY review is the one to read first; the earlier legacy review is
@@ -564,72 +565,88 @@ even if it were the newer of the two, since it cannot say what it concluded.
 
 ## The gate
 
-Both keys in is two facts. Whether a PR is **ratified** at a head is three,
-and `ratification-lane status` reads all three off the PR — the same three
-the central `2am/ratification` check evaluates:
+Whether a PR is **ratified** at a head is two facts, both read off the PR's
+trusted markers at its **current head**:
 
 1. the ee key's effective marker carries `verdict=approve`;
-2. the market key's carries `competitive` or `adequate-for-catalog`;
-3. an **operator** other than the PR's author has a standing `APPROVED`
-   **GitHub review** on that head.
+2. the market key's carries `competitive` or `adequate-for-catalog`.
 
-The report prints `GATE: PASS` when all three hold, and `GATE: HOLD — waiting
-on: …` naming what is missing, with a non-approving verdict quoted. It is a
-report, not a merge check: the command exits non-zero only when something
-could not be read, and the human retains the decision.
+No operator sign-off is a gate fact (operator ruling 2026-12-03, #16708;
+#16711). The operator's control is the [post-merge veto](#the-post-merge-veto),
+not a review before the merge. `ratification-lane status` prints `GATE: PASS`
+when both keys approve, and `GATE: HOLD — waiting on: …` naming what is
+missing, with a non-approving verdict quoted. The status command is a report:
+it exits non-zero only when something could not be read. The Champion
+ratification hold reads the same gate
+(`loom-daemon champion-hold ratification`, `keys=pass`) and, when it passes,
+lets the PR proceed through the ordinary protected merge
+([`ratification-hold.md`](ratification-hold.md)).
 
-- **A prose "approve" is nothing.** A key is a marker in the full grammar and
-  the operator's approval is a review; a comment that says approve, from
-  anyone, is neither.
+- **A prose "approve" is nothing.** A key is a marker in the full grammar; a
+  comment that says approve, from anyone, is not one.
 - **An untrusted account is nothing.** Comments are filtered by
   `.loom/docs/comment-trust.md` before any marker is read, so a well-formed
   marker from anyone else is prose.
-- **Operator approval is a review, never a comment.** Only `APPROVED`,
-  `CHANGES_REQUESTED` and `DISMISSED` change an operator's standing review
-  (`COMMENTED` and `PENDING` do not, as on GitHub); the newest of those in
-  the forge's listing counts, and only while it is `APPROVED` *and* names the
-  head.
-- **Who is an operator** is the existing comment-trust rule
-  ([`comment-trust.md`](comment-trust.md)): a non-App account whose
-  association is `OWNER`/`MEMBER`/`COLLABORATOR`, or one on the fleet admin
-  roster. Nothing here changes who may approve.
 - **A negative verdict is still a key.** `request-changes`, `uncompetitive`
   and `escalate` are reviews that were performed: the key is complete, the
   lane does not repeat it, and the gate holds naming that verdict until a
   newer review supersedes it.
-- **A new commit invalidates all of it.** The markers name the old head and
-  the approval the old commit, so the gate holds on every fact again; the lane
-  re-applies both keys at the new head and the operator approves once more.
+- **A new commit invalidates both keys.** The markers name the old head, so
+  the gate holds again until the lane re-applies both keys at the new head.
+- **Another standing hold is not waived.** The keys release the ratification
+  hold only. A merge-risk or critical-file hold on the same PR (for example a
+  permission increase) governs the merge on its own terms.
 
-## Author/operator identity collision
+### The central `2am/ratification` check
 
-GitHub refuses an approving review on the reviewer's own pull request
-(`HTTP 422: Can not approve your own pull request`). So when an operator opens
-a spec PR from their own account, fact 3 can never be recorded on it — and
-with a sole operator, nobody else can record it either. Both keys can be in
-and every hosted check green, and the approval still fails
-(example-org/spec-repo#9).
+The `2am/ratification` commit status that 2AMLogic/2am's `github-write`
+broker computes (`infra/cloudflare/github-write/src/ratification.js`,
+separately owned) still requires an operator `APPROVED` review besides the two
+keys. Where a repository's ruleset makes that status **required**, a two-key PR
+still waits on it until its owner aligns the evaluator with #16708; Loom does
+not bypass a required check. On 2026-12-03 no enrolled repository
+(`2AMLogic/loom`, `loom-ui`, `gf180-cryo-char`) required it on `main`.
 
-- **Route spec PRs through the normal, non-operator authoring lane.** A PR the
-  Builder lane opens is authored by the fleet App, and the operator's approval
-  is then an ordinary review. A spec PR opened by hand from an operator account
-  is the collision.
-- **`status` says so before anyone asks GitHub for a review it will refuse.**
-  It prints `PR author: @<login>`, and when that account is an operator, the
-  `Author/operator collision` block. The author's own review never counts as
-  the operator approval, whoever the author is.
-- **Path for an affected PR.** The original PR and its evidence stay as they
-  are: nothing is closed, rewritten or re-posted.
-  1. Open a companion PR at the same commit `<sha>` from a non-operator
-     identity — the Builder lane opens PRs as the fleet App. Name the original
-     PR and `<sha>` in its body, so the audit trail leads back.
-  2. Let the lane apply both keys on the companion. A marker is bound to its
-     PR by `block=`, so the original's keys do not carry over.
-  3. Approve the companion's head with a GitHub review (Approve), not a
-     comment. The gate counts it only while it names `<sha>`.
+## The post-merge veto
 
-  Another operator may instead approve the original's head directly; the
-  collision is still reported, since it is still true of the author.
+The operator can veto a ratification merged on the keys for **24 hours from
+the forge's merge timestamp** (`mergedAt`): a full daily cycle to read what
+was ratified. The veto is an ordinary forge act; nothing holds the merge
+waiting for it.
+
+**Find what is in the window.** A PR the keys released carries a Champion
+notice whose third line is
+`<!-- champion:ratification-keys-pass head=<sha> -->`:
+
+```bash
+# Merged in the last 24 hours (macOS `date -v-1d`; GNU `date -d '1 day ago'`).
+SINCE=$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)
+gh pr list --state merged --search "merged:>=$SINCE" --json number,title,mergedAt
+# Which of them the keys ratified, and at which head:
+gh api "repos/{owner}/{repo}/issues/<N>/comments" --paginate \
+  --jq '.[] | select(.body | contains("champion:ratification-keys-pass")) | .html_url'
+gh pr view <N> --json mergedAt,mergeCommit --jq '{mergedAt, sha: .mergeCommit.oid}'
+```
+
+**Veto by revert.** Revert the merge commit on a branch and land the revert
+through the ordinary PR path:
+
+```bash
+SHA=$(gh pr view <N> --json mergeCommit --jq .mergeCommit.oid)
+git fetch origin && git switch -c revert/ratification-<N> origin/main
+git revert --no-edit -m 1 "$SHA"   # drop `-m 1` if the commit has one parent
+git push -u origin HEAD
+gh pr create --title "Revert #<N>: ratification vetoed" \
+  --body "Operator veto of #<N> within the 24 h window (ratification-lane.md, The post-merge veto). <why>"
+```
+
+**Veto by reopening the decision.** When the text should stay but the
+decision is not settled, open a PR that sets the record's `Status:` back to
+`Proposed` (or edits the clause) and say why on the original PR. Either way,
+comment on the original PR so its thread records the veto.
+
+After 24 hours the ratification stands; changing it is an ordinary new
+decision, not a veto.
 
 ## Trust model
 

@@ -14,9 +14,17 @@ Rationale: `.loom/docs/ratification-hold.md`.
 ## The rules
 
 - In a chip repo, merging a spec or decision record can **be** the act that
-  ratifies it ("ratified on merge", "merging this PR ratifies"). Merging that is
-  the operator's decision, so the PR gets a **hard hold**: the notice says
-  plainly **"merging ratifies; the operator approves"**.
+  ratifies it ("ratified on merge", "merging this PR ratifies"). Such a PR
+  merges only once it is ratified, so it gets a **hard hold** until then.
+- **The two reviewer keys ratify it (#16711, operator ruling 2026-12-03,
+  #16708).** When both the EE and the market key have a trusted, approving
+  marker at the PR's **current head** (`keys=pass` on the verb's line), the
+  verb answers `keys` — for a new PR and an already-held one alike. No operator
+  sign-off and no pre-merge delay: the tick records the release and continues
+  to the other criteria. A missing, negative, untrusted or stale key (one that
+  names an older head) is `keys=hold` and the hold behaves as below. The
+  operator's control is a **post-merge veto**, 24 hours from the forge's merge
+  timestamp (`.loom/docs/ratification-lane.md` § "The post-merge veto").
 - The detector is mechanical and a pure function of the PR's head contents:
   `loom-daemon champion-hold ratification --pr N`. Never re-derive it, and never
   replace it with merge-risk judgment (that is the observed miss: it would have
@@ -26,27 +34,31 @@ Rationale: `.loom/docs/ratification-hold.md`.
   ratification phrase at the head. A repo extends the phrases with
   `champion.ratificationPhrases`; it can never remove a built-in. A PR that only
   cites a spec touches no such file and is not held.
-- **Never waived.** `standing_auth_eval` is not consulted: no
+- **Never waived by anything else.** `standing_auth_eval` is not consulted: no
   `champion.standingAuthorizations` class, with or without `coversCriticalFiles`
   or `criticalFilesOnly`, passes this step. The #12950 self-release path skips
   it, `loom:auto-merge-ok` does not release it, and `merge-risk`'s
   "Sticky holds" release phrases (`merge anyway`, `ok to merge`) do not.
-- **The release is a person's comment, never the label's absence.** A trusted,
+- **Otherwise the release is a person's comment, never the label's absence.** A trusted,
   non-`[bot]`, non-Champion comment opening with `clear the hold —` releases it
   (the trusted-person rule of #12599). A hand-removed `loom:blocked` is **not** a
   release: the next tick puts it back. This is the opposite of the critical-file
   hold's #9016 rule, on purpose: the operator must *act*.
 - The release is scoped to a **head**: a later push that still declares
-  ratification re-arms the hold, because the text the operator released may not
-  be the text now on the PR. The re-arm posts a fresh hold notice recording the
+  ratification re-arms the hold, because the text the keys or the operator
+  released may not be the text now on the PR (and the keys name the old head). The re-arm posts a fresh hold notice recording the
   new head (#14833) — `stands` (no comment) is the answer only at the head the
   standing notice records — so the `champion:hold-state` marker
   `merge-pr.sh --release-hold` reads never names a head the hold has moved off.
+- **Another standing hold is not waived.** The keys release only this hold.
+  A merge-risk or critical-file hold on the same PR (a permission increase,
+  a kept-set change) still stands on its own: `loom:blocked` stays while
+  `other_holds_standing` says one does, and that hold's own rules govern it.
 - Fail closed: a candidate file whose head content cannot be read is never
   `clear`. The tick defers (no merge, no marker, no writes) whether or not a
   hold is standing — the verb exits 3 before `decide` runs.
 
-A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the operator then ratifies a clean head.
+A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the keys (or the operator) then ratify the clean head.
 
 ## The state machine
 
@@ -56,7 +68,7 @@ The state is whichever of these markers is the **latest** trusted comment
 | Latest marker | State |
 |---|---|
 | `<!-- champion:ratification-hold -->` | `held` |
-| `<!-- champion:ratification-release-respected -->` | `released`, at the head it records |
+| `<!-- champion:ratification-release-respected -->` | `released`, at the head it records (by a person, or by the keys when its body carries `<!-- champion:ratification-keys-pass head=… -->`) |
 | `<!-- champion:ratification-hold-cleared -->`, or none | `none` |
 
 The verb folds the state, the detector and the release comment into one
@@ -68,6 +80,7 @@ The verb folds the state, the detector and the release comment into one
 | `hold` | post the notice, add `loom:blocked`, write the park record; **stop** |
 | `stands` | the standing notice records THIS head: re-assert `loom:blocked` + park record, no comment; **stop**. At any other head the verb answers `hold` (a fresh notice re-records it, #14833) |
 | `release` | post the released marker, remove `loom:blocked` only if the other-holds read succeeded and said none stands; continue (a later tick sees `none` at this head) |
+| `keys` | both trusted keys approve this head (#16711): post the released marker with the `ratification-keys-pass` line, remove `loom:blocked` on the same rule as `release`; continue |
 | `clear` | the head no longer declares it: post the cleared marker, remove `loom:blocked` unless the other-holds read says another Champion hold stands (an unreadable read keeps the label, #14307); continue |
 | `defer` | unreadable candidate: do not merge this tick, write nothing (a read-failure tick does not re-assert `loom:blocked` or the park record); **stop** |
 
@@ -82,6 +95,7 @@ RT_LINE=$(loom-daemon champion-hold ratification --pr "$PR_NUMBER" 2>/dev/null);
 RT_ACTION=$(sed -n 's/^LOOM-CHAMPION-RATIFICATION .*action=\([a-z]*\).*/\1/p' <<<"$RT_LINE")
 RT_HEAD=$(sed -n 's/.* head=\([0-9a-f]*\).*/\1/p' <<<"$RT_LINE")
 RT_FILES=$(sed -n 's/.* files=\([^ ]*\).*/\1/p' <<<"$RT_LINE")
+RT_KEYS=$(sed -n 's/.* keys=\([a-z]*\).*/\1/p' <<<"$RT_LINE")
 case "$RT_RC" in 0) ;; 2) RT_ACTION=none ;; *) RT_ACTION=defer ;; esac
 [ -n "$RT_ACTION" ] || RT_ACTION=defer
 
@@ -117,15 +131,15 @@ case "$RT_ACTION" in
   hold)
     ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:ratification-hold -->
 <!-- champion:hold-state head=$RT_HEAD -->
-**Champion: Holding for the Operator — merging ratifies; the operator approves**
+**Champion: Holding for Ratification — merging ratifies; the reviewer keys approve**
 
 This PR adds or changes a spec or decision record that declares it is ratified by merging:
 
-- **Ratification by merge**: declared in \`${RT_FILES//,/\`, \`}\`; only the operator can release (comment \`clear the hold — <why>\`)
+- **Ratification by merge**: declared in \`${RT_FILES//,/\`, \`}\`; keys at this head: ${RT_KEYS:-hold}
 
-Champion will not merge it, and nothing but you can release it: no standing authorization covers this hold, and removing \`loom:blocked\` by hand does not release it (Champion puts it back).
+Champion will not merge it until both the EE and the market key approve this head (a trusted \`RATIFY-KEY\` marker each); then it merges with no operator sign-off, and the operator may veto within 24 hours of the merge. No standing authorization covers this hold, and removing \`loom:blocked\` by hand does not release it (Champion puts it back).
 
-**To release**, reply with a comment that opens with:
+**To release it yourself instead**, reply with a comment that opens with:
 
 \`\`\`
 clear the hold — <why you approve ratifying this>
@@ -136,6 +150,20 @@ then merge with \`./.loom/scripts/merge-pr.sh $PR_NUMBER\`. A push that still de
 ---
 *Automated by Champion role*"
     rt_park
+    ;;
+  keys)
+    ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:ratification-release-respected -->
+<!-- champion:hold-state head=$RT_HEAD -->
+<!-- champion:ratification-keys-pass head=$RT_HEAD -->
+**Champion: Ratified by the EE and Market Keys**
+
+Both reviewer keys approve \`$RT_HEAD\`, so this ratification needs no operator sign-off (#16708). Champion continues to its other criteria; any other standing hold still applies. A push that still declares ratification re-arms the hold.
+
+**Operator veto:** within 24 hours of the merge, revert it or reopen the decision (\`.loom/docs/ratification-lane.md\`, \"The post-merge veto\").
+
+---
+*Automated by Champion role*"
+    [ "$(other_holds_standing)" = false ] && gh pr edit "$PR_NUMBER" --remove-label "loom:blocked" >/dev/null 2>&1 || true
     ;;
   release)
     ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:ratification-release-respected -->

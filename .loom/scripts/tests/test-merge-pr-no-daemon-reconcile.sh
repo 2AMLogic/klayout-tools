@@ -11,8 +11,8 @@
 # re-queued it.
 #
 # merge-pr.sh now decides at the confirmed-merge choke point: a daemon pid file
-# naming a live process means the pass will do the follow-up (behaviour
-# unchanged); anything else means it runs the same three passes inline through
+# naming a verified dispatcher watching this workspace delegates the follow-up.
+# Otherwise the script runs the same three passes inline through
 # the very verb the daemon replays (`merge-pr post-merge-bookkeeping`).
 #
 # Strategy, like test-merge-pr-partial-increment.sh: extract the REAL functions
@@ -173,7 +173,13 @@ export PATH="$STUB_DIR:$PATH"
 # #9548: merge-pr.sh vets its write target through the write scope before it
 # writes. It runs from a checkout registered as owner/repo (origin, .loom/, push
 # reported to the permission probe), so the real decision admits it.
+# Model TMPDIR inside a Git checkout using a disposable enclosing repository.
+git init -q "$STUB_DIR"
+outer_origin="https://example.invalid/enclosing.git"
+git -C "$STUB_DIR" remote add origin "$outer_origin"
 write_scope_register "$STUB_DIR/checkout" owner/repo
+assert_eq "$outer_origin" "$(git -C "$STUB_DIR" config --local --get remote.origin.url)" \
+    "registering the fixture preserves the enclosing checkout's origin"
 cd "$STUB_DIR/checkout"
 # Hermeticity on a fleet host: an agent session exports its live reader pool
 # into every child it spawns. The daemon's reads are reader-only and never
@@ -206,6 +212,25 @@ forge_pr_close_targets() { printf '%s' "$FORGE_CLOSE_TARGETS"; }
 PID_FILE="$STUB_DIR/daemon.pid"
 export LOOM_CI_DAEMON_PIDFILE_CANDIDATES="$PID_FILE"
 : > "$PID_FILE"
+
+# Let the shell PID exercise the real system ps unless a test gives it a
+# dispatcher identity. kill -0 still checks the real process in every case.
+fixture_pid=""
+# shellcheck disable=SC2317 # Called by the sourced PID probe.
+ps() {
+    if [[ -z "$fixture_pid" || "${!#}" != "$fixture_pid" ]]; then
+        command ps "$@"
+        return
+    fi
+    if [[ "$1" == -ww ]]; then shift; fi
+    case "$2" in
+        stat=) printf '%s\n' "$fixture_stat" ;;
+        comm=) printf '%s\n' "$fixture_comm" ;;
+        args=) printf '%s\n' "$fixture_args" ;;
+        *) return 1 ;;
+    esac
+    return "${fixture_ps_rc:-0}"
+}
 
 # The workspace registry a machine-level daemon visits on every tick
 # (`loom-daemon workspace list`'s store), isolated from the host's. By
@@ -290,9 +315,30 @@ assert_eq "1" "$(probe_rc)" "P2: a stale pid file -> no daemon follows up (not '
 printf 'not a pid\n' > "$PID_FILE"
 assert_eq "1" "$(probe_rc)" "P3: an unreadable pid file -> no daemon follows up (fail closed)"
 
-# P4: a pid file naming a live process, and a registry that lists this
-# checkout -- this very suite.
+# P4: the registry lists this checkout, but the live PID belongs to Bash.
 printf '%s\n' "$$" > "$PID_FILE"
+assert_eq "1" "$(probe_rc)" "P4: a reused shell PID leaves the follow-up here"
+assert_eq "$PID_FILE (pid $$, not loom-daemon)" "$(live_daemon_pidfiles_present)" \
+    "P4: the existing pid file still trips the CI guards"
+reset_case 123 555 "777"
+PARTIAL_OPEN_BEFORE_MERGE="123"
+run_follow_up
+assert_eq "false" "$DAEMON_FOLLOWS_UP" "P4: a reused PID keeps default cleanup inline"
+LOG="$(read_log)"
+assert_contains "$LOG" "issue edit 123 " "P4: the partial reset runs inline"
+assert_contains "$LOG" "issue close 555 " "P4: the branch-derived close runs inline"
+assert_contains "$LOG" "issue edit 777 " "P4: the label strip runs inline"
+
+fixture_pid=$$
+fixture_stat=" S "
+fixture_comm="loom-daemon"
+fixture_args="/usr/local/bin/loom-daemon"
+assert_eq "1" "$(fixture_comm='other' probe_rc)" "P4: dispatcher args alone cannot identify the executable"
+assert_eq "1" "$(fixture_args='loom-daemon session-exec /bin/loom-daemon' probe_rc)" \
+    "P4: a CLI subcommand ending in the dispatcher name leaves the work inline"
+assert_eq "1" "$(fixture_stat='Z+' probe_rc)" "P4: a zombie cannot follow up"
+assert_eq "1" "$(fixture_ps_rc=1 probe_rc)" "P4: a failed ps cannot establish identity"
+assert_eq "1" "$(fixture_args='' probe_rc)" "P4: missing args cannot establish identity"
 assert_eq "0" "$(probe_rc)" "P4: a live daemon whose registry lists this checkout -> its pass follows up"
 
 # P5: the shared lib missing (a partially resynced .loom/) reads as "no daemon".
@@ -444,13 +490,17 @@ assert_contains "$OUT" "is not loom:building — skipping (idempotent)" "I1: the
 
 echo ""
 echo "Testing a live daemon: behaviour is exactly what it was (#14905)..."
-reset_case 123 555 "777"
-PARTIAL_OPEN_BEFORE_MERGE="123"
 printf '%s\n' "$$" > "$PID_FILE"
-run_follow_up
-assert_eq "true" "${DAEMON_FOLLOWS_UP:-<unset>}" "D1: a live daemon watching this workspace -> DAEMON_FOLLOWS_UP=true (cleanup stays the daemon's)"
-assert_eq "" "$(read_log)" "D1: no second pass -- not one issue write is made inline"
-assert_contains "$OUT" "reconciliation tick of a running loom-daemon" "D1: the daemon path's own advisory is the one printed"
+for fixture_comm in "loom-daemon" "/Applications/Loom Tools/loom-daemon"; do
+    fixture_args="  $fixture_comm  "
+    reset_case 123 555 "777"
+    PARTIAL_OPEN_BEFORE_MERGE="123"
+    assert_eq "0" "$(probe_rc)" "D1: verified watcher ($fixture_comm)"
+    run_follow_up
+    assert_eq "true" "$DAEMON_FOLLOWS_UP" "D1: the verified watcher takes over cleanup"
+    assert_eq "" "$(read_log)" "D1: the watcher takes over all inline writes"
+    assert_contains "$OUT" "reconciliation tick of a running loom-daemon" "D1: the daemon advisory is printed"
+done
 : > "$PID_FILE"
 
 echo ""

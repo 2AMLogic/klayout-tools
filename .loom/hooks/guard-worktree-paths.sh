@@ -128,6 +128,15 @@ if [[ -f "$SCRIPT_DIR/../scripts/lib/installed-file-guard.sh" ]]; then
     source "$SCRIPT_DIR/../scripts/lib/installed-file-guard.sh" 2>/dev/null || true
 fi
 
+# Project-root resolver (#16397): $LOOM_PROJECT_ROOT, else the cwd's git root —
+# never SCRIPT_DIR/../.., which in a linked install is the Loom payload. Read by
+# the role-tool-policy check below for `--workspace`. Best-effort like the libs
+# above: with the lib absent the cwd stands in for the workspace.
+if [[ -f "$SCRIPT_DIR/../scripts/lib/repo-root.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+fi
+
 log_hook_error() {
     mkdir -p "$(dirname "$HOOK_ERROR_LOG")" 2>/dev/null || true
     echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-worktree-paths] $1" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
@@ -559,9 +568,13 @@ if [[ -n "${LOOM_ROLE:-}" ]]; then
     # when the two spellings agree; deny if either answers BLOCKED.
     RTP_PATHS=("$NORM_PATH")
     [[ "$FILE_PATH" == "$NORM_PATH" ]] || RTP_PATHS+=("$FILE_PATH")
+    # --roles-dir stays THIS install's roles; --workspace is the consuming
+    # project (lib/repo-root.sh, #16397), whose `.loom/roles/<role>.json` is
+    # the first candidate.
+    RTP_WORKSPACE="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")"
     for RTP_PATH in "${RTP_PATHS[@]}"; do
         RTP_RC=0
-        RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check --roles-dir "$SCRIPT_DIR/../roles" --workspace "$SCRIPT_DIR/../.." --path "$RTP_PATH" 2>/dev/null) || RTP_RC=$?
+        RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check --roles-dir "$SCRIPT_DIR/../roles" --workspace "$RTP_WORKSPACE" --path "$RTP_PATH" 2>/dev/null) || RTP_RC=$?
         if [[ "$RTP_RC" -eq 1 && "$RTP_OUT" == "BLOCKED [role-tool-policy]"* ]]; then
             emit_deny "$RTP_OUT"
         elif [[ "$RTP_RC" -ne 0 && " architect auditor champion curator guide hermit judge " == *" $(printf '%s' "$LOOM_ROLE" | tr '[:upper:]_' '[:lower:]-') "* ]]; then
