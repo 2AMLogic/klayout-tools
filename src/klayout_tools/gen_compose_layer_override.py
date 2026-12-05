@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .gen_compose_base import GenComposeError
+from .gen_compose_base import GenComposeError, LayerWidthError
 from .gen_compose_layer_rules import min_width_um_for_layer, resolve_route_layer
 
 
@@ -81,13 +81,13 @@ def effective_width_um(
     if floor is not None and width < floor[0] - 1e-9:
         floor_um, rule_id = floor
         if requested_um is None:
-            raise GenComposeError(
+            raise LayerWidthError(
                 f"the layer this entry routes on has a stricter PDK deck "
                 f"minimum width ('{rule_id}', >= {floor_um}um) than the "
                 f"inherited routing width ({width}um) -- set {where} "
                 "rather than widening routing.width_um for every net"
             )
-        raise GenComposeError(
+        raise LayerWidthError(
             f"{where} ({width}um) is narrower than the resolved PDK "
             "deck's own minimum width for the layer this entry routes on "
             f"-- '{rule_id}' requires >= {floor_um}um"

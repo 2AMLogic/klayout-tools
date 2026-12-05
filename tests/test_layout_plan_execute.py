@@ -19,9 +19,11 @@ error cases.
 from __future__ import annotations
 
 import os
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.layout_plan_execute import (
     LayoutPlanExecuteError,
@@ -30,11 +32,7 @@ from klayout_tools.layout_plan_execute import (
     partial_success,
 )
 
-
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)

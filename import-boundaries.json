@@ -168,6 +168,7 @@
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
         "klayout_tools.cli._drc_parser_args",
+        "klayout_tools.cli._drc_portable",
         "klayout_tools.cli._drc_request_fields",
         "klayout_tools.cli.drc_cmd",
         "klayout_tools.cli.parsers.drc",
@@ -200,6 +201,7 @@
         "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_rule_progress",
@@ -216,9 +218,11 @@
         "klayout_tools.cli.parser_economy",
         "klayout_tools.economy",
         "klayout_tools.economy_bands",
+        "klayout_tools.economy_device_classes",
         "klayout_tools.economy_footprint",
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
+        "klayout_tools.economy_leases",
         "klayout_tools.economy_pnr",
         "klayout_tools.economy_rows",
         "klayout_tools.economy_whatif",
@@ -529,6 +533,7 @@
         "klayout_tools.gen_compose_landing_pads",
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
+        "klayout_tools.gen_compose_layer_suggest",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
@@ -620,6 +625,7 @@
         "klayout_tools.layout_plan_flavors",
         "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
+        "klayout_tools.layout_plan_route_fallback",
         "klayout_tools.layout_plan_routing"
       ]
     },
@@ -1701,6 +1707,11 @@
       "reason": "`klt drc` echoes its input file as env_provenance's committable {path, scope} envelope (issue #2659)."
     },
     {
+      "consumer": "drc",
+      "exporter": "place_and_route",
+      "reason": "Issue #8986: klt drc reuses place_and_route_portable.portable_response for its opt-in portable_paths rewrite rather than a second path walker (the #3798 lvs precedent)."
+    },
+    {
       "consumer": "economy",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
@@ -1879,6 +1890,11 @@
       "consumer": "layout_metrics",
       "exporter": "layers",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "layout_plan",
+      "exporter": "drc",
+      "reason": "A complete fallback route must pass the curated DRC deck before layout-plan can select it (#8633)."
     },
     {
       "consumer": "layout_plan",

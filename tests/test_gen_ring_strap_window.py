@@ -11,8 +11,11 @@ The environment is scrubbed by the ``_isolate`` autouse fixture so results
 are hermetic regardless of what is installed on the machine running the suite.
 """
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
@@ -27,11 +30,7 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()

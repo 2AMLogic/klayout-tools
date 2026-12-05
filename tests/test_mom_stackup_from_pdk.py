@@ -14,10 +14,12 @@ PDK.
 """
 
 import json
+from functools import partial
 
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.cli import main
 from klayout_tools.mom import MomError, _resolve_stackup_from_pdk, run_mom
@@ -40,11 +42,7 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    (variant_dir / "libs.ref").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=("libs_ref",))
 
 
 def _write_tech_lef(variant_dir, cell_library, corner, layers_text):

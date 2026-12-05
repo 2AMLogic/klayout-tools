@@ -38,6 +38,7 @@ Two invariants hold everywhere in this module, as in ``artifact_objects``:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -53,24 +54,20 @@ from urllib.parse import SplitResult, urlsplit
 
 #: Environment variable naming the broker's base URL (``http(s)://host:port``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
-
 MANIFEST_SCHEMA_VERSION = 1
-
 #: Every kind the store knows. A manifest entry may name any of them.
 KINDS = ("evidence", "transcript", "log", "pdk")
 #: The kinds this client fetches and verifies: repo-scoped evidence only.
 CLIENT_KINDS = ("evidence",)
-
 ENTRY_REQUIRED_FIELDS = ("sha256", "size", "kind", "producer", "uri")
 ENTRY_OPTIONAL_FIELDS = ("name", "media_type")
 PRODUCER_FIELDS = ("tool", "version", "loom.repo", "commit")
-
 BROKER_TIMEOUT_S = 60
 TRANSFER_TIMEOUT_S = 600
+PROGRESS_INTERVAL_S = 30.0
 _CHUNK = 1 << 20
 _MAX_BROKER_BODY = 1 << 20
 _MAX_ERROR_BODY = 64 << 10
-
 #: A throttled (HTTP 429) broker call is attempted this many times in all.
 RATE_LIMIT_ATTEMPTS = 8
 #: Longest single sleep, and the most time spent sleeping across one call.
@@ -78,6 +75,7 @@ RATE_LIMIT_MAX_SLEEP_S = 30.0
 RATE_LIMIT_TOTAL_WAIT_S = 180.0
 _RATE_LIMIT_BASE_S = 1.0
 _sleep: Callable[[float], None] = time.sleep
+_clock: Callable[[], float] = time.monotonic
 
 
 def _jitter(cap: float) -> float:
@@ -120,9 +118,7 @@ class Presigned:
     headers: dict[str, str] = field(default_factory=dict, repr=False)
 
 
-# --------------------------------------------------------------------------
-# HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type)
-# --------------------------------------------------------------------------
+# --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
 
 
 def _split_http_url(url: str, what: str) -> SplitResult:
@@ -408,9 +404,7 @@ def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
     )
 
 
-# --------------------------------------------------------------------------
-# Keys, URIs, repo names, configuration
-# --------------------------------------------------------------------------
+# --- Keys, URIs, repo names, configuration ---
 
 
 def key_digest(key: str) -> str:
@@ -484,9 +478,7 @@ def resolve_broker(explicit: str | None) -> BrokerClient:
     return BrokerClient(url)
 
 
-# --------------------------------------------------------------------------
-# Manifest
-# --------------------------------------------------------------------------
+# --- Manifest ---
 
 
 def _producer_problems(producer: Any) -> list[str]:
@@ -578,9 +570,7 @@ def load_manifest(path: str) -> dict[str, Any]:
     return manifest
 
 
-# --------------------------------------------------------------------------
-# Verification
-# --------------------------------------------------------------------------
+# --- Verification ---
 
 
 @dataclass(frozen=True)
@@ -653,16 +643,24 @@ def _verify_entry(client: Any, entry: dict[str, Any]) -> dict[str, Any]:
     return {**result, "status": "ok"}
 
 
-def verify_manifest(client: Any, path: str) -> dict[str, Any]:
+def verify_manifest(
+    client: Any, path: str, progress: Callable[[str], None] | None = None
+) -> dict[str, Any]:
     """Check every entry of the manifest at ``path`` with ``stat`` then a
     hashed ``get``. A broker refusal other than a missing object aborts.
 
-    ``client`` is a :class:`BrokerClient`, or any object with its ``presign``
-    and ``fetch_into`` methods -- an in-process fake, so offline CI can
-    exercise this exact code with no broker reachable and no socket opened
-    (see ``docs/cli/artifact.md``)."""
-    manifest = load_manifest(path)
-    results = [_verify_entry(client, entry) for entry in manifest["entries"]]
+    ``client`` is a :class:`BrokerClient` or any object with its ``presign``
+    and ``fetch_into`` methods (the offline CI seam). ``progress``, when
+    given, gets one line per :data:`PROGRESS_INTERVAL_S` of run time, after
+    an entry completes (issue #8985); ``None`` keeps the function silent."""
+    last_line = _clock()
+    entries = load_manifest(path)["entries"]
+    results: list[dict[str, Any]] = []
+    for done, entry in enumerate(entries, start=1):
+        results.append(_verify_entry(client, entry))
+        if progress is not None and _clock() - last_line >= PROGRESS_INTERVAL_S:
+            progress(f"klt artifact verify: {done} of {len(entries)} entries checked")
+            last_line = _clock()
     failed = [r for r in results if r["status"] != "ok"]
     return {
         "status": "ok" if not failed else "failed",
@@ -672,9 +670,13 @@ def verify_manifest(client: Any, path: str) -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------
-# Standalone entry point (same report and exit codes as `klt artifact verify`)
-# --------------------------------------------------------------------------
+def progress_to_stderr(line: str) -> None:
+    """One progress line on stderr, flushed; a broken stderr is dropped (#8985)."""
+    with contextlib.suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
+
+
+# --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
 
 #: verify ran and found a missing or mismatched entry.
 EXIT_VERIFY_FAILED = 3
@@ -720,14 +722,12 @@ def main(argv: list[str] | None = None) -> int:
         "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/artifact.md",
     )
     parser.add_argument("manifest", metavar="MANIFEST")
-    parser.add_argument(
-        "--broker", metavar="URL", default=None, help=f"else ${ENV_BROKER}"
-    )
+    parser.add_argument("--broker", metavar="URL", help=f"else ${ENV_BROKER}")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         client = resolve_broker(args.broker)
-        report = verify_manifest(client, args.manifest)
+        report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
     except ArtifactError as exc:
         return _emit_error(
             str(exc), args.format, code=exc.code, details=exc.details or None

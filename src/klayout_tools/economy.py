@@ -65,7 +65,12 @@ from ._annotation import is_reserved_annotation_layer
 from ._layout import bbox_um_dict, cells_in_hierarchy, load_layout, resolve_top_cell
 from ._provenance import build_provenance
 from .economy_bands import leaf_bands
+from .economy_device_classes import (
+    attach_device_classes,
+    check_device_class_args,
+)
 from .economy_gaps import gap_rows, top_level_pieces
+from .economy_leases import attach_leases, load_leases
 from .economy_leaves import collect_leaf_placements
 from .economy_pnr import attach_pnr, check_pnr_args
 from .economy_rows import row_utilization
@@ -281,9 +286,13 @@ def economy_report(
     area_eff_max_empty_region_fraction: float | None = None,
     area_eff_require_bbox_tightness: bool = False,
     what_if: str | None = None,
+    leases: str | None = None,
     attribute: bool = False,
     flatten_wrappers: bool = False,
     pnr_report: str | None = None,
+    device_classes: bool = False,
+    deck: str | None = None,
+    device_class_map: str | None = None,
 ) -> dict[str, Any]:
     """Compute the layout-economy report for one top cell of a GDSII/OASIS
     stream.
@@ -317,14 +326,29 @@ def economy_report(
     area/overlap estimate only -- no file is written, no DRC runs, and the
     block's ``legality`` is always ``"not_checked"``.
 
+    ``leases`` is the path to a ``leases.json`` (issue #8991; schema in
+    :mod:`klayout_tools.economy_leases`): each named pair of instance or
+    top-bbox edges is measured and judged against its ``min_um``/``max_um``
+    band, and the report gains an additive ``leases`` block. A failing lease
+    is a recorded verdict, not an error; a lease whose selector resolves to
+    anything but exactly one instance is an error.
+
     ``attribute`` (issue #4660) adds an ``attribution`` block partitioning
     the top bbox into direct-child instance bboxes and gap components; see
     :func:`_attribution_block`. Omitted when false. ``flatten_wrappers``
     (issue #5179, requires ``attribute``) expands wrapper children into
     leaf placements. ``pnr_report`` (issue #5181; needs ``attribute``) adds
     ``attribution.pnr_decomposition``, see :mod:`klayout_tools.economy_pnr`.
+
+    ``device_classes`` (issue #8990) adds a ``device_classes`` block
+    partitioning the top bbox into MOS, resistor, capacitor, tap, routing
+    and spacing area; it needs exactly one layer source -- ``deck``, a
+    registered extraction deck name, or ``device_class_map``, a JSON map --
+    and a source named without ``device_classes`` is an error. See
+    :mod:`klayout_tools.economy_device_classes`.
     """
     check_pnr_args(pnr_report, attribute)
+    check_device_class_args(deck, device_class_map, device_classes)
     if grid_cols <= 0 or grid_rows <= 0:
         raise EconomyError(f"grid must be positive, got {grid_cols}x{grid_rows}")
     if max_empty_regions <= 0:
@@ -341,6 +365,7 @@ def economy_report(
     top_cell = resolve_top_cell(layout, top, EconomyError)
     dbu = layout.dbu
 
+    lease_spec = None if leases is None else load_leases(leases, EconomyError)
     what_if_block = what_if_block_or_none(kdb, layout, top_cell, what_if, EconomyError)
 
     bbox = top_cell.bbox()
@@ -420,6 +445,10 @@ def economy_report(
             "status": "pass" if bbox_area_um2 <= budget_um2 else "fail",
         }
 
+    attach_leases(
+        report, kdb, top_cell, bbox, dbu, flatten_wrappers, lease_spec, EconomyError
+    )
+
     if reference_area_um2 is not None:
         report["reference"] = {
             "reference_area_um2": reference_area_um2,
@@ -450,6 +479,18 @@ def economy_report(
             kdb, layout, top_cell, bbox, dbu, annotation_pairs, flatten_wrappers
         )
         attach_pnr(report, kdb, top_cell, bbox, dbu, pnr_report)
+
+    attach_device_classes(
+        report,
+        kdb,
+        layout,
+        top_cell,
+        bbox,
+        dbu,
+        device_classes,
+        deck,
+        device_class_map,
+    )
 
     report["provenance"] = build_provenance(input_path=path)
 

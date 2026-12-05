@@ -15,9 +15,11 @@ package/library/class name (see :func:`_unique`); tests must never reuse one.
 import itertools
 import json
 import sys
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk, pdk_pcell
 from klayout_tools.cli import main
 from klayout_tools.pdk_pcell import (
@@ -87,14 +89,7 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant, *, klayout=True):
-    """Fabricate a minimal open_pdks-layout variant, optionally with a
-    ``libs.tech/klayout`` asset directory but no ``python/`` inside it."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    if klayout:
-        (variant_dir / "libs.tech" / "klayout").mkdir()
-    return variant_dir
+_make_install = partial(make_install, assets=("klayout",))
 
 
 def _write_package(variant_dir, package, body):
@@ -209,7 +204,7 @@ def test_list_pdk_pcells_reports_searched_dirs_when_none_found(tmp_path):
 
 def test_pdk_pcell_lib_dir_is_none_without_klayout_asset(tmp_path):
     root = tmp_path / "pdk_install"
-    _make_install(root, "sky130A", klayout=False)
+    make_install(root, "sky130A", assets=())
 
     assert pdk.pdk_pcell_lib_dir(variant="sky130A", root=str(root)) is None
     assert pdk.pdk_pcell_libraries(variant="sky130A", root=str(root)) == []

@@ -11,10 +11,12 @@ installed on the machine running the suite.
 
 import dataclasses
 import json
+from functools import partial
 from itertools import pairwise
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import extract, gen, gen_compose, gen_layer_params, pdk
 from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
@@ -43,12 +45,7 @@ from klayout_tools.gen_compose import (
     translate_bbox,
 )
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)
@@ -7276,18 +7273,12 @@ def test_resolve_via_drop_layer_same_layer_needs_no_drop():
     assert error is None
 
 
-def test_resolve_via_drop_layer_unrelated_role_needs_no_drop():
-    # A role that is neither a metals-stack level, nor the deck's poly
-    # layer, nor a diffusion-class (`active`/`tap`) layer -- via-drop only
-    # ever applies between two declared routing-metal levels, so this keeps
-    # the pre-#454 "draw directly on route_layer" behavior rather than being
-    # treated as "needs a drop but none found". sky130's `nwell` (64/20) is
-    # such a layer: no `klt gen` generator reports a port on it, but the
-    # deck models it.
+def test_resolve_via_drop_layer_rejects_an_unsupported_pin_layer():
     deck = get_extraction_deck("sky130")
-    ladder, error = _resolve_via_drop_layer(deck, (67, 20), deck.nwell)
+    # The metal backbone has no via to a MiM top plate.
+    ladder, error = _resolve_via_drop_layer(deck, (67, 20), (89, 44))
     assert ladder is None
-    assert error is None
+    assert error is not None and "no supported via-drop" in error
 
 
 def test_resolve_via_drop_layer_tap_role_port_resolves_a_contact_hop():
@@ -7373,6 +7364,7 @@ def test_resolve_via_drop_layer_poly_route_to_a_metal_pin_is_rejected():
     # resolves outside the metals stack (e.g. "poly"/"tap") has no stack to walk,
     # and a pin *on* `deck.metals` is only overlapped, never contacted.
     deck = get_extraction_deck("sky130")
+    assert _resolve_via_drop_layer(deck, deck.poly, deck.poly) == (None, None)
     ladder, error = _resolve_via_drop_layer(deck, deck.poly, (67, 20))
     assert ladder is None and "routing.layer_role" in (error or "")
     assert _resolve_via_drop_layer(deck, deck.poly, deck.poly) == (None, None)  # direct

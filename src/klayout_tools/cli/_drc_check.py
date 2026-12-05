@@ -53,6 +53,17 @@ def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
             "run report to write",
             args.format,
         )
+    if args.portable_paths:
+        # Issue #8986: the same reasoning as -o/--output -- there is no run
+        # report whose paths to rewrite. --check verifies a committed report
+        # as recorded, portable or not, without the flag.
+        return emit_error(
+            "drc",
+            "--portable-paths cannot be combined with --check: --check emits "
+            "no run report to rewrite, and verifies a committed report as "
+            "recorded",
+            args.format,
+        )
     if args.waivers is not None:
         # Issue #3483: like --rules, the waivers a report was run with are
         # recorded in its provenance and replayed by `--check --rerun`.

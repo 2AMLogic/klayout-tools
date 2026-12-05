@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.gen import GenError, generate
 
@@ -18,8 +21,7 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    (root / variant / "libs.tech").mkdir(parents=True)
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()
