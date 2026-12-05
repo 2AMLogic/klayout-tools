@@ -95,6 +95,7 @@ from .gen_layer_params import (
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
+    _ring_well_margin_um,
     _role_layer_info,
     _tap_pads_wanted,
     mfg_grid_um,
@@ -1965,6 +1966,7 @@ def _bjt_array_describe(
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
         _bjt_unit_implant_margin_um(family),
+        _ring_well_margin_um(family),
     )
     unit = info["unit"]
     tap_pair = PDK_ROLE_LAYERS[family]["tap"]
@@ -2062,11 +2064,9 @@ def _bjt_array_describe(
             "snapped_to_grid": snapped,
             "notes": notes,
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        ),
+        "warnings": ["one or more dimensions were rounded to the technology grid"]
+        if snapped
+        else [],
     }
 
 

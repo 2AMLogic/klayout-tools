@@ -2420,6 +2420,15 @@ that unit's emitter pad, not the whole array or the base-tie pad next to it:
   `klt extract --deck sky130`'s device recognition does (mirrors `res_array`'s
   `res_mark`, issue #369).
 
+> **sky130 note (issue #9050):** the base well extends 0.2µm past the units
+> on sky130 (was 0.15µm; `gf180mcu` keeps 0.15µm). Each base-tie pad is a
+> `tap` shape flush with the top and bottom of the units' footprint, and the
+> PDK's `difftap.10` asks 0.18µm of Nwell around an n+ tap — a rule the
+> curated deck does not carry, so `klt drc --deck sky130` never saw it. The
+> well takes the same margin as a `guard_ring`'s well (see the note above).
+> The collector ring does not move: it now sits 0.53µm outside the well
+> instead of 0.58µm, and the `COLL_*`/`GAP_*` port positions are unchanged.
+
 On sky130 (issue #491) and gf180mcu (issue #2599), each *dummy* unit's
 device-mark footprint is
 additionally covered by the curated `dummy` marker layer, so `klt extract`'s

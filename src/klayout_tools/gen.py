@@ -2321,6 +2321,7 @@ def _bjt_array_layout(
     ring_gap_um: float = 0.0,
     ring_gap_offset_um: float = 0.0,
     unit_implant_margin_um: float = 0.0,
+    well_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` common-centroid (or plain-array) grid of
     :func:`_bjt_unit_layout` unit devices, with ``dummy`` flanking columns
@@ -2340,6 +2341,9 @@ def _bjt_array_layout(
     emitter/base-tie implant beyond its pad (``0.0`` = no unit implants, the
     layout is unchanged). When set, the ring is pushed out further so its own
     implant keeps the same-type implant spacing (NP.2/PP.2) from the units'.
+    ``well_margin_um`` (#9050) is the well's margin around the units: their base-tie
+    pads are flush ``tap`` shapes, so it is Nwell's whole enclosure of them. With
+    unit implants drawn, a wider well narrows the ring's gap rather than moving it.
     """
     unit = _bjt_unit_layout(emitter_um)
     col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
@@ -2349,12 +2353,8 @@ def _bjt_array_layout(
         overhang = _bjt_unit_implant_overhang_um(
             unit_implant_margin_um, row_pitch, unit["height_um"]
         )
-        needed = (
-            MIN_SAME_LAYER_SPACING_UM
-            + unit_implant_margin_um
-            + overhang
-            - WELL_ENCLOSURE_MARGIN_UM
-        )
+        needed = MIN_SAME_LAYER_SPACING_UM + unit_implant_margin_um + overhang
+        needed -= well_margin_um
         collector_gap = max(collector_gap, math.ceil(needed * 100) / 100)
 
     order = (
@@ -2388,7 +2388,7 @@ def _bjt_array_layout(
     min_y0 = min(c["y0_um"] for c in all_cells)
     max_y1 = max(c["y0_um"] + unit["height_um"] for c in all_cells)
 
-    margin = WELL_ENCLOSURE_MARGIN_UM
+    margin = well_margin_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
 
     ring = None
