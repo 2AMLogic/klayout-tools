@@ -6845,7 +6845,7 @@ def test_combine_devices_safely_exhausts_bounded_retry_budget(monkeypatch):
     safely` retries up to (and no more than) `max_attempts` times -- exactly
     `_COMBINE_DEVICES_MAX_ATTEMPTS` calls to `combine_devices()`, not an
     unbounded loop -- before degrading gracefully, and the resulting warning
-    discloses the attempt count (issue #1185)."""
+    discloses the attempt count (issue #1185) and the remedy (issue #8977)."""
     import klayout.db as kdb
 
     call_count = 0
@@ -6863,8 +6863,8 @@ def test_combine_devices_safely_exhausts_bounded_retry_budget(monkeypatch):
     assert call_count == lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS
     assert warning["category"] == lvs.CATEGORY_DEVICE_COMBINE_INCOMPLETE
     assert warning["severity"] == "warning"
-    assert str(lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS) in warning["description"]
-    assert "attempts" in warning["description"]
+    assert f"after {call_count} attempts" in warning["description"]
+    assert "options.combine_devices_max_attempts" in warning["description"]
 
 
 def test_combine_devices_safely_max_attempts_is_configurable(monkeypatch):
@@ -7682,12 +7682,12 @@ def test_run_lvs_bjt_combine_unaffected_when_klayout_accumulates_correctly(tmp_p
 
 def test_parse_combine_devices_max_attempts_defaults_to_module_constant():
     """Omitting `options.combine_devices_max_attempts` resolves to the
-    unchanged pre-#1412 default (`_COMBINE_DEVICES_MAX_ATTEMPTS`, `5`)."""
+    default (`_COMBINE_DEVICES_MAX_ATTEMPTS`): `25` since issue #8977, was `5`."""
     assert (
         lvs._parse_combine_devices_max_attempts({})
         == lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS
     )
-    assert lvs._parse_combine_devices_max_attempts({"combine_devices": True}) == 5
+    assert lvs._parse_combine_devices_max_attempts({"combine_devices": True}) == 25
 
 
 def test_parse_combine_devices_max_attempts_honors_explicit_value():
@@ -16358,7 +16358,7 @@ def test_reconstruct_lvs_request_keeps_malformed_max_attempts_malformed():
 
 def test_rerun_lvs_report_replays_recorded_max_attempts(tmp_path, monkeypatch):
     request = _folded_request(tmp_path)
-    request["options"]["combine_devices_max_attempts"] = 25
+    request["options"]["combine_devices_max_attempts"] = 7
     committed = run_lvs(json.dumps(request))
     report_path = tmp_path / "lvs.json"
     _write_report(report_path, committed)
@@ -16373,7 +16373,7 @@ def test_rerun_lvs_report_replays_recorded_max_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(lvs, "_run_reconstructed_lvs", _spy)
     result = rerun_lvs_report(str(report_path))
 
-    assert captured[0]["options"]["combine_devices_max_attempts"] == 25
+    assert captured[0]["options"]["combine_devices_max_attempts"] == 7
     assert result["status"] == "match"
     assert result["drift"] == []
 
@@ -16419,12 +16419,12 @@ def test_rerun_lvs_report_detects_max_attempts_difference_in_modern_report(
 
     real = lvs._reconstruct_lvs_request
 
-    def _drop_budget(report, **kwargs):
+    def _bump_budget(report, **kwargs):
         req = real(report, **kwargs)
-        req["options"].pop("combine_devices_max_attempts")
+        req["options"]["combine_devices_max_attempts"] += 1
         return req
 
-    monkeypatch.setattr(lvs, "_reconstruct_lvs_request", _drop_budget)
+    monkeypatch.setattr(lvs, "_reconstruct_lvs_request", _bump_budget)
     result = rerun_lvs_report(str(report_path))
 
     assert result["status"] == "drifted"
