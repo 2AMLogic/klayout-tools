@@ -16,6 +16,7 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
                     [--area-eff-max-empty-region-fraction <fraction>]
                     [--area-eff-require-bbox-tightness]
                     [--what-if <moves.json>]
+                    [--device-classes (--deck <name> | --device-class-map <classes.json>)]
                     [--format text|json]
 ```
 
@@ -45,6 +46,11 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   these flags check). Each is independently optional; any one given adds an
   `area_eff` block with a `checks` sub-object holding only the checks that
   were requested. See "AREA-EFF bounds-check block" below.
+- `--device-classes` — add a `device_classes` block partitioning the top
+  cell's bbox into MOS, resistor, capacitor, tap, routing and spacing area
+  (issue #8990). Needs exactly one layer source: `--deck NAME`, a
+  registered extraction deck, or `--device-class-map FILE`, a JSON map for a
+  PDK without a curated deck. See "Device-class block" below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -152,6 +158,7 @@ additionally present (see "Budget and reference blocks" below).
 | `budget`                        | object (optional)        | Present only with `--budget-um2`. See below. |
 | `reference`                     | object (optional)        | Present only with `--reference-area-um2`. See below. |
 | `area_eff`                      | object (optional)        | Present only when at least one `--area-eff-*` flag is given. See "AREA-EFF bounds-check block" below. |
+| `device_classes`                | object (optional)        | Present only with `--device-classes`: the top bbox split disjointly into MOS, resistor, capacitor, tap, routing and spacing area. See "Device-class block" below. |
 
 ### `whitespace_grid`
 
@@ -346,6 +353,116 @@ transforms, array elements included); a cell with fewer than two is a *leaf*.
 draws between inner blocks become ordinary gap components, and the sum
 identity / `sums_to_total` still hold. Without the flag the output is
 unchanged.
+
+### Device-class block (`--device-classes`)
+
+Opt-in (issue #8990). `--attribute` partitions a top bbox into child
+instance bboxes, which says nothing about a leaf cell — it has no children.
+`--device-classes` answers what the box is *made of*: a top-level
+`device_classes` object that partitions the flattened bbox of the selected
+top cell — a leaf or any other — disjointly into `mos`, `resistor`,
+`capacitor`, `tap`, `routing` and `spacing`. It does not need `--attribute`,
+and without the flag the output is unchanged.
+
+Which layers make a device is the deck's knowledge, never a hardcoded
+table, so the block needs exactly one layer source:
+
+- `--deck NAME` — a registered extraction deck (the names `klt extract
+  --deck` takes, e.g. `sky130`, `gf180mcu`).
+- `--device-class-map FILE` — a JSON map for a PDK without a curated deck,
+  in the deck's own field names (format below).
+
+| Field | Meaning |
+| ----- | ------- |
+| `source` | The deck name or the map path, as given on the command line. |
+| `classes` | `{mos, resistor, capacitor, tap, routing, spacing}` → area in µm². Every class is present, `0.0` when the deck or map declares no such family or nothing is drawn. |
+| `sum_um2` | Sum of the six class areas. |
+| `bbox_area_um2` | The top bbox area (the top-level `bbox_area_um2`). |
+| `residual_um2` | `bbox_area_um2 - sum_um2`; expected `0`. |
+| `tolerance_um2` | Absolute tolerance (`0.001`) for `sums_to_total`. |
+| `sums_to_total` | `abs(residual_um2) <= tolerance_um2`. |
+
+Each class area is measured from its own region in integer dbu², so the sum
+check compares six independent measurements against the bbox.
+
+**Class definitions and priority.** Each class is carved out of what the
+classes before it already took, so the six are disjoint by construction and
+an area that would qualify twice belongs to the earlier class:
+
+1. `capacitor` — every `capacitors[]` entry's `top_plate`, plus the
+   `bottom_plate` polygons that interact with it. Recognition is per
+   polygon: a bottom-plate polygon merged with routing drawn on the same
+   layer counts whole. The deck's plate `requires`/`excludes` narrowing is
+   not applied.
+2. `resistor` — every `resistors[]` entry's `body ∩ marker`, inside its
+   `requires` layers and outside its `excludes` layers. For an
+   `abutting_heads` entry the `marker` layer itself is the resistive body
+   and is taken alone. The marker-covered body is the answer: a salicide
+   block or implant outline around it is not part of the class.
+3. `mos` — the merged `active` polygons that interact with `active ∩ poly`:
+   the whole diffusion island, source/drain included.
+4. `tap` — the deck's `tap` layer (where it declares a distinct one) plus
+   `active`, minus the three classes above: diffusion with no gate over it
+   and outside any recognised device.
+5. `routing` — `poly` plus the deck's conductors (`metals`, `vias`,
+   `contact`, `poly_interconnect`), minus the four classes above. A
+   conductor drawn over a device is therefore the device, not routing.
+6. `spacing` — the bbox minus everything above.
+
+Wells and implants are neither conductors nor device classes, so their area
+is reported as `spacing`. Bipolar, diode, inductor and MOS-capacitor
+families are not classes either: their area falls into
+`tap`/`routing`/`spacing`.
+
+**`--device-class-map` format.** A JSON object in the extraction deck's
+field names, every layer a `"layer/datatype"` string -- here sky130's
+layers for a poly resistor and a MiM capacitor:
+
+```json
+{
+  "active": "65/20",
+  "poly": "66/20",
+  "tap": "65/44",
+  "conductors": ["67/20", "68/20", "66/44"],
+  "resistors": [
+    {"body": "66/20", "marker": "66/13", "excludes": ["65/20"]}
+  ],
+  "capacitors": [{"top_plate": "89/44", "bottom_plate": "70/20"}]
+}
+```
+
+`active`, `poly` and `conductors` are required; `tap`, `resistors[]` and
+`capacitors[]` are optional (absent or `null` reads as none). Within
+`resistors[]`, `body` and `marker` are required and `requires`, `excludes`
+(arrays) and `topology` (`"overlap"`, the default, or `"abutting_heads"`)
+are optional; within `capacitors[]`, `top_plate` and `bottom_plate` are
+required. Any other key is rejected rather than ignored. A deck and a map
+naming the same layers give the same areas.
+
+The issue's own reproduction — a 100 × 32 µm leaf with one MOS, one bare
+diffusion, one marked poly resistor, one MiM and two wires, through a map:
+
+```json
+"device_classes": {
+  "source": "classes.json",
+  "classes": {
+    "mos": 20.0,
+    "resistor": 40.0,
+    "capacitor": 100.0,
+    "tap": 20.0,
+    "routing": 104.0,
+    "spacing": 2916.0
+  },
+  "sum_um2": 3200.0,
+  "bbox_area_um2": 3200.0,
+  "residual_um2": 0.0,
+  "tolerance_um2": 0.001,
+  "sums_to_total": true
+}
+```
+
+`routing` is the 100 µm² field wire plus the gate's 4 µm² field overhang;
+the metal over the MOS is `mos`, not routing.
 
 ### Budget and reference blocks
 
@@ -549,13 +666,31 @@ bjt_array                                   35.710         47.878       0.7459
 ...
 ```
 
+With `--device-classes`, a `device_classes:` line and the partition as a
+table (`class`, `area_um2`, `pct_of_bbox`) with a `total` row follow the
+summary, after any attribution section:
+
+```
+device_classes: source=classes.json sums_to_total=True residual=0.000 um2
+
+class      area_um2  pct_of_bbox
+---------  --------  -----------
+mos          20.000         0.62
+resistor     40.000         1.25
+capacitor   100.000         3.12
+tap          20.000         0.62
+routing     104.000         3.25
+spacing    2916.000        91.12
+total      3200.000       100.00
+```
+
 ## Exit codes and errors
 
 | Exit code | Meaning |
 | --------- | ------- |
 | `0`       | Success — report written to stdout. |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, or `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive. |
-| `2`       | Usage error (missing argument, bad `--format` value) — from argparse. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, or `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
+| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, or `--deck`/`--device-class-map` without `--device-classes`. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
