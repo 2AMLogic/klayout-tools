@@ -1,7 +1,8 @@
 """Issue #9032: a deck-list batch job gets the two request-feature consumers
 the corner job already had -- the runner-side feature gate in its job
 command, and the report-level ``diagnostics[]`` entry for a fleet runner
-that predates a registry feature the request uses.
+that predates a registry feature the request uses. Issue #9040: the
+deck-list ``--dry-run`` report carries that entry too.
 
 Lives beside ``tests/test_sim_decks.py`` rather than inside it: that module
 sits at its file-size ratchet ceiling. The fake fleet is the same one
@@ -18,15 +19,18 @@ from pathlib import Path
 import pytest
 
 import test_sim_decks
-from klayout_tools import remote_transport
+from klayout_tools import remote_transport, sim
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_contract_preflight import _feature_gate_shell
 from test_sim_decks import (
     _FakeFleet,
     _publish_runner,
     batch_deck_request,
+    deck_request,
     install_fake_batch,
     run_local,
+    write_request,
     write_stub_engine,
 )
 
@@ -313,3 +317,113 @@ def test_attach_lifts_the_job_s_own_runner_diagnostic(tmp_path, monkeypatch):
     (diagnostic,) = attached["diagnostics"]
     assert diagnostic["source"] == "runner"
     assert diagnostic["runner_klt_version"] == IMAGE
+
+
+#: The keys of a deck-list ``--dry-run`` report with nothing to report: the
+#: shape every caller read before #9040 (no ``batch`` key: none of these
+#: requests states ``batch.max_launch_attempts``).
+DRY_RUN_KEYS = {
+    "schema_version",
+    "mode",
+    "dry_run",
+    "status",
+    "engine",
+    "backend",
+    "unit_count",
+    "units",
+    "staged_files",
+    "warnings",
+}
+
+
+def _no_fleet(monkeypatch) -> list[str]:
+    """Record every transport call by name instead of running one -- a dry
+    run must submit nothing -- and return the log."""
+    calls: list[str] = []
+    for name in ("submit_job", "launch_job", "poll_status", "collect_outputs"):
+        monkeypatch.setattr(sb, name, lambda *a, _n=name, **k: calls.append(_n))
+    return calls
+
+
+def _dry_run(tmp_path, request: dict, backend: str = "batch") -> dict:
+    path = write_request(tmp_path, request)
+    return sim.run_sim(str(path), backend=backend, dry_run=True)
+
+
+def _capable_image(monkeypatch):
+    """The probe row under a published image that ships it: no finding."""
+    _register_probe(monkeypatch)
+    _publish_runner(monkeypatch, CLIENT)
+    monkeypatch.setattr(sb._provenance, "klt_version", lambda: CLIENT)
+
+
+def test_deck_dry_run_report_carries_the_prelaunch_diagnostic(tmp_path, monkeypatch):
+    """Issue #9040: under ``warn`` the deck-list ``--dry-run --backend batch``
+    report carries the finding the dry run used to only print to stderr --
+    the entry a corner dry-run reports, with the same fields."""
+    _predating(monkeypatch)
+    calls = _no_fleet(monkeypatch)
+
+    report = _dry_run(tmp_path, _warn(_probe_request(tmp_path)))
+
+    assert report["dry_run"] is True
+    assert report["status"] == "valid"
+    (diagnostic,) = report["diagnostics"]
+    assert diagnostic["code"] == sb.BATCH_RUNNER_FEATURE_PREDATED_CODE
+    assert diagnostic["severity"] == "warning"
+    assert diagnostic["source"] == "manifest"
+    assert diagnostic["features"] == [PROBE]
+    assert diagnostic["runner_klt_version"] == IMAGE
+    assert diagnostic["client_klt_version"] == CLIENT
+    assert PROBE in diagnostic["message"]
+    assert set(report) == DRY_RUN_KEYS | {"diagnostics"}
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("fleet", "check", "uses_probe"),
+    [
+        pytest.param(_predating, "warn", False, id="warn-list-uses-no-feature"),
+        pytest.param(_predating, None, False, id="enforce-list-uses-no-feature"),
+        pytest.param(_capable_image, "warn", True, id="warn-image-ships-it"),
+        pytest.param(_unknown_image, "warn", True, id="warn-image-unknown"),
+    ],
+)
+def test_deck_dry_run_report_has_no_diagnostics_key_without_a_finding(
+    tmp_path, monkeypatch, fleet, check, uses_probe
+):
+    """With nothing to report the dry-run report keeps its exact shape."""
+    fleet(monkeypatch)
+    _no_fleet(monkeypatch)
+    request = _probe_request(tmp_path) if uses_probe else batch_deck_request(tmp_path)
+    if check is not None:
+        request["batch"]["runner_version_check"] = check
+
+    report = _dry_run(tmp_path, request)
+
+    assert report["status"] == "valid"
+    assert set(report) == DRY_RUN_KEYS
+
+
+def test_local_deck_dry_run_report_keeps_its_shape(tmp_path, monkeypatch):
+    """A non-``batch`` dry run resolves no batch config and gains no key."""
+    _no_fleet(monkeypatch)
+
+    report = _dry_run(tmp_path, deck_request(tmp_path), backend="local")
+
+    assert report["status"] == "valid"
+    assert set(report) == DRY_RUN_KEYS
+
+
+def test_deck_dry_run_still_refuses_under_enforce(tmp_path, monkeypatch):
+    """``enforce`` is unchanged: a published image that predates the feature
+    refuses the dry run with the submit's own error, before any transport."""
+    _predating(monkeypatch)
+    calls = _no_fleet(monkeypatch)
+
+    with pytest.raises(SimError) as raised:
+        _dry_run(tmp_path, _probe_request(tmp_path))
+
+    assert raised.value.code == sb.BATCH_RUNNER_FEATURE_CODE
+    assert PROBE in str(raised.value)
+    assert calls == []
