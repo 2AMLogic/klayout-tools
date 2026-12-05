@@ -168,7 +168,9 @@ def run_verify(args: argparse.Namespace) -> int:
         )
     try:
         client = store.resolve_broker(args.broker)
-        report = store.verify_manifest(client, args.manifest)
+        report = store.verify_manifest(
+            client, args.manifest, progress=store.progress_to_stderr
+        )
     except store.ArtifactError as exc:
         return _error("verify", exc, args.format)
     payload = {"schema_version": 1, "manifest": args.manifest, **report}

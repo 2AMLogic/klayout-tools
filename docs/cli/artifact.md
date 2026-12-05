@@ -160,6 +160,30 @@ broker refusal other than a missing object. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 
+### Progress on a long verify (issue #8985)
+
+Entries are checked one at a time, and the report is written only once the
+last one has been checked, so a large manifest can run for many minutes with
+nothing on stdout. To tell a slow verify from a hung one, a broker-backed
+`verify` still going after 30 s writes one line to **stderr** every 30 s:
+
+```
+klt artifact verify: 120 of 553 entries checked
+```
+
+- The lines go to **stderr only**, in `--format text` and `--format json`
+  alike. stdout still carries the report alone, and the exit codes are
+  unchanged.
+- The heartbeat is time-based. A line follows an entry only once at least 30 s
+  have passed since the start or the previous line, so a run that finishes
+  inside 30 s writes nothing to stderr. The clock is read after an entry
+  completes, so a single slow entry — or a rate-limit backoff inside one (see
+  [Rate limiting](#rate-limiting)) — is silent until it returns.
+- A run that later ends in the `--format json` error envelope can have
+  heartbeat lines ahead of it on stderr, as with `klt extract` today: read the
+  envelope from its first `{`.
+- `verify --local` writes no heartbeat: it reads local files and is fast.
+
 ### Local verification (`--local`)
 
 ```
@@ -274,18 +298,22 @@ python artifact_verify.py MANIFEST --broker URL [--format text|json]
 copying that one file out of a `klayout-tools` release tag, or out of the
 installed wheel's `klayout_tools/` directory. It runs under `python -I` with
 no `klt`, no `klayout` and no third-party packages, emits the same
-`--format json` report and uses the same exit codes (`0`/`1`/`2`/`3`, same
-meanings as above) as `klt artifact verify`. There is no second
-implementation to drift: `klt artifact verify` imports this same module, and
-`tests/test_artifact_verify.py` runs a vendored copy under `python -I` and
-diffs its report against the verb's.
+`--format json` report, writes the same progress lines on stderr, and uses the
+same exit codes (`0`/`1`/`2`/`3`, same meanings as above) as `klt artifact
+verify`. There is no second implementation to drift: `klt artifact verify`
+imports this same module, and `tests/test_artifact_verify.py` runs a vendored
+copy under `python -I` and diffs its report against the verb's.
 
 ### Offline CI: an injected fake broker client
 
 `verify_manifest(client, path)` accepts any object with the broker client's
 `presign` and `fetch_into` methods in place of a `BrokerClient`, so a repo's
 CI can exercise the exact verification code with no broker reachable and no
-socket opened. A minimal fake:
+socket opened. The function itself prints nothing. To get the heartbeat lines
+above, pass a third argument, `progress`: a callable that receives one line
+(with no trailing newline) each time the heartbeat fires. `klt artifact
+verify` and the standalone script pass a writer that prints each line to
+stderr. A minimal fake:
 
 ```python
 from artifact_verify import Presigned, verify_manifest
