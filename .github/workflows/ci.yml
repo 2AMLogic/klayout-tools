@@ -2206,6 +2206,14 @@ jobs:
     # provisioning regression turns the job red instead of leaving a green
     # job that tested nothing.
     #
+    # Issue #9030: the job also runs the two klayout-runset LVS suites,
+    #   tests/test_lvs_runset_name_binding.py
+    #   tests/test_lvs_runset_abstract.py
+    # They gate on the same binary and -- through `_foundry()` in the
+    # abstract file, which both use -- on the stock `gf180mcu_fd_io`
+    # library. No job ran them either, so a red name-binding test reached
+    # main unnoticed (#8903, surfaced as #9029).
+    #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
     # Not in the `test` matrix: installing the binary there would switch on
@@ -2219,6 +2227,14 @@ jobs:
     # under load (296 s quiet), so the step roughly doubles under
     # contention; the job's row in .github/ci-wall-clock-budget.json is
     # sized from the CI figure with that tail in mind.
+    #
+    # Before the two runset suites were added (#9030) the job measured
+    # 245-368 s over 14 PR and merge-group runs on 2026-12-05, the pytest
+    # step 274-283 s in the two runs whose step timings were read. The
+    # suites add 36 tests, which took 119-195 s of pytest on a shared
+    # worker host under load (KLayout 0.30.12), so the job should land
+    # roughly 400-550 s: inside the 900 s row, which is left alone. No CI
+    # run has measured the job with them yet.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2226,15 +2242,19 @@ jobs:
       # (ciel 2.6.1, open_pdks f6eeac7d...). A bump there is a bump here.
       CIEL_VERSION: "2.6.1"
       OPEN_PDKS_COMMIT: f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7
-      # Smallest -l set per family that still lets `klayout_tools.pdk`
-      # resolve the variant: the decks live in ciel's `common` payload
-      # (libs.tech), and the three files read no libs.ref cell -- measured
-      # against a scratch install holding only these two libraries: 274
-      # passed, 0 skipped. Cold fetch is 184 MB (sky130 common 6.4 MB +
-      # sky130_fd_pr 14 MB; gf180mcu common 163 MB + gf180mcu_fd_pr 51 KB),
-      # 894 MB on disk for sky130A+sky130B+gf180mcuA..D.
+      # Smallest -l set per family that still lets the job's tests resolve
+      # what they gate on. The decks live in ciel's `common` payload
+      # (libs.tech) and the three native-deck files read no libs.ref cell;
+      # `gf180mcu_fd_io` is for the two klayout-runset suites (#9030), whose
+      # `_foundry()` reads the stock IO library's gds/cdl/lef under libs.ref
+      # and skips without it -- measured against a scratch install holding
+      # only these three libraries: 312 passed, 0 skipped (276 native-deck +
+      # 36 runset). Cold fetch is 208 MB (sky130 common 6.4 MB + sky130_fd_pr
+      # 14 MB; gf180mcu common 163 MB + gf180mcu_fd_pr 51 KB +
+      # gf180mcu_fd_io 24 MB), 894 MB on disk for sky130A+sky130B+gf180mcuA..D
+      # plus 39 MB of gf180mcu_fd_io in each gf180mcu variant.
       SKY130_LIBS: sky130_fd_pr
-      GF180MCU_LIBS: gf180mcu_fd_pr
+      GF180MCU_LIBS: gf180mcu_fd_pr gf180mcu_fd_io
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2332,6 +2352,13 @@ jobs:
         # and 1 s to enable both PDKs (4 s total). We keep the cache because
         # it fits the 300 MiB budget in #8475 and the warm run took less time
         # to provision both PDKs than the 5 s cold enable in run 46793829995.
+        # That entry predates `gf180mcu_fd_io` (#9030), which rolls the key:
+        # the library is 39 MB on disk in each gf180mcu variant and 7.8 MB
+        # through `tar | zstd -3` (measured locally, 2026-12-05), so the
+        # entry should grow by at most ~30 MiB, to about 212 MiB: still
+        # inside the budget. Its compressed size in CI has not been read
+        # yet; the first main-branch save under the new key is where to
+        # read it.
         id: pdk-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -2390,6 +2417,8 @@ jobs:
         # `shell: bash` is load-bearing: it selects `bash -eo pipefail`, and
         # without pipefail the step below the `| tee` would report tee's exit
         # status (always 0), letting a real deck disagreement go green.
+        # The two klayout-runset suites (#9030) ride in the same invocation
+        # so the guard below covers them with no guard code of their own.
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2398,6 +2427,8 @@ jobs:
             tests/test_lvs_native_extraction_cross_check_gf180mcu.py \
             tests/test_extract_gf180mcu_sc_diode.py::test_native_deck_measures_cathode_fingers_on_same_stream \
             tests/test_golden_deck.py \
+            tests/test_lvs_runset_name_binding.py \
+            tests/test_lvs_runset_abstract.py \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 
@@ -2409,14 +2440,16 @@ jobs:
         # log-grep gate as the FastCap and PyPEEC asserts in the `native` job
         # (#2307: it observes what pytest did, not a re-derivation of its
         # inputs). The positive half is checked too: a run with zero passes
-        # is not a run.
+        # is not a run. For the klayout-runset suites (#9030) this guard is
+        # the only no-skip check: their gates are the same binary and, in
+        # `_foundry()`, the `gf180mcu_fd_io` library in GF180MCU_LIBS.
         run: |
           if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-native-extraction-cross-check.log; then
-            echo "::error::a native-deck cross-check test was SKIPPED, not run -- the klayout binary or the pinned PDK store did not satisfy its gate." >&2
+            echo "::error::a native-deck cross-check or klayout-runset test was SKIPPED, not run -- the klayout binary or the pinned PDK store did not satisfy its gate." >&2
             exit 1
           fi
           if ! grep -Eq "[0-9]+ passed" pytest-native-extraction-cross-check.log; then
-            echo "::error::no native-deck cross-check test passed -- the suite did not execute." >&2
+            echo "::error::no native-deck cross-check or klayout-runset test passed -- the suite did not execute." >&2
             exit 1
           fi
           grep -E "[0-9]+ passed" pytest-native-extraction-cross-check.log | tail -1
