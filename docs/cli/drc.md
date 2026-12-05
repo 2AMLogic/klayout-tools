@@ -604,7 +604,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 5 of 150 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
