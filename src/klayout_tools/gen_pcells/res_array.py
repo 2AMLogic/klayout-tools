@@ -15,10 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-from ._common_params import (
-    declare_cut_and_metal_params,
-    declare_dummy_marker_params,
-)
+from ._common_params import declare_cut_and_metal_params, declare_dummy_marker_params
 from ._res_array_attrs import _ResArrayAttrs
 
 

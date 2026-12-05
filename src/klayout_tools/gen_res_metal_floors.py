@@ -7,8 +7,10 @@ resistor geometry-floor table and its key tuple, moved here from
 ``gen_layer_params`` (which re-imports them), plus what #8363 adds: the
 gf180mcu level-4 floor entry, the allow-list of PDK variants a level may be
 drawn on, and the variant-keyed Metal5 landing floors derived from the native
-top-metal rules. This module imports nothing from ``gen_layer_params`` or
-``gen``.
+top-metal rules. It also holds the small ``res_array`` placement and note
+helpers (column pitch, dummy flanks, spacing-widened reason) moved out of
+``gen``/``gen_describe`` to stay under the size ratchet (#9076). This module
+imports nothing from ``gen_layer_params`` or ``gen``.
 """
 
 from __future__ import annotations
@@ -276,7 +278,15 @@ def _landing_pad_um(
 def _res_column_pitch_um(
     unit_length_um: float, gap_um: float, grid_um: float
 ) -> tuple[float, float]:
-    """Column pitch and realised gap, shared by placements and port reporting."""
+    """Column pitch and realised gap, shared by placements and port reporting.
+
+    ``grid_um`` is the grid the pitch rounds *up* onto (``0.0`` = unsnapped):
+    the landing grid for a floored ``metal_level``, else the layout dbu (issue
+    #9076). Unsnapped, an off-dbu ``spacing_um`` put each later column on a
+    half-dbu offset, so ``_insert_boxes`` rounded a unit's two body edges in
+    opposite directions, drawing some bodies 1 dbu long or short with the ports
+    half a dbu off their pads.
+    """
     if grid_um <= 0.0:
         return unit_length_um + gap_um, gap_um
     # The validated body and both end heads span whole grid steps.
@@ -288,6 +298,62 @@ def _res_column_pitch_um(
         math.ceil((unit_length_um + gap_um) / grid_um - _GRID_EPS) * grid_um, 9
     )
     return pitch_um, max(0.0, round(pitch_um - unit_length_um, 9))
+
+
+def _res_dummy_cells(
+    first: tuple[int, int, int],
+    last: tuple[int, int, int],
+    dummy: int,
+    pitch_um: float,
+    row_pitch_um: float,
+) -> list[dict[str, float]]:
+    """Origins of the ``dummy`` flank units at each end of a ``res_array``.
+
+    ``first``/``last`` are the first and last real unit's ``(row, column,
+    direction)``; each dummy continues its row's own fold direction away from
+    the unit it flanks (``dummy=0`` gives none).
+    """
+    first_row, first_column, first_direction = first
+    last_row, last_column, last_direction = last
+    cells = []
+    for dc in range(1, dummy + 1):
+        cells.append(
+            {
+                "x0_um": (first_column - first_direction * dc) * pitch_um,
+                "y0_um": first_row * row_pitch_um,
+            }
+        )
+        cells.append(
+            {
+                "x0_um": (last_column + last_direction * dc) * pitch_um,
+                "y0_um": last_row * row_pitch_um,
+            }
+        )
+    return cells
+
+
+def _res_spacing_widen_reason(
+    spacing_snapped: bool, metal_level: int, floors: dict[str, float], grid_um: float
+) -> str:
+    """Why ``res_array`` drew a wider ``spacing_um`` than requested.
+
+    ``spacing_snapped`` is False when the ``metal_level`` spacing floor alone
+    set the gap; otherwise a grid round did, the landing grid if the level has
+    a landing floor, else ``grid_um`` (the layout dbu, issue #9076).
+    """
+    if not spacing_snapped:
+        return (
+            f"metal_level {metal_level}'s own end-via/landing spacing floor "
+            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+        )
+    if floors["landing_min_um"]:
+        return (
+            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
+        )
+    return (
+        f"to round the column pitch up onto the {grid_um}um layout grid, so every "
+        "unit starts on the grid and the gap never shrinks"
+    )
 
 
 def _check_metal_res_body(

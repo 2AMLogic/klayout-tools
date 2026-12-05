@@ -312,7 +312,11 @@ _PCELL_LIBRARY_NAME = "klt_gen_reference"
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
-from .gen_res_metal_floors import _landing_pad_um, _res_column_pitch_um  # noqa: E402
+from .gen_res_metal_floors import (  # noqa: E402
+    _landing_pad_um,
+    _res_column_pitch_um,
+    _res_dummy_cells,
+)
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
     _grid_snapped,  # noqa: F401 -- re-exported
@@ -1719,15 +1723,9 @@ def _res_array_layout(
     likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
 
-    ``dbu_um`` (issue #9076) is the output layout's database unit. A unit whose
-    pitch no landing grid governs -- a poly-body one, or a ``metal_level``
-    without a landing floor -- has ``unit length + spacing_um`` rounded *up* to
-    it, so every column starts on the dbu grid. Unsnapped, an off-dbu
-    ``spacing_um`` put each later column on a half-dbu offset, and the per-edge
-    rounding in :func:`_insert_boxes` drew some bodies 1 dbu long or short with
-    the ports half a dbu off their pads. A landing grid takes precedence and is
-    unchanged. ``0.0`` (the default) leaves the pitch unsnapped. The grid used
-    comes back as ``pitch_grid_um`` (``0.0`` = none).
+    ``dbu_um`` (issue #9076), the layout's database unit, is the grid the column
+    pitch rounds *up* onto when no landing grid governs it (``0.0`` = unsnapped;
+    see :func:`_res_column_pitch_um`). The grid used is reported as ``pitch_grid_um``.
     """
     unit = _res_unit_layout(
         length_um,
@@ -1774,22 +1772,9 @@ def _res_array_layout(
             }
         )
 
-    dummy_cells = []
-    first_row, first_column, first_direction = _row_and_column(0)
-    last_row, last_column, last_direction = _row_and_column(num - 1)
-    for dc in range(1, dummy + 1):
-        dummy_cells.append(
-            {
-                "x0_um": (first_column - first_direction * dc) * pitch,
-                "y0_um": first_row * row_pitch,
-            }
-        )
-        dummy_cells.append(
-            {
-                "x0_um": (last_column + last_direction * dc) * pitch,
-                "y0_um": last_row * row_pitch,
-            }
-        )
+    dummy_cells = _res_dummy_cells(
+        _row_and_column(0), _row_and_column(num - 1), dummy, pitch, row_pitch
+    )
     # Issue #2997: the `series=true` joint jumpers -- one box (absolute um)
     # per `R<i>_B` -> `R<i + 1>_A` pair, bridging the gap between the two
     # physically-adjacent end pads. Computed unconditionally (cheap, pure
