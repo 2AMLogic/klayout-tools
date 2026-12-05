@@ -16,12 +16,74 @@ Drawing uses the dimensions and cut geometry shared with the route planner.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from itertools import chain
 from typing import Any
 
 from .gen_compose_base import _VIA_DROP_SIZE_UM, _VIA_LANDING_SIZE_UM
 from .gen_compose_routing import _polyline_midpoint_um as _polyline_midpoint_um
 from .gen_compose_via_cuts import _insert_via_cuts as _insert_via_cuts
 from .gen_compose_via_cuts import drawn_landing_box
+
+
+def route_label_layer(
+    route: dict[str, Any], default_label_layer: tuple[int, int] | None
+) -> tuple[int, int] | None:
+    """The layer ``route``'s net label is written on, or ``None`` when this
+    entry writes no text.
+
+    The one predicate :func:`draw_routed_entry` writes by and
+    :func:`emitted_label_nets` reports by, so what a response says was
+    labelled cannot drift from what is drawn. ``label`` is ``False`` for every
+    leg of a net after its first (#1073) and ``label_layer`` is ``None`` when
+    the PDK has no label convention for the leg's plane; a path under two
+    points draws nothing at all.
+    """
+    points = route["points_um"]
+    if not points or len(points) < 2 or not route.get("label", True):
+        return None
+    return route.get("label_layer", default_label_layer)
+
+
+def emitted_label_nets(
+    routed_geometry: list[dict[str, Any]],
+    default_label_layer: tuple[int, int] | None,
+) -> set[str]:
+    """The nets that have a label text written for them by ``routed_geometry``
+    (#8617). A net none of whose legs drew has no entry here, and neither has
+    one whose drawn legs write no text -- ``labelled`` is read from this, not
+    from what the request asked for."""
+    return {
+        route["net"]
+        for route in routed_geometry
+        if route_label_layer(route, default_label_layer) is not None
+    }
+
+
+def apply_interface_labels(
+    routed_geometry: list[dict[str, Any]],
+    promoted_pins: list[dict[str, Any]],
+    interface_labels: Mapping[str, str] | None,
+    default_label_layer: tuple[int, int] | None,
+) -> set[str]:
+    """Restrict route labels to ``interface_labels`` and return the labelled nets.
+
+    ``interface_labels`` maps a net's identifier to the text its label carries
+    (``None``: every routed net is labelled by its own name, the standalone
+    ``gen-compose`` behaviour, and nothing changes). With a mapping, a routed
+    net outside it is internal and its leg is marked unlabelled, while an
+    interface net -- and a promoted pin on one -- is written under the mapped
+    text; ``net`` keeps the identifier every JSON field reports. The returned
+    set is :func:`emitted_label_nets` of the result, for ``pins[].labelled``.
+    """
+    if interface_labels is not None:
+        for entry in chain(routed_geometry, promoted_pins):
+            text = interface_labels.get(entry["net"])
+            if text is None:
+                entry["label"] = False
+            else:
+                entry["label_text"] = text
+    return emitted_label_nets(routed_geometry, default_label_layer)
 
 
 def draw_routed_entry(
@@ -34,6 +96,7 @@ def draw_routed_entry(
     via_drop_size_um: dict[tuple[int, int], float] | None = None,
     landing_pad_size_um: dict[Any, float] | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] | None = None,
 ) -> None:
     """Draw one ``routed_geometry`` entry into ``top`` (the per-route half of
     :func:`_write_composed_gds`, shared with ``klt route``).
@@ -44,6 +107,16 @@ def draw_routed_entry(
     ``landing_layers`` as intermediate draws that pad at the intermediate
     side. ``None``/unmarked (the default, ``klt route``, and every
     pre-#6058 caller) keeps today's terminal sizing, unchanged.
+
+    ``drawn_landing_boxes`` (issue #8616) is the caller's record of the
+    landing-pad boxes already inserted, as ``(landing layer, left, bottom,
+    right, top)`` in DBU. Pass one shared set across a composed cell's
+    entries and an identical box -- the one shared by the two neighbouring
+    hops of a ladder's intermediate level, or by several legs landing on
+    the same pin -- is inserted once instead of once per hop or leg. Keyed
+    on the whole box, not its centre, so differently sized pads at the same
+    centre are both kept. ``None`` (the default, ``klt route``) inserts
+    every pad exactly as before.
     """
     import klayout.db as kdb
 
@@ -52,7 +125,7 @@ def draw_routed_entry(
         return
     entry_route_layer = route.get("route_layer", route_layer) or route_layer
     assert entry_route_layer is not None  # route_layer or the entry's own
-    entry_label_layer = route.get("label_layer", label_layer)
+    entry_label_layer = route_label_layer(route, label_layer)
     layer_index = layout.layer(entry_route_layer[0], entry_route_layer[1])
     path_points = [
         kdb.Point(int(round(x / dbu)), int(round(y / dbu))) for (x, y) in points
@@ -64,14 +137,18 @@ def draw_routed_entry(
     # its first (#1073): the legs are one conductor, so one kdb.Text
     # names it -- exactly as a two-pin net's single path gets exactly
     # one label. Absent/True keeps the pre-#1073 one-label-per-entry
-    # behaviour for any other caller.
-    if entry_label_layer is not None and route.get("label", True):
+    # behaviour for any other caller. `label_text` (#8617) is the text an
+    # interface net is written under when it is not spelled like its identifier.
+    if entry_label_layer is not None:
         lx_um, ly_um = _polyline_midpoint_um(points)
         label_point = kdb.Point(int(round(lx_um / dbu)), int(round(ly_um / dbu)))
         top.shapes(layout.layer(entry_label_layer[0], entry_label_layer[1])).insert(
             # Trans(Vector) -- the typed overload of the same translation
             # kdb.Trans(label_point) performs at runtime.
-            kdb.Text(route["net"], kdb.Trans(kdb.Vector(label_point.x, label_point.y)))
+            kdb.Text(
+                route.get("label_text", route["net"]),
+                kdb.Trans(kdb.Vector(label_point.x, label_point.y)),
+            )
         )
 
     # Via-drops (#454; generalized to a multi-hop ladder by issue
@@ -91,9 +168,10 @@ def draw_routed_entry(
     # each one exactly the same way as the single-hop case builds
     # the full stack -- the backbone's own landing pad from the first
     # hop, the pin's own landing pad from the last hop, and one
-    # shared landing pad per intermediate level in between (drawn
-    # twice, once by each of its two neighbouring hops, at the same
-    # position with each hop's required side; the squares merge).
+    # shared landing pad per intermediate level in between (landed by each
+    # of its two neighbouring hops at the same position with each hop's
+    # required side -- identical boxes are inserted once, via
+    # `drawn_landing_boxes`; differently sized ones both are, and merge).
     #
     # The via square's own side (#1501) is looked up per `via_layer`
     # in `via_drop_size_um` -- resolved by `compose()` against the
@@ -148,9 +226,19 @@ def draw_routed_entry(
                 landing_size_um = (landing_pad_size_um or {}).get(
                     (landing_pair, via_pair), _VIA_LANDING_SIZE_UM
                 )
-            top.shapes(layout.layer(*landing_pair)).insert(
-                drawn_landing_box(drop, landing_size_um, via_size_um, dbu)
-            )
+            landing_box = drawn_landing_box(drop, landing_size_um, via_size_um, dbu)
+            if drawn_landing_boxes is not None:
+                key = (
+                    tuple(landing_pair),
+                    landing_box.left,
+                    landing_box.bottom,
+                    landing_box.right,
+                    landing_box.top,
+                )
+                if key in drawn_landing_boxes:
+                    continue
+                drawn_landing_boxes.add(key)
+            top.shapes(layout.layer(*landing_pair)).insert(landing_box)
 
     # Stub-widen (#496): each entry (route_two_pin's own
     # _endpoint_stub_widen_um) re-draws the backbone's own first
@@ -176,3 +264,48 @@ def draw_routed_entry(
 
 
 _draw_routed_entry = draw_routed_entry
+
+
+def draw_routed_entries(
+    layout: Any,
+    top: Any,
+    routed_geometry: list[dict[str, Any]] | None,
+    dbu: float,
+    route_layer: tuple[int, int] | None = None,
+    label_layer: tuple[int, int] | None = None,
+    via_drop_size_um: dict[tuple[int, int], float] | None = None,
+    landing_pad_size_um: dict[Any, float] | None = None,
+    intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+) -> None:
+    """Draw all ``routed_geometry`` entries into ``top`` (#8616).
+
+    Shares one ``drawn_landing_boxes`` set across the composed cell's entries
+    so identical landing-pad boxes -- a ladder's intermediate level landed by
+    two neighbouring hops, or a pin landed by several legs -- are inserted once
+    instead of N times.
+    """
+    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
+    # with no routing plane at all still draws it.
+    if not routed_geometry or (
+        route_layer is None
+        and not any(route.get("route_layer") for route in routed_geometry)
+    ):
+        return
+    # Per-entry drawing layer (#1168): each `routed_geometry` entry may carry
+    # its own "route_layer"/"label_layer" (when a same-block self-net leg fell
+    # back to `routing.cross_block_layer_role`), falling back to the primary
+    # pair in `draw_routed_entry` for any entry that omits the key.
+    drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] = set()
+    for route in routed_geometry:
+        draw_routed_entry(
+            layout,
+            top,
+            route,
+            dbu,
+            route_layer,
+            label_layer,
+            via_drop_size_um,
+            landing_pad_size_um,
+            intermediate_landing_pad_size_um,
+            drawn_landing_boxes,
+        )

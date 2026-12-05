@@ -196,8 +196,15 @@ PARASITICS = ParasiticsDeck(
     # (L3390-3396 / L3439-3445). `lower_metal_index` is the Metal level the
     # cut lands on: m2c = Metal1->Metal2, m3c = Metal2->Metal3, via3 =
     # Metal3->Metal4, via4 = Metal4->Metal5. `mimcc` (MiM cap contact, also
-    # 4.5 ohm) and the diffusion/poly contacts (`ndc` ... `pc`) are not
-    # curated: they are not between two metals of this stack.
+    # 4.5 ohm) is outside the inter-metal stack.
+    # Device contacts from the same nominal/high/low blocks, L3350-3354,
+    # L3399-3403 and L3448-3452. Electrical specifications §5.2 lists
+    # 5.9 ohm typical for salicided Poly2. Magic's nominal extraction uses 8.
+    poly_contact=CutRC("pc", 0, nominal_ohm=8.0, high_ohm=15.0, low_ohm=0.0),
+    diffusion_contacts=(
+        ("nfet_sd", CutRC("ndc", 0, nominal_ohm=6.3, high_ohm=15.0, low_ohm=0.0)),
+        ("pfet_sd", CutRC("pdc", 0, nominal_ohm=5.2, high_ohm=15.0, low_ohm=0.0)),
+    ),
     cuts=(
         CutRC("m2c", 0, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
         CutRC("m3c", 1, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
@@ -273,4 +280,10 @@ def corner_deck(nominal: ParasiticsDeck, corner: str) -> ParasiticsDeck:
         metal_overlaps=caps.overlap_ff_um2,
         metal_sidewalls=caps.sidewall_ff_um,
         cuts=tuple(cut_at_corner(cut) for cut in nominal.cuts),
+        poly_contact=cut_at_corner(nominal.poly_contact)
+        if nominal.poly_contact
+        else None,
+        diffusion_contacts=tuple(
+            (role, cut_at_corner(cut)) for role, cut in nominal.diffusion_contacts
+        ),
     )

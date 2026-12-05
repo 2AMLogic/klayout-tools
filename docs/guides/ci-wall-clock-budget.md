@@ -26,11 +26,11 @@ measurements behind it, and what to do when it fires.
 
 Read the `basis` column in the job's step summary first, then:
 
-1. **`rolling`** — the job took longer than the median of recent `main` runs
-   allows, *and* no concurrent run was measurably slow at the same time. If the
+1. **`rolling`** — the job took longer than the median of recent `merge_group`
+   runs allows, *and* no concurrent run was measurably slow at the same time. If the
    slowdown is real, shrink it. If the new cost is justified, say so in the PR
-   and merge: the rolling baseline absorbs it by itself within a few `main`
-   runs. **Do not hand-edit `.github/ci-wall-clock-budget.json` — for a job on
+   and merge: the rolling baseline absorbs it by itself within a few
+   `merge_group` runs. **Do not hand-edit `.github/ci-wall-clock-budget.json` — for a job on
    the rolling basis, nothing in its `jobs` map is consulted.**
 2. **Believe the pool was busy?** — **re-run the whole run** (or push a fresh
    head); re-running only this job (`--failed`) re-reads the same timings. This is a real answer,
@@ -216,7 +216,11 @@ Three inputs, applied in this order, per job and for total compute.
 ### 1. A rolling baseline
 
 Each job is compared against the **median** of that same job's duration over
-the last `baseline_runs` completed runs on `baseline_branch` (`main`). The
+the last `baseline_runs` completed **`merge_group`** runs (listed by event,
+never by branch, since #8483: a push to `main` whose commit already passed its
+merge group skips the measured jobs, so a `branch=main` listing would hold
+skipped runs and the one daily scheduled run; the fetcher also re-checks each
+run's `event`, so a listing that ignored the filter cannot admit one). The
 allowance is
 
 ```
@@ -243,7 +247,7 @@ plain "latest `baseline_runs + 5` completed runs" listing therefore can hold
 fewer than `min_samples` usable runs (on 2026-10-16, 15 of the latest 20 were
 cancelled), the model never goes active and the check silently falls back to the
 fixed ceilings below ("no usable run history supplied"). The fetcher now also
-lists `main` runs with `status=success` and `status=failure` directly, merges
+lists `merge_group` runs with `status=success` and `status=failure` directly, merges
 them newest-first, and applies the same recency bounds, so the window is filled
 from usable runs however many cancelled ones sit between them. A failed extra
 listing only costs those samples. If a red run still reports `committed fixed
@@ -342,13 +346,10 @@ on `created_at`, not `run_started_at`: a re-run executes its original commit's
 `ci.yml`, and so its original runner labels. The history payload records the
 `cutoff` it applied and how many listed runs it dropped (`dropped_stale_runs`).
 
-**History durations are compute, too.** The fetcher subtracts the same
-non-compute time the check subtracts from the run being judged (see
-[Cache-miss rebuilds are not compute](#cache-miss-rebuilds-are-not-compute)
-and [Checkout is fixed setup, not compute](#checkout-is-fixed-setup-not-compute-issue-5964)),
-via the shared `scripts/ci_wall_clock_steps.py` module, so neither a cache
-outage nor a checkout stall inside the window can inflate a baseline or fake
-a busy pool.
+**History durations are compute, too.** The fetcher and the checker use
+`scripts/ci_wall_clock_steps.py` to measure checkout, cache-miss recovery and
+the gap after a completed job's final step. A running peer contributes its
+elapsed compute so far as a lower bound.
 
 The trade-off accepted is a dependency on the Actions API, which is why
 [`scripts/fetch_ci_wall_clock_history.py`](../../scripts/fetch_ci_wall_clock_history.py)
@@ -383,8 +384,8 @@ Everything above is in the budget file's `rolling_window` block; an unknown key
 there is a hard error (exit 2) rather than a silent fallback to defaults, so a
 typo cannot quietly disable the tuning it claims to apply. Set
 `"enabled": false` to fall back entirely to the committed ceilings.
-`max_age_days` and `history_not_before` (along with `baseline_branch`,
-`baseline_runs`, `peer_window_runs` and `min_peer_overlap_seconds`) are read by
+`max_age_days` and `history_not_before` (along with `baseline_runs`,
+`peer_window_runs` and `min_peer_overlap_seconds`) are read by
 the fetcher, which decides *which* runs are history; the check accepts them in
 the block without using them.
 
@@ -452,9 +453,8 @@ Per job, the check excludes:
   the retry loop of a degraded cache service is exactly when they stop being
   ~1 s, and a freshly built cache also has to be uploaded.
 
-Nothing else is ever excluded. `pytest`, the techmap build, the apt installs
-and every other step stay in the compute figure, so a real slowdown breaches
-just as it did before — including in the same run as a cache miss.
+`pytest`, the techmap build and apt installs still count toward compute,
+so a slowdown in those steps can breach the budget during a cache miss.
 `tests/test_ci_wall_clock.py` pins both halves of that:
 `test_cache_miss_rebuild_time_does_not_breach_the_budget` and
 `test_a_real_slowdown_alongside_a_cache_miss_still_fails`.
@@ -497,8 +497,7 @@ Like the cache miss, that time is measured (`measure_checkout` in
 figure **always** -- not only when it stalls -- because checkout is fixed
 git/setup time by construction: the same commit, action pin and repo size on
 every job of a run. The history fetcher applies the same subtraction, so the
-rolling baseline stays the same kind of number; and as with the cache miss,
-nothing else is excluded -- a slower pytest/cargo step still breaches.
+rolling baseline stays comparable. A slower pytest or cargo step can still breach.
 
 **What you see.** A checkout figure of 60 s or more (`CHECKOUT_STALL_SECONDS`)
 gets a per-row `(+Ns checkout, excluded)` flag, a `CHECKOUT STALL:` block
@@ -528,6 +527,21 @@ link: it fails on any `actions/checkout` step in `ci.yml`, named or bare,
 that no prefix matches (unless its job is in `exclude_jobs`), and on any
 `name: Check out` step that is not a checkout.
 
+## Time after the final recorded step
+
+When a completed job's step list ends with a completed `Complete job` entry,
+the checker deducts the interval from that step's `completed_at` to the job's
+`completed_at` from compute. A missing marker, an invalid timestamp or a
+timestamp that conflicts with the job or step timings yields no deduction.
+Startup, gaps between steps and timed post-job steps still count under the
+usual checkout and cache-miss rules.
+
+The JSON report records the deduction in `terminal_gap_seconds` per job and
+`total_terminal_gap_seconds` across jobs. The job's `total_seconds` and the
+run's wall clock include the full interval. For example, the static-timing
+job took 172 s from start to finish. Its 3 s checkout and 90 s after
+`Complete job` left 79 s against its 150 s compute budget. [Recorded job](https://github.com/2AMLogic/klayout-tools/actions/runs/47185290689/job/144535927672)
+
 ## Fork PRs are report-only
 
 The workflow passes `--report-only` for fork PRs: breaches print as
@@ -545,10 +559,10 @@ that it has no remaining reason to exist.
 
 **A pool change no longer requires re-deriving the *rolling* thresholds.**
 That was the second failure mode #2615 closed: every per-job and
-total-compute threshold on the rolling basis is derived from recent `main`
-runs, so moving jobs to another runner pool, or resizing the one they are on,
-is absorbed within `min_samples` `main` runs with nothing to hand-tune. The
-same goes for a deliberate, justified increase in a job's cost.
+total-compute threshold on the rolling basis is derived from recent
+`merge_group` runs, so moving jobs to another runner pool, or resizing the one
+they are on, is absorbed within `min_samples` `merge_group` runs with nothing
+to hand-tune. The same goes for a deliberate, justified increase in a job's cost.
 
 **It does still require two edits, and one of them is owed now.**
 
@@ -557,7 +571,7 @@ same goes for a deliberate, justified increase in a job's cost.
   pool's runs age out of it, and a listing that happens to return old runs
   compares hosted runs against the old pool (the false red described under
   [Where the history comes from](#where-the-history-comes-from)). For #2624 it
-  is `2026-09-30T15:06:07Z`. Until `min_samples` usable `main` runs exist
+  is `2026-09-30T15:06:07Z`. Until `min_samples` usable `merge_group` runs exist
   after the cutoff, jobs are judged on their fixed ceilings.
 - **Re-measure the fixed fallback.** The `jobs` ceilings,
   `total_job_budget_seconds` and the `baseline` block describe the pool they

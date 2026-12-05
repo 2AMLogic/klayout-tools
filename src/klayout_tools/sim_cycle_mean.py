@@ -22,6 +22,9 @@ the corner run, from a small per-measurement ASCII rawfile the generated
 
 Only the reduced scalar leaves the corner, so ``remote``/``batch`` workers
 work with ``options.keep_artifacts: false`` and no waveform artifact.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Averaging method
 ----------------
@@ -267,13 +270,14 @@ def extract_corner_cycle_means(
     """``{position in measurements_spec: outcome}`` for every cycle_mean entry
     of one finished corner, read from the rawfiles :func:`control_lines` asked
     ngspice to write. Never raises: an unreadable or missing rawfile becomes
-    that measurement's own ``error``."""
+    that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_cycle_mean,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

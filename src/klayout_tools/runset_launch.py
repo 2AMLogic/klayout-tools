@@ -7,10 +7,11 @@ import re
 import subprocess
 from typing import Any
 
+from . import klayout_app
 from ._paths import resolve_tool_binary
 from ._provenance import sha256_file
+from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
 
-KLAYOUT_BINARY_ENV_VAR = "KLT_KLAYOUT_BINARY"
 _ERROR_LINE_RE = re.compile(r"^\s*ERROR\b", re.IGNORECASE)
 
 
@@ -146,12 +147,9 @@ def module_version() -> str:
 
 
 def application_version(binary: str) -> str | None:
-    """Version string of the standalone application (``klayout -v``)."""
-    try:
-        out = subprocess.run(
-            [binary, "-v"], capture_output=True, text=True, timeout=30
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    match = re.search(r"(\d+\.\d+(?:\.\d+)?)", out or "")
-    return match.group(1) if match else None
+    """Version string of the standalone application (``klayout -v``), or
+    ``None`` -- the shared-core probe ``klt drc --engine klayout`` records
+    (issue #8726): ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` budget, a non-zero exit
+    is ``None``, stdout and stderr are both scanned, and every dotted
+    component is kept."""
+    return klayout_app.klayout_app_version(binary)

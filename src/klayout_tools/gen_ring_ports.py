@@ -6,6 +6,11 @@ per-file size ratchet ceiling.
 Ring openings use the shared plain-layer deck lookup for spacing insets
 and the minimum strap width, also used by the composition layer rules.
 
+``_optional_guard_ring_report`` (#8952) builds the whole report of the ring
+``mos_array``, ``diff_pair`` and ``esd_device`` compose behind
+``add_guard_ring``: the :func:`_ring_ports` entries plus the ring-gap notes
+``gen_describe._ring_gap_notes`` derives from the same ring.
+
 Same conventions as ``gen_describe.py``: ``gen``/``gen_describe`` names are
 imported *inside* the functions that use them, so this module never has a
 load-time dependency back on ``gen.py`` (which imports ``gen_describe`` at
@@ -19,7 +24,7 @@ from typing import Any
 
 from .decks.plain_rules import largest_plain_rule_um
 from .gen_base import RING_SIDE_DIRECTIONS, GenError
-from .gen_layer_params import _pdk_family
+from .gen_layer_params import GUARD_RING_DEFAULT_WIDTH_UM, pdk_family
 
 
 def _min_rule_um_for_layer(
@@ -29,7 +34,7 @@ def _min_rule_um_for_layer(
     if layer is None:
         return None
     try:
-        family = _pdk_family(variant)
+        family = pdk_family(variant)
     except GenError:
         return None
     return largest_plain_rule_um(family, layer, check)
@@ -192,3 +197,40 @@ def _ring_ports(
             }
         )
     return ports
+
+
+def _optional_guard_ring_report(
+    info: dict[str, Any],
+    params: dict[str, Any],
+    metal_layer: dict[str, Any],
+    pdk_variant: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """``ports[]`` entries and the leading ``drc_hints.notes`` of the
+    automatically-sized tap ring ``mos_array``, ``diff_pair`` and
+    ``esd_device`` compose behind ``params.add_guard_ring`` (issue #8952).
+
+    ``info`` is the generator's layout info. The ring counts as drawn only
+    when the layout built one (``info["ring"]``) and the request asked for
+    it: a drawn ring reports its ``TAP_<side>``/``GAP_<side>`` ports through
+    :func:`_ring_ports` -- tap and gap layer both ``metal_layer``, at the
+    default ring width, placed by ``info["ring_offset_um"]`` -- and the
+    notes are what ``gen_describe._ring_gap_notes`` makes of
+    ``params.ring_gap_side`` for that same ring. The caller extends
+    ``ports`` where it reports its ring, starts ``drc_hints.notes`` from
+    ``notes`` and appends its own. A ring opted out of reports nothing here;
+    whether that earns a note is each generator's own policy."""
+    from .gen_describe import _ring_gap_notes
+
+    ring = info["ring"] if params["add_guard_ring"] else None
+    ports: list[dict[str, Any]] = []
+    if ring is not None:
+        ports = _ring_ports(
+            ring,
+            info["ring_offset_um"],
+            "TAP_",
+            metal_layer,
+            GUARD_RING_DEFAULT_WIDTH_UM,
+            metal_layer,
+            pdk_variant=pdk_variant,
+        )
+    return ports, _ring_gap_notes(ring, params["ring_gap_side"])

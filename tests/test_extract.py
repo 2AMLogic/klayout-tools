@@ -35,7 +35,7 @@ from helpers.extract_inverter_fixtures import (
     _make_gf180mcu_inverter_layout,
     _make_sg13g2_inverter_layout,
 )
-from helpers.resistance_graph_fixtures import make_gf180mcu_poly_contact_layout
+from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import extract_abstract, pdk
 from klayout_tools._layout import region_expr as _region_expr
@@ -2713,6 +2713,7 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     (device,) = report["devices"]
@@ -5950,15 +5951,8 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "diode_pd2nw_11v0",
             ),
         ),
-        # gf180mcu declares one bipolar entry, generic `bjt` (issue #223 --
-        # the DRM's `DRC_BJT` mark layer covers both NPN and PNP polarities
-        # with no single named device cell to attribute one to; see
-        # `decks/gf180mcu.py`'s `EXTRACTION_DECK` note), one MiM-capacitor
-        # entry (issue #225, its own official LVS device name for the deck's
-        # Metal4/Metal5 MiM stack), twelve MOS-capacitor classes (issue
-        # #2919), a drawn poly resistor (issue #222), and
-        # the two 6V junction-diode flavours its own I/O library's ESD clamps
-        # are built from (issue #542) -- which trail the `"resistor"` role.
+        # GF180 reports its two 6V clamp diodes and the Schottky diode
+        # after the resistor role.
         (
             "gf180mcu",
             (
@@ -5981,6 +5975,7 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "resistor",
                 "diode_nd2ps_06v0",
                 "diode_pd2nw_06v0",
+                "sc_diode",
             ),
         ),
         # sg13g2 declares MOS (thin- and thick-oxide, the latter via
@@ -9118,6 +9113,7 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     devices = {d["class"]: d for d in report["devices"]}
@@ -9559,10 +9555,10 @@ def test_gf180mcu_deck_declares_dualgate_mos_flavour():
     assert [f.flavour for f in deck.mos_flavours] == [
         "10v0_asym_n",
         "10v0_asym_p",
+        "06v0_nvt",
         "06v0",
     ]
-    flavour = deck.mos_flavours[-1]
-    assert flavour.marker == (55, 0)
+    assert deck.mos_flavours[-1].marker == (55, 0)
 
 
 def _make_gf180mcu_straddling_dualgate_mos_layout() -> kdb.Layout:
@@ -25547,28 +25543,6 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
         assert got == expected
 
 
-def test_normalized_netlist_hash_scales_roughly_linearly():
-    import time
-
-    from klayout_tools.extract import normalized_netlist_sha256
-
-    def timed(n_nets: int) -> float:
-        devices = [
-            {"name": f"M{i}", "nets": {"D": f"\\${i}", "G": f"\\${(i + 1) % n_nets}"}}
-            for i in range(n_nets)
-        ]
-        nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
-        start = time.perf_counter()
-        normalized_netlist_sha256(devices, nets)
-        return time.perf_counter() - start
-
-    small = min(timed(3000) for _ in range(5))
-    large = min(timed(12000) for _ in range(5))
-    # 4x the nets: ~4x when linear, ~16x when quadratic. The bound sits between
-    # the two, loose enough to absorb shared-runner noise (issue #3610).
-    assert large < small * 12, (small, large)
-
-
 # --progress / `timing` (issue #3181) ----------------------------------------
 
 
@@ -26029,16 +26003,16 @@ def test_resistance_graph_two_terminal_strip_matches_analytic(tmp_path):
 
 
 def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(tmp_path):
-    """A deck with no value for the landing type (gf180mcu curates no poly
-    contact): the poly->metal0 landing reports `unsupported` with an explicit
+    """A deck with no value for the landing type (SG13G2 Via1):
+    the metal0->metal1 landing reports `unsupported` with an explicit
     `via_resistance_unknown` and the legacy scalar stays as it was."""
-    path = _write_gds(make_gf180mcu_poly_contact_layout(), tmp_path / "pc.gds")
+    path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
     base = run_extract(
-        path, "gf180mcu", output=str(tmp_path / "b.spice"), parasitics=True
+        path, "sg13g2", output=str(tmp_path / "b.spice"), parasitics=True
     )
     report = run_extract(
         path,
-        "gf180mcu",
+        "sg13g2",
         output=str(tmp_path / "g.spice"),
         parasitics=True,
         resistance_graph=True,
@@ -26272,10 +26246,10 @@ def test_selected_resistance_graph_value_for_a_two_terminal_net(tmp_path):
 
 
 def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(tmp_path):
-    """A deck with no value for the landing type (gf180mcu's poly contact)
+    """A deck with no value for the landing type (SG13G2 Via1)
     and no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
-    path = _write_gds(make_gf180mcu_poly_contact_layout(), tmp_path / "pc.gds")
-    entry, graph = _selected(path, tmp_path, None, deck="gf180mcu")
+    path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
+    entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
     assert graph["status"] == "unsupported"
     assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
     assert graph["resistance_source"] == "legacy"

@@ -33,7 +33,7 @@ cleanly.
 
 ## Scope (phases 1–2)
 
-- **Placement** — three strategies:
+- **Placement** — four strategies:
   - `"row"` — a single horizontal row, left to right in caller-declared
     `placement.order`, at a uniform `placement.spacing_um` between adjacent
     blocks.
@@ -68,6 +68,13 @@ cleanly.
     one `blocks[]` entry (an `"array"` request with more than one is an
     application error); every tile shares that one entry's own `orientation`
     uniformly (no *per-tile* override).
+  - `"compact"` (#8880) — every block in `placement.order` is stacked into
+    columns from its own oriented footprint and the shared
+    `placement.spacing_um`; the caller declares no origins. Each block goes to
+    the first column with vertical room for it (the tallest footprint sets the
+    column height), a new column is opened only when none has room, and
+    columns are spaced by their widest block plus the gap — see "Compact
+    placement (mixed-size blocks stacked into columns, #8880)" below.
   - **Block orientation** (`blocks[].orientation`, #1166) — a per-block
     mirror/rotation, orthogonal to (composes with) every strategy above; see
     "Block orientation (mirror/rotate, #1166)" below.
@@ -75,7 +82,9 @@ cleanly.
   `"grid"` is a *different*, still-unimplemented feature reserved by the
   accepted spike for a later phase (a row-wrap layout of *distinct* blocks
   into `placement.cols` columns) — deliberately not the name used for
-  `"array"` above, to avoid colliding with that reservation.
+  `"array"` above, to avoid colliding with that reservation. It is not
+  `"compact"` either: that strategy takes no `placement.cols`, deriving its
+  column count from the footprints instead.
 - **Routing** — point-to-point Manhattan routing between the named ports
   listed in `connectivity[]`, requested by supplying `routing.layer_role`/
   `routing.width_um`. Each 2-pin net is drawn as a native `pya.Path`
@@ -319,7 +328,9 @@ cleanly.
   composition can land a route on it by name, with no dummy stub block), and
   writes **no second label** — the router already labels the net, the response
   `pins[]` entry reports `labelled: true`, and a `drc_hints.notes[]` entry says
-  the label comes from the router. A different `net` on such a port is a
+  the label comes from the router. When that net's route drew no label (no leg
+  was drawn, #8617), nothing is written and the entry reports `labelled: false`
+  with a note saying so. A different `net` on such a port is a
   conflicting label and is rejected (exit 1), naming both nets. A port
   whose layer has no label convention (e.g. a `bjt_array` collector-ring
   `COLL_*` tap on the `tap` layer) is a **partial success**: the pin is
@@ -1381,7 +1392,7 @@ Metal1→TopMetal1/TopMetal2 stacks) now exposes that
 second level as a second `routing.layer_role` (`"metal2"`) plus the via role
 that connects it back to the base `"metal"` role (`"via1"`) — sourced
 directly from the deck's own `metals`/`vias` tuples in
-`klayout_tools.gen._PDK_ROLE_LAYERS`, never a second, private layer map.
+`klayout_tools.gen.PDK_ROLE_LAYERS`, never a second, private layer map.
 sky130's deck now declares a third level too (met2, issue #508): `"metal3"`
 plus `"via2"` (the met1↔met2 via) work the same way one level up. Before
 issue #1567, a `"metal3"` backbone could only via-drop one level down (to a
@@ -1553,7 +1564,7 @@ rather than drawing something that does not connect:
   on `sg13g2`, Metal4/TopMetal1 on `sg13cmos5l`), remain unexposed as
   `routing.layer_role` roles at all (each curated `EXTRACTION_DECK` declares
   the full metals stack for extraction, but `klayout_tools.gen
-  ._PDK_ROLE_LAYERS` stops at `"metal3"` for every family), so a route can
+  .PDK_ROLE_LAYERS` stops at `"metal3"` for every family), so a route can
   never be asked to reach them via `routing.layer_role`/via-drop in the
   first place.
 - A pin on the deck's bare **`poly`** layer — a `mos_array`/`diff_pair` gate
@@ -2420,11 +2431,11 @@ exit codes).
 | `blocks[].orientation` | string | Optional, default `"none"` (#1166). `"none"`, `"mirror_x"`, `"mirror_y"`, or `"rotate_180"` — this block's own mirror/rotation, applied about its own local origin *before* placement translates it. See "Block orientation (mirror/rotate, #1166)" below for the exact transform and the same-facing-port case it unblocks. An unrecognised value is an application error (exit 1). |
 | `blocks[].placed_cell_name` | string | Optional (#4246). Non-empty name for the sub-cell this block is instantiated under in the composed GDS, replacing the default `"<id>__<cell_name>"` — lets a composed hierarchy carry a schematic's subcircuit names. On a real collision (another block asking for the same name, or the top `options.cell_name`) KLayout's native `$n` suffix is applied (`name`, `name$1`) and a `warnings[]` entry names the requested and actual names. A non-string or empty value is an application error (exit 1). Omitted: output is unchanged. |
 | `blocks[].abuts[]` | array\<string\> | Optional, defaults to `[]` (#2638). Other `blocks[].id`s this block is intentionally placed **against, or inside the footprint of** — a declaration that the pair's proximity is by construction, not by mistake. Suppresses the `"explicit"`-placement clearance advisory (#692, below) for each declared pair, and only for that pair: every other pair is still checked. Suppression is **symmetric** (either side may declare it; the pair goes quiet in both directions) and never silent — each suppressed pair is reported as a `drc_hints.notes[]` entry and the declaration itself is echoed back as `blocks[].abuts` in the response. Naming an `id` the request does not declare, or this block's own `id`, is an application error (exit 1) — a typo must not silently suppress nothing. Only read under `strategy: "explicit"` (no other strategy emits that advisory); harmlessly present otherwise. |
-| `placement.strategy` | string | `"row"` (single horizontal row, left to right in `order`, spaced by `spacing_um`), `"explicit"` (#321 — each block placed at its own declared `origins_um[id]`), or `"array"` (#1053 — the one `blocks[]` entry named in `order` repeated on a `rows` x `cols` grid). Any other value (e.g. `"grid"`, reserved by the spike for a different, still-unimplemented feature) is an application error (exit 1). |
+| `placement.strategy` | string | `"row"` (single horizontal row, left to right in `order`, spaced by `spacing_um`), `"explicit"` (#321 — each block placed at its own declared `origins_um[id]`), `"array"` (#1053 — the one `blocks[]` entry named in `order` repeated on a `rows` x `cols` grid), or `"compact"` (#8880 — every block stacked into columns from its oriented footprint and `spacing_um`; no origins declared). Any other value (e.g. `"grid"`, reserved by the spike for a different, still-unimplemented feature) is an application error (exit 1). |
 | `placement.order` | array\<string\> | Block `id`s in placement order. Every `id` in `blocks[]` must appear exactly once — a missing or extra/unknown `id` is an application error. **Under `strategy: "array"`, `blocks[]`/`order` must contain exactly one entry** — the single block repeated at every tile; more than one is an application error. Response `blocks[]` ordering follows `order` under every strategy. |
-| `placement.spacing_um` | number | Fixed gap between adjacent blocks' bounding boxes. Must be `>= 0`. **Only read under `strategy: "row"`** — ignored (not an error) when present alongside `strategy: "explicit"` or `"array"`. |
+| `placement.spacing_um` | number | Gap between adjacent blocks' bounding boxes. Compact placement rounds the requested minimum up to whole output database units. Must be `>= 0`. **Only read under `strategy: "row"` and `"compact"`** — ignored (not an error) when present alongside `strategy: "array"`, or `"explicit"` (whose declared origins/targets are the whole placement). |
 | `placement.origins_um` | object | **One of the two `"explicit"` placement forms — required when `strategy: "explicit"` and `target_bbox_um` is absent**, otherwise not read. Maps every `placement.order` block `id` to its own `{"x": number, "y": number}` origin — that block's `offset_um`, applied exactly like a `"row"` offset (added directly to the block's own reported `bbox_um`; see "`blocks[]` entries" below). The key set must equal `order` exactly — a missing, extra, or unknown `id` is an application error (exit 1), as is a non-numeric `x`/`y`. Declaring both `origins_um` and `target_bbox_um` is an application error (exit 1), mirroring `blocks[]`'s own exactly-one-source rule for `generator_report`/`cell`. |
-| `placement.target_bbox_um` | object | The bbox-target alternative to `origins_um` (#2410) — **one of the two `"explicit"` placement forms; required when `strategy: "explicit"` and `origins_um` is absent**, otherwise not read. Maps every `placement.order` block `id` to its own `{"x": number, "y": number}` target — the position that block's own reported (and, under `blocks[].orientation`, oriented) `bbox_um` `(x0, y0)` corner should land at. The verb computes the translation (`offset = target − bbox.(x0, y0)`), exactly the anchoring `"row"` placement applies between neighbours, so the *drawn* geometry lands on the requested corner under every `orientation` — no hand-subtraction of the block's own `bbox_um.x0`/`y0`. Same shape rules as `origins_um` (key set equals `order` exactly, numeric `x`/`y`; a violation is an application error, exit 1). For a block whose `bbox_um.x0`/`y0` are both `0` the two forms coincide. |
+| `placement.target_bbox_um` | object | The bbox-target alternative to `origins_um` (#2410) — **one of the two `"explicit"` placement forms; required when `strategy: "explicit"` and `origins_um` is absent**, otherwise not read. Maps every `placement.order` block `id` to its own `{"x": number, "y": number}` target — the position that block's own reported (and, under `blocks[].orientation`, oriented) `bbox_um` `(x0, y0)` corner should land at. The verb computes the translation (`offset = target − bbox.(x0, y0)`), exactly the anchoring `"row"` placement applies between neighbours, so the *drawn* geometry lands on the requested corner under every `orientation` — no hand-subtraction of the block's own `bbox_um.x0`/`y0`. Same shape rules as `origins_um` (key set equals `order` exactly, numeric `x`/`y`; a violation is an application error, exit 1). For a block whose `bbox_um.x0`/`y0` are both `0` the two forms coincide. Compact placement computes its own offsets (#8880). |
 | `placement.rows`/`placement.cols` | integer | **Required when `strategy: "array"`** (#1053), otherwise not read. The grid's row/column counts — each must be a positive integer (`>= 1`); a non-integer, zero, or negative value is an application error (exit 1). |
 | `placement.row_pitch_um`/`placement.col_pitch_um` | number | **Required when `strategy: "array"`**, otherwise not read. The fixed spacing between adjacent tile origins along each axis — each must be `> 0` (a zero or negative pitch is an application error, exit 1, even for a degenerate `rows: 1` or `cols: 1` array, where the corresponding pitch is otherwise unused geometrically). |
 | `placement.origin_um` | object | Optional, **`strategy: "array"` only** — the base (row 0, col 0) tile's own `{"x": number, "y": number}` origin, i.e. that block's `offset_um`. Defaults to `{"x": 0.0, "y": 0.0}` when omitted, mirroring `"row"` placement's own implicit first-block origin. A non-numeric `x`/`y` is an application error (exit 1). |
@@ -2553,7 +2564,7 @@ exit codes).
 | `nets[]` | array\<object\> | One entry per `connectivity[]` net: an echo of `net`/`pins`, plus `routed` (boolean — `true` only when *every* pin joined one component), `route_length_um` (summed wire length in um across the net's **drawn** legs, or `null` when zero legs were drawn — for a caller doing a first-order parasitic estimate before extraction), `status` (below), and `legs[]` (below). Present for every net including unroutable ones (with `routed: false`). Under a declare-only request (`routing` absent/`{}`, #1188), every net reports `routed: false`, `status: "unrouted"`, `route_length_um: null`, and every leg's `reason: "routing not requested"` — validated against the blocks' own ports, but never drawn. |
 | `nets[].status` | string | One of `"routed"` (every pin connected into one component), `"partial"` (at least one leg drawn, but the net is not fully connected), or `"unrouted"` (no leg was ever accepted, including every net under a declare-only request, #1188) — issue #1169. Distinguishes a partially-drawn net from a fully-undrawn one: both report `routed: false`, so a caller must read `status` (not just count `legs[].routed`) to tell them apart. |
 | `nets[].legs[]` | array\<object\> | The two-pin legs the net was routed as (#1073): `pins` (the leg's own two `{block, port}` entries), `routed`, `route_length_um`, `reason` (`null` when routed, otherwise why this leg was not drawn — `"routing not requested"` for every leg under a declare-only request, #1188, as opposed to a geometry-based rejection reason), `channel_track` (#1467, present only when `routed: true` — which channel track this leg's backbone landed on; `0` is the untracked/default fixed shape, `>0` means the router offset it to clear an already-routed net contending for the same channel; see "Channel track assignment (#1467)" above), and `blocking_net` (#6961, present only on an unrouted leg whose rejection names an already-routed net — the exact `connectivity[].net` label of the net whose accepted geometry blocked this leg, so a caller can reorder `connectivity[]` without parsing `reason`; see "Two-plane crossing capacity and the per-leg `blocking_net`" below. Omitted for every successful leg — including one that succeeded only after a cross-layer retry discarded its earlier collision — and for every geometry-based rejection that names no net; the label is carried alongside the reason from the conflict check itself, never extracted from the wording). A 2-pin net has exactly one leg; an N-pin net has N−1 when fully routed (fewer when the same `{block, port}` is listed more than once — a repeated pin is the same physical point and needs no leg of its own). **`routed: true` means this leg's metal is in the output.** Since #1169, a net that could not be *fully* connected still draws every leg the spanning-tree search accepted — only the legs reaching a stranded pin (plus any candidate rejected on the way) report `routed: false`, each with its own `reason`. For a `status: "routed"` net, legs the router tried and rejected on the way to a working spanning tree are dropped from the list entirely; for a `status: "partial"`/`"unrouted"` net, every attempted leg (drawn or not) is kept, so the caller can see the full search, not just the winning subtree. A leg the caller named via `connectivity[].legs[]` (#1529) is reported in this exact same shape — no distinct field marks a leg as caller-steered versus auto-selected — with one behavioural difference: a **rejected named leg is kept even on a `status: "routed"` net** (an auto-selected candidate's rejection is a router detail; a named leg's is the caller's own path not being drawn, and must not be silent). Check `legs[].routed`, not just `nets[].routed`, when supplying `legs[]`. |
-| `pins[]` | array\<object\> | One entry per request `pins[]` item (#210), in request order: `net`, `block`, `port` (all echoed) plus `labelled` (boolean — `true` when a label was placed, `false` when the port's layer has no label convention, matching a `drc_hints.notes[]` entry); entries whose request carried `request` also carry `requested` / `achieved` (#3971, see below). Always present; **empty when the request supplied no `pins[]`** (backward compatible). |
+| `pins[]` | array\<object\> | One entry per request `pins[]` item (#210), in request order: `net`, `block`, `port` (all echoed) plus `labelled` (boolean — `true` when a label text exists in the written stream for the pin, whether placed at the port or supplied by the router for a `connectivity[]` net of the same name; `false` when none was written — the port's layer has no label convention, or its net's route drew no label — matching a `drc_hints.notes[]` entry); entries whose request carried `request` also carry `requested` / `achieved` (#3971, see below). Always present; **empty when the request supplied no `pins[]`** (backward compatible). |
 | `unrouted_nets[]` | array\<string\> | Net labels the router could not *fully* connect — an unroutable 2-pin net, or a bundle net whose pins could not all be joined into one spanning tree (#1073), including a `status: "partial"` net that drew some but not all of its legs (#1169; see `nets[].status` to tell partial from fully-unrouted). Under a declare-only request (#1188), **every** `connectivity[]` net lands here (nothing was routed by request, not by failure — see `nets[].legs[].reason`). Always present, empty when everything routed. **A non-empty array is a partial success** (exit code `3`), not silently dropped connectivity. A listed net's *drawn* legs (if any — `nets[].legs[]`/`nets[].status` say which) are still real, DRC-checked metal; only the stranded pins are left for the caller to wire themselves. To find which already-routed net blocked a listed net's rejected legs, look the label up in `nets[]` and read `legs[].blocking_net` (#6961, see the section below) — no reason-prose parsing needed. |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
 | `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
@@ -2563,7 +2574,7 @@ exit codes).
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `min_spacing_um` | number \| null | The tightest spacing actually used across placement and routing (the placement gap when any net was routed) — **`"row"` placement only**. `null` whenever nothing was actually routed — no `connectivity[]` was supplied, `connectivity[]` was supplied but declare-only (`routing` absent/`{}`, #1188), or every net in `connectivity[]` failed to route — since none of those exercises any routing/placement spacing as a clearance (#1198). Also always `null` under `"explicit"` (#321) or `"array"` (#1053) placement — neither has a single shared spacing value to report (`"explicit"`'s per-pair separation is exactly what a caller-declared origin expresses; `"array"` has two independent pitches, `row_pitch_um`/`col_pitch_um`, not one). |
+| `min_spacing_um` | number \| null | The tightest spacing actually used across placement and routing (the placement gap when any net was routed) — **`"row"` and `"compact"` placement only**. Row reports the requested `spacing_um`. Compact reports that gap rounded up to whole output database units. `null` whenever nothing was actually routed — no `connectivity[]` was supplied, `connectivity[]` was supplied but declare-only (`routing` absent/`{}`, #1188), or every net in `connectivity[]` failed to route — since none of those exercises any routing/placement spacing as a clearance (#1198). Also always `null` under `"explicit"` (#321) or `"array"` (#1053) placement — neither has a single shared spacing value to report (`"explicit"`'s per-pair separation is exactly what a caller-declared origin expresses; `"array"` has two independent pitches, `row_pitch_um`/`col_pitch_um`, not one). |
 | `matched_groups[]` | array\<object\> | One entry per distinct `matched_group_id` seen among the input blocks' own `generator_report.drc_hints.matched_group_id` (in first-seen order): `matched_group_id` (echoed), `blocks` (the request-level block `id`s carrying it), and `placement_symmetric` (always `null` this phase — symmetry *verification* against a declared symmetry axis is out of scope). Empty when no input block carries a `matched_group_id`. |
 | `notes[]` | array\<string\> | Free-form composition notes — e.g. why a specific net was left unrouted (narrow channel, a route-vs-route collision with an already-routed net #1057, or, for a bundle net, which pins could not be reached plus the nearest per-leg rejection #1073), or that a `blocks[].abuts`-declared pair had its clearance advisory suppressed (#2638 — one entry per suppressed direction of the pair, naming both blocks, the clearance found, and the hint it sits inside). Always present, empty when there is nothing to report. |
 
@@ -2577,7 +2588,7 @@ exit codes).
 | `cell_name` | string | The source cell's own name (#1189) — from `generator_report.cell_name` or `cell.cell_name`. This is the cell copied into the composed output (instantiated there under a `"<id>__<cell_name>"` sub-cell). |
 | `source_path` | string | The stream this block's geometry was read from (#2065), exactly as the request spelled it (#2935) — `cell.gds_path` verbatim (a relative path stays relative, resolved against the request file's own directory only for reading, so no host/checkout prefix leaks into a committed response) for a `source: "cell"` block, `generator_report.gds_path` verbatim for a `source: "generator_report"` one. Present for both block kinds: a composition is a *snapshot* of inputs that keep moving under it, so the report says what it was built from rather than leaving a consumer to re-derive it from the request. |
 | `source_digest` | string \| null | A `"sha256:<hex>"` digest of `source_path`'s **decoded geometry** (#2065), or `null` when it cannot be computed (the stream moved or became unreadable between resolve time and report time, or no `klayout` engine is importable — never a fabricated value, matching the `provenance` block's own convention). Deliberately **not** a raw-byte file hash: re-writing geometrically identical output produces different bytes every time (the GDS `BGNLIB`/`BGNSTR` records carry the write time, and element order within a cell follows whatever order the writer emitted), so a byte hash reports drift on every input re-run and cannot distinguish a re-write from a real change. This digest covers the database unit, every cell (sorted by name), and within each cell every shape (keyed by layer/datatype) and every child-cell instance (keyed by the placed cell's *name*, with a regular array's two axes sorted), each rendered canonically and then sorted — so two streams holding the same geometry hash identically regardless of timestamps, element order, cell-table indices, or container format (GDS vs OASIS), while any real geometry or hierarchy change shows up as a different digest. Equality therefore answers "is this composition still built from what its inputs publish today?" without re-deriving geometry. Two blocks read out of the same stream report the same digest (it pins the stream, not the one cell). To recompute it from a committed input — the reason the field is recorded at all — run `klt stats --geometry-digest --format json <source_path> \| jq -r .geometry_digest`: `geometry_digest` ([`stats.md`](stats.md) → "Geometry digest") is this same decoded-geometry digest over the stream, so that command reproduces `source_digest` exactly, while a raw-byte digest (`sha256sum <source_path>`) never will. For comparing the one copied *cell* across streams (rather than the whole stream this digest pins), use [`klt cell-hash --cell NAME LAYOUT`](cell-hash.md) — a cell-scoped digest of the named cell and its descendants, whose value differs from `source_digest` even for a one-cell stream. |
-| `offset_um` | object | `{x, y}` — the translation applied to place this block. Under `"row"`, the first block always has `offset_um: {x: 0.0, y: 0.0}`; every subsequent block is translated along `x` only (row placement never translates `y`) so its bbox sits exactly `placement.spacing_um` past the previous (already translated) block's right edge — regardless of that block's own `bbox_um.x0` (which need not be `0`; a guard-ringed block's bbox can extend to negative coordinates). Under `"explicit"` (#321), `offset_um` is exactly the request's own `placement.origins_um[id]`, verbatim — a block's own `bbox_um` plays no role in computing it (an explicit origin translates a block's bbox by that amount; it does not force the bbox's own `(x0, y0)` corner to land exactly on the declared origin unless that block's own `bbox_um.x0`/`y0` is already `0`). Under `"array"` (#1053), `offset_um` is exactly `placement.origin_um` (the base, row-0/col-0 tile) — every *other* tile's own position is implied by `rows`/`cols`/`row_pitch_um`/`col_pitch_um` rather than reported as a separate `blocks[]` entry (there is still exactly one `blocks[]` entry for an `"array"`-placed block, echoing this base tile). |
+| `offset_um` | object | `{x, y}` — the translation applied to place this block. Under `"row"`, the first block always has `offset_um: {x: 0.0, y: 0.0}`; every subsequent block is translated along `x` only (row placement never translates `y`) so its bbox sits exactly `placement.spacing_um` past the previous (already translated) block's right edge — regardless of that block's own `bbox_um.x0` (which need not be `0`; a guard-ringed block's bbox can extend to negative coordinates). Under `"explicit"` (#321), `offset_um` is exactly the request's own `placement.origins_um[id]`, verbatim — a block's own `bbox_um` plays no role in computing it (an explicit origin translates a block's bbox by that amount; it does not force the bbox's own `(x0, y0)` corner to land exactly on the declared origin unless that block's own `bbox_um.x0`/`y0` is already `0`). Under `"array"` (#1053), `offset_um` is exactly `placement.origin_um` (the base, row-0/col-0 tile) — every *other* tile's own position is implied by `rows`/`cols`/`row_pitch_um`/`col_pitch_um` rather than reported as a separate `blocks[]` entry (there is still exactly one `blocks[]` entry for an `"array"`-placed block, echoing this base tile). Under `"compact"` (#8880), the offset places the enclosing grid box at its column position. Replaying the reported values as `"explicit"` `origins_um` reproduces the placement exactly. |
 | `bbox_um` | object | Compose places the block's [declared envelope](#a-declared-bbox_um-is-trusted-not-verified-1679) without measuring the written GDS, so this box can understate the block's drawn extent. The starting box is `generator_report.bbox_um` or `cell.bbox_um` (read from the source cell if omitted). Compose applies `orientation` about the block's local origin, then adds `offset_um`. Under **`"array"`** (#1053), `bbox_um` is the union bounding box of *every* placed tile (all `rows * cols` instances), matching the top-level `bbox_um` field above when this is the only block in the request. For the whole output's measured extent, run [`klt cells <gds_path> --top --format json`](cells.md) and read the top cell's `Cell.dbbox()` from `cells[].bbox_um`, whose `{left, bottom, right, top}` fields correspond to Compose's `{x0, y0, x1, y1}`, respectively. [`klt layout-metrics`](layout-metrics.md) reports aggregate counts. |
 | `orientation` | string | Echo of the request's `blocks[].orientation` (#1166), `"none"` when omitted. |
 | `placed_cell_name` | string | The sub-cell name actually written to the composed GDS (#4246): the request's `blocks[].placed_cell_name` (after any `$n` collision suffix), or `"<id>__<cell_name>"` when omitted. |
@@ -2834,7 +2845,7 @@ blocks and the shared layer:
 ```
 
 Like every other geometry check in this module, this never raises and never
-blocks composition — it applies to `"row"` and `"explicit"` placement alike
+blocks composition — it applies to `"row"`, `"compact"` and `"explicit"` placement alike
 (both place from the same, potentially-inaccurate declared `bbox_um`;
 `"array"` never triggers it in practice, since it always resolves to exactly
 one `blocks[]` entry, so there is no second block to overlap). It costs
@@ -2993,6 +3004,82 @@ Two things `"array"` deliberately does not do (see "Scope" above):
   to be useful on its own (a caller with a fully regular tiling still saves
   the `O(rows * cols)` request-size cost `"explicit"` would otherwise impose,
   even before grid-aware routing exists).
+
+## Compact placement (mixed-size blocks stacked into columns, #8880)
+
+`"row"` puts every block in one strip, so a set of mixed-size macros occupies
+a wide, mostly-empty outline: two 60 x 36 µm blocks beside an 80 µm-tall one
+span 168 x 80 µm, although the short pair fits in a single column beside the
+tall block in 104 x 80 µm. `"explicit"` reaches that outline, but only once
+the caller has worked out every origin by hand. `"compact"` derives those
+origins from the footprints alone:
+
+```json
+{
+  "pdk": { "variant": "sky130A" },
+  "blocks": [
+    { "id": "A", "cell": { "gds_path": "mixed.gds", "cell_name": "A", "ports": [] } },
+    { "id": "B", "cell": { "gds_path": "mixed.gds", "cell_name": "B", "ports": [] } },
+    { "id": "T", "cell": { "gds_path": "mixed.gds", "cell_name": "T", "ports": [] } }
+  ],
+  "placement": { "strategy": "compact", "order": ["A", "B", "T"], "spacing_um": 4.0 },
+  "options": { "cell_name": "mixed_0", "output": "mixed_0.gds" }
+}
+```
+
+Compact placement works on the composed GDS grid (see `dbu_um`). It rounds
+the requested gap up to whole database units and rounds each oriented
+footprint out to the grid lines enclosing its declared `bbox_um`. For
+example, a 0.0004 µm gap on a 0.001 µm grid reserves one database unit.
+For a library cell with no declared `bbox_um`, placement and the strict check
+measure the cell hierarchy on the output grid. Rotated geometry can have
+different bounding edges on its source grid. Compact placement assigns the
+resulting boxes in the declared order.
+
+1. The tallest footprint in the request is the **column height**.
+2. In `order`, each block goes to the **first column with vertical room** for
+   it — the room already used, plus the rounded gap, plus its own height has to
+   fit — and a new column is opened only when no column has room. Every block
+   fits a column of its own, so there are never more columns than blocks.
+3. Within a column, footprints are stacked from `y = 0` with the rounded gap
+   between them. Columns start at `x = 0` and are spaced by the
+   widest footprint of the preceding column plus that gap. Every
+   footprint in a column is left-aligned on it.
+
+For A (60 x 36 µm), B (60 x 36 µm) and T (40 x 80 µm) at `spacing_um: 4`, A
+and B need 76 µm of the 80 µm column and T opens a second one: the lower-left
+corners of A's, B's and T's `bbox_um` land at `(0, 0)`, `(0, 40)` and
+`(64, 0)`, and the top-level `bbox_um` reports 104 x 80 µm. Reordering
+changes the arrangement, never the footprints: `["T", "B", "A"]` puts T's
+40 µm column first and the A/B column at `x = 44`, and `["A", "T", "B"]`
+still fits 104 x 80 µm because B returns to the first column, which has room
+left under A.
+
+The translation for each block is the target corner minus its enclosing
+box's local lower-left corner, both in integer database units. This also
+places library cells with a nonzero local origin under each supported
+orientation. The reported `offset_um` expresses that same translation in
+micrometres for GDS, routing, and explicit replay.
+
+What a caller can rely on:
+
+- **Deterministic.** The same request always yields the same per-id
+  `offset_um` and placed `bbox_um`.
+- **Clearance.** Any two footprints are at least `spacing_um` apart on one
+  axis; at `spacing_um: 0` they may touch edge to edge, which the placement
+  gate accepts. When a net is routed, `drc_hints.min_spacing_um` reports
+  the grid-rounded gap. For example, a 1.0004 µm request on a 0.001 µm
+  grid yields a 1.001 µm gap.
+- **Replayable.** Feeding the reported `blocks[].offset_um` back as
+  `"explicit"` `placement.origins_um`, with the same orientations, reproduces
+  the placed boxes, the written instance transforms and the routed endpoints
+  exactly — the way to read a compact placement back, verify it and hand it
+  to routing.
+- **Not a packing guarantee.** This is a first-fit heuristic, not a
+  minimum-area result: nothing rotates a block, and the outline follows from
+  the footprints rather than from a caller-specified target.
+  `placement.origins_um`/`placement.target_bbox_um` are not read under
+  `"compact"`; to override a placement by hand, replay it as `"explicit"`.
 
 ## Block orientation (mirror/rotate, #1166)
 
@@ -3209,7 +3296,8 @@ reports `source: "cell"`, `generator: null`, and the `cell_name` placed.
 
 **A library cell's own origin need not sit on its bbox corner (#2367).** A
 `kdb.Cell`'s local `(0, 0)` is wherever its author put it — a PDK IO cell can
-measure `bbox().left = -0.16 µm`. `"row"` and `"array"` placement anchor on the
+measure `bbox().left = -0.16 µm`. Compact placement anchors the enclosing grid
+box as described under "Compact placement" above. `"row"` and `"array"` placement anchor on the
 block's **bbox**, not on that origin: the offset applied to a block is computed
 relative to its own reported `bbox_um` (`offset_x = target_x - bbox.x0`), so the
 drawn geometry lands where the reported `bbox_um` says it does, whatever the
@@ -3308,6 +3396,20 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 `ports_from_labels.access.up_to`, or the name's own `access.up_to`, to a metal
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
+
+**Default landing (no `access`).** The port sits at the label. On each plane
+of its via ladder, the router checks the pad against the block's metal and
+connectivity on the output GDS grid. This includes a derived landing on a
+block that also has a hand-declared pin on the routed net. The pad may touch
+metal already connected to the port through an existing via.
+
+If a pad touches a separate conductor, the router can retry on a higher
+plane under the usual plane-climb rules. If the leg cannot route, it reports
+`routed: false`. The reason in `drc_hints.notes[]` identifies the pad layer
+and the foreign port when the contacted net has a known name, even if its
+label is on another layer or the request routes nothing to it. For unlabelled
+metal the reason identifies the endpoint block. Use `access` to search for a
+clear landing on the port's net (issue #8716).
 
 **Cut arrays (`via_array`).** `[rows, cols]` makes every hop of the ladder a
 rows x cols cut array centred on the landing point, at a pitch of the cut side

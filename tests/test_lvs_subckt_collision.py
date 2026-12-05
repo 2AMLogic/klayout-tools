@@ -83,14 +83,14 @@ def test_reference_subckt_named_after_deck_device_class_survives_the_read(
     defines: the circuit survives (exactly one circuit, one top circuit --
     pre-fix both were zero/empty) and the device inside keeps its class
     binding instead of the whole definition being swallowed."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     card = subckt_call_card if form == "subckt-call" else plain_card
     path = _write(
         tmp_path / f"collide_{deck}_{subckt_name}.cdl",
         f".SUBCKT {subckt_name}\n{card}\n.ENDS {subckt_name}\n",
     )
-    netlist = _read_reference_netlist(path, form=form, deck=deck)
+    netlist = read_reference_netlist(path, form=form, deck=deck)
 
     circuits = list(netlist.each_circuit())
     assert len(circuits) == 1  # pre-fix: 0 -- the definition was swallowed
@@ -114,14 +114,14 @@ def test_reference_subckt_named_after_deck_device_class_mixed_case(
     directions: a mixed-case `.SUBCKT RPpd` definition survives the same
     uppercase-keyed claim (`defined_subckt_names` upper-cases, exactly like
     the lookups do)."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     path = _write(
         tmp_path / f"collide_mixed_{deck}.cdl",
         f".SUBCKT {subckt_name.capitalize()}\n{plain_card}\n"
         f".ENDS {subckt_name.capitalize()}\n",
     )
-    netlist = _read_reference_netlist(path, deck=deck)
+    netlist = read_reference_netlist(path, deck=deck)
 
     assert len(list(netlist.each_circuit())) == 1
     assert [c.name for c in netlist.top_circuits()] == [subckt_name.upper()]
@@ -131,13 +131,13 @@ def test_reference_subckt_named_after_deck_class_without_deck_unchanged(tmp_path
     """With no `deck` at all both recovery lookups are empty, so a colliding
     `.SUBCKT rppd` was never claimed -- that read must stay byte-identical
     (the fix is a no-op without a deck)."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     path = _write(
         tmp_path / "collide_no_deck.cdl",
         ".SUBCKT rppd\nR1 net5 net6 sub 260 rppd l=1.2u w=0.7u\n.ENDS rppd\n",
     )
-    netlist = _read_reference_netlist(path)
+    netlist = read_reference_netlist(path)
 
     assert [c.name for c in netlist.top_circuits()] == ["RPPD"]
 
@@ -148,7 +148,7 @@ def test_reference_defining_and_instantiating_colliding_subckt_parses(tmp_path):
     reference -- pre-fix it did not parse at all ("Not a known element type:
     'X'"). Post-fix it reads as a TOP -> RPPD hierarchy with the `X` card a
     real subcircuit call."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     path = _write(
         tmp_path / "define_and_call.cdl",
@@ -159,7 +159,7 @@ def test_reference_defining_and_instantiating_colliding_subckt_parses(tmp_path):
         "X1 A B SUB rppd\n"
         ".ENDS TOP\n",
     )
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     top = next(c for c in netlist.top_circuits() if c.name == "TOP")
     calls = list(top.each_subcircuit())
@@ -172,14 +172,14 @@ def test_reference_undefined_resistor_x_card_still_recovers_a_device(tmp_path):
     class the file does *not* define must still be recovered as a device of
     that class -- the not-claimed check only yields for names the file
     itself defines."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     path = _write(
         tmp_path / "undefined_x.cdl",
         ".SUBCKT TOP A B SUB\nX$1 A B SUB res_high_po r=3627.9776 L=10U W=1U\n"
         ".ENDS TOP\n",
     )
-    netlist = _read_reference_netlist(path, deck="sky130")
+    netlist = read_reference_netlist(path, deck="sky130")
 
     top = next(c for c in netlist.top_circuits() if c.name == "TOP")
     devices = list(top.each_device())
@@ -190,14 +190,14 @@ def test_reference_undefined_resistor_x_card_still_recovers_a_device(tmp_path):
 
 
 def test_reference_included_resistor_definition_is_a_top_circuit(tmp_path):
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     device = _write(
         tmp_path / "dev.cdl",
         ".SUBCKT rppd\nR1 net5 net6 sub 260 rppd l=1.2u w=0.7u\n.ENDS rppd\n",
     )
     path = _write(tmp_path / "top.cdl", f".include '{device}'\n")
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     (top,) = netlist.top_circuits()
     assert top.name == "RPPD"
@@ -209,7 +209,7 @@ def test_reference_included_resistor_definition_is_a_top_circuit(tmp_path):
 def test_nested_include_preserves_hierarchy_and_recovers_undefined_device(
     tmp_path, side
 ):
-    from klayout_tools.lvs import _read_reference_netlist, _resolve_layout
+    from klayout_tools.lvs import _resolve_layout, read_reference_netlist
 
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -232,7 +232,7 @@ def test_nested_include_preserves_hierarchy_and_recovers_undefined_device(
             {"netlist": path, "deck": "sg13g2"}, str(tmp_path), False
         )[0]
     else:
-        netlist = _read_reference_netlist(path, deck="sg13g2", form=side)
+        netlist = read_reference_netlist(path, deck="sg13g2", form=side)
 
     (top,) = netlist.top_circuits()
     assert top.name == "TOP"
@@ -283,11 +283,11 @@ def test_reference_lib_selected_section_colliding_subckt_survives(tmp_path, sele
     netlist has no top circuit`) and the device inside keeps its class
     binding. The selector matches its declaration case-insensitively, as
     KLayout does."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     _write(tmp_path / "device corners.lib", _CORNERS_LIB)
     path = _write(tmp_path / "top.cdl", f".lib 'device corners.lib' {selector}\n")
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     assert [c.name for c in netlist.each_circuit()] == ["RPPD"]
     (top,) = netlist.top_circuits()
@@ -300,14 +300,14 @@ def test_reference_lib_two_sections_of_one_file_are_both_read(tmp_path):
     """One library selected twice, once per section: both sections'
     definitions count (the scan keys its visited set on file *and*
     section, so the second selection is not mistaken for a cycle)."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     _write(tmp_path / "device corners.lib", _CORNERS_LIB)
     path = _write(
         tmp_path / "top.cdl",
         ".lib 'device corners.lib' tt\n.lib 'device corners.lib' ff\n",
     )
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     assert sorted(c.name for c in netlist.each_circuit()) == ["OTHER", "RPPD"]
 
@@ -320,7 +320,7 @@ def test_reference_lib_colliding_definition_not_selected_keeps_x_card_recovery(
     selection does *not* reach (it sits in another section, or outside
     every section) is not a definition as far as the read is concerned, so
     an `X` card naming the deck class still recovers as a device."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     colliding = ".SUBCKT rppd A B SUB\nR1 A B SUB 260 rppd l=1.2u w=0.7u\n.ENDS rppd\n"
     ff_section = ".lib ff\n.SUBCKT other a b\nC1 a b 1f\n.ENDS other\n.endl\n"
@@ -336,7 +336,7 @@ def test_reference_lib_colliding_definition_not_selected_keeps_x_card_recovery(
         "X$1 A B SUB rppd r=260 L=1.2U W=0.7U\n"
         ".ENDS TOP\n",
     )
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     assert sorted(c.name for c in netlist.each_circuit()) == ["OTHER", "TOP"]
     top = next(c for c in netlist.top_circuits() if c.name == "TOP")
@@ -348,7 +348,7 @@ def test_reference_lib_selected_section_include_resolves_relative(tmp_path):
     """An `.include`/`.inc` inside the selected section anchors at the
     containing *library* file's directory (like KLayout), not the top-level
     file's, and its colliding definition survives the same way."""
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -358,7 +358,7 @@ def test_reference_lib_selected_section_include_resolves_relative(tmp_path):
     )
     _write(lib / "corners.lib", ".lib tt\n.inc 'sibling.cdl'\n.endl\n")
     path = _write(tmp_path / "top.cdl", ".lib 'lib/corners.lib' tt\n")
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
 
     (top,) = netlist.top_circuits()
     assert top.name == "RPPD"
@@ -407,7 +407,7 @@ def test_recovery_scan_continues_after_truncated_gzip_library(tmp_path):
 def test_reference_lib_missing_target_follows_include_error_path(tmp_path):
     """A missing `.lib` target is silent in the scan (the diagnostic stays
     with KLayout's reader, exactly like a missing `.include`)."""
-    from klayout_tools.lvs import LvsError, _read_reference_netlist
+    from klayout_tools.lvs import LvsError, read_reference_netlist
     from klayout_tools.netlist_normalize_scan import recovery_subckt_names
 
     path = tmp_path / "top.cdl"
@@ -415,12 +415,12 @@ def test_reference_lib_missing_target_follows_include_error_path(tmp_path):
     path.write_text(text)
     assert recovery_subckt_names(text, str(path), {"RPPD", "TOP"}) == {"TOP"}
     with pytest.raises(LvsError, match=r"could not parse reference netlist"):
-        _read_reference_netlist(str(path), deck="sg13g2")
+        read_reference_netlist(str(path), deck="sg13g2")
 
 
 @pytest.mark.parametrize("side", ["layout", "reference"])
 def test_included_inductor_definition_survives_device_recovery(tmp_path, side):
-    from klayout_tools.lvs import _read_reference_netlist, _resolve_layout
+    from klayout_tools.lvs import _resolve_layout, read_reference_netlist
 
     _write(
         tmp_path / "coil.cdl",
@@ -435,7 +435,7 @@ def test_included_inductor_definition_survives_device_recovery(tmp_path, side):
             {"netlist": path, "deck": "sg13g2"}, str(tmp_path), False
         )[0]
     else:
-        netlist = _read_reference_netlist(path, deck="sg13g2")
+        netlist = read_reference_netlist(path, deck="sg13g2")
     (top,) = netlist.top_circuits()
     (instance,) = top.each_subcircuit()
     coil = instance.circuit_ref()
@@ -445,7 +445,7 @@ def test_included_inductor_definition_survives_device_recovery(tmp_path, side):
 
 
 def test_recovery_scan_skips_cycles_and_leaves_missing_includes_to_klayout(tmp_path):
-    from klayout_tools.lvs import LvsError, _read_reference_netlist
+    from klayout_tools.lvs import LvsError, read_reference_netlist
     from klayout_tools.netlist_normalize_scan import recovery_subckt_names
 
     path = tmp_path / "top.cdl"
@@ -457,11 +457,11 @@ def test_recovery_scan_skips_cycles_and_leaves_missing_includes_to_klayout(tmp_p
 
     lib.unlink()
     with pytest.raises(LvsError, match=r"could not parse reference netlist.*lib\.cdl"):
-        _read_reference_netlist(str(path), deck="sg13g2")
+        read_reference_netlist(str(path), deck="sg13g2")
 
 
 def test_nested_include_in_symlink_uses_real_file_directory(tmp_path):
-    from klayout_tools.lvs import _read_reference_netlist
+    from klayout_tools.lvs import read_reference_netlist
 
     lib = tmp_path / "library"
     lib.mkdir()
@@ -469,5 +469,5 @@ def test_nested_include_in_symlink_uses_real_file_directory(tmp_path):
     (lib / "leaf.cdl").write_text(".subckt rppd A B\nR1 A B 10\n.ends\n")
     (tmp_path / "alias.cdl").symlink_to(lib / "entry.cdl")
     path = _write(tmp_path / "top.cdl", ".include 'alias.cdl'\n")
-    netlist = _read_reference_netlist(path, deck="sg13g2")
+    netlist = read_reference_netlist(path, deck="sg13g2")
     assert [c.name for c in netlist.top_circuits()] == ["RPPD"]

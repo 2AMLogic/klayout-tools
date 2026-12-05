@@ -211,8 +211,8 @@ from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._artifact_envelope import path_envelope as _path_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
 from ._jsonnum import is_int
-from ._paths import _load_request_json
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from .env_provenance import find_repo_root
 from .env_provenance import repo_relative_path as repo_relative_path
@@ -222,13 +222,18 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_ALIAS_PORT_DROPPED_CLASS,
     SDF_ANNOTATE_MODULE,
     SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BUILD_ARGS,
+    SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
     SDF_CORNERS,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
     SDF_ENGINES,
     SDF_ENTRIES_MODES,
+    SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS,
+    SDF_IOPATH_DROPPED_CLASS,
     SDF_MIN_ICARUS_MAJOR,
     SDF_OMITTED_ANNOTATION_MARKER,
+    SDF_PHYSICAL_ONLY_DROPPED_CLASS,
     SDF_SPLICED_LOG_HEADER_RE,
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
@@ -262,45 +267,34 @@ from .functional_verification_results import (  # noqa: F401 -- preserve earlier
 )
 from .functional_verification_run_inputs import resolve_run_inputs, with_run_inputs
 from .functional_verification_sdf import (
-    _check_sdf_engine_capability,
+    _check_sdf_engine_capability,  # noqa: F401 -- tests reach it as fv._check_sdf_engine_capability
     _collect_sdf_alias_port_bits,  # noqa: F401 -- tests reach it as fv._collect_sdf_alias_port_bits
-    _collect_sdf_physical_only_instances,
-    _drop_sdf_bit_selected_bus_iopaths,
-    _drop_sdf_non_interconnect_entries,
-    _drop_sdf_unsupported_edge_modpath_iopaths,
+    _collect_sdf_physical_only_instances,  # noqa: F401 -- tests reach it as fv._collect_sdf_physical_only_instances
+    _drop_sdf_non_interconnect_entries,  # noqa: F401 -- tests reach it as fv._drop_sdf_non_interconnect_entries
     _drop_sdf_zero_delay_alias_port_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_alias_port_interconnects
     _drop_sdf_zero_delay_bus_port_source_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_bus_port_source_interconnects
-    _drop_sdf_zero_delay_physical_only_interconnects,
+    _drop_sdf_zero_delay_physical_only_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_physical_only_interconnects
     _normalize_sdf_header_triples,  # noqa: F401 -- tests reach it as fv._normalize_sdf_header_triples
-    _parse_toplevel_parameters,
-    _parse_toplevel_ports,
-    _reject_sdf_escaped_divider_interconnects,
-    _reject_sdf_mis_scoped_top_cell,
+    _parse_toplevel_ports,  # noqa: F401 -- tests reach it as fv._parse_toplevel_ports
+    _reject_sdf_escaped_divider_interconnects,  # noqa: F401 -- tests reach it as fv._reject_sdf_escaped_divider_interconnects
     _reject_sdf_with_functional_models,
     _resolve_sdf_option,
-    _scan_sdf_diagnostics,
-    _sdf_scope_reference,  # noqa: F401 -- reached via _fv by the verilog_top module
-    _split_sdf_bus_port_interconnects,
-    _write_sdf_annotate_shim,
+    _scan_sdf_diagnostics,  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
+    _sdf_scope_reference,  # noqa: F401 -- tests reach it as fv._sdf_scope_reference
+    _split_sdf_bus_port_interconnects,  # noqa: F401 -- tests reach it as fv._split_sdf_bus_port_interconnects
     _write_sdf_dut_wrapper,  # noqa: F401
 )
-from .functional_verification_sdf_instance import _reject_sdf_unresolvable_scopes
-from .functional_verification_sdf_internal_bus import (
-    SDF_INTERNAL_BUS_NET_REASONS,
-    _apply_sdf_internal_bus_net_drop,
+from .functional_verification_sdf_pipeline import (
+    SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
+    _sdf_annotate_scope,
+    _sdf_dropped_report,  # noqa: F401 -- tests reach it as fv._sdf_dropped_report
+    _sdf_extend_sources,  # noqa: F401 -- tests reach it as fv._sdf_extend_sources
+    prepare_sdf_annotation,
+    verify_sdf_diagnostics,
 )
-from .functional_verification_sdf_rename import _apply_sdf_escaped_divider_rename
 from .functional_verification_sdf_steps import (
-    SDF_BUS_PORT_SOURCE_DROPPED_CLASS,
-    SDF_IOPATH_SYNTAX_REASONS,
-    _apply_sdf_alias_port_drop,
-    _apply_sdf_bus_port_source_drop,
-    _apply_sdf_header_normalization,
-    _apply_sdf_iopath_syntax_drops,
-    _bus_input_port_names,
-    _sdf_refusal_attribution,
-    _sdf_refusal_error,
-    _write_sdf_drop_step,
+    SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
+    _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
@@ -330,167 +324,6 @@ COVERAGE_BUILD_ARGS = ("--coverage", "--trace")
 
 #: ``[unit, precision]``, passed to *both* build and test (see gotcha 3).
 DEFAULT_TIMESCALE = ("1ns", "1ps")
-
-
-#: ``iverilog`` flags an SDF-annotated build requires, all three verified
-#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
-#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
-#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
-#: entry -- which is exactly what a post-route SDF carries -- fails at run
-#: time; and ``-s <module>`` is what makes the generated shim a second
-#: elaboration root rather than dead code.
-SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
-
-
-#: The ``environment.sdf.dropped`` class counting the zero-delay
-#: ``INTERCONNECT`` entries removed before annotation because they run from
-#: a bit-selected top-level input port onto a pin of a *physical-only*
-#: instance -- a router-inserted antenna diode (or any filler/tapcell whose
-#: model is timing-empty), whose Verilog has no ``specify`` block or output
-#: pin. Icarus can annotate only the last-declared load on the port bit's net
-#: (#5705). Zero delay at every corner makes the drop timing-neutral even
-#: when the physical-only load is the survivor. Issue #2363's exemption
-#: counts the entries removed from the SDF text up front
-#: (:func:`_drop_sdf_zero_delay_physical_only_interconnects`) separately from
-#: :data:`SDF_ALIAS_PORT_DROPPED_CLASS`.
-SDF_PHYSICAL_ONLY_DROPPED_CLASS = "zero_delay_physical_only_interconnect"
-
-#: The ``environment.sdf.dropped`` class counting the non-``INTERCONNECT``
-#: delay entries -- on a real ``write_sdf`` output, the ``IOPATH`` population
-#: -- removed before annotation because the request selected
-#: ``options.sdf.entries: "interconnect"`` (issue #2364's supported, counted
-#: exemption). Unlike the two zero-delay classes above this drop is
-#: *requested* rather than derived from an Icarus limitation: the caller
-#: asked for net-delay back-annotation only, so the count tells a consumer
-#: how many module-path delay entries that choice set aside. Like them it is
-#: not derived from a diagnostic substring -- the entries are dropped from
-#: the SDF text up front
-#: (:func:`_drop_sdf_non_interconnect_entries`), so Icarus never emits a
-#: diagnostic for them at all. Only present on a run that selected the mode
-#: *and* whose SDF carried at least one non-``INTERCONNECT`` delay entry.
-SDF_IOPATH_DROPPED_CLASS = "iopath_interconnect_only"
-
-#: The ``environment.sdf.dropped`` class counting the ``IOPATH`` entries
-#: removed before annotation because their arc's only module paths in the
-#: cell's own Verilog model are ``ifnone`` + edge-sensitive -- the gf180mcu
-#: models' XOR/XNOR/MUX-select shape, ``ifnone (posedge A1 => (Z:A1))``.
-#: Icarus discards every such path at elaboration (``sorry: ifnone with an
-#: edge-sensitive path is not supported``), so the arc has no modpath an
-#: ``IOPATH`` could match and each entry would otherwise fail with ``Unable
-#: to match ModPath`` (issue #2885). Like the zero-delay classes it is decided
-#: from the SDF text and the run's own sources up front
-#: (:func:`_drop_sdf_unsupported_edge_modpath_iopaths`), so Icarus never
-#: emits a diagnostic for these entries. Unlike them, the caller does lose
-#: real timing -- the arc simulates with no module-path delay -- so this
-#: class alone also carries an ``arcs`` list naming every dropped
-#: ``{celltype, from, to}`` arc.
-SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS = "iopath_ifnone_edge_modpath"
-
-#: The ``environment.sdf.dropped`` class counting the bit-selected ``IOPATH``
-#: entries removed before annotation because the cell's Verilog model reaches
-#: that bus output only through a whole-vector module path (a hard macro's
-#: ``(A_CLK *> A_DOUT)``), which registers no per-bit modpath for OpenSTA's
-#: per-bit ``IOPATH A_CLK A_DOUT[0]`` entries to match (issue #2958). Like
-#: :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS` it carries an ``arcs`` list
-#: naming every dropped ``{celltype, from, to}`` arc, since those arcs simulate
-#: without the SDF's delay.
-SDF_BUS_BIT_MODPATH_DROPPED_CLASS = "iopath_bus_bit_modpath"
-
-#: A human-readable reason per dropped class, surfaced in
-#: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
-#: class was dropped without re-deriving it from this module's own comments.
-#: Keyed by the lowercased :data:`SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS` member
-#: whose diagnostics were filtered out, plus every ``SDF_*_DROPPED_CLASS``
-#: constant (a class handled in the SDF text, not the transcript); the class
-#: table in docs/cli/functional-verification.md lists them all.
-SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
-    "timingcheck": (
-        "Icarus Verilog implements SDF delay annotation (IOPATH/INTERCONNECT) "
-        "but not SDF TIMINGCHECK -- every TIMINGCHECK section in the SDF is "
-        "dropped, so $setup/$hold/$width checks run against the cell "
-        "library's own placeholder timing, not the characterised limits in "
-        "the SDF"
-    ),
-    SDF_ALIAS_PORT_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath onto a top-level port "
-        "bit the gate-level netlist drives through a Verilog 'assign' alias "
-        "(the shape a P&R backend produces for a constant/tie-cell-driven "
-        "output: 'assign uio_oe[0] = net0;'), so every INTERCONNECT entry "
-        "with such a destination fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
-        "same destination is left in place and still fails loudly"
-    ),
-    SDF_PHYSICAL_ONLY_DROPPED_CLASS: (
-        "Icarus Verilog can insert an intermodpath only for the last-declared "
-        "load on a bit-selected top-level input port net. INTERCONNECT entries "
-        "for other loads fail with 'Could not find intermodpath!'. A physical-only "
-        "destination (such as a router-inserted antenna diode or a timing-empty "
-        "filler/tapcell) has no specify block or output pin and can be the "
-        "surviving load. Its entries are removed before annotation only when "
-        "every min:typ:max delay value is zero, which preserves simulated "
-        "timing at every corner. Non-zero entries remain subject to the "
-        "annotation diagnostic gate"
-    ),
-    SDF_BUS_PORT_SOURCE_DROPPED_CLASS: (
-        "Icarus Verilog can fail to insert an intermodpath for an "
-        "INTERCONNECT entry whose source is a bit-selected top-level input "
-        "port -- such an entry fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
-        "same source is left in place and still fails loudly"
-    ),
-    SDF_IOPATH_DROPPED_CLASS: (
-        "The request selected options.sdf.entries: 'interconnect' "
-        "(net-delay back-annotation only), so every non-INTERCONNECT delay "
-        "entry -- on a real write_sdf output, the IOPATH module-path "
-        "delays -- was removed from the SDF text before annotation and "
-        "counted here. This drop is requested, not derived from an Icarus "
-        "limitation: on a timing-clean design (positive setup/hold slack at "
-        "the SDF's own corner) IOPATH annotation on the sky130 "
-        "specify-branch models kills the design in Icarus even at a "
-        "10x-relaxed clock period, while INTERCONNECT-only annotation "
-        "simulates correctly (issue #2364) -- this mode makes that "
-        "configuration first-class and honestly reported instead of "
-        "hand-filtered. A run that did not select the mode never carries "
-        "this class"
-    ),
-    SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this arc only through "
-        "'ifnone' edge-sensitive module paths (e.g. 'ifnone (posedge A1 => "
-        "(Z:A1))', the shape gf180mcu models give XOR/XNOR inputs and MUX "
-        "selects), which Icarus Verilog does not support: it discards every "
-        "such path at elaboration ('sorry: ifnone with an edge-sensitive path "
-        "is not supported'), so no IOPATH entry -- unqualified or "
-        "edge-qualified -- can match it ('Unable to match ModPath'). Those "
-        "IOPATH entries were removed before annotation and counted here, and "
-        "'arcs' names every affected cell arc. Removing them cannot change "
-        "simulated timing relative to annotating them, but the listed arcs "
-        "simulate with NO module-path delay at all (neither the SDF's nor "
-        "the model's placeholder): their characterised cell delay is not "
-        "represented in this run. An IOPATH that fails to match any other "
-        "arc is left in place and still fails loudly"
-    ),
-    SDF_BUS_BIT_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this output as a bus and "
-        "reaches it only through a whole-vector module path (e.g. '(A_CLK *> "
-        "A_DOUT)', a hard macro's shape), which registers no per-bit modpath "
-        "in Icarus Verilog: a per-bit 'IOPATH A_CLK A_DOUT[0]' entry (OpenSTA's "
-        "write_sdf output) is a syntax error unescaped and 'Unable to match "
-        "ModPath' escaped, so it can never annotate. Those IOPATH entries "
-        "were removed before annotation and counted here, and 'arcs' names "
-        "every affected cell arc (the bus, bit-select dropped). The listed "
-        "arcs simulate with the model's own module-path delay, not the SDF's "
-        "per-bit delay: their characterised cell delay is not represented in "
-        "this run. An IOPATH onto a bus with a bit-indexed model path, a "
-        "scalar port, or a cell with no model is left in place and still "
-        "fails loudly"
-    ),
-    **SDF_IOPATH_SYNTAX_REASONS,
-    **SDF_INTERNAL_BUS_NET_REASONS,
-}
 
 
 #: Transcript markers of the Python cocotb *loaded* inside the simulator
@@ -571,7 +404,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     (``sources``, ``hdl_toplevel``, ``testbench``). Does not require a
     ``schema`` field (user-authored input, never emitted by this tool).
     """
-    request = _load_request_json(request_path, FunctionalVerificationError)
+    request = load_request_json(request_path, FunctionalVerificationError)
     return _validate_request_shape(request, "request file")
 
 
@@ -1824,172 +1657,6 @@ def _resolve_trace(
     return {"path": path, "format": fmt, "size_bytes": os.path.getsize(path)}
 
 
-def _apply_sdf_interconnect_only_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sdf_pre_dropped_counts: dict[str, int],
-    entries: str,
-) -> str:
-    """Issue #2364's ``options.sdf.entries: "interconnect"`` mode, applied as
-    the first entry-level step (after :func:`_apply_sdf_header_normalization`)
-    of :func:`run_functional_verification`'s SDF-normalization pipeline: when
-    the request selected net-delay back-annotation only, every
-    non-``INTERCONNECT`` delay entry (on a real ``write_sdf`` output, the
-    ``IOPATH`` population) is removed from the SDF text before
-    ``$sdf_annotate`` and counted under :data:`SDF_IOPATH_DROPPED_CLASS` --
-    a requested, honestly-counted configuration rather than a hand-filtered
-    SDF, validated on a timing-clean sky130A design where ``IOPATH``
-    annotation kills the design even at a 10x-relaxed clock while
-    ``INTERCONNECT``-only annotation simulates correctly.
-
-    Returns the path :func:`run_functional_verification` should hand to the
-    next normalization step -- ``annotate_source_path`` unchanged when the
-    mode was not selected (or nothing matched), or the filtered-copy path
-    otherwise. The count is recorded into ``sdf_pre_dropped_counts`` in place
-    rather than returned separately, so this call site is a single expression
-    with no branch of its own in ``run_functional_verification`` -- pulled
-    out into its own function for the same cyclomatic-complexity reason
-    ``_apply_sdf_physical_only_drop``'s own docstring records.
-    """
-    if entries != "interconnect":
-        return annotate_source_path
-    return _write_sdf_drop_step(
-        _drop_sdf_non_interconnect_entries(annotate_source_path),
-        annotate_source_path,
-        output_dir,
-        "klt_sdf_interconnect_only.sdf",
-        SDF_IOPATH_DROPPED_CLASS,
-        sdf_pre_dropped_counts,
-    )
-
-
-def _apply_sdf_unsupported_edge_modpath_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    sdf_pre_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> str:
-    """Issue #2885's ``ifnone`` edge-sensitive-modpath ``IOPATH`` drop,
-    applied as one step of :func:`run_functional_verification`'s
-    SDF-normalization pipeline: an ``IOPATH`` entry onto a cell arc whose
-    only module paths in the request's own cell models are ``ifnone`` +
-    edge-sensitive (which Icarus discards at elaboration) cannot match any
-    modpath, so it is removed from the SDF text before ``$sdf_annotate`` and
-    counted under :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS`, with the
-    distinct dropped arcs recorded alongside it.
-
-    Returns the path the next normalization step should read --
-    ``annotate_source_path`` unchanged when nothing was dropped, or a new
-    normalized-copy path otherwise. The count and arcs are recorded into the
-    two dicts in place, for the same cyclomatic-complexity reason
-    :func:`_apply_sdf_physical_only_drop`'s own docstring records.
-    """
-    return _write_sdf_drop_step(
-        _drop_sdf_unsupported_edge_modpath_iopaths(annotate_source_path, sources),
-        annotate_source_path,
-        output_dir,
-        "klt_sdf_ifnone_edge_modpath_dropped.sdf",
-        SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS,
-        sdf_pre_dropped_counts,
-        sdf_pre_dropped_arcs,
-    )
-
-
-def _apply_sdf_bus_bit_modpath_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    sdf_pre_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> str:
-    """Issue #2958's bit-selected-bus ``IOPATH`` drop, applied as one step of
-    :func:`run_functional_verification`'s SDF-normalization pipeline: a
-    per-bit ``IOPATH`` onto a bus output the cell's model reaches only
-    through a whole-vector module path cannot match any modpath, so it is
-    removed from the SDF text before ``$sdf_annotate`` and counted under
-    :data:`SDF_BUS_BIT_MODPATH_DROPPED_CLASS`, with the distinct dropped arcs
-    recorded alongside it.
-
-    Returns the path the next normalization step should read --
-    ``annotate_source_path`` unchanged when nothing was dropped. Count and
-    arcs are recorded into the two dicts in place, as in
-    :func:`_apply_sdf_unsupported_edge_modpath_drop`.
-    """
-    return _write_sdf_drop_step(
-        _drop_sdf_bit_selected_bus_iopaths(annotate_source_path, sources),
-        annotate_source_path,
-        output_dir,
-        "klt_sdf_bus_bit_modpath_dropped.sdf",
-        SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
-        sdf_pre_dropped_counts,
-        sdf_pre_dropped_arcs,
-    )
-
-
-def _sdf_dropped_report(
-    sdf_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> dict[str, dict[str, Any]]:
-    """``environment.sdf.dropped``: per class, ``{count, reason}`` -- plus
-    ``arcs`` for a class that recorded the specific cell arcs it dropped
-    (any class whose pass populates ``sdf_pre_dropped_arcs``, e.g. issues
-    #2885, #2958 and #5296; additive, absent on a class that records no
-    arcs)."""
-    report: dict[str, dict[str, Any]] = {}
-    for klass, count in sorted(sdf_dropped_counts.items()):
-        entry: dict[str, Any] = {
-            "count": count,
-            "reason": SDF_BENIGN_DIAGNOSTIC_REASONS.get(klass, ""),
-        }
-        if klass in sdf_pre_dropped_arcs:
-            entry["arcs"] = sdf_pre_dropped_arcs[klass]
-        report[klass] = entry
-    return report
-
-
-def _apply_sdf_physical_only_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    hdl_toplevel: str,
-    ports: list[tuple[str, str, str]],
-    sdf_pre_dropped_counts: dict[str, int],
-) -> str:
-    """Issue #2363's physical-only-destination SDF-text drop, applied as one
-    step of :func:`run_functional_verification`'s SDF-normalization pipeline
-    (parallel to the inline #2285 alias-port drop just above its own call
-    site): a zero-delay ``INTERCONNECT`` entry from a bit-selected top-level
-    input port onto a pin of a *physical-only* instance (a router-inserted
-    antenna diode, or any filler/tapcell whose model has no ``specify``
-    block and no output pin) is removed before ``$sdf_annotate`` and counted
-    under :data:`SDF_PHYSICAL_ONLY_DROPPED_CLASS`. Icarus can annotate only the
-    last-declared load (#5705). Zero delay at every corner makes the drop
-    timing-neutral even when that load is physical-only.
-
-    Returns the path :func:`run_functional_verification` should hand to
-    ``$sdf_annotate`` next -- ``annotate_source_path`` unchanged when
-    nothing was dropped, or a new normalized-copy path otherwise. The count
-    is recorded into ``sdf_pre_dropped_counts`` in place rather than
-    returned separately, so this call site is a single expression with no
-    branch of its own in ``run_functional_verification`` -- pulled out into
-    its own function specifically to keep that already-baselined function's
-    cyclomatic complexity (`complexity-baseline.json`) from growing further.
-    """
-    return _write_sdf_drop_step(
-        _drop_sdf_zero_delay_physical_only_interconnects(
-            annotate_source_path,
-            _bus_input_port_names(ports),
-            _collect_sdf_physical_only_instances(sources, hdl_toplevel),
-        ),
-        annotate_source_path,
-        output_dir,
-        "klt_sdf_physical_only_dropped.sdf",
-        SDF_PHYSICAL_ONLY_DROPPED_CLASS,
-        sdf_pre_dropped_counts,
-    )
-
-
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
@@ -2011,6 +1678,40 @@ def _resolve_engine(request_doc: dict[str, Any]) -> str:
             f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
         )
     return engine
+
+
+def _prepare_output_dir(
+    output_dir: str, results_xml: str, build_dir: str, *, coverage_requested: bool
+) -> None:
+    """Create ``output_dir`` and remove the stale artifacts a previous run
+    may have left there, so none can be mistaken for this run's evidence if
+    the build fails outright."""
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        raise FunctionalVerificationError(
+            f"could not create output directory '{output_dir}': {exc}"
+        ) from exc
+    try:
+        os.remove(results_xml)
+    except OSError:
+        pass
+    if not coverage_requested:
+        return
+    # Same staleness guard for coverage.dat: a leftover file from a prior
+    # run must never be picked up by _find_coverage_dat() if this run's
+    # test process crashes after results.xml is written but before a
+    # fresh coverage.dat is flushed. Only the coverage-requested path
+    # reads coverage.dat, so the removal only needs to happen here.
+    for candidate in (
+        os.path.join(output_dir, "coverage.dat"),
+        os.path.join(output_dir, "logs", "coverage.dat"),
+        os.path.join(build_dir, "coverage.dat"),
+    ):
+        try:
+            os.remove(candidate)
+        except OSError:
+            pass
 
 
 def run_functional_verification(
@@ -2093,37 +1794,12 @@ def run_functional_verification(
     )
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise FunctionalVerificationError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
-
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")
     build_log = os.path.join(output_dir, f"build_{engine}.log")
     test_log = os.path.join(output_dir, f"test_{engine}.log")
-    # A stale artifact from a previous run must never be mistaken for this
-    # run's evidence if the build below fails outright.
-    try:
-        os.remove(results_xml)
-    except OSError:
-        pass
-    if coverage_requested:
-        # Same staleness guard for coverage.dat: a leftover file from a prior
-        # run must never be picked up by _find_coverage_dat() if this run's
-        # test process crashes after results.xml is written but before a
-        # fresh coverage.dat is flushed. Only the coverage-requested path
-        # reads coverage.dat, so the removal only needs to happen here.
-        for candidate in (
-            os.path.join(output_dir, "coverage.dat"),
-            os.path.join(output_dir, "logs", "coverage.dat"),
-            os.path.join(build_dir, "coverage.dat"),
-        ):
-            try:
-                os.remove(candidate)
-            except OSError:
-                pass
+    _prepare_output_dir(
+        output_dir, results_xml, build_dir, coverage_requested=coverage_requested
+    )
 
     # Build args are computed, not selected from a constant (spike §4.2's
     # one structural change): coverage and SDF annotation each contribute
@@ -2135,12 +1811,12 @@ def run_functional_verification(
     build_args: list[str] = []
     # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
     # for this build+test -- the real DUT unless `options.sdf` swaps in the
-    # generated wrapper below (issue #1056).
+    # generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
-    # `environment.sdf.dropped` classes decided *before* the run, by the
-    # SDF-text normalization passes below, rather than by the post-run
-    # transcript scan (issue #2285). Merged with the scan's own counts once
-    # the run is over.
+    # `environment.sdf.dropped` classes decided *before* the run, by
+    # `prepare_sdf_annotation`'s SDF-text normalization passes, rather than by
+    # the post-run transcript scan (issue #2285). Merged with the scan's own
+    # counts once the run is over.
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
@@ -2148,227 +1824,31 @@ def run_functional_verification(
     # as `environment.sdf.renamed` (absent when empty).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
+    # What `$sdf_annotate` actually reads (normalized/split copies).
+    sdf_paths: list[str] = []
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # Before generating anything: is this host's Icarus new enough to
-        # have `-ginterconnect` at all? (issue #1004 -- 12.0 does not, and
-        # fails the build with a message that names neither SDF nor this
-        # request field.)
-        _check_sdf_engine_capability(_engine_version(engine))
-        # Issue #1890: an escaped identifier containing a literal
-        # occurrence of the SDF's own DIVIDER character in an INTERCONNECT
-        # entry crashes vvp outright (a genuine Icarus upstream limitation)
-        # -- caught here, before any build artifact is written, rather than
-        # surfacing as a bare SIGABRT core dump four layers down. Narrowed
-        # by issue #2897 to a *pin/port* of that shape: an *instance* of
-        # that shape is renamed below instead.
-        _reject_sdf_escaped_divider_interconnects(sdf["file"])
-        # Issue #4521: an SDF rooted at a child of the annotation scope
-        # (a bench wrapping the netlist) also aborts vvp -- named here.
-        _reject_sdf_mis_scoped_top_cell(
-            sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-        )
-        # Issue #3740: an INTERCONNECT endpoint naming an instance the
-        # netlist does not have aborts vvp the same way -- caught here too.
-        _reject_sdf_unresolvable_scopes(
-            sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-        )
-        if parameters:
-            # cocotb's own Icarus parameter-override syntax is always
-            # `-P<hdl_toplevel>.<name>=<value>` (its Runner, not this
-            # module, formats it) -- once `hdl_toplevel` becomes the
-            # generated wrapper below, that would silently target the
-            # wrapper (which declares no parameters) instead of the real
-            # DUT rather than erroring, so the combination is rejected up
-            # front instead of risking a parameter override that looks
-            # applied but was not.
-            raise FunctionalVerificationError(
-                "request.parameters cannot currently be combined with "
-                "options.sdf on Icarus: the top-level-port workaround "
-                "(issue #1056) elaborates a generated wrapper module as the "
-                "new -s root, and cocotb's own parameter-override syntax "
-                "would then target that wrapper instead of the real DUT"
-            )
-        # The transparent pass-through wrapper (issue #1056) that makes the
-        # DUT a nested child instance rather than its own elaboration root
-        # -- required for Icarus to resolve a bare top-level-port
-        # `INTERCONNECT` endpoint at all -- plus the generated second
-        # elaboration root carrying the `$sdf_annotate` call itself, and the
-        # three flags that make it do anything -- plus `-T <corner>`, which
-        # is how Icarus selects a member of each SDF `min:typ:max` triplet
-        # (a compile-time flag, not an `$sdf_annotate` argument; see
-        # `SDF_CORNERS`).
-        ports = _parse_toplevel_ports(sources, hdl_toplevel)
-        wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
-        wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
-
-        # Issue #2364: `options.sdf.entries: "interconnect"` -- net-delay
-        # back-annotation only, as the first entry-level normalization step.
-        # On a timing-clean design (positive setup/hold slack at the SDF's own
-        # corner) IOPATH annotation on the sky130 specify-branch models
-        # kills the design in Icarus even at a 10x-relaxed clock period,
-        # while INTERCONNECT-only annotation simulates correctly, so that
-        # configuration is a first-class, counted mode rather than something
-        # a caller hand-filters off-tool. A run that did not select the mode
-        # never drops anything and is byte-identical to before.
-        # Issue #1880: OpenSTA's `write_sdf` header carries VOLTAGE/
-        # TEMPERATURE/PROCESS as `min::max` triples with an empty typ member,
-        # which `iverilog -T typ` (the default corner) rejects as `Chosen
-        # value not defined`. Always-on, header-only, and a no-op on an SDF
-        # whose header is already complete.
-        # Issue #2897: an instance name that is an escaped identifier
-        # containing a literal `.` (or the SDF's own DIVIDER) -- a flattened
-        # `generate` array's `\g[0].sub.u1` -- crashes vvp in an
-        # INTERCONNECT endpoint and fails to resolve in a CELL's INSTANCE,
-        # under either DIVIDER. Renamed to a plain identifier consistently
-        # in build-dir copies of the SDF and of every source declaring it
-        # (the caller's own files are untouched); reported as
-        # `environment.sdf.renamed`. A no-op on any other SDF.
-        annotate_source_path, sources, sdf_renamed = _apply_sdf_escaped_divider_rename(
-            sdf["file"], sources, output_dir
-        )
-        annotate_source_path = _apply_sdf_header_normalization(
-            annotate_source_path, output_dir
-        )
-        annotate_source_path = _apply_sdf_interconnect_only_drop(
-            annotate_source_path, output_dir, sdf_pre_dropped_counts, sdf["entries"]
-        )
-        # Issue #2885: an IOPATH onto a cell arc whose only module paths are
-        # `ifnone` + edge-sensitive (gf180mcu's XOR/XNOR/MUX-select shape)
-        # has no modpath to match -- Icarus discards those paths at
-        # elaboration -- so it is removed here and counted (with the arcs
-        # named) in `environment.sdf.dropped` instead of failing the run as
-        # `Unable to match ModPath`. Any other IOPATH mismatch is left in
-        # place and still fails the diagnostic gate loudly. A no-op (the
-        # SDF is not even read) when no source mentions `ifnone`.
-        annotate_source_path = _apply_sdf_unsupported_edge_modpath_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs,
-        )
-        # Issue #2958: a per-bit IOPATH onto a bus output the cell model
-        # reaches only through a whole-vector module path (a hard macro's
-        # `(CLK *> DOUT)`) has no per-bit modpath to match, so it is removed
-        # here and counted (arcs named) like the #2885 drop above. A no-op
-        # (the SDF is not even read) when no source declares a bus output
-        # alongside a `specify` block.
-        annotate_source_path = _apply_sdf_bus_bit_modpath_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs,
-        )
-        # Drop operator conditions and valueless IOPATHs before Icarus parses the SDF.
-        annotate_source_path = _apply_sdf_iopath_syntax_drops(
-            annotate_source_path,
-            output_dir,
-            sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs,
-        )
-        # Issue #1619: a bit-selected top-level-port INTERCONNECT entry (any
-        # real design's bus ports produce these) can poison a sibling entry
-        # on its own net within one $sdf_annotate call. Deferring those
-        # entries to their own, later call -- the module comment above
-        # :func:`_split_sdf_bus_port_interconnects` records which of the two
-        # confirmed mechanisms this fixes, and the scalar-ports-only no-op
-        # (#1069's own case) -- keeps `sdf_paths` single-element there.
-        # Issue #2285: an `INTERCONNECT` onto a top-level port bit the netlist
-        # drives through an `assign` alias cannot be annotated by Icarus at all
-        # and cannot be made annotatable by rewriting the endpoint either; a
-        # zero-delay-at-every-corner entry is dropped up front and counted in
-        # `environment.sdf.dropped` instead of failing the run (the helper
-        # refuses nonzero delays on separately assigned bits).
-        annotate_source_path, sources, sdf_output_concat = _apply_sdf_alias_port_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            hdl_toplevel,
-            sdf_pre_dropped_counts,
-        )
-
-        vector_ports = {name for _, width, name in ports if width}
-
-        # Issue #2363: an `INTERCONNECT` entry from a bit-selected top-level
-        # input port onto a pin of a *physical-only* instance -- a
-        # router-inserted antenna diode, or any filler/tapcell whose model
-        # is timing-empty -- is shape (b) of the #1619/#1857 spike: on a
-        # fanout-above-1 net, #5705's cap leaves every non-last-declared
-        # load's entry unannotated. Unlike the general shape (b) case
-        # (which stays failing, pinned by
-        # `test_integration_real_icarus_sdf_bus_port_input_fanout_stays_
-        # unresolvable`), this destination has no timing content and no
-        # logic observes the pin -- its entry can still be the cap's
-        # survivor, so the drop rests on timing emptiness, not "no modpath
-        # exists". A zero-delay-at-every-corner entry is timing-neutral, so
-        # it is removed here and counted in `environment.sdf.dropped`
-        # before annotation. Non-zero entries stay in the SDF.
-        annotate_source_path = _apply_sdf_physical_only_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            hdl_toplevel,
-            ports,
-            sdf_pre_dropped_counts,
-        )
-
-        # Issue #2984: the remaining zero-delay sub-shape of shape (b) -- the
-        # same bit-selected-input-port source with a destination that is not
-        # physical-only. Zero-delay entries model no delay at any corner, so
-        # dropping them is timing-neutral; non-zero ones stay and still fail.
-        annotate_source_path = _apply_sdf_bus_port_source_drop(
-            annotate_source_path, output_dir, ports, sdf_pre_dropped_counts
-        )
-
-        # Issue #6075: the same cap also bites bit-selected INTERNAL nets,
-        # where Icarus inserts no survivor at all (0-of-N at any fanout).
-        # Both endpoints are instance pins here, so neither sibling pass
-        # above can have claimed these entries; the decision reads the same
-        # gate-level parse, and the zero-delay bound is the same.
-        annotate_source_path = _apply_sdf_internal_bus_net_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            hdl_toplevel,
-            sdf_pre_dropped_counts,
-        )
-
-        split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
-        if split is None:
-            sdf_paths = [annotate_source_path]
-        else:
-            safe_text, deferred_text = split
-            safe_path = os.path.join(output_dir, "klt_sdf_safe.sdf")
-            deferred_path = os.path.join(output_dir, "klt_sdf_deferred_bus_ports.sdf")
-            with open(safe_path, "w", encoding="utf-8") as handle:
-                handle.write(safe_text)
-            with open(deferred_path, "w", encoding="utf-8") as handle:
-                handle.write(deferred_text)
-            sdf_paths = [safe_path, deferred_path]
-        # Issue #5769: remember what Icarus actually reads -- a refusal
-        # resolves its intermodpath locators against these files (Icarus's
-        # line counter is cumulative across the calls above), never
-        # against the request's own SDF path.
-        sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
-        shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
-        _write_sdf_annotate_shim(
-            shim_path,
-            sdf_paths=sdf_paths,
-            scope=_sdf_annotate_scope(verilog_tb, sdf.get("scope")),
-        )
-        sources, build_hdl_toplevel = _sdf_extend_sources(
-            verilog_tb,
-            sources,
-            wrapper_path=wrapper_path,
-            shim_path=shim_path,
+        # The engine version is probed here, on the SDF branch only, so a
+        # monkeypatch of this module's `_engine_version` still takes effect;
+        # `prepare_sdf_annotation` receives the resolved value.
+        prepared = prepare_sdf_annotation(
+            sdf,
+            engine_version=_engine_version(engine),
+            sources=sources,
             hdl_toplevel=hdl_toplevel,
-            ports=ports,
-            wrapper_parameters=wrapper_parameters,
+            verilog_tb=verilog_tb,
+            parameters=parameters,
+            output_dir=output_dir,
+            pre_dropped_counts=sdf_pre_dropped_counts,
+            pre_dropped_arcs=sdf_pre_dropped_arcs,
         )
-        build_args += [*SDF_BUILD_ARGS, "-T", sdf["corner"]]
+        sources = prepared.sources
+        build_hdl_toplevel = prepared.build_hdl_toplevel
+        build_args += prepared.build_args
+        sdf_paths = prepared.sdf_paths
+        sdf_renamed = prepared.renamed
+        sdf_output_concat = prepared.output_concat
     initial_state_info: dict[str, Any] = {}
     if initial_state is not None:
         shim_path, initial_state_info = _write_initial_state_shim(
@@ -2472,28 +1952,16 @@ def run_functional_verification(
     results_xml = run_specs[0]["results_xml"]
     test_log = run_specs[0]["test_log"]
 
-    sdf_dropped_counts: dict[str, int] = {}
-    if sdf is not None:
-        # Icarus exits successfully even when annotation fails. Check every
-        # transcript before accepting the test verdict.
-        diagnostics, scanned_dropped_counts = _scan_sdf_diagnostics(build_log, test_log)
-        # Each seed annotates the same build. Count benign drops once and
-        # retain actionable diagnostics from every seed.
-        for spec in run_specs[1:]:
-            extra, _ = _scan_sdf_diagnostics(spec["test_log"])
-            diagnostics.extend(extra)
-        # The two dropped-class sources are disjoint by construction: the
-        # transcript scan counts diagnostic *lines* Icarus emitted, while
-        # `sdf_pre_dropped_counts` counts SDF *entries* removed before the
-        # run (issue #2285), for which Icarus emits nothing at all.
-        sdf_dropped_counts = {**sdf_pre_dropped_counts, **scanned_dropped_counts}
-        if diagnostics:
-            raise _sdf_refusal_error(
-                sdf,
-                engine,
-                diagnostics,
-                _sdf_dropped_report(sdf_dropped_counts, sdf_pre_dropped_arcs),
-            )
+    # Icarus exits successfully even when annotation fails, so the shared
+    # gate checks every seed's transcript before the test verdict is accepted.
+    sdf_dropped_counts = verify_sdf_diagnostics(
+        sdf,
+        engine,
+        build_log,
+        [spec["test_log"] for spec in run_specs],
+        sdf_pre_dropped_counts,
+        sdf_pre_dropped_arcs,
+    )
 
     tests, (passed_count, failed_count, skipped_count), run_reports = (
         _collect_run_results(
@@ -2634,6 +2102,4 @@ from .functional_verification_verilog_top import (  # noqa: E402, F401
     _resolve_testbench_target,
     _resolve_verilog_top,
     _run_verilog_top,
-    _sdf_annotate_scope,
-    _sdf_extend_sources,
 )

@@ -36,8 +36,9 @@ def _disable(
 ) -> None:
     """Turn ``ignored`` off on ``device_class`` and record each parameter as
     excluded -- and as *narrowed* when it was primary, i.e. really in the
-    compare (see ``lvs._record_excluded_parameters``). A parameter another hook
-    already took out and disclosed (``disclosed``) is left to that disclosure."""
+    compare (see ``lvs_compare_parameters._record_excluded_parameters``). A
+    parameter another hook already took out and disclosed (``disclosed``) is
+    left to that disclosure."""
     key = device_class.name.lower()
     for param in device_class.parameter_definitions():
         lowered = param.name.lower()
@@ -76,12 +77,12 @@ def apply_deck_ignored_parameters(
     arrived as a netlist, which declares nothing); ``disclosed_parameters`` the
     ``(class, parameter)`` pairs an earlier hook (the placeholder ``R`` of a
     ``subckt-call`` reference) already excluded and disclosed. Run before
-    ``_apply_compare_parameters``, for the same reason it does: both call
-    ``DeviceClass.enable_parameter``, which has to precede the comparer. The two
-    sides' classes are distinct objects, and ``NetlistComparer`` consults each
-    device's own, so each is switched off. A class absent from both netlists is
-    skipped, not an error: the deck declares the fuse whether or not the design
-    draws one.
+    ``lvs_compare_parameters.apply_compare_parameters``, for the same
+    reason it does: both call ``DeviceClass.enable_parameter``, which has
+    to precede the comparer. The two sides' classes are distinct objects, and
+    ``NetlistComparer`` consults each device's own, so each is switched off. A
+    class absent from both netlists is skipped, not an error: the deck declares
+    the fuse whether or not the design draws one.
 
     Returns one ``severity: "warning"`` :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`
     entry per parameter this actually took out of the compare (``side:

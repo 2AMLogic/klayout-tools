@@ -810,7 +810,7 @@ def test_deck_devices_reports_the_deck_content_hash_and_declaration_order():
 
     names = [entry["name"] for entry in report["device_classes"]]
     assert names[:2] == ["nfet", "pfet"]
-    assert names[-2:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0"]
+    assert names[-3:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0", "sc_diode"]
 
 
 def test_deck_devices_covers_every_declared_device_class_of_every_deck():
@@ -846,11 +846,11 @@ def test_deck_devices_marks_markerless_classes_as_such():
     # `pfet` is honestly predicate-gated: a PMOS is not recognised outside
     # the well.
     assert _device_class("gf180mcu", "pfet")["predicate_gated"] is True
-    # gf180mcu's drain-extended LDMOS markers (`MVSD`/`MVPSD`, issue #4570) and
-    # its `Dualgate` MOS flavour marker are reported alongside.
+    # LDMOS `MVSD`/`MVPSD` (#4570), native-Vt `NAT` (#8334), then `Dualgate`.
     assert _layer_pairs([flavour["marker"] for flavour in nfet["flavours"]]) == [
         (210, 0),
         (11, 39),
+        (5, 0),
         (55, 0),
     ]
 
@@ -971,7 +971,7 @@ def test_checked_in_history_table_covers_every_release():
     data = json.loads(real_path.read_text())
     entries = data["entries"]
 
-    tags = sorted({e["git_tag"] for e in entries})
+    tags = list(dict.fromkeys(e["git_tag"] for e in entries))  # table order
     decks = sorted({e["deck"] for e in entries})
     assert tags, "expected at least one release tag in the checked-in table"
     assert decks, "expected at least one deck in the checked-in table"

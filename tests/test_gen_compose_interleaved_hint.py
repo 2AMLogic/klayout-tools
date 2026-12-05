@@ -38,6 +38,9 @@ from klayout_tools.gen_compose import compose
 # What the exhausted-lanes ``reason`` must name, and what it must keep.
 _PLANE_LEVER = "connectivity[].legs[].layer_role"
 _WAYPOINTS_LEVER = "legs[].waypoints_um"
+# What a failed automatic plane climb appends to the verdict it started from
+# (gen_compose_plane_climb.retry_rejected_leg, #8625).
+_CLIMB_SUFFIX = "; plane climb: "
 _DETOUR_NOTE = (
     "a bounded same-block cross-layer detour "
     f"({gen_compose._MAX_SAME_BLOCK_CROSS_LAYER_LANES} alternate lanes looped "
@@ -203,10 +206,8 @@ def test_exhausted_same_block_lanes_reason_names_the_explicit_plane_levers(
     reasons = _crossing_leg_reasons(report)
     assert len(reasons) == 2
     for reason in reasons:
-        # Unchanged from before #7003 ...
-        assert "crosses already-routed net 'A'" in reason
+        assert "overlaps already-routed net 'A'" in reason
         assert _DETOUR_NOTE in reason
-        # ... plus the pointer (#7003).
         assert _PLANE_LEVER in reason
         assert _WAYPOINTS_LEVER in reason
 
@@ -229,7 +230,7 @@ def test_pointer_stays_off_the_plain_route_vs_route_rejection(tmp_path, pdk_root
     reasons = _crossing_leg_reasons(report)
     assert len(reasons) == 2
     for reason in reasons:
-        assert "crosses already-routed net 'A'" in reason
+        assert "overlaps already-routed net 'A'" in reason
         assert _DETOUR_NOTE not in reason
         assert _PLANE_LEVER not in reason
 
@@ -240,13 +241,18 @@ def test_pointer_stays_off_the_behind_the_pin_rejection(tmp_path, pdk_root):
 
     # The bare request also rejects B's drain-to-drain links for reaching
     # U1_D from behind; only the behind-the-pin wording names waypoints_um,
-    # and none of those reasons names the per-leg plane.
+    # and none of those reasons names the per-leg plane. The failed automatic
+    # plane climb (#8625) appends its own diagnostic after the original
+    # verdict, and that diagnostic may name the crossing net (``rejected:
+    # crosses already-routed net 'A'``): the original rejection is what must
+    # not read as a plain route-vs-route crossing.
     behind = [
         reason for reason in _unrouted_reasons(report) if _DETOUR_NOTE not in reason
     ]
     assert behind
     for reason in behind:
-        assert "crosses already-routed net" not in reason
+        original, _, _climb = reason.partition(_CLIMB_SUFFIX)
+        assert "already-routed net" not in original
         assert _PLANE_LEVER not in reason
 
 

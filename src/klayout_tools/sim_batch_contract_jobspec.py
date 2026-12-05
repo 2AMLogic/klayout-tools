@@ -27,7 +27,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_contract_preflight import (
     _job_stderr_capture_prefix,
-    _runner_preflight_script,
+    runner_preflight_script,
 )
 from .sim_batch_contract_spec import (
     BatchJobInput,
@@ -54,6 +54,7 @@ def _build_batch_job_spec(
     request_dir: str | None = None,
     client_version: str | None = None,
     version_check: str = "enforce",
+    captured_netlist: sim_staging.StagedNetlist | None = None,
 ) -> BatchJobSpec:
     """Build the `klt sim` fan-out job as a :class:`BatchJobSpec` -- batch's
     analog of :func:`sim_remote._build_remote_job_description`, and the one
@@ -96,6 +97,11 @@ def _build_batch_job_spec(
     still comes from ``models.pdk`` -- image selection is unchanged and
     independent of where the model files come from.
 
+    ``captured_netlist`` (issue #8947) is a closure an earlier staging
+    already resolved; the spec uploads its captured bytes rather than
+    walking the netlist again, so every shard of one fleet request ships
+    the same inputs.
+
     ``job_timeout_s`` (issue #5544) is the caller's stated whole-job wall
     bound (``request.batch.job_timeout_s``): it **is** ``timeout_seconds``,
     instead of the fully-serial worst case -- and it applies to every shard
@@ -110,10 +116,11 @@ def _build_batch_job_spec(
         netlist_staged_name=BATCH_NETLIST_FILENAME,
         reserved_names=(BATCH_REQUEST_FILENAME,),
         backend="batch",
+        captured_netlist=captured_netlist,
     )
     command = (
         _job_stderr_capture_prefix()
-        + _runner_preflight_script(
+        + runner_preflight_script(
             client_version if client_version is not None else _provenance.klt_version(),
             enforce=version_check == "enforce",
             capture=_worker_capture_command(
@@ -157,7 +164,7 @@ def _build_batch_job_spec(
             math.ceil(
                 job_timeout_s
                 if job_timeout_s is not None
-                else _default_batch_job_timeout_s(corner_count, timeout_s)
+                else default_batch_job_timeout_s(corner_count, timeout_s)
             )
         ),
         inputs=(
@@ -165,8 +172,10 @@ def _build_batch_job_spec(
                 BatchJobInput(
                     name=item.staged_name,
                     label=item.label,
-                    local_path=item.local_path,
-                    content=item.content,
+                    local_path=item.local_path if item.source_bytes is None else None,
+                    content=item.content
+                    if item.content is not None
+                    else item.source_bytes,
                 )
                 for item in staged.files
             ),
@@ -179,7 +188,7 @@ def _build_batch_job_spec(
     )
 
 
-def _default_batch_job_timeout_s(
+def default_batch_job_timeout_s(
     corner_count: int, per_corner_timeout_s: float
 ) -> float:
     """``job.json``'s ``timeout_seconds``: the fully-serial worst case
@@ -192,7 +201,7 @@ def _default_batch_job_timeout_s(
     fires. The harness clamps it down to its own ``MAX_JOB_SECONDS``, never
     up, so an over-large value here is safe *for the harness* -- but the job
     is then killed at that ceiling, which is what
-    :func:`_assess_job_ceiling` warns about before submission (issue #2833).
+    :func:`assess_job_ceiling` warns about before submission (issue #2833).
     """
     return per_corner_timeout_s * max(1, corner_count) + _BATCH_JOB_OVERHEAD_S
 
@@ -212,6 +221,6 @@ def _default_batch_poll_timeout_s(
     if job_timeout_s is not None:
         return caller_poll_timeout_s(job_timeout_s)
     return (
-        _default_batch_job_timeout_s(corner_count, per_corner_timeout_s)
+        default_batch_job_timeout_s(corner_count, per_corner_timeout_s)
         + _BATCH_PROVISION_SLACK_S
     )

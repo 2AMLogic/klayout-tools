@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "case_id": "five-transistor-ota",
+  "units": "nm",
+  "core_nm": [0, 0, 100000, 100000],
+  "clearance_nm": 1000,
+  "target": {"comparison": "strict", "open_fraction_max": [3, 100]},
+  "footprints": {
+    "tail": {"kind": "mos_array", "width_nm": 2090, "height_nm": 10720},
+    "diffpair": {"kind": "diff_pair", "width_nm": 1590, "height_nm": 17840},
+    "mirror": {"kind": "diff_pair", "width_nm": 2090, "height_nm": 13840}
+  }
+}

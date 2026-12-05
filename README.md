@@ -72,6 +72,25 @@ application with `klayout` on `PATH` (<https://www.klayout.de/build.html>).
 Engine-version compatibility (supported/tested `klayout` versions, and what
 happens below the `klayout>=0.30` floor):
 [Engine version compatibility](docs/design/klayout-engine-version-pin.md#engine-version-compatibility).
+
+> **A `klayout-tools` pin pins klt only, not the KLayout engine.** The
+> dependency is a floor (`klayout>=0.30`), so the same `klayout-tools==X`
+> resolves a different `klayout` wheel as point releases ship, and a report's
+> `provenance.klayout_version` is not reproducible from the klt pin alone. To
+> pin the engine axis too, add uv's own override — it composes with
+> `--python` and with extras (`"klayout-tools[extra]==X"`):
+>
+> ```bash
+> uvx --from "klayout-tools==X" --with "klayout==Y" klt ...
+> ```
+>
+> Use the `klayout_version` a committed report recorded, or
+> `klt version --format json`'s `klayout_version_expected` for a build's
+> tested-against engine. `klt env-provenance check-engine report.json` then
+> checks a committed report's recorded engine against the environment that
+> would re-derive it. Details:
+> [Pinning the KLayout engine version](docs/cli/version.md#pinning-the-klayout-engine-version).
+
 For the latest development version, install from
 source instead:
 
@@ -176,6 +195,7 @@ klt deck path --deck asap7              # installed path of the ASAP7 DRC-DSL sc
 klt env-provenance emit                  # committable environment provenance: repo-relative paths, pseudonymous host id, no login
 klt env-provenance scan records/*.md     # flag home-directory absolute paths leaked into committed evidence records
 klt env-provenance lint-envelope r.json  # flag ANY absolute host path in a committed JSON envelope, by field
+klt env-provenance check-engine r.json   # does a committed report's recorded KLayout engine match the one this environment would use?
 klt version --format json                # which build is this: version, commit, release or not
 ```
 

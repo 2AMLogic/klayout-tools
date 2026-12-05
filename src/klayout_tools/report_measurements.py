@@ -42,10 +42,9 @@ absent measurement, issues #2925/#2492) is likewise absent, not zero.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
-from .env_provenance import render_path_field
+from .env_provenance_render import render_optional_path_field
 
 __all__ = ["is_measurements_rollup", "section_measurements"]
 
@@ -113,7 +112,7 @@ def section_measurements(envelope: dict[str, Any], source: str) -> dict[str, Any
     measurements = [m for m in raw if isinstance(m, dict)]
 
     title = "Measurements"
-    netlist = _rendered_netlist(envelope.get("netlist"))
+    netlist = render_optional_path_field(envelope.get("netlist"))
     if netlist:
         title += f": {netlist}"
 
@@ -239,18 +238,3 @@ def _number(value: Any) -> str:
 
 def _text(value: Any) -> str:
     return _ABSENT if value is None else str(value)
-
-
-def _rendered_netlist(value: Any) -> str | None:
-    """A cited netlist input path, rendered for a human report -- ``None``
-    when there is nothing worth naming. Same tolerance
-    ``report.py``'s ``_rendered_input_path`` defines (a ``{path, scope}``
-    object through the shared :func:`~klayout_tools.env_provenance.render_path_field`,
-    a bare pre-#1261 path string verbatim); duplicated here rather than
-    imported because ``report.py`` imports this module, so importing back
-    would be a cycle."""
-    if isinstance(value, Mapping):
-        return render_path_field(value)
-    if isinstance(value, str) and value:
-        return value
-    return None

@@ -43,6 +43,7 @@ klt = "klayout_tools.cli:main"
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-xdist>=3.8",
     # Report-only coverage measurement (issue #3223): one CI leg runs pytest
     # with --cov and publishes per-module line+branch numbers. See
     # docs/guides/test-coverage.md.
@@ -272,7 +273,7 @@ packages = ["src/klayout_tools"]
 source = "code"
 path = "hatch_build.py"
 expression = "version_from_pyproject()"
-base-version = "0.9.2"
+base-version = "0.10.0"
 
 # Build identity (issue #1202). `hatch_build.py` records the commit/tag/dirty
 # state of the checkout each distribution is built from (plus the version the

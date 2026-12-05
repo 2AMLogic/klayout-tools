@@ -313,8 +313,11 @@ def test_every_pyo3_leg_forces_a_rebuild_and_gates_on_freshness() -> None:
     assert "--reinstall-package klt-${{ matrix.crate }}-native" in workflow
     assert "--reinstall-package klt-statime-native" in workflow
 
-    # Freshness gate (#1889): once for the matrix, once for statime.
-    gate = "scripts/native_source_fingerprint.py"
+    # Freshness gate (#1889): once for the matrix, once for statime. Count the
+    # `python <script>` invocations, not the bare path: the path also appears in
+    # the `native-changes` job's NATIVE_PATHS list (#8487), where it selects the
+    # native jobs when the checker itself changes and runs nothing.
+    gate = "python scripts/native_source_fingerprint.py"
     assert workflow.count(gate) == 2, textwrap.dedent(
         """\
         Every job that installs a pyo3 extension must run the freshness gate

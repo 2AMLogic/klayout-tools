@@ -2,7 +2,7 @@
 """Collect the run history `scripts/check_ci_wall_clock.py` compares against.
 
 Issue #2615 replaced the wall-clock gate's hand-committed per-job ceilings
-with a cross-run model: a rolling baseline from recent baseline-branch runs,
+with a cross-run model: a rolling baseline from recent `merge_group` runs,
 plus a contention factor measured from runs that were on the pool at the same
 time. That model needs history, and the decision recorded here -- the one the
 issue flagged as its main open design question -- is **where the history comes
@@ -14,7 +14,7 @@ Why:
 
 * **It is always current, and never a merge conflict.** A committed rolling
   artifact would be rewritten by (and conflict between) every PR that touched
-  it, and would need a bot push on every baseline-branch run to stay fresh --
+  it, and would need a bot push on every baseline run to stay fresh --
   re-introducing, in a new shape, exactly the "somebody has to maintain the
   number" failure mode #2406/#2612 documented.
 * **The concurrency evidence only exists live.** The pool-contention factor is
@@ -26,8 +26,8 @@ Why:
   its own run. This adds ~20 more reads of the same kind, bounded by
   `--max-api-calls`.
 * **The cost is bounded and small.** Two list calls plus one `/jobs` call per
-  selected run, on a job that deliberately runs on `ubuntu-latest` precisely
-  so it is not itself queued behind the pool it measures.
+  selected run, issued concurrently (#8490), on a job that deliberately runs
+  on `ubuntu-latest` so it is not queued behind the pool it measures.
 
 The trade-off accepted: the check now depends on the Actions API being
 reachable. That is why **this script never fails**. Any error -- missing `gh`,
@@ -52,7 +52,7 @@ Output payload (`schema_version` 1):
         {
           "run_id": 36611724105,
           "head_sha": "ee8fc812...",
-          "head_branch": "main",
+          "head_branch": "gh-readonly-queue/main/pr-1234-abc123",
           "roles": ["baseline"],
           "jobs": {"Tests (Python 3.10)": 422, ...},
           "partial_jobs": []
@@ -65,8 +65,10 @@ Output payload (`schema_version` 1):
 
 `roles` is how the check reads an entry:
 
-* `baseline` -- a completed run on the baseline branch, on a different commit;
-  feeds the rolling median/MAD.
+* `baseline` -- a completed `merge_group` run on a different commit; feeds the
+  rolling median/MAD. Listed by EVENT, not branch (#8483: a covered `main` push
+  skips the measured jobs), and re-checked here, so a listing that ignored the
+  filter cannot make a push run a baseline (cf. the "Recency" distrust below).
 * `peer`     -- a run on a different commit whose window overlapped this one's;
   feeds the pool-contention factor. May still be in flight, in which case its
   running jobs appear in `partial_jobs` with their elapsed-so-far seconds,
@@ -95,9 +97,8 @@ later of:
 A run without a parseable `created_at` is dropped rather than trusted.
 
 Job durations here exclude the same non-compute time the check excludes from
-the run being judged -- `actions/cache`-miss rebuilds (#2617) and
-`actions/checkout` (#5964), via the shared `ci_wall_clock_steps` module -- so
-neither can inflate a baseline nor fake a busy pool.
+the run being judged via `ci_wall_clock_steps`, including cache-miss rebuilds,
+checkout, and the interval after a completed job's final recorded step.
 
 Standard library only, like the check it feeds.
 """
@@ -111,11 +112,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-# The step-measurement conventions (#2617 cache miss, #5964 checkout) have
-# exactly one definition: ci_wall_clock_steps's, which both importers share.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_wall_clock_gh import FetchError, GhClient
-from ci_wall_clock_steps import measure_cache_miss, measure_checkout
+from ci_wall_clock_gh import FetchError, GhClient, get_many
+from ci_wall_clock_steps import (
+    measure_cache_miss,
+    measure_checkout,
+    measure_terminal_gap,
+)
 
 HISTORY_SCHEMA_VERSION = 1
 DEFAULT_BUDGET_FILE = (
@@ -130,7 +133,6 @@ _USABLE_RUN_CONCLUSIONS = frozenset({"success", "failure"})
 # Defaults for what to collect; overridable from the budget file's
 # `rolling_window` block and then from the command line.
 DEFAULTS = {
-    "baseline_branch": "main",
     "baseline_runs": 15,
     "peer_window_runs": 40,
     "min_peer_overlap_seconds": 120,
@@ -141,6 +143,8 @@ DEFAULTS = {
     # ran on a different pool and are never used. Empty = no pool bound.
     "history_not_before": "",
 }
+
+BASELINE_EVENT = "merge_group"  # listed by event, not branch (#8483)
 
 
 def _parse_iso(stamp: str) -> datetime:
@@ -165,24 +169,23 @@ def job_durations(
         completed = job.get("completed_at")
         try:
             start = _parse_iso(started)
-            if isinstance(completed, str) and completed:
-                seconds = int((_parse_iso(completed) - start).total_seconds())
-                is_partial = False
-            else:
-                # Still running: elapsed-so-far is a lower bound on how long
-                # the pool is taking to get through it.
-                seconds = int((now - start).total_seconds())
-                is_partial = True
+            end = (
+                _parse_iso(completed)
+                if isinstance(completed, str) and completed
+                else None
+            )
+            seconds = int(((end or now) - start).total_seconds())
         except (ValueError, TypeError):
             continue
         if seconds < 0:
             continue
-        # Cache-miss (#2617) and checkout (#5964) time is not compute.
         excluded = measure_cache_miss(job)[0] + measure_checkout(job)[0]
+        if end is not None:
+            excluded += measure_terminal_gap(job, start, end)
         seconds -= min(excluded, seconds)
         # A matrix leg can appear twice across re-run attempts; keep the last.
         durations[name] = seconds
-        if is_partial:
+        if end is None:
             partial.append(name)
         elif name in partial:
             partial.remove(name)
@@ -245,7 +248,8 @@ def _add_baselines(
         if run.get("head_sha") == current_sha:
             selection.mark(run, "same-tree")
         elif (
-            run.get("conclusion") in _USABLE_RUN_CONCLUSIONS
+            run.get("event") == BASELINE_EVENT
+            and run.get("conclusion") in _USABLE_RUN_CONCLUSIONS
             and selection.count("baseline") < limit
         ):
             selection.mark(run, "baseline")
@@ -343,25 +347,23 @@ def _extend_with_usable_runs(
     client: GhClient,
     repo: str,
     workflow: str,
-    branch: str,
     created: str,
     opts: dict,
     baseline_runs: list,
 ) -> list:
     """Merge the usable-conclusion listings into ``baseline_runs``, newest first.
 
-    The `completed` listing is newest-first and mostly `cancelled` on a busy
-    `main` (merge bursts cancel superseded runs), so its fixed-size page can
-    hold fewer than `min_samples` usable runs (#3575). Ask the server for the
-    usable conclusions directly; a failed extra listing only costs the extra
-    samples, never the whole fetch.
+    The `completed` listing is newest-first and can hold mostly `cancelled` or
+    `failed` runs, so its fixed-size page can hold fewer than `min_samples`
+    usable runs (#3575). Ask the server for the usable conclusions directly; a
+    failed extra listing only costs the extra samples, never the whole fetch.
     """
     seen = {r.get("id") for r in baseline_runs if isinstance(r, dict)}
     for conclusion in sorted(_USABLE_RUN_CONCLUSIONS):
         try:
             extra = client.get(
                 f"repos/{repo}/actions/workflows/{workflow}/runs"
-                f"?branch={branch}&status={conclusion}"
+                f"?event={BASELINE_EVENT}&status={conclusion}"
                 f"&per_page={opts['baseline_runs'] + 5}{created}"
             )
         except FetchError:
@@ -388,7 +390,6 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
         raise FetchError("current run payload is not an object")
 
     workflow = opts["workflow"]
-    branch = opts["baseline_branch"]
     cutoff = history_cutoff(current, opts, now=now)
     created = (
         ""
@@ -398,7 +399,7 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
     )
     baseline_payload = client.get(
         f"repos/{repo}/actions/workflows/{workflow}/runs"
-        f"?branch={branch}&status=completed&per_page={opts['baseline_runs'] + 5}"
+        f"?event={BASELINE_EVENT}&status=completed&per_page={opts['baseline_runs'] + 5}"
         f"{created}"
     )
     peer_payload = client.get(
@@ -407,7 +408,7 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
     )
 
     baseline_runs = _extend_with_usable_runs(
-        client, repo, workflow, branch, created, opts, _runs_of(baseline_payload)
+        client, repo, workflow, created, opts, _runs_of(baseline_payload)
     )
 
     # Server-side `created` is the first filter, not the only one: the list is
@@ -417,12 +418,12 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
     selected = select_runs(current, baseline_list, peer_list, opts, now=now)
 
     entries = []
-    for run, roles in selected:
-        try:
-            payload = client.get(
-                f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
-            )
-        except FetchError:
+    paths = [
+        f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
+        for run, _ in selected
+    ]
+    for (run, roles), payload in zip(selected, get_many(client, paths), strict=True):
+        if isinstance(payload, FetchError):
             # One unreadable run is not a reason to abandon the whole window;
             # the model is robust to a smaller sample.
             continue
@@ -491,7 +492,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="where to write the payload")
     parser.add_argument("--workflow", default=DEFAULT_WORKFLOW)
     parser.add_argument("--budget", default=str(DEFAULT_BUDGET_FILE))
-    parser.add_argument("--baseline-branch")
     parser.add_argument("--baseline-runs", type=int)
     parser.add_argument("--peer-window-runs", type=int)
     parser.add_argument("--min-peer-overlap-seconds", type=int)
@@ -517,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
 
     opts = budget_options(args.budget)
     opts["workflow"] = args.workflow
-    for key in ("baseline_branch", "baseline_runs", "peer_window_runs"):
+    for key in ("baseline_runs", "peer_window_runs"):
         value = getattr(args, key)
         if value is not None:
             opts[key] = value
