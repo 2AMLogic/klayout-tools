@@ -168,6 +168,7 @@
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
         "klayout_tools.cli._drc_parser_args",
+        "klayout_tools.cli._drc_portable",
         "klayout_tools.cli._drc_request_fields",
         "klayout_tools.cli.drc_cmd",
         "klayout_tools.cli.parsers.drc",
@@ -200,6 +201,7 @@
         "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_rule_progress",
@@ -1699,6 +1701,11 @@
       "consumer": "drc",
       "exporter": "env_provenance",
       "reason": "`klt drc` echoes its input file as env_provenance's committable {path, scope} envelope (issue #2659)."
+    },
+    {
+      "consumer": "drc",
+      "exporter": "place_and_route",
+      "reason": "Issue #8986: klt drc reuses place_and_route_portable.portable_response for its opt-in portable_paths rewrite rather than a second path walker (the #3798 lvs precedent)."
     },
     {
       "consumer": "economy",

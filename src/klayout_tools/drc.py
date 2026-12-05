@@ -55,7 +55,6 @@ from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
 from ._report_verify import (
     build_check_result,
-    get_path,
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
@@ -106,7 +105,6 @@ from .drc_layer_selection import (
     selection_empties_every_top_cell,
 )
 from .drc_report_check import (
-    drc_rerun_result,
     report_checks,
     resolve_report_deck,
 )
@@ -2569,11 +2567,11 @@ def rerun_drc_report(
     resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
-    :func:`klayout_tools.drc_report_check.drc_rerun_result`, whose
-    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, the
-    host-local binary path and hash, ``repeat``, and the per-run native output
-    and retained files. ``status: "drifted"`` reports every other difference,
-    including violations and the input content hash ``--check`` also verifies.
+    :func:`~klayout_tools.drc_rerun_replay.rerun_result` (a portable committed
+    report, issue #8986, gets a likewise-rewritten fresh one first), whose
+    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile versions, the host-local binary
+    and hash, ``repeat`` and native output. ``status: "drifted"`` reports every
+    other difference, violations and the input content hash ``--check`` verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
     report missing ``file``/``deck`` to rerun, or any error the rerun itself
@@ -2594,6 +2592,8 @@ def rerun_drc_report(
         _recorded_tile,
         _rerun_pdk_selection,
         recorded_native_deck_vars,
+        recorded_waivers_file,
+        rerun_result,
         shared_rerun_kwargs,
     )
 
@@ -2617,7 +2617,7 @@ def rerun_drc_report(
         raise DrcError(
             "--deck-file cannot be combined with --check --rerun on a curated report"
         )
-    shared_kwargs = shared_rerun_kwargs(committed)
+    shared_kwargs = shared_rerun_kwargs(committed, report_path)
     eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
         # Issue #5709: same resolver as --check (override, recorded, packaged).
@@ -2660,13 +2660,12 @@ def rerun_drc_report(
             pdk_root=eff_root,
             rules=_recorded_rule_selectors(committed),
             # Issue #3483: replay the waivers the committed report applied.
-            waivers_file=get_path(committed, ("provenance", "waivers", "file")),
+            waivers_file=recorded_waivers_file(committed, report_path),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
             **shared_kwargs,
         )
-
-    return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
+    return rerun_result(report_path, committed, fresh, file_path, pdk_root)
 
 
 def _run_check(
