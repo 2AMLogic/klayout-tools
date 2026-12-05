@@ -15,6 +15,7 @@ from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, run_lvs
 from klayout_tools.lvs_power import _power_connectivity_findings
 from klayout_tools.lvs_power_domains import parse_power_domains, resolve_power_domains
+from klayout_tools.lvs_power_pins import _SAME_AS_CARRIER_SAMPLE_LIMIT
 from lvs_power_domains_support import SWITCHED, request, row, write
 
 _SAME_AS = {"same_as": {"instance": "u1", "pin": "VPWR"}}
@@ -127,13 +128,15 @@ def test_cli_reports_a_malformed_domain_with_exit_1(tmp_path, capsys):
 
 def test_same_as_naming_no_carried_pin_is_a_clean_error(tmp_path):
     """An anchor nothing carries cannot name a net; refusing is the only
-    answer that never reads as a verdict."""
+    answer that never reads as a verdict -- and when no checked instance
+    carries the pin at all, the refusal says so rather than offering names
+    (#9056)."""
     with pytest.raises(
         LvsError,
         match=re.escape(
             "domains[0].net.same_as names instance 'MYLIB__INV_1_2' pin 'NOPE'"
         ),
-    ):
+    ) as refused:
         run_lvs(
             json.dumps(
                 request(
@@ -155,6 +158,104 @@ def test_same_as_naming_no_carried_pin_is_a_clean_error(tmp_path):
                 )
             )
         )
+    message = str(refused.value)
+    assert message.endswith(
+        "no checked layout-side instance in this run carries pin 'NOPE'"
+    ), "nothing carries the pin, so the refusal offers no names"
+    assert "klt extract" not in message
+
+
+def test_a_misspelt_same_as_instance_is_refused_naming_the_pin_s_carriers(tmp_path):
+    """A misspelt anchor is refused with the instances this run checked that
+    do carry the pin, so the right spelling is in the error itself and not
+    in another tool's output (#9056)."""
+    with pytest.raises(
+        LvsError,
+        match=re.escape("names instance 'MYLIB__INV_1_9' pin 'VPWR'"),
+    ) as refused:
+        run_lvs(
+            json.dumps(
+                request(
+                    tmp_path,
+                    power_connectivity={
+                        "domains": [
+                            {
+                                "pin": "VPWR",
+                                "instances": "mylib__inv_1_2",
+                                "net": {
+                                    "same_as": {
+                                        "instance": "mylib__inv_1_9",
+                                        "pin": "VPWR",
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                )
+            )
+        )
+    message = str(refused.value)
+    assert "carry pin 'VPWR'" in message
+    assert "'MYLIB__INV_1_0', 'MYLIB__INV_1_1', 'MYLIB__INV_1_2'" in message
+    assert "this run's extracted layout netlist" in message
+    assert "klt extract" not in message
+
+
+def test_unresolved_same_as_lists_carriers_bounded_and_as_observed():
+    """The list is the rows' own spelling, stops at the sample limit with the
+    remainder counted, and holds the requested pin's instances only (#9056)."""
+    limit = _SAME_AS_CARRIER_SAMPLE_LIMIT
+    carrying = [row(f"u_vdd_{index:02d}", "VPWR", "VPWR") for index in range(limit + 2)]
+    rows = [*carrying, row("PAD_1", "DVDD", "$5", "IO_PAD")]
+    (anchored,) = parse_power_domains(
+        {
+            "domains": [
+                {
+                    "pin": "VPWR",
+                    "instances": "u_vdd_*",
+                    "net": {"same_as": {"instance": "u_vdd", "pin": "VPWR"}},
+                }
+            ]
+        }
+    )
+    with pytest.raises(LvsError) as refused:
+        resolve_power_domains([anchored], rows)
+    message = str(refused.value)
+    assert "'u_vdd_00'" in message, "the rows' spelling, not the anchor's upper case"
+    listed = ", ".join(repr(carrier["instance"]) for carrier in carrying[:limit])
+    assert listed in message
+    assert f"... and {len(carrying) - limit} more" in message
+    assert "'u_vdd_10'" not in message
+    assert "'u_vdd_11'" not in message
+    assert "'PAD_1'" not in message, "another pin's instances are not candidates"
+
+
+def test_unresolved_same_as_lists_carriers_sorted_and_without_repeats():
+    """Sorted without regard to case -- so ``u2`` follows ``U1`` -- and an
+    instance placed in two circuits is named once (#9056)."""
+    rows = [
+        row("X3", "VPWR", "A"),
+        row("u2", "VPWR", "B"),
+        row("U1", "VPWR", "C"),
+        {**row("U1", "VPWR", "D"), "circuit": "SUB"},
+    ]
+    (anchored,) = parse_power_domains(
+        {
+            "domains": [
+                {
+                    "pin": "VPWR",
+                    "instances": "x3",
+                    "net": {"same_as": {"instance": "u9", "pin": "VPWR"}},
+                }
+            ]
+        }
+    )
+    with pytest.raises(LvsError) as refused:
+        resolve_power_domains([anchored], rows)
+    assert str(refused.value).endswith(
+        "the checked layout-side instances in this run that carry pin 'VPWR': "
+        "'U1', 'u2', 'X3'"
+    )
 
 
 def test_parse_folds_case_and_keeps_the_callers_spelling():

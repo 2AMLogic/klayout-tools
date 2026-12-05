@@ -3267,8 +3267,11 @@ in an in-process extraction (`vdd_sw`) compares equal. An anchor no checked inst
 pin outside this run's power-pin universe, or a well/substrate-layer pin in
 `excluded_pins` — one that is on no net, or one whose rows reach several
 nets is a clean application error (exit 1) naming the entry: it cannot name a
-net, and guessing one would grade the domain against anything. Anchors are
-not chained; each resolves against the observed rows alone.
+net, and guessing one would grade the domain against anything. For an anchor
+no instance carries, the error goes on to name the checked instances that do
+carry the requested pin — as extracted, at most ten, then `... and N more` —
+or to state that no checked instance carries that pin (issue #9056). Anchors
+are not chained; each resolves against the observed rows alone.
 
 **Naming an instance.** `klt extract --abstract-cells` names each black-box
 instance `<cell name>_<index>`, the index being its rank among its cell type
@@ -3279,9 +3282,12 @@ names. The rank comes from klt's own placement sort, so it does not depend on
 the order the stream lists placements in, nor on KLayout's net numbering; it
 does change when instances are added, removed or moved. A pre-extracted
 `layout.netlist` spells the name upper-cased (`NetlistSpiceReader`), which is
-why the globs are folded. `klt extract`'s `X` cards list the names. An entry
-whose glob matches nothing claimed no instance, so nothing was checked for
-it: it is named in `unmatched_domains` and must not be read as a pass.
+why the globs are folded. Those are the names of this run's extracted layout
+netlist, whichever engine produced it: `klt extract`'s `X` cards list the
+`klayout` engine's, not the ones the `klayout-runset` engine extracts on its
+own (issue #9056). An entry whose glob matches nothing claimed no instance,
+so nothing was checked for it: it is named in `unmatched_domains` and must
+not be read as a pass.
 
 A wrong-shaped `domains` value — not a non-empty array, an entry that is not
 an object or carries an unknown key, a missing or blank `pin`/`instances`/
