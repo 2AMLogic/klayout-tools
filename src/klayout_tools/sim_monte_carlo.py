@@ -91,11 +91,13 @@ def _validate_monte_carlo_spec(mc_spec: dict[str, Any]) -> tuple[int, int, str]:
 
     _validate_mc_seed_scope(mc_spec)
     seed_mode = _validate_mc_seed_mode(mc_spec)
-    if seed_mode == "sequential" and (seed < 0 or seed + n - 1 >= _MC_SEED_MODULUS):
+    # Issue #9018: the bound is `1 <= seed`, not `0 <= seed` -- ngspice skips
+    # `.options seed=0`, so sample 0 of a `seed: 0` request would run unseeded.
+    if seed_mode == "sequential" and (seed < 1 or seed + n - 1 >= _MC_SEED_MODULUS):
         raise SimError(
             "request.monte_carlo.seed_mode 'sequential' needs "
-            f"0 <= seed and seed + n - 1 < {_MC_SEED_MODULUS} "
-            f"(got seed={seed}, n={n}); lower the seed or n, or use "
+            f"1 <= seed and seed + n - 1 < {_MC_SEED_MODULUS} "
+            f"(got seed={seed}, n={n}); adjust the seed or n, or use "
             "seed_mode 'derived'"
         )
 
@@ -210,8 +212,12 @@ def _validate_mc_statistics_spec(
 
 
 #: Modulus applied to every derived Monte Carlo seed component -- the
-#: largest signed 32-bit prime (``2**31 - 1``), safely inside the range
-#: ngspice's own ``.options seed=<int>`` accepts. Not itself
+#: largest signed 32-bit prime (``2**31 - 1``), so a value reduced modulo it
+#: lands in ``[0, 2**31 - 2]``. ngspice's own ``.options seed=<int>`` is
+#: honoured for ``1..2147483647`` and *skips* ``0`` (issue #9018), so the two
+#: ranges do not coincide at the bottom: :func:`_mc_sample_seed` folds a
+#: ``rndseed`` that derives to ``0`` to ``1``, and
+#: ``seed_mode: "sequential"`` refuses ``seed < 1``. Not itself
 #: security-sensitive (this is reproducible sampling, not cryptography); it
 #: only needs to be a fixed, documented constant so the same inputs always
 #: derive the same seed.
@@ -272,7 +278,10 @@ def _mc_sample_seed(
         # Issue #4173: the caller pins the integer ngspice receives.
         rndseed = seed + sample_index
     else:
-        rndseed = derive_mc_seed(seed, "rndseed", process_seed, mismatch_seed)
+        # Issue #9018: ngspice skips `.options seed=0`, so a derivation that
+        # lands on 0 would run that sample unseeded. Fold it to 1; every
+        # other derivation is untouched.
+        rndseed = derive_mc_seed(seed, "rndseed", process_seed, mismatch_seed) or 1
     mc_seed: dict[str, Any] = {
         "process_seed": process_seed,
         "mismatch_seed": mismatch_seed,
