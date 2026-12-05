@@ -25,6 +25,7 @@ from typing import Any
 from . import sim_injected, sim_mismatch_scale
 from ._jsonnum import is_int, is_number
 from .sim_checkpoint import DEFAULT_MC_SEED_MODE, DEFAULT_MC_SEED_SCOPE
+from .sim_corner_axes import _refuse_swept_seed_with_monte_carlo
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_model_paths import resolve_lib_ref as _resolve_lib_ref
@@ -337,6 +338,7 @@ def _expand_monte_carlo(
     n, seed, vary = _validate_monte_carlo_spec(mc_spec)
     seed_scope = _validate_mc_seed_scope(mc_spec)
     seed_mode = _validate_mc_seed_mode(mc_spec)
+    _refuse_swept_seed_with_monte_carlo(corner_points)
     vary_process = vary in ("process", "both")
     vary_mismatch = vary in ("mismatch", "both")
 
