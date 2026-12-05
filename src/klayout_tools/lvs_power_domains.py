@@ -297,7 +297,13 @@ def resolve_power_domains(
     chained: each resolves against the observed rows alone. An anchor no
     instance carries, one on no net, or one naming several nets is a clean
     request error; it cannot name a net, and guessing one would grade the
-    domain against anything."""
+    domain against anything.
+
+    The resolved net is upper-cased, as a literal ``net`` is: the findings
+    compare ``row["net"].upper()`` against it, and an in-process extraction
+    keeps a label's case (``vdd_sw``). ``cell`` narrows the instances an entry
+    *claims*, not where its anchor may sit -- the anchor is typically another
+    master (the I/O pad or power switch that supplies the domain)."""
     resolved: list[PowerDomain] = []
     for domain in domains or ():
         if domain.same_as is None:
@@ -305,11 +311,9 @@ def resolve_power_domains(
             continue
         instance, pin = domain.same_as
         nets = {
-            row["net"]
+            None if row["net"] is None else row["net"].upper()
             for row in rows
-            if row["pin"] == pin
-            and row["instance"].upper() == instance
-            and (domain.cell is None or _glob_matches(row["cell"], domain.cell))
+            if row["pin"] == pin and row["instance"].upper() == instance
         }
         resolved.append(
             replace(
@@ -400,11 +404,34 @@ def unmatched_power_domains(
     ]
 
 
+def _contested_rows(
+    domain: PowerDomain,
+    on_net: Sequence[dict[str, Any]],
+    pin_domains: Sequence[PowerDomain],
+) -> list[dict[str, Any]]:
+    """The ``on_net`` rows (those reaching ``domain``'s net) that are not
+    exclusively its own: an instance *outside* the entry, or one inside it that
+    another entry naming the same net claims too -- two overlapping entries
+    for one net split a domain in two even when neither has an outsider."""
+    return [
+        row
+        for row in on_net
+        if not domain_matches(domain, row)
+        or any(
+            other is not domain
+            and other.net == domain.net
+            and domain_matches(other, row)
+            for other in pin_domains
+        )
+    ]
+
+
 def merged_domain_findings(
     entries: Sequence[dict[str, Any]], pin_domains: Sequence[PowerDomain]
 ) -> list[dict[str, Any]]:
     """``power.merged_domains`` for every declared domain of one pin name
-    whose resolved net an instance *outside* it also reaches (issue #8996):
+    whose resolved net an instance *outside* it also reaches, or an instance
+    of it that a second entry naming the same net claims too (issue #8996):
     the declared supply domains are not distinct, the signature of a short
     between two domains -- or of a declaration that splits one domain in two.
     Without this rule a short between the domains passes as two clean ones.
@@ -420,8 +447,8 @@ def merged_domain_findings(
         if not any(domain_matches(domain, row) for row in entries):
             continue
         on_net = [row for row in entries if (row["net"] or "").upper() == domain.net]
-        outside = [row for row in on_net if not domain_matches(domain, row)]
-        if not outside:
+        contested = _contested_rows(domain, on_net, pin_domains)
+        if not contested:
             continue
         scope = f"instances matching {domain.instances!r}"
         if domain.cell is not None:
@@ -431,7 +458,7 @@ def merged_domain_findings(
                 other.index
                 for other in pin_domains
                 if other is not domain
-                and any(domain_matches(other, row) for row in outside)
+                and any(domain_matches(other, row) for row in contested)
             }
         )
         if shared:
@@ -448,12 +475,15 @@ def merged_domain_findings(
                     "domain declared by "
                     f"options.power_connectivity.domains[{domain.index}] "
                     f"({scope}) resolves to net {domain.net!r}, which "
-                    f"{len(outside)} other instance(s) of this pin also reach "
+                    f"{len(contested)} instance(s) of this pin outside it, or "
+                    "claimed again by another entry for the same net, also "
+                    "reach "
                     f"-- {_describe_power_net_groups(_power_net_groups(on_net))}. "
                     "A declared domain must stay on a net of its own: "
                     "instances outside it on the same net mean the two supply "
-                    "domains are shorted together, or that the declaration "
-                    "splits one domain in two. Declare those instances in a "
+                    "domains are shorted together, and two entries claiming "
+                    "one instance for one net mean the declaration splits one "
+                    "domain in two. Declare those instances in a "
                     "domain of their own, or fix the short between the domains"
                     f"{_ground_pin_caveat(domain.pin)}"
                 ),

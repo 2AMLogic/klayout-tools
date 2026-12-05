@@ -14,7 +14,7 @@ import pytest
 from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, run_lvs
 from klayout_tools.lvs_power import _power_connectivity_findings
-from klayout_tools.lvs_power_domains import parse_power_domains
+from klayout_tools.lvs_power_domains import parse_power_domains, resolve_power_domains
 from lvs_power_domains_support import SWITCHED, request, row, write
 
 _SAME_AS = {"same_as": {"instance": "u1", "pin": "VPWR"}}
@@ -248,8 +248,10 @@ def test_cell_glob_narrows_the_claimed_instances():
 
 
 def test_overlapping_entries_on_one_net_are_both_merged():
-    """Two entries claiming the same instances with one net split a domain
-    in two; the later one is reported against the earlier."""
+    """Two entries claiming overlapping instances with one net split a domain
+    in two: each is reported against the other, the narrower entry because
+    the wider one reaches instances beyond it, the wider because the narrower
+    claims its instance too."""
     rows = [row("U1", "VPWR", "A"), row("U2", "VPWR", "A")]
     first, second = parse_power_domains(
         {
@@ -259,10 +261,105 @@ def test_overlapping_entries_on_one_net_are_both_merged():
             ]
         }
     )
-    (finding,) = _power_connectivity_findings(rows, None, [first, second])
+    findings = _power_connectivity_findings(rows, None, [first, second])
+    assert [f["rule"] for f in findings] == ["power.merged_domains"] * 2
+    by_index = {f["domain_index"]: f for f in findings}
+    assert sorted(by_index) == [0, 1]
+    assert "shared with domains[1]" in by_index[0]["description"]
+    assert "shared with domains[0]" in by_index[1]["description"]
+
+
+def test_entries_matching_the_same_instances_are_both_merged():
+    """Equal match sets leave no instance *outside* either entry, so only the
+    overlap itself can show that the declaration splits one domain in two."""
+    rows = [row("U_MAIN", "VPWR", "VPWR"), row("U_SW_1", "VPWR", "$7")]
+    domains = parse_power_domains(
+        {
+            "domains": [
+                {"pin": "VPWR", "instances": "u_sw_*", "net": "$7"},
+                {"pin": "VPWR", "instances": "*_1", "net": "$7"},
+            ]
+        }
+    )
+    findings = _power_connectivity_findings(rows, None, domains)
+    assert [(f["rule"], f["domain_index"]) for f in findings] == [
+        ("power.merged_domains", 0),
+        ("power.merged_domains", 1),
+    ]
+    assert "shared with domains[1]" in findings[0]["description"]
+    assert "shared with domains[0]" in findings[1]["description"]
+
+
+def test_overlapping_entries_on_different_nets_are_not_a_merged_domain():
+    """Overlap is only a split domain when both entries name one net; on two
+    nets the contradiction is already the later grading's
+    ``power.unexpected_pin_net``, not a short between domains."""
+    rows = [row("U_MAIN", "VPWR", "VPWR"), row("U_SW_1", "VPWR", "$7")]
+    domains = parse_power_domains(
+        {
+            "domains": [
+                {"pin": "VPWR", "instances": "u_sw_*", "net": "$7"},
+                {"pin": "VPWR", "instances": "*_1", "net": "$8"},
+            ]
+        }
+    )
+    findings = _power_connectivity_findings(rows, None, domains)
+    assert [(f["rule"], f["domain_index"]) for f in findings] == [
+        ("power.unexpected_pin_net", 1)
+    ]
+
+
+def test_same_as_net_is_folded_to_the_case_the_grading_compares_in():
+    """An in-process extraction keeps a label's case (``vdd_sw``) while the
+    declared net and every comparison are upper case: a ``same_as`` net must
+    be folded like a literal one, or a clean domain reads as misplaced and a
+    short is not seen."""
+    clean = [row("U_MAIN", "VPWR", "VPWR"), row("U_SW_1", "VPWR", "vdd_sw")]
+    anchored = parse_power_domains(
+        {
+            "domains": [
+                {
+                    "pin": "VPWR",
+                    "instances": "u_sw_*",
+                    "net": {"same_as": {"instance": "u_sw_1", "pin": "VPWR"}},
+                }
+            ]
+        }
+    )
+    assert _power_connectivity_findings(clean, None, anchored) == []
+    (resolved,) = resolve_power_domains(anchored, clean)
+    assert resolved.net == "VDD_SW"
+
+    shorted = [row("U_MAIN", "VPWR", "vdd_sw"), row("U_SW_1", "VPWR", "vdd_sw")]
+    (finding,) = _power_connectivity_findings(shorted, None, anchored)
     assert finding["rule"] == "power.merged_domains"
-    assert finding["domain_index"] == 1
-    assert "shared with domains[0]" in finding["description"]
+    assert finding["expected_net"] == "VDD_SW"
+
+
+def test_same_as_may_anchor_on_another_master_than_the_cell_glob():
+    """``cell`` narrows the instances a domain *claims*, not where its
+    ``same_as`` anchor may sit: a standard-cell domain anchored on the I/O
+    pad or power-switch macro that supplies it."""
+    rows = [
+        row("U_MAIN", "VPWR", "VPWR", "STD_A"),
+        row("U_SW_1", "VPWR", "$5", "STD_A"),
+        row("PAD_1", "DVDD", "$5", "IO_PAD"),
+    ]
+    domains = parse_power_domains(
+        {
+            "domains": [
+                {
+                    "pin": "VPWR",
+                    "instances": "u_sw_*",
+                    "cell": "std_*",
+                    "net": {"same_as": {"instance": "pad_1", "pin": "DVDD"}},
+                }
+            ]
+        }
+    )
+    assert _power_connectivity_findings(rows, None, domains) == []
+    (resolved,) = resolve_power_domains(domains, rows)
+    assert resolved.net == "$5"
 
 
 def test_domains_are_graded_only_for_a_gate_level_reference(tmp_path):

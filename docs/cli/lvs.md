@@ -2971,7 +2971,7 @@ case the rule above already fixes.
 | `power.inconsistent_pin_net` | One power/ground pin name reaches **more than one distinct net** across the design's instances — the single-power-domain invariant, violated. One finding per offending *pin name*, naming every net and the instances on each. It deliberately does **not** nominate which net is correct: with two instances disagreeing there is no majority to appeal to. Declare `options.power_connectivity.expected_nets` to get a verdict that does, or `options.power_connectivity.domains` when the disagreement is a second supply domain by design (see "Several power domains" below). **This same signature — every instance's supply pin landing on its own distinct net — is also exactly what a layout with no power distribution network routed at all produces** (issue #1978's first-tester report); the finding's `description` names `request.power` in `klt place-and-route` as the more likely fix for that case, alongside `expected_nets`/`domains`/`power_connectivity: false`. |
 | `power.unexpected_pin_net` | An expectation names this pin and at least one instance reaches a **different net than declared**: `options.power_connectivity.expected_nets` for the instances no `domains` entry claims, or a `domains` entry's own net for the instances it does (that finding carries the entry's `domain_index`). Strictly stronger than the consistency rule — it also catches a design in which *every* instance is miswired the same way, which no amount of cross-instance agreement can. Replaces the consistency rule for any group of instances an expectation covers. As with the rule above, the finding's `description` also names a missing `request.power` block as a possible cause, alongside re-checking the declaration itself. |
 | `power.unconnected_pin` | An instance's power/ground pin resolved to **no net at all** — it never landed on routed conductor. Reported separately because the defect differs in kind: not "wired to the wrong rail" but "wired to nothing". |
-| `power.merged_domains` | Issue #8996, and only when `options.power_connectivity.domains` is declared: a declared power domain resolves to a net that instances *outside* it also reach — the declared domains are not distinct, the signature of a short between two supply domains, or of a declaration that splits one domain in two. Each group is internally consistent in that case, so without this rule a short between the domains would pass as two clean ones. One finding per such entry, carrying its `domain_index`, the shared net as `expected_net`, and in `nets[]` the one group of instances on that net. |
+| `power.merged_domains` | Issue #8996, and only when `options.power_connectivity.domains` is declared: a declared power domain resolves to a net that instances *outside* it also reach, or that another entry naming the same net also claims an instance of — the declared domains are not distinct, the signature of a short between two supply domains, or of a declaration that splits one domain in two. Each group is internally consistent in that case, so without this rule a short between the domains would pass as two clean ones. One finding per such entry, carrying its `domain_index`, the shared net as `expected_net`, and in `nets[]` the one group of instances on that net. |
 
 **Ground pins and substrate continuity (issue #2971).** For a ground-class
 pin (`VSS`, `VGND`, `GND`, `VNB` — matched by pin name),
@@ -3153,7 +3153,7 @@ instance:
 | --- | --- |
 | `pin` | The power/ground pin name the entry is about, matched case-insensitively. |
 | `instances` | An `fnmatch` glob on the instance name, matched case-insensitively. |
-| `cell` | Optional `fnmatch` glob on the master (cell) name, narrowing `instances`. |
+| `cell` | Optional `fnmatch` glob on the master (cell) name, narrowing `instances`. It narrows the instances the entry claims only: a `same_as` anchor may sit on any master. |
 | `net` | The net those instances' `pin` must reach: a net name, or `{"same_as": {"instance": "<exact instance>", "pin": "<power/ground pin>"}}` — the net that instance's pin reaches. |
 
 **What an entry does.** The instances it claims leave that pin's consistency
@@ -3172,7 +3172,9 @@ group and is still `power.inconsistent_pin_net`.
 
 **Domains stay distinct.** A declared domain whose net an instance outside it
 also reaches is `power.merged_domains` — the two supply domains are shorted
-together, or the declaration splits one domain in two. Each group is
+together. So is one whose instance a second entry naming the same net also
+claims: the declaration splits one domain in two, and both entries are
+reported, each naming the other. Each group is
 internally consistent in that case, so without this rule a short between the
 domains would pass as two clean ones. A `same_as` anchor is read off the
 layout, never trusted: with the switched cell's supply and body on two
@@ -3186,7 +3188,9 @@ committable. `same_as` names that net by another instance's pin instead,
 typically the domain's own body pin (`VPWR` anchored on `VPB` and `VPB` on
 `VPWR`, the two supplies of one switched cell), so the committed request
 carries no `$N`. The anchor is resolved from the same per-instance rows the
-findings grade. An anchor no checked instance carries — a misspelt name, a
+findings grade, across every master — `cell` does not narrow it — and the net
+it names is folded to upper case, as a literal `net` is, so a lowercase label
+in an in-process extraction (`vdd_sw`) compares equal. An anchor no checked instance carries — a misspelt name, a
 pin outside this run's power-pin universe, or a well/substrate-layer pin in
 `excluded_pins` — one that is on no net, or one whose rows reach several
 nets is a clean application error (exit 1) naming the entry: it cannot name a

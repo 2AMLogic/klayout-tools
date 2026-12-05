@@ -15,7 +15,8 @@
   cross-instance consistency). Instance globs are folded case-insensitively
   and match the `<cell>_<index>` name `klt extract --abstract-cells` assigns
   by placement rank. A declared domain whose net an instance outside it also
-  reaches is the new `power.merged_domains` finding. Additive response
+  reaches, or that a second entry naming the same net also claims an instance
+  of, is the new `power.merged_domains` finding. Additive response
   members, present only when `domains` was declared: the block's
   `unmatched_domains` (entries whose glob matched no instance) and a
   finding's `domain_index`. On a request without `domains` the block keeps its

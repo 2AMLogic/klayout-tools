@@ -46,10 +46,13 @@ _ISLAND = [
 ]
 
 
-def _pad_layout(*, island_on_main_rail=False, order=(0, 20000, 40000)):
+def _pad_layout(
+    *, island_on_main_rail=False, island_label=None, order=(0, 20000, 40000)
+):
     """The three pads, ``order`` being their placement insertion order. The
     island is strapped to the ``VPWR`` rail like the others when
-    ``island_on_main_rail`` is set."""
+    ``island_on_main_rail`` is set, and carries a top-level label of its own
+    (whose case an in-process extraction keeps) when ``island_label`` is."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     cell = layout.create_cell("mylib__pad")
@@ -75,6 +78,8 @@ def _pad_layout(*, island_on_main_rail=False, order=(0, 20000, 40000)):
         kdb.Box(4500, 6000, 45500 if island_on_main_rail else 25500, 6200)
     )
     top.shapes(labels).insert(kdb.Text("VPWR", kdb.Trans(15000, 6100)))
+    if island_label is not None:
+        top.shapes(labels).insert(kdb.Text(island_label, kdb.Trans(45000, 2500)))
     for index in range(3):
         x = index * 20000
         top.shapes(metal).insert(kdb.Box(x + 4900, 400, x + 5100, 4600))
@@ -86,13 +91,15 @@ def _pad_layout(*, island_on_main_rail=False, order=(0, 20000, 40000)):
     return layout
 
 
-def _request(tmp_path, *, island_on_main_rail=False, **options):
+def _request(tmp_path, *, island_on_main_rail=False, island_label=None, **options):
     """The inline-extraction issue shape: ``layout.abstract_cells`` black-boxes
     the pads and ``klt lvs`` extracts the GDS itself."""
     tmp_path = Path(tmp_path)
     tmp_path.mkdir(parents=True, exist_ok=True)
     gds = str(tmp_path / "pads.gds")
-    _pad_layout(island_on_main_rail=island_on_main_rail).write(gds)
+    _pad_layout(
+        island_on_main_rail=island_on_main_rail, island_label=island_label
+    ).write(gds)
     fake_pdk(tmp_path, _LIBRARY)
     request = {
         "layout": {
@@ -115,8 +122,14 @@ def _request(tmp_path, *, island_on_main_rail=False, **options):
     return request
 
 
-def _power(tmp_path, **options):
-    return run_lvs(json.dumps(_request(tmp_path, **options)))["power_connectivity"]
+def _power(tmp_path, *, island_on_main_rail=False, island_label=None, **options):
+    request = _request(
+        tmp_path,
+        island_on_main_rail=island_on_main_rail,
+        island_label=island_label,
+        **options,
+    )
+    return run_lvs(json.dumps(request))["power_connectivity"]
 
 
 def test_extracted_instance_names_follow_placement_not_insertion_order(tmp_path):
@@ -169,3 +182,29 @@ def test_extracted_domain_shorted_to_the_rail_is_merged(tmp_path):
     ]
     assert [f["domain_index"] for f in power["findings"]] == [1, 0]
     assert all(f["instance_count"] == 3 for f in power["findings"])
+
+
+def test_same_as_domain_on_a_lowercase_net_label_matches(tmp_path):
+    """An in-process extraction keeps a label's case: the island's net is
+    ``vdd_sw`` here, and the ``same_as`` domain must still read as clean."""
+    power = _power(
+        tmp_path, island_label="vdd_sw", power_connectivity={"domains": _ISLAND}
+    )
+    assert power["status"] == "match"
+    assert power["findings"] == []
+    assert power["unmatched_domains"] == []
+
+
+def test_same_as_domain_shorted_onto_a_lowercase_net_label_is_merged(tmp_path):
+    """The negative control of the one above: strapped to the rail, the
+    island's net carries the lowercase label too, and the short is still
+    reported rather than suppressed by the case mismatch."""
+    power = _power(
+        tmp_path,
+        island_on_main_rail=True,
+        island_label="vdd_sw",
+        power_connectivity={"domains": _ISLAND},
+    )
+    assert power["status"] == "mismatch"
+    assert [f["rule"] for f in power["findings"]] == ["power.merged_domains"] * 2
+    assert [f["domain_index"] for f in power["findings"]] == [1, 0]
