@@ -220,6 +220,7 @@
         "klayout_tools.economy_footprint",
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
+        "klayout_tools.economy_leases",
         "klayout_tools.economy_pnr",
         "klayout_tools.economy_rows",
         "klayout_tools.economy_whatif",

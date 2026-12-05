@@ -88,6 +88,7 @@ def run(args: argparse.Namespace) -> int:
             ),
             area_eff_require_bbox_tightness=args.area_eff_require_bbox_tightness,
             what_if=args.what_if,
+            leases=args.leases,
             attribute=args.attribute,
             pnr_report=args.pnr_report,
             flatten_wrappers=args.flatten_wrappers,
@@ -132,6 +133,22 @@ def _print_what_if(what_if: dict | None) -> None:
         print(
             f"  broken: {bc['kind']}{label} on {bc['layer']}/{bc['datatype']} "
             f"from {bc['instance']['cell']}#{bc['instance']['index']}"
+        )
+
+
+def _print_leases(leases: dict | None) -> None:
+    if leases is None:
+        return
+    print(f"leases: {leases['status']} ({len(leases['leases'])} lease(s))")
+    for lease in leases["leases"]:
+        bounds = ", ".join(
+            f"{key[:-3]}={lease[key]:g}"
+            for key in ("min_um", "max_um")
+            if lease[key] is not None
+        )
+        print(
+            f"  {lease['name']}: {lease['between'][0]} -> {lease['between'][1]}  "
+            f"measured={lease['measured_um']:.3f} um  [{bounds}]  {lease['status']}"
         )
 
 
@@ -296,6 +313,8 @@ def _print_text(report: dict) -> None:
             f"budget={budget['budget_um2']:.3f} um2, "
             f"margin={budget['margin_um2']:.3f} um2)"
         )
+
+    _print_leases(report.get("leases"))
 
     reference = report.get("reference")
     if reference is not None:

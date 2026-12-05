@@ -17,6 +17,7 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
                     [--area-eff-require-bbox-tightness]
                     [--what-if <moves.json>]
                     [--device-classes (--deck <name> | --device-class-map <classes.json>)]
+                    [--leases <leases.json>]
                     [--format text|json]
 ```
 
@@ -51,6 +52,11 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   (issue #8990). Needs exactly one layer source: `--deck NAME`, a
   registered extraction deck, or `--device-class-map FILE`, a JSON map for a
   PDK without a curated deck. See "Device-class block" below.
+- `--leases` — path to a `leases.json` of **named-clearance leases** (issue
+  #8991): each names two instance or top-bbox edges and the band the
+  clearance between them must fall in. When given, adds a `leases` block
+  with one measured, judged row per lease. See "Named-clearance leases"
+  below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -126,7 +132,8 @@ exit codes).
 ```
 
 With `--budget-um2`/`--reference-area-um2`, `budget`/`reference` blocks are
-additionally present (see "Budget and reference blocks" below).
+additionally present (see "Budget and reference blocks" below); with
+`--leases`, a `leases` block (see "Named-clearance leases" below).
 
 ### Top-level fields
 
@@ -156,6 +163,7 @@ additionally present (see "Budget and reference blocks" below).
 | `annotation_layers_excluded`    | array\<string\>          | `"layer/datatype"` strings excluded from every drawn-area computation (reserved 990-999 annotation range; see `klt layers`). |
 | `provenance`                    | object                   | The shared provenance block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`docs/json-contract.md`](../json-contract.md). `pdk`/`deck` are always `null` (this command resolves neither); `input.content_hash` is the input file's own SHA-256. |
 | `budget`                        | object (optional)        | Present only with `--budget-um2`. See below. |
+| `leases`                        | object (optional)        | Present only with `--leases`. Per-gap named-clearance verdicts; see "Named-clearance leases" below. |
 | `reference`                     | object (optional)        | Present only with `--reference-area-um2`. See below. |
 | `area_eff`                      | object (optional)        | Present only when at least one `--area-eff-*` flag is given. See "AREA-EFF bounds-check block" below. |
 | `device_classes`                | object (optional)        | Present only with `--device-classes`: the top bbox split disjointly into MOS, resistor, capacitor, tap, routing and spacing area. See "Device-class block" below. |
@@ -497,6 +505,129 @@ the reference area". A crude comparison hook (issue #1012's item 5): the
 caller is responsible for sourcing a comparable reference area (a PDK
 example cell, a published block) — this command does not look one up.
 
+### Named-clearance leases (`--leases`)
+
+Issue #8991. `budget`, `reference` and `area_eff` are **whole-bbox** checks:
+a dead-margin cap cannot see an interior gap, a largest-empty-region cap has
+to sit above every ordinary gap elsewhere, and utilization averages a 90 um
+gap with a 6 um one. A *lease* is a caller-named bound on **one** gap — the
+per-gap counterpart of `--budget-um2`, a caller-supplied bound the tool
+judges and records — so a neighbour that grows and pushes a gap out is
+caught by name instead of by a creeping bbox.
+
+`--leases leases.json` adds an additive top-level `leases` block (no
+`schema_version` bump; without the flag the output is unchanged). It does
+not require `--attribute`.
+
+```json
+{
+  "leases": [
+    {"name": "A|B", "between": ["A[0].right", "B[0].left"], "min_um": 8, "max_um": 18}
+  ]
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `name` | Required, non-empty and unique within the file. Identifies the lease in the report and in every error about it. |
+| `between` | Required: exactly two selectors naming the two edges whose clearance is measured (grammar below). |
+| `min_um`, `max_um` | Optional band in micrometres; at least one is required and `min_um <= max_um`. An omitted bound is not checked and is reported as `null`. |
+
+#### Selector grammar
+
+`<instance>.<edge>` or `bbox.<edge>`, where `<edge>` is one of `left`,
+`right`, `bottom`, `top`.
+
+- `<instance>` is a child instance name exactly as `--attribute` reports it
+  in `attribution.children[].name`: `<cell>[<n>]` (the ordinal is assigned by
+  position among same-cell instances), or `COMP[0]/OTA[0]` under
+  `--flatten-wrappers` (which still requires `--attribute`). An **exact**
+  name match wins; otherwise the text is treated as an `fnmatch` glob and
+  must match exactly one instance. The selector is split at its **last**
+  dot, so a cell name may itself contain dots.
+- `bbox` is the top cell's own bbox, in the state the rest of the report
+  measures (after any `--what-if` edit).
+
+Both selectors of a lease must be on the same axis: `left`/`right` together,
+or `bottom`/`top` together.
+
+#### Sign convention and verdict
+
+`measured_um` is `coordinate(second) - coordinate(first)`, signed and
+computed in integer dbu. List the left/bottom instance's far edge **first**
+and the right/top instance's near edge **second** for a positive clearance
+(`A[0].right` then `B[0].left`); the reverse order measures the same gap
+negatively. Overlapping instances therefore read negative, which only
+`min_um` fails: a lease with just `max_um` passes an overlap, so give a
+`min_um` (`0` for "no overlap") when a positive clearance is required.
+
+| Status | Condition |
+| ------ | --------- |
+| `below_min` | `measured_um < min_um` |
+| `above_max` | `measured_um > max_um` |
+| `pass` | Otherwise. Bounds are inclusive; each is converted to dbu by rounding, so a gap of exactly 8 um never fails a `min_um: 8` lease on float noise. |
+
+#### `leases` block
+
+```json
+"leases": {
+  "leases": [
+    {"name": "A|B", "between": ["A[0].right", "B[0].left"],
+     "measured_um": 90.0, "min_um": 8.0, "max_um": 18.0, "status": "above_max"},
+    {"name": "B|C", "between": ["B[0].right", "C[0].left"],
+     "measured_um": 6.0, "min_um": 8.0, "max_um": null, "status": "below_min"}
+  ],
+  "status": "fail"
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `leases[]` | One row per lease, in file order: `name`, `between` (the two selectors as written), `measured_um`, `min_um`, `max_um` (the request echoed, so a committed report is self-describing) and `status`. |
+| `status` | `"pass"` only when every lease passes — the `area_eff.status` convention. An empty lease list is `"pass"`. |
+
+A failing lease is a **recorded verdict** with exit `0`, the same contract as
+`budget` and `area_eff`: the report is the evidence, not a failed run. The
+block sits directly after `budget` in the JSON, under the report's one shared
+`provenance` block; in `text` format a `leases:` section prints directly
+after the `budget:` line, one line per lease (text layout is not part of the
+contract):
+
+```
+leases: fail (2 lease(s))
+  A|B: A[0].right -> B[0].left  measured=90.000 um  [min=8, max=18]  above_max
+  B|C: B[0].right -> C[0].left  measured=6.000 um  [min=8]  below_min
+```
+
+#### Errors
+
+A malformed file or an unresolvable lease is an `EconomyError` (exit `1`, the
+standard error envelope, nothing on stdout) that **names the lease** — a
+lease never silently reads as a pass:
+
+- the file is missing, unreadable, not a JSON object, has an unknown key, or
+  has no `leases` list;
+- a lease is not an object, has an unknown key, an empty or repeated `name`,
+  a `between` that is not two selectors, a selector with an unknown edge, a
+  mixed-axis pair, no bound, a non-numeric or non-finite bound, a bound too
+  large to express in the layout's dbu, or `min_um > max_um`;
+- a selector matches no instance, or more than one (an ambiguous glob is an
+  error, as `--what-if`'s selector is). The message lists the instance names
+  the top cell does have (the first 10).
+
+#### Composition and a known fragility
+
+`--what-if` edits are applied to the in-memory layout before placements are
+collected, so leases are judged on the **hypothetical** placement: a move
+that closes a 90 um gap to 12 um flips `above_max` to `pass`.
+
+Child names are `<cell>[<n>]` with the ordinal assigned by position, so an
+instance moved past a same-cell sibling is **renumbered** and an exact-name
+lease then measures a different instance. When that can happen, select by
+glob (`"OTA*.left"`). `fnmatch` reads `[0]` as a character class, which is
+why an exact name is always tried first: `OTA[0]` is reliable only as an
+exact name, and a glob that needs a literal `[` writes it `[[]`.
+
 ### AREA-EFF bounds-check block
 
 With any `--area-eff-*` flag given, `area_eff` is added — a small composite
@@ -641,8 +772,8 @@ the input's own geometry; the same input always produces the same output
 ## Text format
 
 The default `text` format prints a summary, the largest empty regions,
-`row_utilization`/`budget`/`reference`/`area_eff` (when present), and a
-per-cell utilization table. It is intended for human eyes and its exact
+`row_utilization`/`budget`/`leases`/`reference`/`area_eff` (when present),
+and a per-cell utilization table. It is intended for human eyes and its exact
 layout is **not** part of the contract — parse the JSON instead.
 
 ```
@@ -689,7 +820,7 @@ total      3200.000       100.00
 | Exit code | Meaning |
 | --------- | ------- |
 | `0`       | Success — report written to stdout. |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, or `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
 | `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, or `--deck`/`--device-class-map` without `--device-classes`. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
