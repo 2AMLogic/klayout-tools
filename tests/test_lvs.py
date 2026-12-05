@@ -12635,6 +12635,9 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__nfet_01v8_lvt",
         "sky130_fd_pr__pfet_01v8_lvt",
         "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
+        # The standard-cell library's "special" wrappers, read-side (#9070).
+        "sky130_fd_pr__special_nfet_01v8",
+        "sky130_fd_pr__special_pfet_01v8_hvt",
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",

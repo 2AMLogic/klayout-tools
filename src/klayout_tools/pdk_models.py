@@ -275,9 +275,26 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     },
 }
 
-# Input spellings only: gf180mcu's 5 V wrappers instantiate the 6 V model
-# on the same D/G/S/B pins with the caller's W/L. The writer emits 6 V.
-_MOS_SUBCKT_ALIASES = {"nfet_05v0": "nfet_06v0", "pfet_05v0": "pfet_06v0"}
+# Input spellings only -- no writer path reads this table. gf180mcu's 5 V
+# wrappers instantiate the 6 V model on the same D/G/S/B pins with the
+# caller's W/L; the writer emits 6 V. sky130's "special" standard-cell
+# wrappers (issue #9070) each wrap one regular device on the same `d g s b`
+# pins and pass the caller's `l`/`w`/`as`/`ad`/`ps`/`pd` straight through:
+# `libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__tt.pm3.spice:28`
+# ("special" standard cell nFET (w < 0.42um) is defined as a regular nFET";
+# its `.subckt sky130_fd_pr__special_nfet_01v8 d g s b` at `:29` instantiates
+# `sky130_fd_pr__nfet_01v8`) and `sky130_fd_pr__pfet_01v8_hvt.pm3.spice:30`
+# (the HVT pFET analogue, `.subckt` at `:31`, instantiating
+# `sky130_fd_pr__pfet_01v8_hvt`). The standard-cell library
+# `libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice` instantiates both
+# (66 of its 437 cells call the nFET wrapper, one the pFET one), so the
+# library's own SPICE reads back as a `klt lvs` reference.
+_MOS_SUBCKT_ALIASES = {
+    "nfet_05v0": "nfet_06v0",
+    "pfet_05v0": "pfet_06v0",
+    "sky130_fd_pr__special_nfet_01v8": "sky130_fd_pr__nfet_01v8",
+    "sky130_fd_pr__special_pfet_01v8_hvt": "sky130_fd_pr__pfet_01v8_hvt",
+}
 
 #: Geometry-literal style: write an explicit SPICE unit suffix (``L=0.5U``,
 #: ``AS=0.84P``), i.e. an absolute SI value that does not depend on the
