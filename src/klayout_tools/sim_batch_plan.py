@@ -233,6 +233,18 @@ def dry_run_job_ceiling(
     return diagnostic, job_ceiling
 
 
+def prelaunch_diagnostics_field(config: BatchConfig) -> dict[str, Any]:
+    """The top-level ``diagnostics[]`` member for a document a submit path
+    returns before it polls -- a corner ``--submit-only`` payload, one job or
+    sharded, or a deck-list ``--dry-run`` report (issue #9040): the config's
+    pre-launch ``warn`` result alone, with the fields a corner dry-run
+    reports. Empty when there is none, so a document with nothing to report
+    keeps its exact shape."""
+    if config.feature_diagnostic is None:
+        return {}
+    return {"diagnostics": [config.feature_diagnostic]}
+
+
 def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     """The ``--format text`` shard plan (issue #5674): the unit count and
     the planned job count, read from the report's ``job_ceiling``

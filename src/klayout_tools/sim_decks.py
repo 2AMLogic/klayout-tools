@@ -1892,17 +1892,14 @@ def _submit_decks_batch_only(
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    payload = sim_batch_async.launch_prepared_job(
+    return sim_batch_async.launch_prepared_job(
         request=request,
         config=config,
         spec=spec,
         unit_count=len(worker_request[DECKS_FIELD]),
         job_ceiling=job_ceiling,
         artifacts_dir=artifacts_dir,
-    )
-    if config.feature_diagnostic is not None:
-        payload["diagnostics"] = [config.feature_diagnostic]
-    return payload
+    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
 
 
 # --------------------------------------------------------------------------- #
@@ -1925,16 +1922,19 @@ def _deck_dry_run_report(
     request_dir: str,
     backend: str,
 ) -> dict[str, Any]:
-    """Report planned deck units after the off-host staging and batch preflight."""
+    """Report planned deck units after the off-host staging and batch preflight,
+    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
     spec = None
+    prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                _, spec, _ = _prepare_decks_batch(request, staged, worker_request)
+                config, spec, _ = _prepare_decks_batch(request, staged, worker_request)
+                prelaunch_fields = sim_batch_plan.prelaunch_diagnostics_field(config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     report: dict[str, Any] = {
@@ -1960,7 +1960,7 @@ def _deck_dry_run_report(
     }
     if spec is not None and spec.max_launch_attempts is not None:
         report["batch"] = {"max_launch_attempts": spec.max_launch_attempts}
-    return report
+    return report | prelaunch_fields
 
 
 def _run_decks_batch_pending(
