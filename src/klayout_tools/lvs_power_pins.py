@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .extract_base import ExtractError
@@ -210,6 +211,39 @@ def _power_pin_connections(
                     }
                 )
     return rows
+
+
+#: Issue #9056: how many instance names the refusal of a ``same_as`` anchor
+#: that resolved to no row lists before truncating (``... and N more``). A
+#: real rail carries hundreds of instances and the caller needs only to
+#: recognise the spelling they meant; the remainder is counted, never dropped.
+_SAME_AS_CARRIER_SAMPLE_LIMIT = 10
+
+
+def _describe_pin_carriers(rows: Sequence[dict[str, Any]], pin: str) -> str:
+    """The clause of that refusal naming what this run did check (issue
+    #9056): the instances whose ``pin`` rows exist -- the rows' own spelling,
+    sorted without regard to case and named once each -- or the statement
+    that no checked layout-side instance carries the pin at all.
+
+    The remedy it replaces sent the caller to ``klt extract``'s ``X`` cards,
+    which carry the ``klayout`` engine's instance names and not the
+    ``klayout-runset`` engine's own extracted netlist. The rows are the ones
+    the active engine graded, so the list is right for both."""
+    carrying = sorted(
+        {row["instance"] for row in rows if row["pin"] == pin},
+        key=lambda name: (name.upper(), name),
+    )
+    if not carrying:
+        return f"no checked layout-side instance in this run carries pin {pin!r}"
+    limit = _SAME_AS_CARRIER_SAMPLE_LIMIT
+    shown = ", ".join(repr(name) for name in carrying[:limit])
+    hidden = len(carrying) - limit
+    if hidden > 0:
+        shown += f", ... and {hidden} more"
+    return (
+        f"the checked layout-side instances in this run that carry pin {pin!r}: {shown}"
+    )
 
 
 _EXCLUDED_WELL_PIN_REASON = (
