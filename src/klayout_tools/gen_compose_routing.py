@@ -49,6 +49,7 @@ import functools
 import math
 from typing import Any
 
+from . import gen_compose_well_tap as _well_tap
 from ._jsonnum import is_finite_number
 from ._unionfind import UnionFind
 from .decks import (
@@ -259,7 +260,7 @@ def _resolve_via_drop_layer(
     if route_layer == port_layer:
         return None, None
     if port_layer == deck.nwell:
-        return None, "a bare N-well pin requires a contacted well tap"
+        return None, _well_tap.BARE_WELL_REASON
     try:
         route_idx = deck.metals.index(route_layer)
     except ValueError:
@@ -3157,16 +3158,19 @@ def _resolve_via_drops(
             port_layer = _port_own_layer(port)
             if port_layer is None:
                 continue  # no reported layer -- draw directly, legacy behavior
-            ladder, drop_error = _resolve_via_drop_layer(
-                extraction_deck, effective_route_layer, port_layer
+            # One resolution per endpoint (#8879): the ordinary ladder between
+            # the backbone and the port's own layer or -- for a port armed by
+            # ``connectivity[].well_taps`` -- the deck's well tie.
+            resolved = _well_tap.pin_ladder(
+                extraction_deck, effective_route_layer, port_layer, port
             )
-            if drop_error is not None:
+            if resolved.error is not None:
                 return via_drops, (
                     f"pin '{pin['port']}' on block '{pin['block']}' is drawn "
                     f"on layer {port_layer}, which the effective backbone layer "
-                    f"{effective_route_layer} cannot reach: {drop_error}"
+                    f"{effective_route_layer} cannot reach: {resolved.error}"
                 )
-            if ladder is not None:
+            if resolved.ladder is not None:
                 # One via_drops entry per hop (issue #1567): a single-hop
                 # ladder (the pre-#1567 case) produces exactly the one entry
                 # it always did; a multi-hop ladder produces one entry per
@@ -3176,16 +3180,9 @@ def _resolve_via_drops(
                 # per entry, so a multi-level drop is just N single-level
                 # drops stacked at the identical (x, y). Since #6058 each
                 # entry also records its terminal landings.
-                for hop in ladder:
-                    via_drops.append(
-                        _marked_via_drop_entry(
-                            pos,
-                            (port_layer, effective_route_layer),
-                            hop,
-                            _drop_array(port, hop[0]),
-                            pin["block"],
-                        )
-                    )
+                via_drops.extend(
+                    _well_tap.drop_entries(pos, resolved, port, pin["block"])
+                )
     return via_drops, None
 
 

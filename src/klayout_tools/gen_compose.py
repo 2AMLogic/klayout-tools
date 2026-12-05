@@ -182,6 +182,7 @@ from typing import Any
 
 from . import gen_compose_layer_suggest as _layer_suggest
 from . import gen_compose_port_request as _pr
+from . import gen_compose_well_tap as _well_tap
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
 from ._paths import load_request_json, resolve_relative
@@ -2046,6 +2047,7 @@ _CONNECTIVITY_ENTRY_KEYS = {
     # docs/design/gen-compose-per-net-layer.md.
     "layer_role",
     "width_um",
+    "well_taps",  # endpoints repaired with a deck-derived well tie (#8879)
 }
 
 
@@ -2237,6 +2239,9 @@ def _parse_connectivity(
                 "width_um": _parse_width_override(
                     entry.get("width_um"),
                     f"request.connectivity[{index}] (net '{net}').width_um",
+                ),
+                "well_taps": _well_tap.parse_well_taps(  # well-tap repairs (#8879)
+                    entry.get("well_taps"), parsed_pins, net, index
                 ),
             }
         )
@@ -2841,41 +2846,30 @@ def compose(
 
     ``pdk``/``connectivity``/``routing``/``options`` are all optional.
     ``request.pdk`` only accepts ``variant``/``root`` (:data:`_ALLOWED_PDK_KEYS`)
-    -- an unrecognised key (e.g. ``name``, a plausible typo for ``variant``)
-    is an application error, not a silent fallback to ``$PDK``/the default
-    search order (#328). ``connectivity[]`` is always validated (every
-    referenced block ``id``/port must exist). Whether it is also *routed*
-    depends on ``routing`` (#1188): when ``routing`` is absent or ``{}``, this
-    is a **declare-only** request -- every net lands in the response with
-    ``status: "unrouted"``/``reason: "routing not requested"`` and no metal is
-    drawn, which still exercises the ``{block, port}`` validation and reports
-    the intended net list without requiring the caller to also draw routing
-    metal. Supplying ``routing.layer_role``/``routing.width_um`` opts into
-    point-to-point routing instead -- both become required once any key of
-    ``routing`` is given at all. Returns a dict matching the documented
-    response schema (see ``docs/cli/gen-compose.md``).
+    -- an unrecognised key (e.g. ``name``) is an application error, not a
+    silent fallback to ``$PDK``/the default search order (#328).
+    ``connectivity[]`` is always validated (every referenced block ``id``/port
+    must exist); it is *routed* only when ``routing`` is given (#1188): with
+    ``routing`` absent or ``{}`` this is a **declare-only** request whose nets
+    all land in the response with ``status: "unrouted"``/``reason: "routing
+    not requested"`` and no metal drawn. Supplying any ``routing`` key opts
+    into point-to-point routing and requires both ``routing.layer_role`` and
+    ``routing.width_um``. Returns a dict matching ``docs/cli/gen-compose.md``.
 
     Resolve relative ``blocks[].generator_report`` paths against
     ``request_dir`` (the request file's directory in the CLI, or the
     current working directory when omitted by a library caller). Absolute
     paths and inline JSON objects are unaffected.
 
-    The response carries the shared ``provenance`` block (issue #2035) built
-    by :func:`~klayout_tools._provenance.build_provenance` -- see
-    ``docs/json-contract.md``'s "Shared ``provenance`` block". Its point here
-    is ``klt_version``/``klayout_version``: a project that commits a composed
-    layout *and this report* as evidence and recomposes later could otherwise
-    not tell a real geometry change from a klt/KLayout upgrade. A compose
-    request carries no rule/model deck and no single input layout stream (it
-    composes parameters plus the blocks' own generator sub-reports, not a
-    layout file), so ``provenance.deck``/``provenance.input`` are always
-    ``None`` -- matching ``klt lvs`` against a pre-extracted netlist.
-    ``provenance.pdk`` carries the same identity as the response's top-level
-    ``pdk`` field, in the shared block's own ``{name, source, version}``
-    spelling. Additive field, no ``schema_version`` bump -- and additive in
-    the ``blocks[].generator_report`` sense too: a compose response remains a
-    valid input block for a further ``compose()`` call (#1189), which ignores
-    keys it does not consume.
+    The response carries the shared ``provenance`` block (issue #2035, see
+    ``docs/json-contract.md``): ``klt_version``/``klayout_version`` let a
+    project that commits a layout and this report tell a real geometry change
+    from a klt/KLayout upgrade. A compose request carries no rule/model deck
+    and no single input layout stream, so ``provenance.deck``/``input`` are
+    always ``None`` (as for ``klt lvs`` against a pre-extracted netlist);
+    ``provenance.pdk`` repeats the top-level ``pdk`` identity. Additive, with
+    no ``schema_version`` bump: the response stays a valid input block for a
+    further ``compose()`` call (#1189).
 
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
@@ -3042,11 +3036,8 @@ def compose(
 
     # --- Routing (phase 2) --------------------------------------------------
     # A connectivity[] net is routed only when routing.layer_role/width_um are
-    # given. #1188: routing being entirely absent/{} is *not* an error -- it
-    # is a declare-only request (every net still validated against blocks'
-    # ports, none of it drawn; see declare_only below). Supplying routing
-    # with only *some* keys set is still an application error (there is no
-    # unambiguous "partial" routing spec) -- unchanged from before #1188.
+    # given; routing absent/{} is a declare-only request instead (#1188, see
+    # declare_only below), and a partial routing spec is an application error.
     declare_only = connectivity and not routing
     route_layer: tuple[int, int] | None = None
     label_layer: tuple[int, int] | None = None
@@ -3226,6 +3217,15 @@ def compose(
         return read_block_layer_geometry(
             block_id, blocks[block_id], offsets_um[block_id], layer, dbu
         )
+
+    # #8879: well-tap repairs share that reader, the landing-pad sizes and grid.
+    well_taps = _well_tap.WellTapLog(
+        extraction_deck,
+        pdk_info["variant"],
+        side_for_pair,
+        _own_block_layer_geometry,
+        sources.dbu,
+    )
 
     # --- Per-net/per-leg routing-plane override (#1655) ----------------------
     # `routing.layer_role` resolves ONE plane for the whole composition, so a
@@ -3794,6 +3794,7 @@ def compose(
         if declare_only:
             result = _declare_only_bundle_result(pins)
         else:
+            _well_tap.arm(well_taps, net_label, net_index, entry, blocks, offsets_um)
             result = route_bundle(
                 pins,
                 blocks,
@@ -3818,6 +3819,7 @@ def compose(
                 route_dbu=lambda: sources.dbu,
             )
             notes.extend(_offgrid_leg_notes(net_label, result["legs"], net_grid_um))
+        _well_tap.report(well_taps, net_label, net_index, result, blocks)
         # landed_on_block (issue #2210): computed once per leg, outside the
         # dict comprehension below, so the net-level aggregate and each leg's
         # own reported value come from the identical call. See
@@ -3952,15 +3954,11 @@ def compose(
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
-    # Each pins[] entry gets one kdb.Text at its port's own composed-frame
-    # position, on the label layer resolved for that port's OWN drawn layer
-    # (resolved per-entry -- each port can be on a different physical layer,
-    # unlike connectivity[]'s single shared routing.layer_role). A port whose
-    # layer has no ExtractionDeck label convention is a partial success: a
-    # drc_hints note, pin not labelled -- never a hard failure.
-    # pins[].request (#3971): stubs to caller-selected coordinates, planned
-    # (and validated) only when some entry asks -- otherwise this block is a
-    # no-op and nothing above is read a second time.
+    # Each entry gets one kdb.Text at its port's composed-frame position, on
+    # the label layer for that port's OWN drawn layer (resolved per-entry); a
+    # layer with no label convention is a partial success (a drc_hints note,
+    # pin not labelled), never a hard failure. pins[].request (#3971) stubs
+    # are planned (and validated) only when some entry asks.
     port_request_plans: dict[int, dict[str, Any]] = {}
     if any("request" in entry for entry in promoted_pins):
         port_request_plans = _pr.plan_port_requests(
@@ -4131,7 +4129,7 @@ def compose(
         for block_id in order
     ]
 
-    return {
+    response = {
         "schema_version": SCHEMA_VERSION,
         # #1189: this response is itself a valid blocks[].generator_report for
         # another gen-compose run -- `generator` is the required marker that
@@ -4165,6 +4163,7 @@ def compose(
         # stream, so `deck`/`input` are both `None` here.
         "provenance": build_provenance(pdk=pdk_info),
     }
+    return _well_tap.with_report(response, well_taps)  # adds `well_taps` (#8879)
 
 
 def _block_source_digests(

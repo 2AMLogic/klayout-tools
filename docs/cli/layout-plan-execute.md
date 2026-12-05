@@ -477,6 +477,7 @@ execution's terminal step *is* a composition:
 | `unrouted_nets[]` | array\<string\> | Straight from `gen-compose.compose()` — every placed group, but this net's pins could not all be connected (includes both `status: "partial"` and `status: "unrouted"` nets, #1169 — see [`gen-compose.md`](gen-compose.md) for the distinction). |
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
 | `unmapped_netlist_nets[]` | array\<string\> | **The one field with no `gen-compose` analogue.** Every digest net that resolved to *zero* `device_groups[]` ports — including a deliberately unrouted supply net (`VDD`/`VSS`-style) or a BJT collector terminal, which stays deliberately unmapped — a MOS bulk net is bound group-level since #5546, so it only lands here when its group reported no tie port; see "Connectivity derivation". Always present, empty when every netlist net touching a declared group's devices resolved to at least one port. No `netlist.ignore_nets[]`-style opt-out exists — a caller judges an entry here benign or not; nothing is silently dropped. |
+| `well_taps` | object | Present only when a routed endpoint sat on the PDK's well layer (#8879; additive). Straight from `gen-compose.compose()`: `applied` (`{net: [{block, port}]}` -- the well ties the fallback drew; copy each net's list into `connectivity[].well_taps` to replay through `klt gen-compose`), `suggested`, `failed[]` and `stack`. See [Well-tap repair for a bare well pin](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, a `cap_array` plate the netlist could not size (zero/inconsistent `A`/`P`) or was not derived for (a `connect: "parallel"`/`stack: 2` bank, #8615), abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
@@ -566,6 +567,14 @@ is 32 compositions including the original route. Explicit per-net planes
 stay fixed. Each complete candidate must match the plan's reference netlist
 under LVS and pass the curated DRC deck with zero violations. If none passes,
 the output and routing diagnostics describe the original partial layout.
+
+A net left open at a bare well pin is also offered the family's well tie
+(#8879, [`connectivity[].well_taps` in
+`gen-compose`](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)).
+The repaired request is the first candidate, explicit per-net planes still
+stay fixed, and the same LVS-plus-DRC acceptance applies: `klt lvs` must
+match with every body verified. The response's `well_taps` block records an
+accepted tie.
 
 **Automatic plane climb (#6920).** A leg the fixed one-jog backbone cannot
 route on the plan's routing plane — the behind-the-pin (#1895) class a

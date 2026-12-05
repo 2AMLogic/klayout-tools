@@ -53,8 +53,10 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from functools import partial
+from itertools import chain
 from typing import Any, NamedTuple
 
+from . import gen_compose_well_tap as _well_tap
 from ._jsonnum import is_int
 from .gen_compose_base import GenComposeError, LayerRuleError
 from .gen_compose_layer_rules import alternative_routing_roles
@@ -131,28 +133,34 @@ def compose_with_layer_suggestions(
             },
         )
     baseline_error = baseline if isinstance(baseline, GenComposeError) else None
-    if not searchable:
+    # #8879: every bare-well endpoint the baseline left open is repaired in
+    # each trial -- the request a caller replaying the suggestion would run.
+    repairs = _well_tap.repairs_in(report)
+    search_request = _well_tap.with_repairs(request, repairs)
+    if not searchable and not repairs:
         raise baseline_error or GenComposeError(
             "request.routing.suggest_layers: every connectivity[] net already "
             "names its own layer_role -- there is nothing to search"
         )
     roles = alternative_routing_roles(variant, request["routing"]["layer_role"])
-    if not roles:
+    if not roles and not repairs:
         raise baseline_error or GenComposeError(
             "request.routing.suggest_layers: routing.layer_role resolves to no "
             "alternative plane in this PDK variant's routing-metals stack -- "
             "no layer assignment to search"
         )
-    space = (len(roles) + 1) ** len(searchable)
+    # +1: the repaired request as written, a trial beyond the combinations.
+    space = (len(roles) + 1) ** len(searchable) + (1 if repairs else 0)
 
     search = _search_for_assignment(
-        request,
+        search_request,
         request_dir,
         searchable,
         roles,
         budget,
         baseline if isinstance(baseline, list) else [],
         compose_trial,
+        repaired=bool(repairs),
     )
     common = {
         "nets_searched": len(searchable),
@@ -166,17 +174,17 @@ def compose_with_layer_suggestions(
         # path, so the returned report and the written GDS are exactly what
         # replaying the suggestion through the ordinary command produces.
         final = compose_trial(
-            _assignment_request(request, searchable, roles, search.winner),
+            _assignment_request(search_request, searchable, roles, search.winner),
             request_dir,
         )
-        return _with_suggestions(
-            final,
-            {
-                "status": _STATUS_RESOLVED,
-                "assignments": _assignments(labels, roles, search.winner),
-                **common,
-            },
-        )
+        resolved = {
+            "status": _STATUS_RESOLVED,
+            "assignments": _assignments(labels, roles, search.winner),
+            **common,
+        }
+        # Only a resolved search completed with the ties (nothing to replay).
+        _well_tap.note_repairs(resolved, repairs)
+        return _with_suggestions(final, resolved)
     if baseline_error is not None:
         raise baseline_error
     note = (
@@ -209,7 +217,11 @@ def verified_layer_route(
     compose_trial: ComposeTrial,
     accept: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any]:
-    """Retry a partial composition, keeping the original if no verified trial wins."""
+    """Retry a partial composition, keeping the original if no verified trial wins.
+
+    Bare-well endpoints the baseline left open are repaired in every trial
+    (#8879), under this search's own acceptance check.
+    """
     searchable = tuple(
         i
         for i, net in enumerate(request["connectivity"])
@@ -218,8 +230,10 @@ def verified_layer_route(
     roles = alternative_routing_roles(
         baseline["pdk"]["variant"], request["routing"]["layer_role"]
     )
+    repairs = _well_tap.repairs_in(baseline)
+    search_request = _well_tap.with_repairs(request, repairs)
     search = _search_for_assignment(
-        request,
+        search_request,
         request_dir,
         searchable,
         roles,
@@ -227,12 +241,12 @@ def verified_layer_route(
         baseline["unrouted_nets"],
         compose_trial,
         accept,
+        repaired=bool(repairs),
     )
     if search.winner is None:
         return baseline
-    return compose_trial(
-        _assignment_request(request, searchable, roles, search.winner), request_dir
-    )
+    winner = _assignment_request(search_request, searchable, roles, search.winner)
+    return compose_trial(winner, request_dir)
 
 
 def ordinary_routing(routing: dict[str, Any]) -> dict[str, Any]:
@@ -330,20 +344,24 @@ def _search_for_assignment(
     baseline_unrouted: list[str],
     compose_trial: ComposeTrial,
     accept: Callable[[dict[str, Any]], bool] | None = None,
+    repaired: bool = False,
 ) -> _SearchOutcome:
     """Evaluate candidates until a win, the budget, or the space runs out.
 
     Each candidate runs against a throwaway output. A deck floor violation
     or a collision between a candidate route and a requested pin stub
     rules out that assignment. Fixed pin conflicts and I/O errors propagate.
+    With ``repaired`` (#8879) the request as written -- no layer moved -- is
+    the first candidate: the well ties alone may complete it.
     """
     evaluated = 1  # The baseline spent one trial even when it raised an error.
     best_unrouted = baseline_unrouted
     winner: tuple[int, ...] | None = None
     covered_space = False
+    unchanged = ((0,) * len(searchable),) if repaired else ()
     workdir = tempfile.mkdtemp(prefix="klt-gen-compose-suggest-")
     try:
-        for climbs in _candidate_climbs(len(searchable), len(roles)):
+        for climbs in chain(unchanged, _candidate_climbs(len(searchable), len(roles))):
             if evaluated >= budget:
                 break
             candidate = _assignment_request(
