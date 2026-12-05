@@ -825,6 +825,19 @@ draws that the spec never declared" below.
     geometry directly.
   - `net` (string, required) — the net name (matched the same way as
     `nets[].name` above) the tap must ultimately reach.
+  - `anchor` (optional object, issue #9067) — names the tie's `net` by a
+    **conductor** instead of by label text, for a bias net no text in the
+    stream names: `{"role": "<stackup name>", "box": [left, bottom, right,
+    top]}` asserts that the `role` conductor overlapping `box` *is* `net`.
+    The anchor takes precedence over labels for this tie only, and `net`
+    stays the name on the finding. Graded
+    `erc_coverage.checked_by_assertion`, like `tap_boxes`. A box overlapping
+    no conductor of `role`, or conductors of more than one net, is a spec
+    error at run time, never a pass; an unknown `role` (a `vias[]` name is
+    not a stackup role), a malformed box, and an unknown key inside
+    `anchor` are rejected at spec validation. Omitted/`null` -> label
+    lookup, byte-identical. Additive: no `schema_version` bump. See "A bias
+    net no label names" below.
   - Omitted entirely -> `erc.missing_tie` is never computed.
 - `common_native_substrate` (optional boolean, default `false`) — set to
   `true` to assert that substrate taps outside drawn wells reach the same
@@ -1178,6 +1191,10 @@ Declared as `"net": "VDD"` instead, the same layout reports
 `erc.missing_tie` ("not connected to declared net 'VDD'"); declaring `SRC`
 clears it with no finding left recorded. One entry per well class; use
 `tap_boxes` to scope an entry to particular wells.
+
+That matching is against the layout's **net labels**. A well class biased
+at a net no text in the stream names cannot be declared this way at all —
+it needs an `anchor` (issue #9067); see "A bias net no label names" below.
 
 A `ties[]` entry is evaluated in its own second extraction: the same
 `stackup`/`vias` graph, plus one extra conductor per tie — that tie's
@@ -1855,6 +1872,75 @@ letting `erc_status: "clean"` stand for an absence of evidence.
 `klt signoff`'s T1 item 11 needs no change for this either, for the same
 reason issue #2339's token needed none: the gate matches on the
 `erc.missing_tie:` work-identity prefix, not on the specific skip reason.
+
+#### A bias net no label names (`anchor`, issue #9067)
+
+`ties[].net` is matched against the layout's net labels. A generated analog
+block usually carries one text per port and none on its internal nets, so a
+well class biased at an internal net could not be graded: the label lookup
+found nothing, and every well of the class reported `erc.missing_tie`
+("not connected to declared net") whether or not it was strapped. A missing
+tap and a correct one read exactly the same; declaring the net in `nets[]`
+only added an `erc.unconnected_net` with `matched_islands: 0`, and
+disclosing the class as unexpressible recorded the omission honestly but
+left the wells unverified.
+
+`ties[].anchor` asks the connectivity engine directly. It is a caller
+**assertion** that "the `role` conductor inside `box` is net `net`":
+
+```json
+{
+  "name": "x_wells",
+  "well_layer": "21/0",
+  "tap_layer": "22/0",
+  "tap_requires": ["32/0"],
+  "connect_to": "metal1",
+  "net": "X",
+  "anchor": {"role": "metal1", "box": [1.0, 1.0, 2.0, 2.0]}
+}
+```
+
+Every well of the class is then graded against the extracted net of that
+conductor — labelled or not — exactly as a labelled tie is:
+
+| Stream | Result |
+| --- | --- |
+| Every well strapped to the anchored conductor | `erc_status: clean`; the tie is listed in `erc_coverage.checked_by_assertion` |
+| One well's tap contacts deleted | One `erc.missing_tie`, on that well alone |
+| Anchor box moved onto a foreign conductor | `erc.missing_tie` on every well of the class |
+
+`role` may be any `stackup` entry, not only `connect_to`: a bias net routed
+on metal2 and reaching the taps through via1 is anchored on `metal2`. The
+box must share area with the conductor (touching its edge is not enough),
+and the conductor inside it is located piece by piece, so an L- or
+ring-shaped strap anchors as well as a rectangle does.
+
+**A spec error, never a pass.** A box that overlaps no conductor of `role`
+asserts nothing, and a box whose conductors belong to more than one net
+leaves "the conductor in the box" undefined; both are rejected when the tie
+graph is extracted rather than resolved to a guess. An unknown `role` (a
+`vias[]` name is not a stackup role), a malformed box, and unknown keys
+inside `anchor` are rejected at spec validation.
+
+What an anchor is worth:
+
+- **It is an assertion.** Nothing in the stream corroborates "this
+  conductor is `X`": the verdict rests on the caller's word about which net
+  it is, which is why a non-degenerate anchored tie is named in
+  `erc_coverage.checked_by_assertion`, beside `tap_boxes`. A label on the
+  anchored conductor is not checked against `net`, and a text naming `net`
+  elsewhere in the stream is ignored for this tie — the anchor wins.
+- **It does not rescue a degenerate tie.** The skipped-work verdicts above
+  (a tap that cannot be told from a source/drain contact, a selection that
+  partitions nothing) still apply first: an anchored degenerate tie is
+  skipped, not asserted-checked.
+- **It leaves the stream alone.** Nothing is drawn or labelled, so
+  `provenance.input.content_hash` stays the hash of the unmodified file —
+  unlike a scratch label inserted to make the label lookup find the net.
+- **It resolves `ties[].net` for `erc.missing_tie` only.** A `nets[]` entry
+  of the same name still resolves by label (`erc.unconnected_net` counts
+  labelled islands, see above), and the substrate-body report still
+  attributes a tie by its label (#9068).
 
 ### Device bodies are not wires (`devices[]`, issue #2183)
 
@@ -3384,7 +3470,8 @@ any other checked, non-degenerate tie:
 - `checked_by_assertion` (array\<string\>, issue #2234) — the work
   identities whose **tap** region was derived (at least in part) from a
   caller assertion (`ties[].tap_boxes`) rather than pure PDK-marker
-  narrowing.
+  narrowing — or (issue #9067) whose **net** was named by one
+  (`ties[].anchor`) rather than resolved through label text.
 - `checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) — the
   work identities whose **well side** depends on a region or bias-class
   selection declared by the caller. For `ties[].well_layer: null`, the caller

@@ -298,6 +298,7 @@
         "klayout_tools.erc_substrate",
         "klayout_tools.erc_substrate_bodies",
         "klayout_tools.erc_supply_domain",
+        "klayout_tools.erc_tie_anchor",
         "klayout_tools.erc_ties",
         "klayout_tools.erc_well_regions"
       ]

@@ -128,11 +128,14 @@ from .erc_supply_domain import (
     parse_rail_bindings,
     run_supply_domain,
 )
+from .erc_tie_anchor import _resolve_anchor_nets
 from .erc_ties import (
+    _asserted_ties,
     _degenerate_tie_reasons,
     _register_tie_join,
     _tie_findings,
     _tie_skip_record,
+    match_net_clusters,
 )
 from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported for tests
     _boxes_region,
@@ -323,6 +326,13 @@ from .evidence_canonicalize import rerun_result_for
 #: and reachable only from a spec that declares the fragment *and* selects
 #: ``--deck gf180mcu``: a spec that omits it produces a byte-identical
 #: report, ``erc_coverage`` included. No bump.
+#: Issue #9067 adds the optional ``ties[].anchor`` sub-object (the caller's
+#: assertion that a stackup role's conductor inside a box *is* the tie's
+#: ``net``, for a bias net no stream label names; see
+#: ``erc_tie_anchor._anchor_nets``). No new output field or reason token: a
+#: non-degenerate anchored tie is named in the already-shipped
+#: ``erc_coverage.checked_by_assertion`` list, beside ``tap_boxes`` ties. A
+#: spec that declares none is byte-identical. No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -559,7 +569,9 @@ def _connectivity_coverage(
       *and* named again in the additional ``checked_by_assertion`` list this
       block carries (``asserted_ties``), so a consumer can tell it apart
       from a tie a bare ``tap_requires``/``tap_is_dedicated`` graded without
-      re-reading the spec document.
+      re-reading the spec document. So is (issue #9067) a tie whose *net*
+      rests on an ``anchor``; both feed ``asserted_ties``
+      (:func:`~klayout_tools.erc_ties._asserted_ties`).
 
     ``checked_by_well_assertion`` (``well_asserted_ties``, issue #2255) is
     the same idea applied one level down, and deliberately a **separate**
@@ -880,31 +892,6 @@ def _gate_is_floating(
         if round(region.area() * dbu2_um2, 9) != 0.0:
             return False
     return len(stackup) > 1
-
-
-def match_net_clusters(circuit: Any, name: str) -> list[Any]:
-    """Every net in ``circuit`` whose label set includes ``name``, one per
-    disconnected electrical island, sorted by ``cluster_id`` for
-    deterministic output.
-
-    When two *different* labels land on the same electrically-connected
-    net (a short), ``klayout.db.Net.expanded_name()`` joins every label
-    into one comma-separated string (e.g. ``"SHORTED_VDD,VSS"``) rather
-    than picking just one -- verified empirically for this issue. Matching
-    against the *split* label set (rather than plain equality, the way
-    ``power.py``'s ``run_power`` matches its un-shorted ``power_nets``) is
-    what lets a single declared name still resolve to a shorted net at
-    all -- an exact-equality match would silently see zero matches for
-    every name folded into a short, masking the short as
-    ``erc.unconnected_net`` instead of correctly finding it."""
-    return sorted(
-        (
-            net
-            for net in circuit.each_net()
-            if net.cluster_id != 0 and name in net.expanded_name().split(",")
-        ),
-        key=lambda net: net.cluster_id,
-    )
 
 
 def _declared_net_entry(
@@ -1766,6 +1753,10 @@ def _extract_connectivity(
     the tie ``name`` rather than on the shared ``well_layer``. The selection
     *narrows* the drawn layer in both spellings -- it never substitutes for it,
     which is what separates all four keys from ``well_boxes``.
+
+    A tie's ``anchor`` (issue #9067) resolves to ``anchor_nets`` on its
+    record once the graph is extracted; see
+    :mod:`klayout_tools.erc_tie_anchor`.
     """
     # Imported lazily, matching `load_layout`'s lazy `klayout.db` import.
     import klayout.db as kdb
@@ -1877,6 +1868,9 @@ def _extract_connectivity(
                 # non-degenerate asserted tie as `checked_by_assertion`
                 # (issue #2234).
                 "tap_asserted": bool(tie["tap_boxes"]),
+                # Issue #9067: the tie's *net* was named by an `anchor` --
+                # read, with `tap_asserted`, by `_asserted_ties`.
+                "anchor_asserted": tie.get("anchor") is not None,
                 # Whether the *well* side of this tie rested on caller-named
                 # coordinates rather than purely on drawn geometry -- read by
                 # `_connectivity_coverage`'s `checked_by_well_assertion`. Two
@@ -1926,6 +1920,9 @@ def _extract_connectivity(
         raise ErcError(
             f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
         )
+    # `anchor` (issue #9067): resolve each anchored tie's conductor to its
+    # net -- here, where `layout.dbu` lives; read by `_tie_findings`.
+    _resolve_anchor_nets(l2n, tie_layers, layout.dbu)
     return l2n, circuit, layer_index, tie_layers
 
 
@@ -2257,8 +2254,12 @@ def run_erc(
       (optional, issue #2169), "tap_excludes": ["<layer>/<datatype>", ...]
       (optional, issue #4194), "tap_is_dedicated": <bool> (optional, issue
       #2199), "tap_boxes": [[left, bottom, right, top], ...] (optional,
-      issue #2234), "connect_to": "<stackup role>", "net"}``. Drives the
-      ``erc.missing_tie`` finding; omitted entirely -> none are computed.
+      issue #2234), "connect_to": "<stackup role>", "net", "anchor":
+      {"role": "<stackup role>", "box": [left, bottom, right, top]}
+      (optional, issue #9067)}``. Drives the ``erc.missing_tie`` finding;
+      omitted entirely -> none are computed. An ``anchor`` asserts that the
+      stackup role's conductor inside ``box`` *is* ``net``, for a net no
+      text names; it outranks labels and is graded ``checked_by_assertion``.
       ``tap_requires`` intersects further layers into the tap so the spec
       can name the boolean a real PDK tap is drawn as (``Comp ∩ Nplus``);
       ``tap_excludes`` subtracts layers (``Comp - Pplus``, a tap defined by
@@ -2573,12 +2574,9 @@ def run_erc(
     )
     erc_findings.extend(supply_outcome.findings)
     # Issue #2234: non-degenerate ties whose tap region rests on a caller
-    # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
-    asserted_ties: set[str] = {
-        tie["name"]
-        for tie in tie_layers
-        if tie["tap_asserted"] and tie["name"] not in degenerate_ties
-    }
+    # assertion (`tap_boxes`) -- graded `checked_by_assertion`. Issue #9067
+    # extends that to a tie whose net rests on one (`anchor`).
+    asserted_ties = _asserted_ties(tie_layers, degenerate_ties)
     # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
     # region, or drawn shapes selected by literal boxes); its own
     # `checked_by_well_assertion` list, never folded into the tap-side one.
