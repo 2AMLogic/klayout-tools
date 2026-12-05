@@ -2232,9 +2232,13 @@ jobs:
     # 245-368 s over 14 PR and merge-group runs on 2026-12-05, the pytest
     # step 274-283 s in the two runs whose step timings were read. The
     # suites add 36 tests, which took 119-195 s of pytest on a shared
-    # worker host under load (KLayout 0.30.12), so the job should land
-    # roughly 400-550 s: inside the 900 s row, which is left alone. No CI
-    # run has measured the job with them yet.
+    # worker host under load (KLayout 0.30.12), so the job was expected to
+    # land roughly 400-550 s: inside the 900 s row, which is left alone.
+    # Measured on the first CI run with them (PR #9043, run 47529150800,
+    # 2026-12-05, GitHub-hosted ubuntu-24.04, cold PDK cache, warm
+    # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
+    # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
+    # offline .deb install, 6 s the cold ciel fetch + unpack.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2356,9 +2360,10 @@ jobs:
         # the library is 39 MB on disk in each gf180mcu variant and 7.8 MB
         # through `tar | zstd -3` (measured locally, 2026-12-05), so the
         # entry should grow by at most ~30 MiB, to about 212 MiB: still
-        # inside the budget. Its compressed size in CI has not been read
-        # yet; the first main-branch save under the new key is where to
-        # read it.
+        # inside the budget. The first main-branch save under the new key
+        # (run 47538132241, 2026-12-05) is 215,968,462 bytes compressed
+        # (206.0 MiB), 24.2 MiB over the 2026-12-02 entry: within that
+        # ~30 MiB bound, and inside the budget.
         id: pdk-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
