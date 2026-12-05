@@ -269,7 +269,7 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 | `options.abstract_cell_name_binding` | Opt-in, issue #8560. `true` runs the foundry runset behind klt's name-binding wrapper for `layout.abstract_cells` (below). Must be `true` or `false`, and requires a non-empty `layout.abstract_cells`. Default `false`: the unmodified-runset verdict. Echoed in `options` and replayed by `--check --rerun`. |
-| `options.power_connectivity` | Issue #9021. `false`, `true` or `{"expected_nets": {"<PIN>": "<NET>", ...}}` — the same shapes, parser and error messages as the `klayout` engine's `options.power_connectivity` (in the request table below), graded on the runset's own extracted netlist (see `power_connectivity` below). Default: omitted, the cross-instance consistency check. A wrong-shaped value is an application error (exit 1) before the runset is launched. Echoed verbatim in `options` (absent when omitted) and replayed by `--check --rerun`. |
+| `options.power_connectivity` | Issue #9021. `false`, `true` or `{"expected_nets": {"<PIN>": "<NET>", ...}}` — the same shapes, parser and error messages as the `klayout` engine's `options.power_connectivity` (in the request table below), graded on the runset's own extracted netlist (see `power_connectivity` below). `domains`, which the `klayout` engine also accepts (issue #8996), is not honored here yet and is refused with an application error rather than ignored (issue #9022). Default: omitted, the cross-instance consistency check. A wrong-shaped value is an application error (exit 1) before the runset is launched. Echoed verbatim in `options` (absent when omitted) and replayed by `--check --rerun`. |
 
 For `gf180mcu.lvs`, `layout.abstract_cells` accepts one case-sensitive cell-name
 glob or an array of globs. The layout top stays visible. Each matched pad is
@@ -844,7 +844,10 @@ emits no `power.*` finding; `{"expected_nets": {...}}` upgrades each named pin
 to the absolute `power.unexpected_pin_net` check and is echoed resolved
 (upper-cased, key-sorted) in `expected_nets`, with a named pin nothing was
 observed on listed in `unchecked_expected_pins`; `true` behaves as if the
-option were omitted. As on the other engines, the block never changes the
+option were omitted. `options.power_connectivity.domains` (issue #8996) is not
+honored on this engine yet (issue #9022): it is refused before the runset is
+launched, because accepting and ignoring it would report a consistency verdict
+that never saw the declared domains. As on the other engines, the block never changes the
 report's `status`. Evidence-relevant
 fields downstream consumers can key on: `engine`, `provenance.runset`
 (`deck_file`, `deck_vars`, `content_hash`, `klayout_application_version`,

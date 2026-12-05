@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .lvs_base import POWER_STATUS_MATCH, POWER_STATUS_MISMATCH
+from .lvs_base import POWER_STATUS_MATCH, POWER_STATUS_MISMATCH, LvsError
 
 #: ``power_pins_derivation.rule`` for this engine: no library pin-order data,
 #: so the power/ground universe is the extracted subcircuits' supply-named pins.
@@ -26,10 +26,24 @@ def parse_power_connectivity(
     vocabulary (``false``, ``true``, ``{"expected_nets": {...}}``) and refuse a
     wrong-shaped value with the same ``LvsError`` text. ``expected_nets`` is
     the upper-cased mapping, or ``None`` when none was declared.
+
+    ``domains`` (issue #8996) is accepted by that parser but this engine does not
+    grade it yet (issue #9022), so it is refused here rather than accepted and
+    ignored: a caller who declared per-instance domains would otherwise read a
+    consistency verdict that never saw them.
     """
     from .lvs_power import _parse_power_connectivity
 
     enabled, expected_nets, _echo = _parse_power_connectivity(options)
+    value = options.get("power_connectivity")
+    if isinstance(value, Mapping) and "domains" in value:
+        from .lvs_runset import RUNSET_ENGINE
+
+        raise LvsError(
+            "options.power_connectivity.domains is not supported by engine "
+            f"'{RUNSET_ENGINE}' (issue #9022); declare 'expected_nets' or use "
+            "engine 'klayout'"
+        )
     return enabled, expected_nets
 
 

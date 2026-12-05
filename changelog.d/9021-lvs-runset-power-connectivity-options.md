@@ -4,7 +4,9 @@
   got a `power.inconsistent_pin_net` finding whose named remedies (`expected_nets`, `false`)
   the engine rejected with an application error. The runset engine now takes the same
   `false`, `true` and `{"expected_nets": {...}}` shapes as the `klayout` engine, through the
-  same parser and with the same error messages. `false` reports `unchecked` with reason
+  same parser and with the same error messages; `domains` (#8996) is not graded by the runset
+  engine yet (#9022) and is refused with an application error rather than accepted and
+  ignored. `false` reports `unchecked` with reason
   `disabled by options.power_connectivity: false` and no `power.*` finding; `expected_nets`
   upgrades each named pin to the absolute `power.unexpected_pin_net` check, is echoed
   resolved (upper-cased, key-sorted) in `expected_nets`, and names pins nothing was observed
