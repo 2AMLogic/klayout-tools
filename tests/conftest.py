@@ -33,7 +33,6 @@ import klayout_tools
 from klayout_tools import _paths as paths_module
 from klayout_tools import (
     _version_scheme,
-    build_identity,
     sim_batch_image,
     sim_batch_runner_version,
 )
@@ -69,10 +68,11 @@ def real_build_identity_git(monkeypatch):
     real = SimpleNamespace(
         run=subprocess.run, SubprocessError=subprocess.SubprocessError
     )
-    # ``_version_scheme`` runs the live-checkout version probe for an
-    # editable install (issue #2823), so it needs the same protection.
-    for module in (build_identity, _version_scheme):
-        monkeypatch.setattr(module, "subprocess", real)
+    # Every git probe behind the build identity runs in ``_version_scheme``:
+    # its own live-checkout version probe for an editable install (issue
+    # #2823), and ``build_identity``'s as well, through its ``_git``
+    # (issue #9049).
+    monkeypatch.setattr(_version_scheme, "subprocess", real)
 
 
 @pytest.fixture

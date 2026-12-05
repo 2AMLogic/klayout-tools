@@ -303,7 +303,7 @@ def test_git_helper_never_raises_when_git_is_missing(monkeypatch, tmp_path):
     def _raise(*args, **kwargs):
         raise OSError("git not installed")
 
-    monkeypatch.setattr(build_identity.subprocess, "run", _raise)
+    monkeypatch.setattr(_version_scheme.subprocess, "run", _raise)
     assert build_identity._git(str(tmp_path), "rev-parse", "HEAD") is None
 
 
@@ -616,5 +616,5 @@ def test_version_flag_does_not_probe_git_for_unrelated_commands(monkeypatch):
     def _fail(*args, **kwargs):  # pragma: no cover - must not be reached
         raise AssertionError("git probed while merely building the parser")
 
-    monkeypatch.setattr(build_identity.subprocess, "run", _fail)
+    monkeypatch.setattr(subprocess, "run", _fail)
     create_parser().parse_args(["deck", "hash", "--deck", "sky130"])
