@@ -741,6 +741,7 @@
         "klayout_tools._capacitor_mf",
         "klayout_tools._device_map_fields",
         "klayout_tools._diode_card",
+        "klayout_tools._option_scale",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
         "klayout_tools.netlist",
