@@ -1673,6 +1673,7 @@ def _res_array_layout(
     poly_heads_only: bool = False,
     landing_min_um: float = 0.0,
     landing_grid_um: float = 0.0,
+    dbu_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1717,6 +1718,16 @@ def _res_array_layout(
     ``marker_contact_space_um`` (#3000) and ``landing_*`` (#8363) forward
     likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
+
+    ``dbu_um`` (issue #9076) is the output layout's database unit. A unit whose
+    pitch no landing grid governs -- a poly-body one, or a ``metal_level``
+    without a landing floor -- has ``unit length + spacing_um`` rounded *up* to
+    it, so every column starts on the dbu grid. Unsnapped, an off-dbu
+    ``spacing_um`` put each later column on a half-dbu offset, and the per-edge
+    rounding in :func:`_insert_boxes` drew some bodies 1 dbu long or short with
+    the ports half a dbu off their pads. A landing grid takes precedence and is
+    unchanged. ``0.0`` (the default) leaves the pitch unsnapped. The grid used
+    comes back as ``pitch_grid_um`` (``0.0`` = none).
     """
     unit = _res_unit_layout(
         length_um,
@@ -1731,10 +1742,11 @@ def _res_array_layout(
         landing_min_um,
         landing_grid_um,
     )
+    pitch_grid_um = landing_grid_um if landing_min_um else dbu_um
     pitch, effective_spacing_um = _res_column_pitch_um(
         unit["total_len_um"],
         max(spacing_um, min_spacing_um),
-        landing_grid_um if landing_min_um else 0.0,
+        pitch_grid_um,
     )
     # The same-layer clearance also applies between pads in folded rows.
     row_pitch = unit["pad_height_um"] + max(MIN_SAME_LAYER_SPACING_UM, min_spacing_um)
@@ -1831,6 +1843,7 @@ def _res_array_layout(
     return {
         "unit": unit,
         "pitch_um": pitch,
+        "pitch_grid_um": pitch_grid_um,
         "row_pitch_um": row_pitch,
         "cols_per_row": cols_per_row,
         "cells": cells,

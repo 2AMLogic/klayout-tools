@@ -1069,6 +1069,7 @@ def _res_array_describe(
         head_len_um,
         landing_min_um=floors["landing_min_um"],
         landing_grid_um=floors["landing_grid_um"],
+        dbu_um=dbu,
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1093,12 +1094,22 @@ def _res_array_describe(
         params["spacing_um"], floors["via_space_min_um"]
     )
     if effective_spacing_um > params["spacing_um"]:
-        reason = (
-            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
-            if spacing_snapped
-            else f"metal_level {metal_level}'s own end-via/landing spacing floor "
-            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
-        )
+        if not spacing_snapped:
+            reason = (
+                f"metal_level {metal_level}'s own end-via/landing spacing floor "
+                "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+            )
+        elif floors["landing_min_um"]:
+            reason = (
+                f"to align landings to the {floors['landing_grid_um']}um "
+                "manufacturing grid"
+            )
+        else:
+            reason = (
+                f"to round the column pitch up onto the {info['pitch_grid_um']}um "
+                "layout grid, so every unit starts on the grid and the gap never "
+                "shrinks"
+            )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
             f"{effective_spacing_um}um -- {reason}"

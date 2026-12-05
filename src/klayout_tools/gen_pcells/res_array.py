@@ -68,6 +68,7 @@ def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
         pcell.res_poly_heads_only,
         pcell.metal_res_landing_min_um,
         pcell.metal_res_landing_grid_um,
+        dbu_um=dbu,
     )
 
 

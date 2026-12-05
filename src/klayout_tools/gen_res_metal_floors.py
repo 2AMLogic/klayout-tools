@@ -280,10 +280,14 @@ def _res_column_pitch_um(
     if grid_um <= 0.0:
         return unit_length_um + gap_um, gap_um
     # The validated body and both end heads span whole grid steps.
-    # Round the gap up once so that even distant columns translate intact pads.
-    unit_steps = round(unit_length_um / grid_um)
-    gap_steps = math.ceil(gap_um / grid_um - _GRID_EPS)
-    return round((unit_steps + gap_steps) * grid_um, 9), round(gap_steps * grid_um, 9)
+    # Round the whole pitch up once so that even distant columns translate
+    # intact pads, and so the realised gap never falls below the request when
+    # the unit length is itself off the grid (issue #9076): rounding the two
+    # apart could take a half step off the unit and hand it to the gap.
+    pitch_um = round(
+        math.ceil((unit_length_um + gap_um) / grid_um - _GRID_EPS) * grid_um, 9
+    )
+    return pitch_um, max(0.0, round(pitch_um - unit_length_um, 9))
 
 
 def _check_metal_res_body(
