@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Release-workflow helper: setup check, push-and-open-PR, failure report (#6911).
+"""Release-workflow helper: release-PR lookup, setup check, push-and-open-PR,
+failure report (#6911).
 
-``.github/workflows/release.yml`` calls this so the three behaviours that
-decide whether a failed automated release is *recoverable* are tested code, not
-inline shell::
+``.github/workflows/release.yml`` calls this so what an automated release
+decides, before it starts and after it fails, is tested code, not inline
+shell::
 
+    release_ci.py count-release-prs --repo OWNER/NAME
     release_ci.py check-pr-setup --repo OWNER/NAME [--release-token]
     release_ci.py publish --repo OWNER/NAME --version X.Y.Z [--base main]
     release_ci.py report-failure --repo OWNER/NAME --run-id N [--run-url URL]
+
+``count-release-prs`` prints how many open PRs sit on a ``release/v*`` head,
+read from every page of the open-PR list. ``gh pr list`` without ``--limit``
+answers with the first 30, and the release PR can sit past them: it was 62nd
+of 72 on 2026-11-30, the workflow counted zero and built the branch a second
+time (#8416). A listing that fails, on its first page or a later one, is never
+a ``0``: nothing is printed, the reason goes to stderr and the exit status is
+1, so the step, which captures stdout, writes no ``open=`` value.
 
 ``check-pr-setup`` runs before anything is pushed. A readable
 ``can_approve_pull_request_reviews: false`` is a *confirmed* denial: it exits 1
@@ -35,7 +45,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,6 +105,46 @@ def _line(text: str) -> str:
 
 def _annotate(level: str, message: str) -> None:
     print(f"::{level}::{_line(message)}", flush=True)
+
+
+# --- count-release-prs -----------------------------------------------------
+
+
+RELEASE_BRANCH_PREFIX = "release/v"
+
+
+def count_release_branches(heads: Iterable[object]) -> int:
+    """How many open PRs, given every head branch, sit on a release branch.
+
+    A fork's PR counts like a same-repo one: only the branch name is compared,
+    as ``headRefName`` was under ``gh pr list``.
+    """
+    return sum(
+        1
+        for head in heads
+        if isinstance(head, str) and head.startswith(RELEASE_BRANCH_PREFIX)
+    )
+
+
+def cmd_count_release_prs(args, forge, _git) -> int:
+    """Print the count alone: the step captures stdout into ``open=``.
+
+    A failed listing is reported on stderr, where that capture cannot swallow
+    it, and prints no count at all.
+    """
+    try:
+        count = count_release_branches(forge.open_pull_heads())
+    except ForgeError as exc:
+        print(
+            f"release_ci.py: could not list the open pull requests of {args.repo} "
+            f"({exc}); whether a release PR is already open is unknown, not zero, "
+            "so no release branch was prepared. Re-run the Release workflow once "
+            "the listing answers.",
+            file=sys.stderr,
+        )
+        return 1
+    print(count)
+    return 0
 
 
 # --- check-pr-setup --------------------------------------------------------
@@ -369,6 +419,11 @@ def cmd_report_failure(args, forge, _git) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    count = sub.add_parser(
+        "count-release-prs", help="count the open PRs on release branches"
+    )
+    count.add_argument("--repo", required=True)
+    count.set_defaults(handler=cmd_count_release_prs)
     setup = sub.add_parser("check-pr-setup", help="probe PR-creation permission")
     setup.add_argument("--repo", required=True)
     setup.add_argument("--release-token", action="store_true")
