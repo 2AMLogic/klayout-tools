@@ -839,15 +839,21 @@ goes to the batch fleet with no per-repo request edit. It is a *preference*:
 when it names an off-host backend (`batch`/`remote`) it steps back to `local`
 for a single-unit run (one corner, or a `decks[]` list of one deck, does not
 repay a Spot boot) or an `engine: "xyce"` request (the off-host toolchain
-pins ngspice). With `--resume` or `options.resume`, a `remote` host default
-always steps back to `local`. A `batch` host default uses `local` to recover
-a lone `checkpoint.json`. Retained batch state keeps a compatible request
-on the fleet even with one unit outstanding
+pins ngspice). For a corner grid, `--resume` or `options.resume` adds
+these rules. A `remote` host default always steps back to `local`. A `batch`
+host default uses `local` to recover a lone `checkpoint.json`. Retained batch
+state keeps a compatible request on the fleet even with one unit outstanding
 ([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). With
 nothing to recover, a `batch` host default dispatches the first run just as
 it would without `--resume`
 ([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949); see
-"Recovering from the same output directory" below). An explicit flag or
+"Recovering from the same output directory" below). A deck list does not
+follow those corner-grid rules: a one-deck list steps back to `local` like
+any single unit, and a list of more than one deck keeps the off-host default
+regardless of `options.resume` — on `batch` a resume is supported, and on
+`remote` it is refused outright (an error, not a step-back). See "Resuming a
+deck run" below for the supported backends and per-unit recovery. An
+explicit flag or
 request field is never overridden —
 pass `--backend local` to keep a multi-corner run on the host on purpose.
 
