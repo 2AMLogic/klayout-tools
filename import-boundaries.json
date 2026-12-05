@@ -1247,6 +1247,7 @@
         "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_version_remedy",
+        "klayout_tools.sim_batch_runner_version",
         "klayout_tools.sim_batch_warn",
         "klayout_tools.sim_batch_worker_engine_build",
         "klayout_tools.sim_commands",
