@@ -12,19 +12,15 @@ MICRONS` truth, which a DEF *reader* must keep using), so the two coexist
 rather than one replacing the other.
 """
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.pdk_output_dbu import required_stream_dbu, resolve_output_dbu
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe
-    plus the `libs_ref` asset the tech-LEF resolver enumerates)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    (variant_dir / "libs.ref").mkdir()
-    return variant_dir
+_make_install = partial(make_install, assets=("libs_ref",))
 
 
 def _write_tech_lef(variant_dir, cell_library, corner, database_microns):
