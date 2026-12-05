@@ -531,6 +531,7 @@
         "klayout_tools.gen_compose_landing_pads",
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
+        "klayout_tools.gen_compose_layer_suggest",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
@@ -622,6 +623,7 @@
         "klayout_tools.layout_plan_flavors",
         "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
+        "klayout_tools.layout_plan_route_fallback",
         "klayout_tools.layout_plan_routing"
       ]
     },
@@ -1886,6 +1888,11 @@
       "consumer": "layout_metrics",
       "exporter": "layers",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "layout_plan",
+      "exporter": "drc",
+      "reason": "A complete fallback route must pass the curated DRC deck before layout-plan can select it (#8633)."
     },
     {
       "consumer": "layout_plan",
