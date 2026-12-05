@@ -15,6 +15,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
+from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import GenComposeError, compose
 from klayout_tools.gen_compose_landing_pads import _make_landing_pad_side_um
 from klayout_tools.gen_compose_well_tap import (
@@ -27,6 +28,10 @@ from klayout_tools.gen_compose_well_tap_site import (
     enclosure_margin,
     stack_for,
     tap_floor,
+)
+from klayout_tools.gen_layer_params import (
+    _ring_implant_margin_um,
+    _ring_tap_implant_layer,
 )
 from test_gen_compose import _make_install
 from test_gen_compose_well_tap import (
@@ -107,6 +112,53 @@ def test_site_needs_room_for_the_implant_too(tmp_path, port_x, extra, constraint
     assert constraint in failed["reason"]
 
 
+@pytest.mark.parametrize(("port_x", "short"), [(3.0, "0.19"), (2.95, "0.14")])
+def test_sky130_well_enclosure_is_read_off_the_deck(tmp_path, port_x, short):
+    """Issue #9037: a sky130A tap flush with the well edge used to pass; the
+    deck's ``difftap.10`` margin now bounds the site."""
+    request = _request(tmp_path, "sky130", port_x=port_x)
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    (failed,) = compose(request)["well_taps"]["failed"]
+    assert (
+        "(64, 20) must enclose it by 0.18um (tap.enclosed.nwell.1)" in failed["reason"]
+    )
+    assert f"the well falls {short}um short" in failed["reason"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "constraint"),
+    [
+        (
+            ("pimplant", 2.9, 0.8, 3.4, 1.2),
+            "would cover the block's own (94, 20) geometry",
+        ),
+        (
+            ("implant", 3.135, 0.8, 3.6, 1.2),
+            "would come within 0.38um of the block's own (93, 44) ('nsdm.space.1')",
+        ),
+    ],
+    ids=["over-the-opposite-implant", "implant-too-close"],
+)
+def test_sky130_site_needs_room_for_the_nsdm_too(tmp_path, extra, constraint):
+    """sky130A's tie carries ``nsdm`` (issue #9037): like gf180mcu's Nplus,
+    it may cover no psdm and keeps ``nsdm.space.1`` from the block's own nsdm."""
+    request = _request(tmp_path, "sky130", extra=(extra,))
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    (failed,) = compose(request)["well_taps"]["failed"]
+    assert constraint in failed["reason"]
+
+
+def test_sky130_tie_nsdm_may_touch_the_blocks_own_nsdm(tmp_path):
+    """Touching merges two shapes of one doping, which is legal: the tie is
+    drawn and the composed layout stays clean."""
+    request = _request(tmp_path, "sky130", extra=(("implant", 2.935, 0.8, 3.4, 1.2),))
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    report = compose(request)
+
+    assert report["well_taps"]["applied"] == {"N": [dict(_TIE)]}
+    assert run_drc(report["gds_path"], "sky130")["violation_count"] == 0
+
+
 def _cut_well(request, family, *cuts):
     """Remove each ``(x0, y0, x1, y1)`` um box from the WELL cell's well."""
     path = request["blocks"][0]["cell"]["gds_path"]
@@ -129,7 +181,11 @@ def _ring_corner(grow):
 
 @pytest.mark.parametrize(
     ("family", "margin", "short"),
-    [("gf180mcu", 0.12, "0.054"), ("sg13g2", 0.24, "0.108")],
+    [
+        ("gf180mcu", 0.12, "0.054"),
+        ("sg13g2", 0.24, "0.108"),
+        ("sky130", 0.18, "0.081"),
+    ],
 )
 def test_well_corner_inside_the_enclosure_ring_leaves_the_tap_short(
     tmp_path, family, margin, short
@@ -151,7 +207,10 @@ def test_well_corner_inside_the_enclosure_ring_leaves_the_tap_short(
     assert f"the well falls {short}um short" in failed["reason"]
 
 
-@pytest.mark.parametrize(("family", "margin"), [("gf180mcu", 0.12), ("sg13g2", 0.24)])
+@pytest.mark.parametrize(
+    ("family", "margin"),
+    [("gf180mcu", 0.12), ("sg13g2", 0.24), ("sky130", 0.18)],
+)
 def test_well_shortfall_is_measured_square_not_bevelled(tmp_path, family, margin):
     """A well ending 0.03um inside the ring on both axes must grow 0.03um --
     not the 0.06um a 45-degree-bevelled growth would need to reach the ring's
@@ -223,11 +282,14 @@ def test_stack_and_margins_are_read_off_the_decks(tmp_path):
         assert stack.well == deck.nwell and stack.contact == deck.contact
         assert stack.conductor == deck.metals[0]
         assert stack.tap == (deck.tap or deck.active)
-        assert stack.implant == (None if deck.tap else deck.tap_nplus)
-    # sky130A's dedicated tap needs no implant and has no curated well rule;
-    # gf180mcu's and sg13g2's ties are scoped by their implants.
+        # An implant-derived tie carries the extraction deck's own tap
+        # implant; sky130A's dedicated `tap` carries the `nsdm` a `klt gen`
+        # ring tie gets, at the ring's margin (issue #9037).
+        assert stack.implant == ((93, 44) if deck.tap else deck.tap_nplus)
     sky130 = stack_for(get_extraction_deck("sky130"), "sky130A")
-    assert sky130.implant is None and sky130.implant_margin_um == 0.0
+    assert sky130.implant_margin_um == _ring_implant_margin_um("sky130") == 0.125
+    implant = _ring_tap_implant_layer("sky130", well_tie=True)
+    assert (implant.layer, implant.datatype) == sky130.implant
     gf180 = stack_for(get_extraction_deck("gf180mcu"), "gf180mcuD")
     assert gf180.implant == (32, 0) and gf180.implant_margin_um == 0.16
     assert enclosure_margin("gf180mcuD", (21, 0), (22, 0)) == (
@@ -238,7 +300,12 @@ def test_stack_and_margins_are_read_off_the_decks(tmp_path):
         0.24,
         "nwell.enclosing.nactiv.1",
     )
-    assert enclosure_margin("sky130A", (64, 20), (65, 44)) is None
+    # sky130A's well enclosure is difftap.10, scoped to the tap's nsdm; the
+    # p+ doping has no transcribed rule.
+    expected = (0.18, "tap.enclosed.nwell.1")
+    assert enclosure_margin("sky130A", (64, 20), (65, 44), (93, 44)) == expected
+    assert enclosure_margin("sky130A", (64, 20), (65, 44)) == expected
+    assert enclosure_margin("sky130A", (64, 20), (65, 44), (94, 20)) is None
 
 
 def test_tap_floor_rejects_a_landing_pad_override_below_it(tmp_path):

@@ -11561,9 +11561,9 @@ def test_sky130_short_gate_pad_and_ring_well_clear_magic_rules(
     tmp_path, pdk_root, l_um, gate_contact
 ):
     """Issue #3115: Magic's sky130 `poly.4` (poly to unrelated diffusion,
-    0.075um) and `diff/tap.10` (nwell overlap of n-tap, 0.18um) -- neither in
-    the curated deck -- are met for a `flavor="pfet"` diff_pair with a guard
-    ring, for gate lengths below and at/above the 0.42um landing-pad width."""
+    0.075um, not in the curated deck) and `difftap.10` (nwell overlap of n-tap,
+    0.18um -- `tap.enclosed.nwell.1` since #9037) are met for a `flavor="pfet"`
+    diff_pair with a guard ring, below and at/above the 0.42um landing-pad width."""
     import klayout.db as kdb
 
     output = tmp_path / "dp.gds"

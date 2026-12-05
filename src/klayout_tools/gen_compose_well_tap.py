@@ -12,13 +12,13 @@ connection possible, requested per endpoint with
     {"net": "N", "pins": [...], "well_taps": [{"block": "WEST", "port": "B"}]}
 
 The repair is one well tie at the named endpoint (:mod:`.gen_compose_well_tap_site`
-reads it off the family's own decks: sky130A a ``tap``/licon1/li1 stack,
-gf180mcu and sg13g2 Nplus- or nSD-covered diffusion, a contact and the first
+reads it off the family's own decks: sky130A ``tap`` under ``nsdm``, gf180mcu
+and sg13g2 Nplus- or nSD-covered diffusion, a contact and the first
 conductor). The tie is the ladder the diffusion-class branch of
 :func:`.gen_compose_routing._resolve_via_drop_layer` already draws for a
 ``tap``/``active`` port -- the contact cut, its landing pads on the diffusion
 and on the first conductor, and the ordinary metals ladder up to the
-backbone -- plus the implant on the two families that need one. A repaired
+backbone -- plus the implant over the tie's diffusion. A repaired
 endpoint is therefore routed by the ordinary router under every ordinary
 check, and the GDS a caller gets by replaying the request is the GDS the
 planner accepted.
@@ -168,9 +168,10 @@ def draw_implant(
 ) -> None:
     """Draw the implant a well-tap tie needs under its diffusion landing.
 
-    No-op for every other drop and landing: only a well tap's ``tap`` landing
-    on a family whose tie is implant-derived (gf180mcu, sg13g2) draws one
-    square, the tap landing grown by the stack's implant margin.
+    No-op for every other drop and landing, and for a tie whose family
+    draws no implant: only a well tap's ``tap`` landing on a family whose
+    tie carries one (gf180mcu, sg13g2, sky130) draws a square, the tap
+    landing grown by the stack's implant margin.
     """
     tap = drop.get("well_tap")
     if tap is None or tap["implant"] is None or landing_pair != tap["tap"]:
@@ -305,19 +306,19 @@ def with_report(response: dict[str, Any], log: WellTapLog) -> dict[str, Any]:
     ``applied`` drew without resolving the decks itself.
     """
     deck = log.deck
-    if deck is None or not (log.suggested or log.applied or log.failed):
+    stack = None if deck is None else stack_for(deck, log.variant)
+    if stack is None or not (log.suggested or log.applied or log.failed):
         return response
-    implant = None if deck.tap is not None else _layer_json(deck.tap_nplus)
     response["well_taps"] = {
         "suggested": log.suggested,
         "applied": log.applied,
         "failed": log.failed,
         "stack": {
-            "well": _layer_json(deck.nwell),
-            "tap": _layer_json(deck.tap or deck.active),
-            "implant": implant,
-            "contact": _layer_json(deck.contact),
-            "conductor": _layer_json(deck.metals[0]),
+            "well": _layer_json(stack.well),
+            "tap": _layer_json(stack.tap),
+            "implant": None if stack.implant is None else _layer_json(stack.implant),
+            "contact": _layer_json(stack.contact),
+            "conductor": _layer_json(stack.conductor),
         },
     }
     return response

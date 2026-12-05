@@ -29,6 +29,7 @@ from klayout_tools.decks import get_extraction_deck
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_compose import compose
+from klayout_tools.gen_compose_well_tap_site import stack_for
 from klayout_tools.lvs import run_lvs
 from test_gen_compose import _make_install
 
@@ -41,7 +42,7 @@ _FAMILIES = {
         "well": (64, 20),
         "active": (65, 20),
         "tap": (65, 44),
-        "implant": None,
+        "implant": (93, 44),
         "poly": (66, 20),
         "pimplant": (94, 20),
         "contact": (66, 44),
@@ -87,7 +88,7 @@ _FAMILIES = {
 #: via-drop landing pad draws by default, and how far the TIED cell's author
 #: extended its implant past the tie.
 _TAP = 0.42
-_TIE_MARGIN = {"sky130": 0.0, "gf180mcu": 0.16, "sg13g2": 0.18}
+_TIE_MARGIN = {"sky130": 0.125, "gf180mcu": 0.16, "sg13g2": 0.18}
 #: The well-tap request, as ``well_taps.suggested`` spells it.
 _TIE = {"block": "WELL", "port": "B"}
 
@@ -276,16 +277,17 @@ def test_ordinary_compose_names_the_repair_and_replay_connects_the_well(
     assert taps["suggested"] == {"N": [dict(_TIE)]}
     assert taps["applied"] == {} and taps["failed"] == []
     deck = get_extraction_deck(family)
+    stack = stack_for(deck, _FAMILIES[family]["variant"])
 
     def layer_json(layer):
         return None if layer is None else {"layer": layer[0], "datatype": layer[1]}
 
     assert taps["stack"] == {
-        "well": layer_json(deck.nwell),
-        "tap": layer_json(deck.tap or deck.active),
-        "implant": layer_json(None if deck.tap else deck.tap_nplus),
-        "contact": layer_json(deck.contact),
-        "conductor": layer_json(deck.metals[0]),
+        "well": layer_json(stack.well),
+        "tap": layer_json(stack.tap),
+        "implant": layer_json(stack.implant),
+        "contact": layer_json(stack.contact),
+        "conductor": layer_json(stack.conductor),
     }
     reason = open_report["nets"][0]["legs"][0]["reason"]
     assert "'B' on block 'WELL'" in reason and str(deck.nwell) in reason
@@ -428,3 +430,27 @@ def test_a_tie_on_a_net_that_stays_open_is_not_reported_as_drawn(tmp_path):
     assert not report.get("well_taps", {}).get("applied")
     for layer in (_FAMILIES["sky130"]["tap"], _FAMILIES["sky130"]["contact"]):
         assert _top_shapes(report["gds_path"], layer) == 0
+
+
+def test_sky130_tie_carries_nsdm_and_the_well_encloses_it_as_the_deck_demands(
+    tmp_path,
+):
+    """Issue #9037: sky130A's tie is ``tap`` under ``nsdm``, drawn with the
+    margin a ``klt gen`` ring tie gets, and the site holds it to the deck's
+    own ``difftap.10`` well enclosure."""
+    request = _request(tmp_path, "sky130")
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    report = compose(request)
+
+    assert report["well_taps"]["stack"]["implant"] == {"layer": 93, "datatype": 44}
+    layout = kdb.Layout()
+    layout.read(report["gds_path"])
+    top = layout.top_cell()
+    tap = kdb.Region(top.shapes(layout.layer(65, 44)))
+    (nsdm,) = list(kdb.Region(top.shapes(layout.layer(93, 44))).each())
+    assert nsdm.bbox() == tap.bbox().enlarged(125, 125)
+
+    drc = run_drc(report["gds_path"], "sky130")
+    assert drc["violation_count"] == 0, drc["rule_counts"]
+    assert "tap.enclosed.nwell.1" not in drc["coverage"]["rules_skipped"]
+    assert drc["rule_counts"].get("tap.enclosed.nwell.1", 0) == 0

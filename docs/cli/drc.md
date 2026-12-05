@@ -370,7 +370,7 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 150,
+  "rule_count": 154,
   "groups": {
     "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 5, "poly": 1, "...": 0 }
@@ -564,7 +564,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 150,
+  "deck_rule_count": 154,
   "subset": true
 }
 ```
@@ -604,7 +604,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 5 of 150 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2714,12 +2714,12 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 150
+design rule manual (which spans hundreds of rules). It currently covers 154
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
 `tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
-`nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
+`nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
 manufacturing-grid/corner-angle (`OFFGRID`) group across 38 layers (issue
 #2642, see "Manufacturing grid and corner angle" below) — transcribed
 directly from the official
@@ -2739,16 +2739,16 @@ Broken down by check kind:
 | kind         | count |
 | ------------ | ----: |
 | `width`      |    23 |
-| `space`      |    13 |
+| `space`      |    16 |
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
-| `enclosed`   |     2 |
+| `enclosed`   |     3 |
 | `enclosing_adjacent` | 4 |
 | `separation` |     2 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
 | `angle`      |    37 |
-| **total**    |**150**|
+| **total**    |**154**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -2766,7 +2766,7 @@ five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936 — see below.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, and `tap.enclosed.nwell.1`, issue #9037 — see below.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -2788,12 +2788,23 @@ drc` cleanly on the very layer its own extraction correctness depends on.
 `nwell.space.1` uses this engine's `"isolated"` check kind (issue #1654),
 matching its source rule's own `isolated` semantics exactly: spacing is
 measured between distinct nwell polygons only, never a concave notch carved
-into one merged nwell polygon — see its own docstring in `sky130.py`. Two more
-official well rules — `nwell`'s enclosure of opposite-type diffusion/tap
-(`difftap.8`/`difftap.10`, both scoped to a `psdm`/`nsdm` implant-layer
-boolean expression no `klt gen` generator draws today) — are deliberately
-**not** transcribed; see the "nwell (well-layer) rule coverage" note in
-`sky130.py`'s own module docstring for the full reasoning.
+into one merged nwell polygon — see its own docstring in `sky130.py`. One more
+official well rule — `difftap.8`, `nwell`'s 0.18 µm enclosure of p+ diffusion
+(`diff.and(psdm)`) — is deliberately **not** transcribed; see the "nwell
+(well-layer) rule coverage" note in `sky130.py`'s own module docstring for
+the full reasoning.
+
+`tap.enclosed.nwell.1` (issue #9037) transcribes its n+ tap counterpart
+`difftap.10` ("min. n+tap enclosure by nwell", 0.18 µm): an n+ tap -- a `tap`
+polygon under `nsdm`, which is what a well tie is -- must be enclosed by
+`nwell` by 0.18 µm. The scope is a `DerivedLayer(mode="overlapping")` selection of
+the whole `tap` polygons that share area with `nsdm` — the source clips `tap`
+to `nsdm`, so a tap only partly under its implant is measured whole here —
+and the source's `tap.not(uhvi)` exemption is not modelled, so a tap inside
+`uhvi` is held to the same margin; both differences are strict. A tap no
+`nsdm` covers, a tap under `psdm`, and an `nsdm`-covered tap that touches no
+`nwell` (a substrate tie) are not flagged, so a layout drawing no `tap` at
+all (every `sky130_fd_sc_hd` cell) leaves the rule skipped.
 
 **Precision-poly-resistor head rules are not checked (issue #3077).** The
 deck has no rule for the contacts on a precision poly resistor's heads:
@@ -5726,7 +5737,8 @@ compound rule), issue #2594's `licon1.width.1`/`mcon.width.1` cite
 and issue #3031's `nwell.enclosed.hvi.1` cites `nwell.9`, and issue #2934's six `npc`/`nsdm`/`psdm` width and spacing rules cite `npc.1`/`npc.2`/`nsdm.1`/`psdm.1`/`n/psdm.1`, and #3316's four
 `enclosing_adjacent` rules cite `via.5a`/`m2.5`/`via2.5`/`via3.5`,
 and issue #5251's six enclosure rules cite `licon.5`/`licon.8`/`via.4a`/`via2.4`/`via3.4`/`via4.4`,
-so 140 of its 153 rules are covered.
+and #9037's `tap.enclosed.nwell.1` cites `difftap.10`,
+so 141 of its 154 rules are covered.
 
 ### The golden-pair manifest (`tests/golden_deck/`)
 

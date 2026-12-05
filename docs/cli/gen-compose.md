@@ -2252,9 +2252,9 @@ on a well. Ordinary compose therefore reports such a net unroutable (exit
 that request: the endpoints of the net to tie to their own well with the
 family's own stack, drawn at the pin's position.
 
-| Family | Tie drawn at the pin | Read from the extraction deck |
+| Family | Tie drawn at the pin | Read from |
 | --- | --- | --- |
-| sky130A | `tap` (65/44), `licon1` (66/44), `li1` (67/20) | `tap`, `contact`, `metals[0]` |
+| sky130A | `tap` (65/44) under `nsdm` (93/44), `licon1` (66/44), `li1` (67/20) | `tap`, `contact`, `metals[0]`; the implant a `klt gen` well-tie ring gets, at the ring's margin |
 | gf180mcu | `Comp` (22/0) under `Nplus` (32/0), `Contact` (33/0), `Metal1` (34/0) | `active`, `tap_nplus`, `contact`, `metals[0]` |
 | sg13g2 | `Activ` (1/0) under `nSD` (7/0), `Cont` (6/0), `Metal1` (8/0) | `active`, `tap_nplus`, `contact`, `metals[0]` |
 
@@ -2266,13 +2266,16 @@ implant's reach past the diffusion (gf180mcu `nplus.enclosing.comp.1`; where
 the deck transcribes no implant rule, as for sg13g2's nSD, the margin the
 `klt gen` generators keep around a tie) and the well's enclosure of the tap
 (`nwell.enclosing.comp.1` on gf180mcu, `nwell.enclosing.nactiv.1` on
-sg13g2). No per-PDK table lives outside the decks.
+sg13g2, and `tap.enclosed.nwell.1` -- sky130's `difftap.10` -- on sky130A).
+No per-PDK table lives outside the decks.
 
-The repair follows the decks as they stand. sky130A's compound implant and
-well rules (`difftap.8`-`difftap.11`, which tie a well tap to its `nsdm` and
-to 0.18 µm of `Nwell` around it) are in the curated sky130 deck's
-`unmodeled_rules`, so the tie is drawn without an implant and may sit flush
-with the well edge; a signoff deck may still flag both (#9037).
+sky130A's compound implant rules other than `difftap.10` (`difftap.8`/`9`/
+`11` and the `n/psdm.*` rules, which scope an implant to its diffusion and
+keep the two dopings apart) are still in the curated sky130 deck's
+`unmodeled_rules`, so the tie's own `nsdm` is drawn to the margin `klt gen`
+keeps around a ring tie (0.125 µm, `n/psdm.5b`) rather than read off a deck
+rule, and the site check keeps it off the block's own `psdm` and `nsdm`
+(#9037); a signoff deck may still flag what those rules cover.
 
 ```json
 {
@@ -2298,7 +2301,7 @@ reports what to add:
   "stack": {
     "well": { "layer": 64, "datatype": 20 },
     "tap": { "layer": 65, "datatype": 44 },
-    "implant": null,
+    "implant": { "layer": 93, "datatype": 44 },
     "contact": { "layer": 66, "datatype": 44 },
     "conductor": { "layer": 67, "datatype": 20 }
   }
@@ -2311,7 +2314,7 @@ again. The tie is drawn, the net routes, and `applied` records it.
 A site is resolved before routing, and the tie is drawn only when the tap,
 with the deck's well enclosure, lies inside the well under the pin; when it
 stays clear of the block's own diffusion and gates by the deck's same-layer
-spacing; and when its implant (gf180mcu, sg13g2) covers no other diffusion
+spacing; and when its implant (every family above) covers no other diffusion
 and none of the opposite implant. Otherwise the net stays open, `failed[]`
 names the endpoint and the constraint, and the leg's `reason` repeats it.
 No other position is tried: move the port, or tie the well in the block's
@@ -2608,7 +2611,7 @@ exit codes).
 | `connectivity[].layer_role` | string | Optional (issue #1655). The layer *role* **this net** routes on, overriding `routing.layer_role` for every one of its legs — resolved through the same per-PDK-family role→layer table `routing.layer_role` is, with the same unknown-role/no-layer-in-this-family errors (exit 1) re-labelled to name this field. This is what lets one `gen-compose` call draw a **non-planar** net graph, which no single plane can carry however the blocks are placed — see "Per-net routing planes (`connectivity[].layer_role`, #1655)" below and the decision record [`docs/design/gen-compose-per-net-layer.md`](../design/gen-compose-per-net-layer.md). A net that names its own plane is **not** retried onto `routing.cross_block_layer_role` (explicit wins over the automatic fallback); a net that names none keeps that fallback exactly as before. Omitting it changes nothing. |
 | `connectivity[].width_um` | number | Optional (issue #1655). The width **this net** draws at, overriding `routing.width_um`. Must be `> 0`. Whether given or inherited, it is floored against the plane this net actually routes on, from the same curated deck `klt drc` judges the output with — an *inherited* width that does not clear a named plane's stricter floor is an application error (exit 1) naming this field as the fix, never a silent widening of `routing.width_um` for every other net (the #1620 rule, applied per net). |
 | `connectivity[].legs[].layer_role`/`.width_um` | string / number | Optional (issue #1655). The per-*leg* tier of the two fields above: the plane (and width) **this one named leg** draws on, overriding the net's own. Resolved and floored exactly as the net-level fields are. `layer_role` — and only `layer_role`, exactly as at the net level — exempts the leg from the cross-block fallback: a layer-pinned leg is never retried onto `routing.cross_block_layer_role`, and if it is rejected on the plane it named it is reported `routed: false` rather than silently re-routed on the net's own plane by the automatic spanning-tree search (that pin pair is skipped there; the net may still reach those pins indirectly through other pins). A leg naming only `width_um` draws wider on the net's own plane and keeps every fallback an ordinary leg has. This is how a single net's legs span two planes; they stitch together at the leg's own endpoint pins through the existing #454 via-drop, which already drops every leg to each pin's own reported layer. |
-| `connectivity[].well_taps` | array\<object\> | Optional (issue #8879). Endpoints of **this net** to repair with a well tie: `[{"block": "WEST", "port": "B"}]`, each naming one of the entry's own `pins[]` drawn on the PDK's well layer. Ordinary compose leaves a metal route to a bare well pin open (no via reaches a well); with the endpoint named here, the router draws the family's deck-derived tie at the pin -- sky130A `tap`/`licon1`/`li1`, gf180mcu Nplus-covered `Comp`/`Contact`/`Metal1`, sg13g2 nSD-covered `Activ`/`Cont`/`Metal1` -- and routes the net through it. A site without room for a legal tie leaves the net open and reports the constraint. An entry that is not a `{block, port}` object, names a port that is not one of this net's pins, repeats an endpoint, or names a pin not drawn on the well layer is an application error (exit 1). Ignored in a declare-only request. Omitting it changes nothing. See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
+| `connectivity[].well_taps` | array\<object\> | Optional (issue #8879). Endpoints of **this net** to repair with a well tie: `[{"block": "WEST", "port": "B"}]`, each naming one of the entry's own `pins[]` drawn on the PDK's well layer. Ordinary compose leaves a metal route to a bare well pin open (no via reaches a well); with the endpoint named here, the router draws the family's deck-derived tie at the pin -- sky130A `nsdm`-covered `tap`/`licon1`/`li1`, gf180mcu Nplus-covered `Comp`/`Contact`/`Metal1`, sg13g2 nSD-covered `Activ`/`Cont`/`Metal1` -- and routes the net through it. A site without room for a legal tie leaves the net open and reports the constraint. An entry that is not a `{block, port}` object, names a port that is not one of this net's pins, repeats an endpoint, or names a pin not drawn on the well layer is an application error (exit 1). Ignored in a declare-only request. Omitting it changes nothing. See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `pins[]` | array\<object\> | Optional. One entry per single-pin top-level net to label **without routing** (#210) — e.g. a device gate, a bias/supply pad. Omitting it entirely changes nothing. Each entry names **exactly one** port (unlike `connectivity[]`'s 2+ `pins`). See fields below. |
 | `pins[].net` | string | Caller-chosen net name written as the `kdb.Text` label on the port, and echoed in the response. Required and non-empty. |
 | `pins[].block` | string | A `blocks[].id`. Referencing an unknown `id` is an application error (exit 1). |
@@ -2733,7 +2736,7 @@ exit codes).
 | `pins[]` | array\<object\> | One entry per request `pins[]` item (#210), in request order: `net`, `block`, `port` (all echoed) plus `labelled` (boolean — `true` when a label text exists in the written stream for the pin, whether placed at the port or supplied by the router for a `connectivity[]` net of the same name; `false` when none was written — the port's layer has no label convention, or its net's route drew no label — matching a `drc_hints.notes[]` entry); entries whose request carried `request` also carry `requested` / `achieved` (#3971, see below). Always present; **empty when the request supplied no `pins[]`** (backward compatible). |
 | `unrouted_nets[]` | array\<string\> | Net labels the router could not *fully* connect — an unroutable 2-pin net, or a bundle net whose pins could not all be joined into one spanning tree (#1073), including a `status: "partial"` net that drew some but not all of its legs (#1169; see `nets[].status` to tell partial from fully-unrouted). Under a declare-only request (#1188), **every** `connectivity[]` net lands here (nothing was routed by request, not by failure — see `nets[].legs[].reason`). Always present, empty when everything routed. **A non-empty array is a partial success** (exit code `3`), not silently dropped connectivity. A listed net's *drawn* legs (if any — `nets[].legs[]`/`nets[].status` say which) are still real, DRC-checked metal; only the stranded pins are left for the caller to wire themselves. To find which already-routed net blocked a listed net's rejected legs, look the label up in `nets[]` and read `legs[].blocking_net` (#6961, see the section below) — no reason-prose parsing needed. |
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
-| `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant` (`null` on sky130A), `contact` and `conductor`, each `{layer, datatype}`). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
+| `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
 | `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |

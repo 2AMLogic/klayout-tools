@@ -363,6 +363,7 @@
       "rpm.ongrid.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
@@ -475,7 +476,6 @@
       "depmos.8",
       "depmos.9a",
       "depmos.9b",
-      "difftap.10",
       "difftap.11",
       "difftap.1_a",
       "difftap.1_b",
@@ -1211,6 +1211,10 @@
       },
       {
         "id": "tap.angle.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "tap.enclosed.nwell.1",
         "reason": "no_applicable_geometry"
       },
       {

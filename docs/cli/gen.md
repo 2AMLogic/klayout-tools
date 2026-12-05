@@ -423,9 +423,10 @@ the record, the old reason `bjt_array` was deferred: no recognised device class 
   > endcap on the top edge), and `core_h_um` grows by the same amount.
   > Likewise the nwell drawn around the n-tap guard ring of a
   > `flavor="pfet"` `mos_array`/`diff_pair`/`guard_ring` now extends 0.2µm
-  > (was 0.15µm) past the ring on sky130, clearing `diff/tap.10` (0.18µm);
-  > other families keep 0.15µm. The two rules remain unchecked by
-  > `klt drc --deck sky130`.
+  > (was 0.15µm) past the ring on sky130, clearing `difftap.10` (0.18µm);
+  > other families keep 0.15µm. `poly.4` remains unchecked by
+  > `klt drc --deck sky130`; `difftap.10` is checked as
+  > `tap.enclosed.nwell.1` since #9037.
 
 **sky130 gate-poly endcap (issue #2936).** The sky130 unit device used to end
 the gate poly flush with the diffusion: the bottom edge exactly at `y == 0`,
@@ -2423,9 +2424,10 @@ that unit's emitter pad, not the whole array or the base-tie pad next to it:
 > **sky130 note (issue #9050):** the base well extends 0.2µm past the units
 > on sky130 (was 0.15µm; `gf180mcu` keeps 0.15µm). Each base-tie pad is a
 > `tap` shape flush with the top and bottom of the units' footprint, and the
-> PDK's `difftap.10` asks 0.18µm of Nwell around an n+ tap — a rule the
-> curated deck does not carry, so `klt drc --deck sky130` never saw it. The
-> well takes the same margin as a `guard_ring`'s well (see the note above).
+> PDK's `difftap.10` asks 0.18µm of Nwell around an n+ tap — checked by the
+> curated deck as `tap.enclosed.nwell.1` since #9037, and unchecked when the
+> shortfall was found. The well takes the same margin as a `guard_ring`'s well
+> (see the note above).
 > The collector ring does not move: it now sits 0.53µm outside the well
 > instead of 0.58µm, and the `COLL_*`/`GAP_*` port positions are unchanged.
 
