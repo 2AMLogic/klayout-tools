@@ -1,54 +1,69 @@
 """The ``power_connectivity`` block of the ``klayout-runset`` engine (issue
-#3206) and its ``options.power_connectivity`` handling (issue #9021), split
-from :mod:`.lvs_runset` to keep that module within the file-size ratchet;
-``lvs_runset`` re-exports :func:`runset_power_connectivity`.
+#3206) and its ``options.power_connectivity`` handling (issues #9021, #9022),
+split from :mod:`.lvs_runset` to keep that module within the file-size
+ratchet; ``lvs_runset`` re-exports :func:`runset_power_connectivity`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple
 
-from .lvs_base import POWER_STATUS_MATCH, POWER_STATUS_MISMATCH, LvsError
+from .lvs_base import POWER_STATUS_MATCH, POWER_STATUS_MISMATCH
+from .lvs_power_domains import (
+    PowerDomain,
+    parse_power_domains,
+    unmatched_power_domains,
+)
 
 #: ``power_pins_derivation.rule`` for this engine: no library pin-order data,
 #: so the power/ground universe is the extracted subcircuits' supply-named pins.
 POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS = "named-power-ground-pin-of-extracted-subcircuit"
 
 
+class PowerConnectivityOptions(NamedTuple):
+    """``options.power_connectivity`` as :func:`parse_power_connectivity`
+    resolves it: ``enabled``, the upper-cased ``expected_nets`` (``None`` when
+    none was declared) and the parsed ``domains`` (``[]`` when none was
+    declared). One value, so ``lvs_runset`` threads it through both of its
+    verdict builders as a single argument."""
+
+    enabled: bool
+    expected_nets: dict[str, str] | None
+    domains: list[PowerDomain]
+
+
+#: What an omitted ``options.power_connectivity`` resolves to.
+POWER_CONNECTIVITY_DEFAULT = PowerConnectivityOptions(True, None, [])
+
+
 def parse_power_connectivity(
     options: Mapping[str, Any],
-) -> tuple[bool, dict[str, str] | None]:
-    """``options.power_connectivity`` as ``(enabled, expected_nets)``.
+) -> PowerConnectivityOptions:
+    """``options.power_connectivity`` resolved for this engine.
 
     Resolved by the ``klayout`` engine's own
-    :func:`.lvs_power._parse_power_connectivity`, so both engines accept one
-    vocabulary (``false``, ``true``, ``{"expected_nets": {...}}``) and refuse a
+    :func:`.lvs_power._parse_power_connectivity` and
+    :func:`.lvs_power_domains.parse_power_domains` (the two calls
+    ``lvs_run_options`` makes), so both engines accept one vocabulary --
+    ``false``, ``true``, ``{"expected_nets": {...}}``, ``{"domains": [...]}``
+    (issues #8996, #9022), the two keys alone or together -- and refuse a
     wrong-shaped value with the same ``LvsError`` text. ``expected_nets`` is
     the upper-cased mapping, or ``None`` when none was declared.
-
-    ``domains`` (issue #8996) is accepted by that parser but this engine does not
-    grade it yet (issue #9022), so it is refused here rather than accepted and
-    ignored: a caller who declared per-instance domains would otherwise read a
-    consistency verdict that never saw them.
     """
     from .lvs_power import _parse_power_connectivity
 
     enabled, expected_nets, _echo = _parse_power_connectivity(options)
-    value = options.get("power_connectivity")
-    if isinstance(value, Mapping) and "domains" in value:
-        from .lvs_runset import RUNSET_ENGINE
-
-        raise LvsError(
-            "options.power_connectivity.domains is not supported by engine "
-            f"'{RUNSET_ENGINE}' (issue #9022); declare 'expected_nets' or use "
-            "engine 'klayout'"
-        )
-    return enabled, expected_nets
+    return PowerConnectivityOptions(
+        enabled, expected_nets, parse_power_domains(options.get("power_connectivity"))
+    )
 
 
 def runset_power_connectivity(
-    netlist: Any, enabled: bool = True, expected_nets: dict[str, str] | None = None
+    netlist: Any,
+    enabled: bool = True,
+    expected_nets: dict[str, str] | None = None,
+    domains: Sequence[PowerDomain] | None = None,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block for the runset's own extracted netlist
     (``LayoutVsSchematic.netlist()``, issue #3206), via the same :mod:`.lvs_power` walk
@@ -57,17 +72,23 @@ def runset_power_connectivity(
     netlist, or no subcircuit instance with a supply-named pin -- a flat extraction
     has no instance pins to walk, and "no evidence" is never a clean verdict.
 
-    ``enabled`` and ``expected_nets`` are :func:`parse_power_connectivity`'s result
-    (issue #9021). ``enabled=False`` (``options.power_connectivity: false``) reports
+    ``enabled``, ``expected_nets`` and ``domains`` are
+    :func:`parse_power_connectivity`'s result (issues #9021, #9022).
+    ``enabled=False`` (``options.power_connectivity: false``) reports
     ``unchecked`` and walks nothing, so a genuinely multi-domain design gets the
     opt-out its ``power.inconsistent_pin_net`` finding names. ``expected_nets`` is
     graded as :func:`.lvs_power._power_connectivity_report` grades it: a named pin
     takes the absolute ``power.unexpected_pin_net`` check in place of the consistency
     check, the block echoes the resolved mapping, and a named pin nothing was
     observed on is listed in ``unchecked_expected_pins`` instead of reading as
-    checked. Pin and net names are upper-cased here too (idempotent on the
-    parser's output), so a direct call cannot name a pin the walk then misses
-    on case alone.
+    checked. ``domains`` is graded by the same
+    :func:`.lvs_power._power_connectivity_findings`: each entry's net grades the
+    instances it claims (winning over ``expected_nets`` there), the instances no
+    entry claims keep the rules above, and the block adds ``unmatched_domains`` --
+    present only when ``domains`` was declared, so a request without it reports
+    the block it always did. Pin and net names are upper-cased here too
+    (idempotent on the parser's output), so a direct call cannot name a pin the
+    walk then misses on case alone.
     """
     from .lvs_power import (
         _power_connectivity_findings,
@@ -115,7 +136,7 @@ def runset_power_connectivity(
             derivation if universe else None,
         )
 
-    findings = _power_connectivity_findings(rows, expected)
+    findings = _power_connectivity_findings(rows, expected, domains)
     observed_pins = {row["pin"] for row in rows}
     return {
         "status": POWER_STATUS_MISMATCH if findings else POWER_STATUS_MATCH,
@@ -126,6 +147,11 @@ def runset_power_connectivity(
         "expected_nets": dict(sorted(expected.items())) if expected else None,
         "unchecked_expected_pins": (
             sorted(set(expected) - observed_pins) if expected else []
+        ),
+        **(
+            {"unmatched_domains": unmatched_power_domains(domains, rows)}
+            if domains
+            else {}
         ),
         "excluded_pins": [],
         "well_pin_method": None,
