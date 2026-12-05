@@ -502,6 +502,50 @@
           "items": {"type": "string"},
           "description": "Issue #1978. expected_nets keys that named a power/ground pin no checked layout-side instance was observed to carry. Keyed by pin name, not by master (issue #8437): a key checked on at least one master is omitted even when other masters' instances of that pin are excluded, so an empty list does not imply no excluded_pins; read excluded_pins[].cells / instance_count for the uncovered part."
         },
+        "unmatched_domains": {
+          "type": "array",
+          "description": "Issue #8996. Present only when options.power_connectivity.domains was declared: the entries of that list whose glob matched no checked layout-side instance. Nothing was graded for such an entry, which status and findings cannot say -- a consumer requiring every declared domain to have been checked asserts this list is empty.",
+          "items": {
+            "type": "object",
+            "required": ["index", "domain"],
+            "properties": {
+              "index": {"type": "integer", "minimum": 0, "description": "The entry's position in options.power_connectivity.domains."},
+              "domain": {
+                "type": "object",
+                "description": "The options.power_connectivity.domains entry as written.",
+                "required": ["pin", "instances", "net"],
+                "properties": {
+                  "pin": {"type": "string"},
+                  "instances": {"type": "string"},
+                  "cell": {"type": "string"},
+                  "net": {
+                    "oneOf": [
+                      {"type": "string"},
+                      {
+                        "type": "object",
+                        "required": ["same_as"],
+                        "properties": {
+                          "same_as": {
+                            "type": "object",
+                            "required": ["instance", "pin"],
+                            "properties": {
+                              "instance": {"type": "string"},
+                              "pin": {"type": "string"}
+                            },
+                            "additionalProperties": true
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
         "excluded_pins": {
           "type": "array",
           "description": "Well/substrate-layer LEF pins disclosed instead of checked (issue #4363). Additive. Since issue #8319 the n-well binding is decided per master, so one pin name can be checked on some masters and excluded on others (issue #8437): such a pin appears in both power_pins and here, each entry's cells / instance_count give the uncovered part, and the pin is omitted from unchecked_expected_pins. A pin excluded on every master appears in neither power_pins nor findings.",
@@ -554,6 +598,7 @@
         "severity": {"enum": ["error", "warning"]},
         "pin": {"type": "string"},
         "expected_net": {"type": ["string", "null"]},
+        "domain_index": {"type": "integer", "minimum": 0, "description": "Issue #8996. Present only on a finding about one declared power domain: the entry's position in options.power_connectivity.domains. Absent from every finding about the instances no entry claims, and from every finding of a request without domains."},
         "description": {"type": "string"},
         "instance_count": {"type": "integer", "minimum": 0},
         "nets": {
