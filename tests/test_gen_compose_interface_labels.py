@@ -14,19 +14,13 @@ import collections
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_draw import apply_interface_labels, emitted_label_nets
 from test_gen_compose import _conn_pins_request, _make_install
 from test_gen_compose_blocking_net import _three_net_crossing_request
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

@@ -5,10 +5,12 @@ stream, not of its bytes, so a raw-byte `sha256sum` never matches it. The
 public recompute path is `klt stats --geometry-digest`; this module pins the
 two surfaces together so they cannot silently diverge.
 
-The fixture and helpers are local on purpose (the convention every sibling
-``test_gen_compose_*.py`` module follows) so this stays out of the oversized
-``test_gen_compose.py`` monolith, whose per-file size ratchet forbids growth;
-only ``_make_install`` is the shared ``helpers.pdk_install_fixtures`` builder.
+The ``pdk_root`` fixture and helpers are local on purpose (the convention
+every sibling ``test_gen_compose_*.py`` module follows) so this stays out of
+the oversized ``test_gen_compose.py`` monolith, whose per-file size ratchet
+forbids growth; only ``_make_install`` is the shared
+``helpers.pdk_install_fixtures`` builder, and PDK isolation is the shared
+opt-in ``pdk_isolation`` fixture (issue #9013).
 """
 
 from functools import partial
@@ -16,19 +18,14 @@ from functools import partial
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import compose
 from klayout_tools.stats import stats_report
 
 _make_install = partial(make_install, assets=())
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
