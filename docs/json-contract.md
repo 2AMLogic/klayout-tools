@@ -666,6 +666,22 @@ from drift for a report committed before it existed. Omitted on the
 describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
 and its `top_level_pin_anchoring` field row.
 
+`klt lvs`'s `power_connectivity` block gains two additive members (issue
+#8996), each present only on a request that declared
+`options.power_connectivity.domains`: `unmatched_domains` (the declared
+power-domain entries whose glob matched no checked instance) and, on a
+finding about one declared entry, `domain_index`. The same option adds the
+request key `domains` (echoed verbatim, as `expected_nets` is) and the
+`findings[].rule` value `power.merged_domains`, which — like every power
+finding — sets `power_connectivity.status: "mismatch"` and so fails `klt
+signoff`'s `lvs` check, but never the report's own `status`, `mismatch_count`
+or exit code. A request without `domains` carries neither member and the
+keys it always did; one wording change reaches it, though: the
+`power.inconsistent_pin_net` `description` now also names `domains` among its
+remedies. No `schema_version` bump; `docs/schemas/lvs-response.schema.json`
+describes both members. See `docs/cli/lvs.md`'s "Several power domains:
+`domains` (issue #8996)".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,

@@ -17,12 +17,28 @@ out is caught by name instead of by a creeping bbox.
       ]
     }
 
-A selector is ``<instance>.<edge>`` or ``bbox.<edge>`` with ``<edge>`` one of
+A selector is ``<instance>.<edge>``, ``bbox.<edge>`` or
+``ring:<layer>/<datatype>.inner.<edge>`` with ``<edge>`` one of
 ``left|right|bottom|top``. ``<instance>`` resolves against the child names
 ``--attribute`` reports in ``attribution.children[].name`` (``<cell>[<n>]``,
 honouring ``--flatten-wrappers``): an exact name wins, otherwise the text is
 an ``fnmatch`` glob and must match exactly one instance. ``bbox`` is the top
 cell's own bbox.
+
+``ring:`` (issue #8992) is the **inner** edge of a perimeter ring drawn in
+the top cell: the merged top-cell-only geometry on ``<layer>/<datatype>``
+must be exactly one polygon with exactly one hole, and the selector resolves
+to the matching edge of that hole's bbox. It is read from the layout
+directly, so it needs neither ``--attribute`` nor ``attribution``'s
+gap-clipped ``drawn_components[]`` (which carry no name, and whose bbox is a
+ring's outer extent anyway); a reserved annotation layer is honoured when it
+is the one named. A layer the layout does not have, a layer with
+no top-level shapes, or geometry that is not one polygon with one hole is an
+error naming the lease and selector -- never a pass. A ring selector is
+recognised by its whole form before the split at the last dot; any other
+text is an instance selector, so a mistyped ring selector fails as an
+unknown instance or edge, and the no-instance error points at the ring form
+when the text begins with ``ring:``.
 
 ``measured_um`` is ``coordinate(second) - coordinate(first)``, signed and
 taken in integer dbu: list the left/bottom instance's far edge first and the
@@ -44,6 +60,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from fnmatch import fnmatchcase
 from typing import Any, NamedTuple
 
@@ -53,6 +70,15 @@ from .economy_leaves import collect_leaf_placements
 EDGES = ("left", "right", "bottom", "top")
 
 _X_EDGES = frozenset(("left", "right"))
+_RING_PREFIX = "ring:"
+_RING_SELECTOR = re.compile(
+    rf"{_RING_PREFIX}([0-9]+)/([0-9]+)\.inner\.({'|'.join(EDGES)})"
+)
+_RING_HINT = (
+    f"; to select a ring's inner edge, write "
+    f"{_RING_PREFIX}<layer>/<datatype>.inner.<edge>"
+)
+_KLAYOUT_MAX_LAYER = 2**31 - 1
 _TOP_KEYS = {"leases"}
 _LEASE_KEYS = {"name", "between", "min_um", "max_um"}
 
@@ -60,10 +86,18 @@ _MAX_NAMES_IN_ERROR = 10
 
 
 class Selector(NamedTuple):
+    """One lease endpoint: ``<instance>.<edge>`` or ``bbox.<edge>`` with
+    ``ring`` unset, else ``ring:<layer>/<datatype>.inner.<edge>`` with
+    ``ring`` the parsed ``(layer, datatype)``. ``target`` is the text before
+    the edge, so ``str()`` echoes the selector as written."""
+
     target: str
     edge: str
+    ring: tuple[int, int] | None = None
 
     def __str__(self) -> str:
+        if self.ring is not None:
+            return f"{self.target}.inner.{self.edge}"
         return f"{self.target}.{self.edge}"
 
 
@@ -102,6 +136,12 @@ def _read_entries(path: str, error_cls: type[Exception]) -> list[Any]:
 def _parse_selector(selector: Any, where: str, error_cls: type[Exception]) -> Selector:
     if not isinstance(selector, str) or not selector:
         raise error_cls(f"{where} must be a non-empty '<instance>.<edge>' selector")
+    ring = _RING_SELECTOR.fullmatch(selector)
+    if ring is not None:
+        layer, datatype, edge = ring.groups()
+        return Selector(
+            f"{_RING_PREFIX}{layer}/{datatype}", edge, (int(layer), int(datatype))
+        )
     target, _, edge = selector.rpartition(".")
     if not target:
         raise error_cls(f"{where} {selector!r} is not '<instance>.<edge>'")
@@ -206,9 +246,10 @@ def _instance_box(
         names = [name for name, _ in placements if fnmatchcase(name, target)]
     text = str(selector)
     if not names:
+        hint = _RING_HINT if target.startswith(_RING_PREFIX) else ""
         raise error_cls(
             f"{label}: selector {text!r} matches no instance in top cell {top!r}"
-            f"{_known_instances(placements)}"
+            f"{_known_instances(placements)}{hint}"
         )
     if len(names) > 1:
         raise error_cls(
@@ -218,17 +259,73 @@ def _instance_box(
     return dict(placements)[names[0]]
 
 
+def _ring_hole_box(
+    kdb: Any,
+    top_cell: Any,
+    ring: tuple[int, int],
+    text: str,
+    label: str,
+    error_cls: type[Exception],
+) -> Any:
+    """Bbox (dbu) of the hole a ``ring:`` selector (``ring`` is its parsed
+    ``(layer, datatype)``, ``text`` the selector as written) names.
+
+    The region is the top cell's own shapes on the named layer, merged --
+    ``--attribute``'s ``top_local`` restricted to one layer -- and it must be
+    exactly one polygon with exactly one hole. ``holes()`` is counted before
+    ``each_point_hole(0)`` because the latter crashes the interpreter rather
+    than raising when the polygon has no such hole. A layer or datatype above
+    ``_KLAYOUT_MAX_LAYER`` cannot be looked up, so it is reported like an
+    absent layer.
+    """
+    layer, datatype = ring
+    li = (
+        None
+        if max(ring) > _KLAYOUT_MAX_LAYER
+        else top_cell.layout().find_layer(layer, datatype)
+    )
+    if li is None:
+        raise error_cls(
+            f"{label}: selector {text!r} names layer {layer}/{datatype}, "
+            "which the layout does not have"
+        )
+    polygons = [
+        polygon
+        for polygon in kdb.Region(top_cell.shapes(li)).merged().each()
+        if polygon.area() > 0
+    ]
+    need = (
+        f"{label}: selector {text!r} needs exactly one polygon with exactly "
+        f"one hole on layer {layer}/{datatype} in top cell {top_cell.name!r}"
+    )
+    if len(polygons) != 1:
+        raise error_cls(f"{need}; found {len(polygons)} polygons")
+    holes = polygons[0].holes()
+    if holes != 1:
+        raise error_cls(f"{need}; found a polygon with {holes or 'no'} holes")
+    return kdb.Polygon(list(polygons[0].each_point_hole(0))).bbox()
+
+
 def _coordinate(
     selector: Selector,
+    kdb: Any,
+    top_cell: Any,
     placements: list[tuple[str, Any]],
     bbox: Any,
+    ring_boxes: dict[tuple[int, int], Any],
     label: str,
-    top: str,
     error_cls: type[Exception],
 ) -> int:
+    ring = selector.ring
+    if ring is not None:
+        if ring not in ring_boxes:
+            ring_boxes[ring] = _ring_hole_box(
+                kdb, top_cell, ring, str(selector), label, error_cls
+            )
+        return getattr(ring_boxes[ring], selector.edge)
     if selector.target == "bbox":
         return getattr(bbox, selector.edge)
-    box = _instance_box(selector, placements, label, top, error_cls)
+    box = _instance_box(selector, placements, label, top_cell.name, error_cls)
     return getattr(box, selector.edge)
 
 
@@ -291,7 +388,9 @@ def leases_block(
     Placements come from :func:`collect_leaf_placements` -- the same call
     ``--attribute`` makes -- so a selector names an instance exactly as
     ``attribution.children[].name`` does. ``bbox`` is the top cell's bbox in
-    the state the rest of the report measures (after any what-if edit).
+    the state the rest of the report measures (after any what-if edit); a
+    ``ring:`` selector is read from ``top_cell``'s own shapes in that state,
+    once per layer.
     """
     placements = [
         (name, box)
@@ -299,11 +398,14 @@ def leases_block(
             kdb, top_cell, lambda cell: 0.0, flatten_wrappers
         )
     ]
+    ring_boxes: dict[tuple[int, int], Any] = {}
     rows = []
     for index, lease in enumerate(leases):
         label = _label(index, lease.name)
         first, second = (
-            _coordinate(selector, placements, bbox, label, top_cell.name, error_cls)
+            _coordinate(
+                selector, kdb, top_cell, placements, bbox, ring_boxes, label, error_cls
+            )
             for selector in lease.selectors
         )
         rows.append(_row(lease, first, second, dbu, label, error_cls))

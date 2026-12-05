@@ -1804,7 +1804,7 @@ def test_seed_mode_sequential_keeps_negative_control():
 
 def test_seed_mode_edge_cases():
     points = sim.expand_corners({"process": ["tt"]}, [])
-    for seed, n in ((0, 1), (0, 3)):
+    for seed, n in ((1, 1), (1, 3), (2_147_483_646, 1)):
         sampled, _ = sim._expand_monte_carlo(
             points, {"n": n, "seed": seed, "vary": "both", "seed_mode": "sequential"}
         )
@@ -1818,7 +1818,7 @@ def test_seed_mode_rejects_unknown_value():
         )
 
 
-@pytest.mark.parametrize("seed,n", [(-1, 2), (2_147_483_647, 1), (2_147_483_646, 2)])
+@pytest.mark.parametrize("seed,n", [(-1, 2), (0, 1), (2**31 - 1, 1), (2**31 - 2, 2)])
 def test_seed_mode_sequential_rejects_out_of_range(seed, n):
     with pytest.raises(sim.SimError, match="seed_mode.*sequential"):
         sim._validate_monte_carlo_spec(
