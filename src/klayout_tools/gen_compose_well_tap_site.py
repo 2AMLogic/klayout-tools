@@ -5,7 +5,8 @@ module holds what is read off the decks and measured on geometry:
 
 * :class:`WellTapStack`/:func:`stack_for` -- one family's well tie, read off
   its extraction deck (``tap``/``contact``/``metals[0]``) with the implant
-  and margins its curated DRC deck gives it;
+  and margins its curated DRC deck gives it, or, on a family with a
+  dedicated tap mask, the implant ``klt gen`` draws around a well-tie ring;
 * :func:`tap_floor` -- the side the tap diffusion must clear;
 * :func:`site_constraint` -- why a tie cannot legally be drawn at an endpoint
   (outside the well, on device diffusion or a gate, or with an implant that
@@ -27,10 +28,11 @@ import klayout.db as kdb
 
 from .decks import ExtractionDeck, UnknownDeckError, get_deck, get_nominal_dbu
 from .decks.plain_rules import largest_plain_rule_um
-from .gen import GenError, pdk_family
+from .gen import PDK_ROLE_LAYERS, GenError, pdk_family
 from .gen_base import WELL_ENCLOSURE_MARGIN_UM
 from .gen_compose_layer_rules import min_width_um_for_layer
 from .gen_compose_via_cuts import drawn_landing_box
+from .gen_ring_implant import well_tie_implant
 
 
 class WellTapStack(NamedTuple):
@@ -38,8 +40,9 @@ class WellTapStack(NamedTuple):
 
     ``tap`` is the diffusion the deck recognizes as the tie (``deck.tap``, or
     ``deck.active`` on a family that derives the tie from an implant);
-    ``implant`` is that implant, ``None`` on a family with a dedicated tap
-    mask; ``implant_margin_um`` is how far the implant extends past the tap.
+    ``implant`` is the implant drawn over it, ``None`` on a family whose tie
+    needs none; ``implant_margin_um`` is how far the implant extends past the
+    tap.
     """
 
     well: tuple[int, int]
@@ -55,19 +58,12 @@ def stack_for(deck: ExtractionDeck, variant: str) -> WellTapStack | None:
 
     ``tap`` is ``deck.tap`` where the family draws one and ``deck.active``
     where extraction derives the tie from ``tap_nplus``-covered diffusion
-    inside the well (``extract.py``'s derived tap). The implant margin is
-    the curated DRC deck's own implant-enclosing-diffusion rule; a family
-    whose deck transcribes none (sg13g2's nSD) keeps the margin the
-    generators hold a well around a tie
-    (:data:`.gen_base.WELL_ENCLOSURE_MARGIN_UM`).
+    inside the well (``extract.py``'s derived tap); ``_tie_implant`` reads
+    what is drawn over it.
     """
     if deck.tap is None and deck.tap_nplus is None:
         return None
-    implant = None if deck.tap is not None else deck.tap_nplus
-    margin = 0.0
-    if implant is not None:
-        rule = enclosure_margin(variant, implant, deck.active)
-        margin = rule[0] if rule is not None else WELL_ENCLOSURE_MARGIN_UM
+    implant, margin = _tie_implant(deck, variant)
     return WellTapStack(
         deck.nwell,
         deck.tap or deck.active,
@@ -76,6 +72,42 @@ def stack_for(deck: ExtractionDeck, variant: str) -> WellTapStack | None:
         deck.metals[0],
         margin,
     )
+
+
+def _tie_implant(
+    deck: ExtractionDeck, variant: str
+) -> tuple[tuple[int, int] | None, float]:
+    """``(implant, margin_um)`` drawn over the family's tie.
+
+    A family that derives the tie from ``tap_nplus``-covered diffusion draws
+    the extraction deck's own implant, by the margin of the curated DRC
+    deck's implant-enclosing-diffusion rule; where that deck transcribes none
+    (sg13g2's nSD), the margin the generators hold a well around a tie
+    (:data:`.gen_base.WELL_ENCLOSURE_MARGIN_UM`). A family with a dedicated
+    tap mask draws what ``klt gen`` puts around a well-tie ring
+    (:func:`_ring_tie_implant`).
+    """
+    if deck.tap is not None:
+        return _ring_tie_implant(variant)
+    implant = deck.tap_nplus
+    if implant is None:
+        return None, 0.0
+    rule = enclosure_margin(variant, implant, deck.active)
+    return implant, rule[0] if rule is not None else WELL_ENCLOSURE_MARGIN_UM
+
+
+def _ring_tie_implant(variant: str) -> tuple[tuple[int, int] | None, float]:
+    """The implant ``klt gen`` draws around a well-tie ring on the family
+    ``variant`` resolves to, at the ring's margin -- sky130's ``nsdm`` over
+    ``tap`` (issue #9037) -- or ``(None, 0.0)`` where the tie needs none."""
+    try:
+        ring = well_tie_implant(pdk_family(variant))
+    except GenError:
+        return None, 0.0
+    if ring is None:
+        return None, 0.0
+    implant, margin = ring
+    return (implant.layer, implant.datatype), margin
 
 
 def site_constraint(
@@ -268,13 +300,16 @@ def _implant_constraint(
     not any other diffusion (which would re-dope a device terminal). It also
     keeps the deck's same-implant spacing from the block's own implant where
     the two do not touch -- touching merges two shapes of one doping, which
-    is legal."""
+    is legal. That spacing is a ``space`` rule, or else an ``isolated`` one
+    (sky130's ``nsdm.space.1``), which measures exactly the non-touching
+    case."""
     if stack.implant is None:
         return None
     grow = _dbu(stack.implant_margin_um, dbu)
     implant = kdb.Region(box.enlarged(grow, grow))  # the square draw_implant draws
     excess = implant - kdb.Region(box)
-    for layer, probe in ((deck.tap_pplus, implant), (stack.tap, excess)):
+    opposite = _opposite_implant(deck, variant)
+    for layer, probe in ((opposite, implant), (stack.tap, excess)):
         region = drawn(layer) if layer is not None else None
         if region is not None and not region.interacting(probe).is_empty():
             return (
@@ -282,7 +317,9 @@ def _implant_constraint(
                 f"needs would cover the block's own {layer} geometry -- a "
                 "well tie must sit on bare well"
             )
-    spacing = _layer_floor(variant, stack.implant, "space")
+    spacing = _layer_floor(variant, stack.implant, "space") or _layer_floor(
+        variant, stack.implant, "isolated"
+    )
     if spacing is not None and _near_miss(
         drawn(stack.implant), implant, spacing[0], dbu
     ):
@@ -293,6 +330,19 @@ def _implant_constraint(
             "the implant"
         )
     return None
+
+
+def _opposite_implant(deck: ExtractionDeck, variant: str) -> tuple[int, int] | None:
+    """The implant of the doping opposite the tie's: the extraction deck's
+    own ``tap_pplus``, else -- a family whose deck declares none, as
+    sky130's -- its ``pplus`` role, the implant ``klt gen`` draws around a
+    substrate-tie ring."""
+    if deck.tap_pplus is not None:
+        return deck.tap_pplus
+    try:
+        return PDK_ROLE_LAYERS[pdk_family(variant)].get("pplus")
+    except (GenError, KeyError):
+        return None
 
 
 def _too_close(region: Any, probe: Any, spacing_um: float, dbu: float) -> bool:
