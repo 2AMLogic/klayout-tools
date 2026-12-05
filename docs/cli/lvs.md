@@ -462,13 +462,23 @@ request sets `reference.deck` (issue #8981). With `reference.deck:
 MOS models used to claim the card right after it was written and rewrite it
 to the generic `A=`/`P=` or `nfet`/`pfet` form, which purged the capacitor
 again and renamed the MOS class. The worked example below may set the field
-or omit it. That covers cards written from a call: a `C`/`R`/`M` card that
-is already in the native form in the source is still rewritten when
-`reference.deck` is set, so omit the field for such a reference (issue
-#8983). Live-verified with klayout 0.30.12 and the pinned `sg13g2.lvs` on
-the PDK's `cap_devices/cap_cmim` and `res_devices/{rppd,rsil}` testcases:
-with `reference.deck: "sg13g2"` every call compares with the same device
-tallies and findings as the native netlist, as without the field.
+or omit it. A `C`/`R`/`M` card that is already in the native form in the
+source is kept as written the same way, so calls and native cards alike
+survive with or without `reference.deck` (issue #8983). Such a card has its
+model last (`cap_cmim`, `rppd`, `rhigh`, `rsil` or a `sg13_{lv,hv}_{n,p}mos`
+model); with the field set, the generic conversion used to turn it into
+`nfet`/`pfet`, `A=`/`P=` with no `w`/`l` (purged by `min_caps` again) or a
+resistor with a positional `0` and no `m`/`b`/`ps`. A grounded-body resistor
+card such as `R3 e f 0 rppd` is kept as written too: the runset's own reader
+takes the `0` as the body terminal, where the generic conversion read it as
+the card's value and wrote `R3 e f 0 0 rppd`. A card whose model an explicit
+`reference.device_map` entry names is not kept; it still takes the generic
+conversion, as a call does. Live-verified with klayout 0.30.12 and the
+pinned `sg13g2.lvs` on the PDK's `cap_devices/cap_cmim` and
+`res_devices/{rppd,rhigh,rsil}` testcases: with `reference.deck: "sg13g2"`
+every call compares with the same device tallies and findings as the native
+netlist, as without the field, and so does `rhigh`'s hand-written
+`sg13_lv_nmos` card (90 of 90 devices paired, as without the field).
 
 For `sg13g2.lvs`, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
