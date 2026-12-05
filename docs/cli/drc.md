@@ -1627,8 +1627,11 @@ real open_pdks install never pays for the extra probe.
   calls under the switches you use, and review the list independently of
   any run you accept. The control proves only the names it fired. A
   finding-only rule the manifest leaves out is invisible on a layout that
-  passes it — nothing in the report names it — so the completeness of the
-  list is exactly what your review vouches for.
+  passes it — nothing in the report names it — unless the control fixture
+  fires it: the run then fails closed naming it as unvouched (issue #8982,
+  see the set assertion above). A rule that neither the layout under test
+  nor the control fires stays invisible, so the completeness of the list is
+  still exactly what your review vouches for.
 - **Assertions on a narrowed GF180 selection (issue #8338).** With
   `--deck-var decks=all,-<tag>` the native deck runs every deck except the
   excluded group, and without an assertion the report stays

@@ -29,7 +29,6 @@ import klayout_tools.drc_klayout_engine as engine_module
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools.cli import main
 from klayout_tools.drc import DrcError, run_drc_klayout_engine
-from klayout_tools.drc_klayout_assertion import check_control_fired_names
 from test_drc import _negative_control_pair
 from test_drc_klayout_engine import (
     _DECK_ABORT_STDERR,
@@ -246,7 +245,10 @@ def test_unvouched_control_name_is_not_waived_by_allow_deck_errors(
         gds, deck, expected_rule_category_names=[_ALWAYS, _FINDING_ONLY], **kwargs
     )
     assert report["status"] == "coverage_unknown"
-    assert report["coverage_assertion"]["missing_names"] == [_FINDING_ONLY]
+    # The vouched finding-only name is proven by the control (issue #8979),
+    # not missing; the tolerated deck error still keeps it unsatisfied.
+    assert report["coverage_assertion"]["missing_names"] == []
+    assert report["coverage_assertion"]["proven_by_negative_control"] == [_FINDING_ONLY]
     assert report["coverage_assertion"]["satisfied"] is False
 
     with pytest.raises(DrcError) as exc:
@@ -423,7 +425,13 @@ def test_curated_engine_still_ignores_the_manifest_with_a_control(tmp_path, caps
 
 def test_doc_sample_error_is_what_the_code_emits():
     """The sample under "Opt-in rule-category set assertion" in
-    ``docs/cli/drc.md`` is the real message, so the two cannot drift apart."""
+    ``docs/cli/drc.md`` is the real message, so the two cannot drift apart.
+
+    Imported here, not at module level: this is the one post-fix pin, so the
+    behavioural tests above still collect (and fail for their behavioural
+    reasons) on a tree without the fix."""
+    from klayout_tools.drc_klayout_assertion import check_control_fired_names
+
     with pytest.raises(DrcError) as exc:
         check_control_fired_names(
             ["A", "B"], {"file": "bad.gds", "rules_found": ["B", "D"]}
