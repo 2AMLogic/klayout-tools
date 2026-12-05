@@ -297,55 +297,45 @@ def test_unknown_option_error_names_power_connectivity(tmp_path, fake_klayout):
     )
 
 
-# --- ``domains`` (issue #8996) is the klayout engine's; the runset refuses it ----
+# --- ``domains`` (issue #8996): graded on this engine since issue #9022 -------
+# The grading tests live in ``test_lvs_runset_power_domains.py``; what is
+# pinned here is the option plumbing.
 
 _DOMAINS = [{"pin": "VPWR", "instances": "X1", "net": "VPWR"}]
 _DOMAINS_VALUES = [
     {"domains": _DOMAINS},
     {"domains": _DOMAINS, **_EXPECTED_NETS},
-    {"domains": None},
 ]
-_DOMAINS_REFUSAL = (
-    "options.power_connectivity.domains is not supported by engine "
-    "'klayout-runset' (issue #9022); declare 'expected_nets' or use "
-    "engine 'klayout'"
-)
 
 
-@pytest.mark.parametrize("value", _DOMAINS_VALUES)
-def test_domains_is_refused_before_extraction_rather_than_ignored(
-    tmp_path, fake_klayout, value
-):
-    with pytest.raises(LvsError) as refused:
-        run_lvs(_two_domain_request(tmp_path, fake_klayout, power_connectivity=value))
-    assert str(refused.value) == _DOMAINS_REFUSAL
-    assert "cmd" not in fake_klayout, "the runset must not be launched"
-
-
-@pytest.mark.parametrize("value", _DOMAINS_VALUES)
-def test_parse_options_refuses_domains(value):
-    with pytest.raises(LvsError) as refused:
-        lvs_runset._parse_options({"power_connectivity": value}, {})
-    assert str(refused.value) == _DOMAINS_REFUSAL
-
-
-@pytest.mark.parametrize("value", _DOMAINS_VALUES)
-def test_the_klayout_engine_parser_still_accepts_domains(value):
-    """The refusal is the runset wrapper's own: the shared parser it calls
-    accepts ``domains``, so a regression there would reopen the silent no-op."""
-    enabled, _expected, echo = _parse_power_connectivity({"power_connectivity": value})
+def test_parse_power_connectivity_resolves_every_shape():
+    """One value carries the whole resolved option, its domains parsed by the
+    ``klayout`` engine's own parser."""
+    assert lvs_runset_power.parse_power_connectivity({}) == (
+        lvs_runset_power.POWER_CONNECTIVITY_DEFAULT
+    )
+    assert lvs_runset_power.parse_power_connectivity({"power_connectivity": False}) == (
+        False,
+        None,
+        [],
+    )
+    enabled, expected_nets, domains = lvs_runset_power.parse_power_connectivity(
+        {"power_connectivity": {"domains": _DOMAINS, **_EXPECTED_NETS}}
+    )
     assert enabled is True
-    assert echo == value
+    assert expected_nets == {"VPWR": "VPWR"}
+    assert [domain.raw for domain in domains] == _DOMAINS
 
 
-def test_a_malformed_value_is_reported_before_the_domains_refusal():
-    """The shared parser's own errors still win on a wrong-shaped value."""
-    value = {"domains": _DOMAINS, "expected_nets": {}}
+def test_a_malformed_value_is_reported_in_the_klayout_engines_order():
+    """Both parsers run in the ``klayout`` engine's order (``lvs_run_options``):
+    a wrong-shaped ``expected_nets`` wins over a wrong-shaped ``domains``."""
+    value = {"domains": "bogus", "expected_nets": {}}
     with pytest.raises(LvsError, match=re.escape("must be a non-empty JSON object")):
         lvs_runset._parse_options({"power_connectivity": value}, {})
 
 
-@pytest.mark.parametrize("value", [False, True, _EXPECTED_NETS])
+@pytest.mark.parametrize("value", [False, True, _EXPECTED_NETS, *_DOMAINS_VALUES])
 def test_parse_options_accepts_the_option(value):
     assert lvs_runset._parse_options({"power_connectivity": value}, {}) == {
         "power_connectivity": value
@@ -402,8 +392,14 @@ def _option_kwargs(value):
 
 @pytest.mark.parametrize(
     "value, carries",
-    [(None, True), (True, True), (_EXPECTED_NETS, True), (False, False)],
-    ids=["omitted", "true", "expected_nets", "false"],
+    [
+        (None, True),
+        (True, True),
+        (_EXPECTED_NETS, True),
+        (_DOMAINS_VALUES[0], True),
+        (False, False),
+    ],
+    ids=["omitted", "true", "expected_nets", "domains", "false"],
 )
 def test_signoff_reference_supply_proof_reads_the_echoed_option(
     tmp_path, fake_klayout, value, carries
