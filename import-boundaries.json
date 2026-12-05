@@ -696,6 +696,7 @@
         "klayout_tools.lvs_runset_census",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_ports",
+        "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_short_nets",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
