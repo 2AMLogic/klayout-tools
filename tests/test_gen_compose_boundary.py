@@ -1,13 +1,14 @@
 """Tests for ``options.boundary`` on ``klt gen-compose`` (#3998)."""
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import gen, pdk
 from klayout_tools.gen_compose import GenComposeError, compose
 
-
-def _make_install(root, variant):
-    (root / variant / "libs.tech").mkdir(parents=True)
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)

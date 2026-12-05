@@ -11,10 +11,12 @@ installed on the machine running the suite.
 
 import dataclasses
 import json
+from functools import partial
 from itertools import pairwise
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import extract, gen, gen_compose, gen_layer_params, pdk
 from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
@@ -43,12 +45,7 @@ from klayout_tools.gen_compose import (
     translate_bbox,
 )
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)
