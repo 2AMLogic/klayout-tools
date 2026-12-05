@@ -151,6 +151,38 @@ def add_economy_parser(
         ),
     )
     economy_parser.add_argument(
+        "--device-classes",
+        action="store_true",
+        dest="device_classes",
+        help=(
+            "add a 'device_classes' block partitioning the top cell's bbox "
+            "into MOS, resistor, capacitor, tap, routing and spacing area, "
+            "read off an extraction deck or a caller-supplied class map "
+            "(issue #8990); needs exactly one of --deck or "
+            "--device-class-map"
+        ),
+    )
+    economy_parser.add_argument(
+        "--deck",
+        default=None,
+        metavar="NAME",
+        help=(
+            "extraction deck supplying the recognition layers for "
+            "--device-classes (the names klt extract --deck takes)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--device-class-map",
+        default=None,
+        dest="device_class_map",
+        metavar="FILE",
+        help=(
+            "JSON device-class map for --device-classes, for a PDK with no "
+            "curated deck: the deck's own field names (active, poly, tap, "
+            "conductors, resistors[], capacitors[]) with layers as 'L/D'"
+        ),
+    )
+    economy_parser.add_argument(
         "--leases",
         default=None,
         dest="leases",
