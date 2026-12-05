@@ -23,7 +23,8 @@ import shutil
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import gen_layer_params, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen_layer_params
 from klayout_tools.cli import main
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
@@ -36,7 +37,8 @@ from klayout_tools.layout_plan_execute import execute_layout_plan_document
 from klayout_tools.pdk_native_drc import native_drc_main_script
 from test_layout_plan_execute import _one_res_request
 
-# Captured at import: the autouse fixture below scrubs PDK_ROOT for every test.
+# Captured at import: the ``pdk_isolation`` fixture every test opts into
+# through ``pytestmark`` below scrubs PDK_ROOT.
 _HOST_PDK_ROOT = os.environ.get("PDK_ROOT")
 
 BODY, MARKER, VIA, LANDING = (46, 0), (110, 14), (41, 0), (81, 0)
@@ -47,12 +49,7 @@ MT2A_UM = 0.46
 VARIANTS_5LM = ("gf180mcuC", "gf180mcuD")
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
