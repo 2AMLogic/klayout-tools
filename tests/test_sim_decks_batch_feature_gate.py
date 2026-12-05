@@ -201,6 +201,27 @@ def test_deck_job_command_refuses_a_runner_predating_the_feature(
     assert PROBE in error["message"]
 
 
+def test_ngspice_init_deck_job_is_gated_by_the_released_row(tmp_path, monkeypatch):
+    """The row #9024 released is the first real feature the deck gate acts
+    on: with the published image unknown the pre-launch check defers to the
+    runner, and a `0.9.0` runner that would drop the lines is refused by
+    name before ``klt sim``."""
+    monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.9.2")
+    _publish_runner(monkeypatch, None)
+    write_stub_engine(tmp_path)
+    fleet = _fake_fleet(monkeypatch)
+    request = batch_deck_request(tmp_path)
+    request["options"]["ngspice_init"] = ["set ngbehavior=hsa"]
+    run_local(tmp_path, request)
+
+    proc, out_dir, reached = _run_job_command(tmp_path, fleet.spec.cmd, "0.9.0")
+    assert proc.returncode == sb._BATCH_PREFLIGHT_REJECT_EXIT, proc.stderr
+    assert not reached.exists()
+    error = json.loads((out_dir / sb.BATCH_REPORT_FILENAME).read_text())["error"]
+    assert error["code"] == sb.BATCH_RUNNER_FEATURE_CODE
+    assert "decks[] options.ngspice_init" in error["message"]
+
+
 def test_warn_submit_report_carries_the_prelaunch_diagnostic(tmp_path, monkeypatch):
     _predating(monkeypatch)
     write_stub_engine(tmp_path)

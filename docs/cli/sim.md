@@ -3001,9 +3001,12 @@ fleet image is older than the client. Do not rely on `options.ngspice_init` /
 `options.osdi_preload` against an older image: they may be silently ignored.
 A deck list that sets `options.ngspice_init` needs a fleet image reporting
 `>= 0.10.0`: when the published batch image is known to predate it the submit
-is refused before launch, and a runner learned only after the run is reported
-`unsupported`. To reach an older runner, stage the lines as a `.spiceinit`
-input of each deck instead of setting the option.
+is refused before launch, and a runner learned only on the instance is refused
+by the job's own feature gate before `klt sim` runs (under
+`batch.runner_version_check: "warn"` the job runs and the runner is reported
+`unsupported`; [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)).
+To reach an older runner, stage the lines as a `.spiceinit` input of each deck
+instead of setting the option.
 
 In `expr` expressions, spell comparisons `lt` / `gt`, not `<` / `>`: ngspice 42
 parses `<` inside a `let` as a redirect while 46 accepts it, and `lt`/`gt`
