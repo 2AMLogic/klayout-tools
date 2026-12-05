@@ -10087,10 +10087,28 @@ a corner grid. A stock ngspice without the module still produces the
   - **Rules.** Same as `corners.params` (finite numbers only, nonempty,
     equal lengths, no duplicate rows, names case-insensitive), with names
     restricted to a numeric solver allow-list: `abstol`, `gmin`, `gminsteps`,
-    `itl1`, `itl2`, `itl3`, `itl4`, `pivtol`, `reltol`, `srcsteps`, `vntol`.
-    Anything else is a `SimError` before dispatch (ngspice would silently
-    ignore an unknown `.options` name). Flag and token options such as
-    `method` stay in the fixed `options.ngspice_options`.
+    `itl1`, `itl2`, `itl3`, `itl4`, `pivtol`, `reltol`, `seed`, `srcsteps`,
+    `vntol`. Anything else is a `SimError` before dispatch (ngspice would
+    silently ignore an unknown `.options` name). Flag and token options such
+    as `method` stay in the fixed `options.ngspice_options`.
+  - **`seed`** ([#9014](https://github.com/2AMLogic/klayout-tools/issues/9014))
+    — a client that derives its own Monte Carlo sample seeds sweeps them as
+    one request (one batch job) instead of one request per sample:
+    `{"corners": {"options": {"seed": [101, 202, 303]}}}`. Every value must
+    be an integer from 1 through 2147483647 inclusive; anything else (a
+    fraction, `0`, negative, too large, a boolean) is a `SimError` naming
+    `corners.options.seed` before any corner runs. The bounds are measured,
+    not conventional: ngspice **skips** an `.options seed=` outside that
+    range (`Cannot convert 'option seed=0' to seed value`, ngspice-47) and
+    the run stays on its default, unseeded stream, so the corner would echo
+    a seed it did not run with. **`corners.options.seed` cannot be combined
+    with `monte_carlo`**: the Monte Carlo deck writes its own
+    `.options seed=` first and ngspice honors the first card that sets a
+    name, so the swept value would be ignored — the request is refused with
+    a `SimError` naming both fields. Put the samples on the seed axis
+    *instead of* `monte_carlo`. `remote`/`batch` need a runner image that
+    carries #9014: an older one refuses the name with the allow-list error
+    above before any simulation, so nothing is silently dropped.
   - **Deck.** One `.options name=value ...` card per point, written *ahead of*
     the `.include`d body. ngspice honors the **first** `.options` card that
     sets a name (measured on ngspice-46), so the corner's value wins over a
@@ -12372,7 +12390,7 @@ the *response* echoes back.
 | `corners.variants`       | array\<object\> | Issue #3252. Named correlated source arrangements `{name, sources: {src: number \| expr}}`; each is its own corner unit (`corner_id` suffix `/@<name>`, report field `variant`). See "Corner axes" above. |
 | `corners.temperature_c`  | array\<number\>   | Temperature axis, degrees Celsius. Defaults to `[27]`.                                                                                                                 |
 | `corners.params`         | object            | Issue #3035. Numeric design-parameter axis: SPICE parameter name → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after temperature). Applied with `alterparam` + `reset`; each corner echoes `params` and its `corner_id` gains `/params:<pairs>`. See "Corner axes" above. |
-| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ...) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
+| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ..., and `seed`, #9014) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). `seed` takes integers 1..2147483647 only and is refused together with `monte_carlo`. Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
 | `exclude`                | array\<object\>   | Partial corner specs (`process`, `temperature_c`, `supply_v`, `params`, `options`) dropped from the expansion.                                                                      |
 | `monte_carlo.n`          | integer           | Number of samples per expanded corner point. Positive integer, required when `monte_carlo` is present. See "Monte Carlo sampling" above.                              |
 | `monte_carlo.seed`       | integer           | Base seed the sample sequence derives from. Required when `monte_carlo` is present.                                                                                    |

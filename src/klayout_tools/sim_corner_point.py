@@ -311,6 +311,13 @@ def _validate_param_scalar(value: Any, where: str) -> int | float:
     return _normalize_param_value(value)
 
 
+def _validate_axis_value(name: str, value: Any, where: str) -> int | float:
+    """The per-value check every numeric axis shares: a finite number. An
+    axis with a name-specific rule (``corners.options.seed``, issue #9014)
+    passes its own ``validate_value`` of this shape instead."""
+    return _validate_param_scalar(value, where)
+
+
 def _validate_param_name(name: Any, where: str) -> str:
     """Lowercased parameter name, or a :class:`SimError` for a malformed or
     reserved (``mc_*``) one."""
@@ -334,6 +341,7 @@ def _normalize_numeric_row(
     *,
     validate_name: Callable[[Any, str], str],
     supply_v: dict[str, Any] | None = None,
+    validate_value: Callable[[str, Any, str], int | float] = _validate_axis_value,
 ) -> dict[str, int | float]:
     """Normalize a wire row, reserving supplied rail names on the params axis."""
     if not isinstance(raw, dict):
@@ -349,7 +357,7 @@ def _normalize_numeric_row(
                 f"{where} name {name!r} is also a supply_v key: a name may "
                 "not be in both corners.params and corners.supply_v"
             )
-        row[lowered] = _validate_param_scalar(value, f"{where}.{name}")
+        row[lowered] = validate_value(lowered, value, f"{where}.{name}")
     return dict(sorted(row.items()))
 
 
@@ -413,6 +421,7 @@ def _expand_numeric_axis(
     noun: str,
     validate_name: Callable[[Any, str], str],
     check_columns: Callable[[set[str], dict[str, Any]], None] | None = None,
+    validate_value: Callable[[str, Any, str], int | float] = _validate_axis_value,
 ) -> list[dict[str, int | float]]:
     """Zip case-insensitive numeric columns into distinct, name-sorted rows."""
     where = f"corners.{key}"
@@ -435,7 +444,7 @@ def _expand_numeric_axis(
         if not isinstance(values, list) or not values:
             raise SimError(f"{where}.{name} must be a nonempty array of numbers")
         columns[lowered] = [
-            _validate_param_scalar(value, f"{where}.{name}[{i}]")
+            validate_value(lowered, value, f"{where}.{name}[{i}]")
             for i, value in enumerate(values)
         ]
     if len({len(values) for values in columns.values()}) != 1:
