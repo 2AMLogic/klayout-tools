@@ -3317,6 +3317,20 @@ own runner and reports unknown here.
   as the runner-side gate (#3184, table above), so the two can never
   disagree. It reports a mismatch only when **every** candidate image
   publishes a `klt_version` and none of them matches the client.
+- **`unknown` under `enforce` ([#9009](https://github.com/2AMLogic/klayout-tools/issues/9009)).**
+  When the pointer cannot be read or publishes no usable `klt_version` and
+  `runner_version_check` is the default `enforce`, the submit and a
+  configured dry run each print one `klt sim: warning:` on stderr before
+  any upload: the fleet runner's klt version could not be read from the
+  published batch image pointer, so it cannot be checked against the
+  client before launch, and the rule the runner will apply instead -- its
+  klt major.minor must equal the client's (named), otherwise the job exits
+  `87` after the instance launches; submit from a client of the runner's
+  major.minor or update the runner image. The request is still submitted
+  or dry-run as before (no new refusal or exit code), a separate image
+  profile such as `ihp-sg13cmos5l` (unknown by design) does not warn,
+  `match`/`mismatch` and `warn` are unchanged, and no JSON field is added
+  or changed.
 - **`engine_version` pin (#5851).** Beside the version/feature checks, a
   request `engine_version` pin is compared with the `ngspice_version` each
   candidate image publishes, using the same dotted-version rule as the
@@ -10073,10 +10087,28 @@ a corner grid. A stock ngspice without the module still produces the
   - **Rules.** Same as `corners.params` (finite numbers only, nonempty,
     equal lengths, no duplicate rows, names case-insensitive), with names
     restricted to a numeric solver allow-list: `abstol`, `gmin`, `gminsteps`,
-    `itl1`, `itl2`, `itl3`, `itl4`, `pivtol`, `reltol`, `srcsteps`, `vntol`.
-    Anything else is a `SimError` before dispatch (ngspice would silently
-    ignore an unknown `.options` name). Flag and token options such as
-    `method` stay in the fixed `options.ngspice_options`.
+    `itl1`, `itl2`, `itl3`, `itl4`, `pivtol`, `reltol`, `seed`, `srcsteps`,
+    `vntol`. Anything else is a `SimError` before dispatch (ngspice would
+    silently ignore an unknown `.options` name). Flag and token options such
+    as `method` stay in the fixed `options.ngspice_options`.
+  - **`seed`** ([#9014](https://github.com/2AMLogic/klayout-tools/issues/9014))
+    — a client that derives its own Monte Carlo sample seeds sweeps them as
+    one request (one batch job) instead of one request per sample:
+    `{"corners": {"options": {"seed": [101, 202, 303]}}}`. Every value must
+    be an integer from 1 through 2147483647 inclusive; anything else (a
+    fraction, `0`, negative, too large, a boolean) is a `SimError` naming
+    `corners.options.seed` before any corner runs. The bounds are measured,
+    not conventional: ngspice **skips** an `.options seed=` outside that
+    range (`Cannot convert 'option seed=0' to seed value`, ngspice-47) and
+    the run stays on its default, unseeded stream, so the corner would echo
+    a seed it did not run with. **`corners.options.seed` cannot be combined
+    with `monte_carlo`**: the Monte Carlo deck writes its own
+    `.options seed=` first and ngspice honors the first card that sets a
+    name, so the swept value would be ignored — the request is refused with
+    a `SimError` naming both fields. Put the samples on the seed axis
+    *instead of* `monte_carlo`. `remote`/`batch` need a runner image that
+    carries #9014: an older one refuses the name with the allow-list error
+    above before any simulation, so nothing is silently dropped.
   - **Deck.** One `.options name=value ...` card per point, written *ahead of*
     the `.include`d body. ngspice honors the **first** `.options` card that
     sets a name (measured on ngspice-46), so the corner's value wins over a
@@ -10417,9 +10449,13 @@ can be re-expressed as a `monte_carlo` request draw-for-draw. Only `rndseed`
 changes: `process_seed`/`mismatch_seed` stay derived, so the `vary` negative
 control and `injected` draws behave as before. The value does not depend on
 `seed_scope` or the corner, so sample *k* gets the same `rndseed` at every
-corner. `sequential` requires `0 <= seed` and `seed + n - 1 < 2147483647`;
+corner. `sequential` requires `1 <= seed` and `seed + n - 1 < 2147483647`
+(ngspice skips `.options seed=0`, so `seed: 0` would run sample 0 unseeded);
 otherwise the request is rejected before any corner runs, as is an unknown
-mode. The mode is echoed as `environment.monte_carlo.seed_mode` and on each
+mode. In `derived` mode `seed: 0` is valid (it is the base seed, not the
+`rndseed`), and a `rndseed` that derives to `0` is folded to `1` — the only
+derivation this changes.
+The mode is echoed as `environment.monte_carlo.seed_mode` and on each
 sample's `corners[].monte_carlo.seed_mode`, only when the request declared it.
 A `resume` checkpoint written under one mode is not reused under another, and
 for `--backend remote`/`batch` a non-default mode ships the already-resolved
@@ -12358,14 +12394,14 @@ the *response* echoes back.
 | `corners.variants`       | array\<object\> | Issue #3252. Named correlated source arrangements `{name, sources: {src: number \| expr}}`; each is its own corner unit (`corner_id` suffix `/@<name>`, report field `variant`). See "Corner axes" above. |
 | `corners.temperature_c`  | array\<number\>   | Temperature axis, degrees Celsius. Defaults to `[27]`.                                                                                                                 |
 | `corners.params`         | object            | Issue #3035. Numeric design-parameter axis: SPICE parameter name → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after temperature). Applied with `alterparam` + `reset`; each corner echoes `params` and its `corner_id` gains `/params:<pairs>`. See "Corner axes" above. |
-| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ...) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
+| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ..., and `seed`, #9014) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). `seed` takes integers 1..2147483647 only and is refused together with `monte_carlo`. Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
 | `exclude`                | array\<object\>   | Partial corner specs (`process`, `temperature_c`, `supply_v`, `params`, `options`) dropped from the expansion.                                                                      |
 | `monte_carlo.n`          | integer           | Number of samples per expanded corner point. Positive integer, required when `monte_carlo` is present. See "Monte Carlo sampling" above.                              |
 | `monte_carlo.seed`       | integer           | Base seed the sample sequence derives from. Required when `monte_carlo` is present.                                                                                    |
 | `monte_carlo.vary`       | string            | `"mismatch"`, `"process"`, or `"both"` — which axis the sample sequence varies. Required when `monte_carlo` is present.                                                 |
 | `monte_carlo.mismatch_scale` | number        | Optional; finite, `>= 0`. Scales per-instance mismatch sigma (`0` = off): via the PDK family's switch (sky130, gf180mcu — echoed with `mismatch_param`), or, for sg13g2, via one `.param` per MOS mismatch-sigma read from the selected `mos_*_mismatch` section's libraries (MOS-only reach — echoed with `mismatch_params`; the sg13g2 cards' effect on sampled `stddev` is not yet measured against the real models, [#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)). Any other family is an application error. See "Monte Carlo sampling" above. |
 | `monte_carlo.seed_scope` | string            | Optional; `"per_corner"` (default), `"shared"` or `"point"`. Selects what keys each sample's seeds. See "Seed scope" above.                                        |
-| `monte_carlo.seed_mode`  | string            | Optional; `"derived"` (default) or `"sequential"` (`rndseed = seed + sample_index`). See "Seed mode" above.                                                        |
+| `monte_carlo.seed_mode`  | string            | Optional; `"derived"` (default) or `"sequential"` (`rndseed = seed + sample_index`, needs `1 <= seed` and `seed + n - 1 < 2147483647`). See "Seed mode" above.     |
 | `monte_carlo.quantiles`  | array\<number\>   | Percentiles in `[0, 100]` reported per measurement. Defaults to `[5, 50, 95]`. See "Monte Carlo statistics" above.                                                      |
 | `monte_carlo.k_sigma`    | number            | Run-wide sigma multiple `k` for the `mean ± k*stddev` limit-window check. Omit for no window check. Must be a non-negative number.                                      |
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |

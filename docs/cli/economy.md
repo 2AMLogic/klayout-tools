@@ -15,7 +15,9 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
                     [--area-eff-min-utilization <fraction>]
                     [--area-eff-max-empty-region-fraction <fraction>]
                     [--area-eff-require-bbox-tightness]
-                    [--what-if <moves.json>] [--leases <leases.json>]
+                    [--what-if <moves.json>]
+                    [--device-classes (--deck <name> | --device-class-map <classes.json>)]
+                    [--leases <leases.json>]
                     [--format text|json]
 ```
 
@@ -45,11 +47,16 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   these flags check). Each is independently optional; any one given adds an
   `area_eff` block with a `checks` sub-object holding only the checks that
   were requested. See "AREA-EFF bounds-check block" below.
+- `--device-classes` — add a `device_classes` block partitioning the top
+  cell's bbox into MOS, resistor, capacitor, tap, routing and spacing area
+  (issue #8990). Needs exactly one layer source: `--deck NAME`, a
+  registered extraction deck, or `--device-class-map FILE`, a JSON map for a
+  PDK without a curated deck. See "Device-class block" below.
 - `--leases` — path to a `leases.json` of **named-clearance leases** (issue
-  #8991): each names two instance or top-bbox edges and the band the
-  clearance between them must fall in. When given, adds a `leases` block
-  with one measured, judged row per lease. See "Named-clearance leases"
-  below.
+  #8991): each names two instance, top-bbox or ring inner edges (issue
+  #8992) and the band the clearance between them must fall in. When given,
+  adds a `leases` block with one measured, judged row per lease. See
+  "Named-clearance leases" below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -159,6 +166,7 @@ additionally present (see "Budget and reference blocks" below); with
 | `leases`                        | object (optional)        | Present only with `--leases`. Per-gap named-clearance verdicts; see "Named-clearance leases" below. |
 | `reference`                     | object (optional)        | Present only with `--reference-area-um2`. See below. |
 | `area_eff`                      | object (optional)        | Present only when at least one `--area-eff-*` flag is given. See "AREA-EFF bounds-check block" below. |
+| `device_classes`                | object (optional)        | Present only with `--device-classes`: the top bbox split disjointly into MOS, resistor, capacitor, tap, routing and spacing area. See "Device-class block" below. |
 
 ### `whitespace_grid`
 
@@ -354,6 +362,116 @@ draws between inner blocks become ordinary gap components, and the sum
 identity / `sums_to_total` still hold. Without the flag the output is
 unchanged.
 
+### Device-class block (`--device-classes`)
+
+Opt-in (issue #8990). `--attribute` partitions a top bbox into child
+instance bboxes, which says nothing about a leaf cell — it has no children.
+`--device-classes` answers what the box is *made of*: a top-level
+`device_classes` object that partitions the flattened bbox of the selected
+top cell — a leaf or any other — disjointly into `mos`, `resistor`,
+`capacitor`, `tap`, `routing` and `spacing`. It does not need `--attribute`,
+and without the flag the output is unchanged.
+
+Which layers make a device is the deck's knowledge, never a hardcoded
+table, so the block needs exactly one layer source:
+
+- `--deck NAME` — a registered extraction deck (the names `klt extract
+  --deck` takes, e.g. `sky130`, `gf180mcu`).
+- `--device-class-map FILE` — a JSON map for a PDK without a curated deck,
+  in the deck's own field names (format below).
+
+| Field | Meaning |
+| ----- | ------- |
+| `source` | The deck name or the map path, as given on the command line. |
+| `classes` | `{mos, resistor, capacitor, tap, routing, spacing}` → area in µm². Every class is present, `0.0` when the deck or map declares no such family or nothing is drawn. |
+| `sum_um2` | Sum of the six class areas. |
+| `bbox_area_um2` | The top bbox area (the top-level `bbox_area_um2`). |
+| `residual_um2` | `bbox_area_um2 - sum_um2`; expected `0`. |
+| `tolerance_um2` | Absolute tolerance (`0.001`) for `sums_to_total`. |
+| `sums_to_total` | `abs(residual_um2) <= tolerance_um2`. |
+
+Each class area is measured from its own region in integer dbu², so the sum
+check compares six independent measurements against the bbox.
+
+**Class definitions and priority.** Each class is carved out of what the
+classes before it already took, so the six are disjoint by construction and
+an area that would qualify twice belongs to the earlier class:
+
+1. `capacitor` — every `capacitors[]` entry's `top_plate`, plus the
+   `bottom_plate` polygons that interact with it. Recognition is per
+   polygon: a bottom-plate polygon merged with routing drawn on the same
+   layer counts whole. The deck's plate `requires`/`excludes` narrowing is
+   not applied.
+2. `resistor` — every `resistors[]` entry's `body ∩ marker`, inside its
+   `requires` layers and outside its `excludes` layers. For an
+   `abutting_heads` entry the `marker` layer itself is the resistive body
+   and is taken alone. The marker-covered body is the answer: a salicide
+   block or implant outline around it is not part of the class.
+3. `mos` — the merged `active` polygons that interact with `active ∩ poly`:
+   the whole diffusion island, source/drain included.
+4. `tap` — the deck's `tap` layer (where it declares a distinct one) plus
+   `active`, minus the three classes above: diffusion with no gate over it
+   and outside any recognised device.
+5. `routing` — `poly` plus the deck's conductors (`metals`, `vias`,
+   `contact`, `poly_interconnect`), minus the four classes above. A
+   conductor drawn over a device is therefore the device, not routing.
+6. `spacing` — the bbox minus everything above.
+
+Wells and implants are neither conductors nor device classes, so their area
+is reported as `spacing`. Bipolar, diode, inductor and MOS-capacitor
+families are not classes either: their area falls into
+`tap`/`routing`/`spacing`.
+
+**`--device-class-map` format.** A JSON object in the extraction deck's
+field names, every layer a `"layer/datatype"` string -- here sky130's
+layers for a poly resistor and a MiM capacitor:
+
+```json
+{
+  "active": "65/20",
+  "poly": "66/20",
+  "tap": "65/44",
+  "conductors": ["67/20", "68/20", "66/44"],
+  "resistors": [
+    {"body": "66/20", "marker": "66/13", "excludes": ["65/20"]}
+  ],
+  "capacitors": [{"top_plate": "89/44", "bottom_plate": "70/20"}]
+}
+```
+
+`active`, `poly` and `conductors` are required; `tap`, `resistors[]` and
+`capacitors[]` are optional (absent or `null` reads as none). Within
+`resistors[]`, `body` and `marker` are required and `requires`, `excludes`
+(arrays) and `topology` (`"overlap"`, the default, or `"abutting_heads"`)
+are optional; within `capacitors[]`, `top_plate` and `bottom_plate` are
+required. Any other key is rejected rather than ignored. A deck and a map
+naming the same layers give the same areas.
+
+The issue's own reproduction — a 100 × 32 µm leaf with one MOS, one bare
+diffusion, one marked poly resistor, one MiM and two wires, through a map:
+
+```json
+"device_classes": {
+  "source": "classes.json",
+  "classes": {
+    "mos": 20.0,
+    "resistor": 40.0,
+    "capacitor": 100.0,
+    "tap": 20.0,
+    "routing": 104.0,
+    "spacing": 2916.0
+  },
+  "sum_um2": 3200.0,
+  "bbox_area_um2": 3200.0,
+  "residual_um2": 0.0,
+  "tolerance_um2": 0.001,
+  "sums_to_total": true
+}
+```
+
+`routing` is the 100 µm² field wire plus the gate's 4 µm² field overhang;
+the metal over the MOS is `mos`, not routing.
+
 ### Budget and reference blocks
 
 With `--budget-um2 <area>`, `budget` is added:
@@ -417,8 +535,8 @@ not require `--attribute`.
 
 #### Selector grammar
 
-`<instance>.<edge>` or `bbox.<edge>`, where `<edge>` is one of `left`,
-`right`, `bottom`, `top`.
+`<instance>.<edge>`, `bbox.<edge>` or `ring:<layer>/<datatype>.inner.<edge>`,
+where `<edge>` is one of `left`, `right`, `bottom`, `top`.
 
 - `<instance>` is a child instance name exactly as `--attribute` reports it
   in `attribution.children[].name`: `<cell>[<n>]` (the ordinal is assigned by
@@ -429,9 +547,36 @@ not require `--attribute`.
   dot, so a cell name may itself contain dots.
 - `bbox` is the top cell's own bbox, in the state the rest of the report
   measures (after any `--what-if` edit).
+- `ring:<layer>/<datatype>.inner.<edge>` (issue #8992) is the **inner** edge
+  of a perimeter ring drawn in the top cell: the `<edge>` of the bounding
+  box of the hole in the top cell's own geometry on that layer. That
+  geometry — the top cell's shapes on the layer, merged — must be exactly
+  **one polygon with exactly one hole**, so a ring drawn as four abutting
+  boxes and a ring drawn as one polygon with a hole read the same. The
+  selector is read from the layout directly: it needs neither `--attribute`
+  nor `--flatten-wrappers` and is not derived from `drawn_components[]`.
+  A named layer is honoured even when it is one of the reserved annotation
+  layers the report's own geometry excludes.
+  Like `bbox`, it is measured in the state the rest of the report measures,
+  and `--what-if` edits never touch the top cell's own shapes — a moved child
+  is measured by its instance selector while the ring stays where it was
+  drawn.
+
+A ring selector is recognised by its whole form, before the split at the last
+dot. Any other text — a mistyped ring selector such as `ring:1/0.left`
+included — is an instance selector and fails there as an unknown instance or
+edge; it never reads as a pass. When such a text begins with `ring:` and
+matches no instance, the error also points at the ring-selector form.
 
 Both selectors of a lease must be on the same axis: `left`/`right` together,
 or `bottom`/`top` together.
+
+A lease holding the clearance between child `A[0]` and the inside of a ring
+drawn on `1/0`:
+
+```json
+{"name": "ring|A", "between": ["ring:1/0.inner.left", "A[0].left"], "min_um": 0}
+```
 
 #### Sign convention and verdict
 
@@ -496,6 +641,11 @@ lease never silently reads as a pass:
 - a selector matches no instance, or more than one (an ambiguous glob is an
   error, as `--what-if`'s selector is). The message lists the instance names
   the top cell does have (the first 10).
+- a `ring:` selector names a layer the layout does not have, a layer with no
+  shapes drawn in the top cell, or top-level geometry on that layer that is
+  not exactly one polygon with exactly one hole — two separate rings, a
+  solid box, a polygon with two holes, or a ring with a notch that opens its
+  hole to the outside. The message says which of these was found.
 
 #### Composition and a known fragility
 
@@ -679,13 +829,31 @@ bjt_array                                   35.710         47.878       0.7459
 ...
 ```
 
+With `--device-classes`, a `device_classes:` line and the partition as a
+table (`class`, `area_um2`, `pct_of_bbox`) with a `total` row follow the
+summary, after any attribution section:
+
+```
+device_classes: source=classes.json sums_to_total=True residual=0.000 um2
+
+class      area_um2  pct_of_bbox
+---------  --------  -----------
+mos          20.000         0.62
+resistor     40.000         1.25
+capacitor   100.000         3.12
+tap          20.000         0.62
+routing     104.000         3.25
+spacing    2916.000        91.12
+total      3200.000       100.00
+```
+
 ## Exit codes and errors
 
 | Exit code | Meaning |
 | --------- | ------- |
 | `0`       | Success — report written to stdout. |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. |
-| `2`       | Usage error (missing argument, bad `--format` value) — from argparse. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
+| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, or `--deck`/`--device-class-map` without `--device-classes`. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer

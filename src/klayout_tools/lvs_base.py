@@ -294,6 +294,14 @@ RULE_POWER_UNEXPECTED_PIN_NET = "power.unexpected_pin_net"
 #: nothing".
 RULE_POWER_UNCONNECTED_PIN = "power.unconnected_pin"
 
+#: ``power_connectivity.findings[].rule`` (issue #8996): a power domain
+#: declared in ``options.power_connectivity.domains`` resolved to a net that
+#: instances *outside* it also reach -- the declared supply domains are not
+#: distinct, the signature of a short between two domains, or of a
+#: declaration that splits one domain in two. Emitted only when ``domains``
+#: is declared, and carrying the entry's ``domain_index``.
+RULE_POWER_MERGED_DOMAINS = "power.merged_domains"
+
 #: ``power_connectivity.power_pins_derivation.rule`` (issue #2076): the one
 #: rule :func:`_gate_level_power_pin_evidence` applies -- a pin name is
 #: admitted to the power/ground universe only when **every** library cell the
