@@ -2983,8 +2983,12 @@ advisory `hint` string (issue #5538), with exactly the same lifecycle as
 `output_tail` and under the same `[FAIL]` line in text output. It is attached
 in generate mode only: `--attest --check` mints nothing, a `local_only`
 command carried under `--skip-local-only` was not run, and a passing or
-differently-shaped check is not advised, so none of them carry it. None
-of these fields is a `schema_version` change: all three are additive and
+differently-shaped check is not advised, so none of them carry it. A command
+check that was served from the ledger instead of launched (see "Reusing a
+run from earlier in the same CI job" below) carries `reused` -- which entry
+served it (`entry`, `head`, `recorded_at`) -- and no `duration_s`; text output
+marks it `[reused earlier in this job]`. None of these fields is a
+`schema_version` change: all four are additive and
 live-only; `output_tail` and `hint` are absent unless the check failed in
 this run, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
@@ -3657,8 +3661,10 @@ when another location contains identical bytes.
 klt signoff --attest 9 --inventory attest/item9.json --check evidence/item9.json
 ```
 
-`--check` re-attests (running every declared command again) and diffs the
-result against the committed envelope, writing nothing. Only the producing
+`--check` re-attests (running every declared command again, unless a ledger
+record is served -- see "Reusing a run from earlier in the same CI job"
+below) and diffs the result against the committed envelope, writing nothing.
+Only the producing
 build's version strings (`provenance.klt_version`/`klayout_version`) are
 excluded. Any change to the inventory, to an inventoried file's bytes, to a
 check's outcome, or to the committed envelope itself is drift. The response
@@ -3863,12 +3869,89 @@ same path and diffs the result against the committed envelope; a flagged
 `local_only` command is carried, not run, under `--check` and
 `--skip-local-only`, and takes no candidate.
 
+#### Reusing a run from earlier in the same CI job: the ledger (issue #8481)
+
+`--attest --check` launches every declared command, so a suite a job already
+ran -- `npm test` as its own step, then item 10's `python3 -m unittest
+discover …` straight after -- runs twice or more per job. Within one
+invocation, adjacent identical checks already share a launch (above). Across
+processes, the ledger accepts a result klt itself produced earlier in the
+same job, and only that.
+
+**Opt-in, job-scoped.** Nothing changes until `$KLT_SIGNOFF_ATTEST_LEDGER`
+names a directory; CI sets it once per job, to a fresh directory per job, so
+a persistent runner never serves one job's records to another. Unset,
+`--attest` behaves exactly as before and records nothing.
+
+**klt is the producer.** Two klt launches write a record:
+
+```bash
+# The wrapper: run one command exactly as an attestation would, and record it.
+export KLT_SIGNOFF_ATTEST_LEDGER="$RUNNER_TEMP/klt-attest-ledger"
+klt signoff --record-run -- npm test
+
+# Later in the same job: item 10's `npm test` check is served, not re-run.
+klt signoff --attest 10 --inventory attest/item10.json --check evidence/item10.json
+```
+
+`--record-run -- ARGV…` always launches (a step run through it may produce
+artifacts, so it never consults the ledger), exits `0` when the command
+exited `0` and `3` otherwise, and reports what it recorded in its JSON:
+`recorded`, `ledger_entry` (`entry`, `head`, `recorded_at`) and
+`record_error`. Its `--cwd DIR` and `--timeout-s SECONDS` declare the
+command's working directory and budget exactly as the inventory names them
+(defaults `.` and `1800`); run it from inside the checkout. Every command an
+`--attest` launches while the variable is set is recorded the same way, so a
+second `--attest` in the job reuses the first one's runs without a wrapper.
+
+Commands marked `takes_candidate` always run against the staged envelope. Their
+results are excluded from the cross-process ledger.
+
+**Fail-closed identity.** A record is served only when *all* of these equal
+what was written after the launch that produced it: the checkout (its real
+path and `HEAD`), `argv`, `cwd`, `timeout_s`, and a fingerprint of the tree
+-- the relative path, size and `mtime_ns` of every file under the repository
+root, tracked, untracked and gitignored alike, outside `.git` and the ledger
+directory itself. Any difference, an unreadable or corrupt entry, or any
+error at all means the command is launched again; reuse is never reachable
+through an error path. The fingerprint is one `stat` per file and no content
+read (about 10 µs a file: roughly 0.1 s for a 10 000-file checkout,
+`node_modules` included), and it is why a `make` step between the record and
+the check costs a re-run rather than a false pass.
+
+**A recorded failure stays a failure.** The check carries the recorded
+`exit_status`/`error` (and a failing command's `output_tail`) exactly as the
+launch reported them, so a recorded non-zero, `timeout` or `launch_failed`
+result fails every check that reuses it and `--check` exits `3`.
+
+**Evidence is live-result only.** The envelope and its content hash do not
+move: a served check is indistinguishable from a launched one in an
+`--output` file or a `--check` diff. The live `--format json` result marks it
+with `reused` and no `duration_s`; `--format text` prints
+`[reused earlier in this job]`.
+
+**Why a result klt did not observe is never accepted.** An exit code, JUnit
+file or marker the CI script asserts would move the trust to the script --
+which is exactly what an attestation exists not to do -- and "same commit,
+same argv" alone is not identity: an intervening command can rewrite an input
+in the same directory (the false-pass reported on #8480), which is why the
+tree fingerprint is part of the key rather than the commit alone.
+
+**Known limits, by design.** A command that reads state outside the
+repository root (the network, system packages, the clock) is still served on
+an unchanged tree, and a file rewritten with both its size and its `mtime`
+preserved defeats the fingerprint; declared attest commands are
+verification commands, and the remedy for either is to leave the variable
+unset. Skipped `local_only` commands (`--check`, `--skip-local-only`) never
+read or write the ledger. Records are never reused across jobs or hosts.
+
 #### Exit codes
 
 | Mode | `0` | `1` | `2` | `3` |
 | ---- | --- | --- | --- | --- |
 | `--attest` | `status: "pass"` (written to `-o` if given and changed) | malformed/unreadable inventory, inventory outside a repository, or a flag conflict; error envelope, nothing on stdout | usage error (e.g. `--attest 2`) from argparse | `status: "fail"`: a check failed; the envelope is printed, nothing is written |
 | `--attest --check` | `status: "match"` and `fresh_status: "pass"` | as above, plus a missing/unparseable committed envelope or one without `"kind": "generic"` and an `attestation` block | as above | `status: "drifted"`, or a faithfully reproduced `fresh_status: "fail"` |
+| `--record-run` | the command exited `0`; its result is on record (`recorded: true`) | nothing ran: `$KLT_SIGNOFF_ATTEST_LEDGER` unset, or the checkout or its `HEAD` could not be identified (not inside a git repository) | a flag conflict, no command after `--`, or a `--cwd`/`--timeout-s` an inventory would refuse | the command failed, timed out or could not launch; recorded as that. A launch whose result then cannot be recorded keeps its own code (`0` or `3`) and reports `recorded: false` with a `record_error`, plus a warning on stderr |
 
 ### Where the tier doc comes from
 
