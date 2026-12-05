@@ -243,6 +243,7 @@ def _read_reference_stage(
             reference_netlist,
             reference_pin_orders,
             expected_nets=opts.power_connectivity_expected_nets,
+            domains=opts.power_connectivity_domains,
             layout_abstraction=opts.layout_abstraction,
             layout_netlist_path=(
                 _lvs.resolve_relative(layout_spec["netlist"], request_dir)

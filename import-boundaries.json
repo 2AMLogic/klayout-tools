@@ -676,6 +676,7 @@
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
+        "klayout_tools.lvs_power_domains",
         "klayout_tools.lvs_power_pins",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
