@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen, gen_layer_params
 from klayout_tools.gen import GenError
 from klayout_tools.gen_res_metal_floors import _landing_pad_um
 
-# The shared fixtures (autouse PDK isolation, fabricated install, native runset).
+# The shared fixtures (fabricated install, native runset) and helpers.
 from test_gen_res_array_rm4 import (  # noqa: F401
     _HOST_PDK_ROOT,
     BODY,
@@ -27,13 +28,14 @@ from test_gen_res_array_rm4 import (  # noqa: F401
     VIA,
     _boxes,
     _gen,
-    _isolate,
     _layers,
     _native_drc,
     _region,
     native_runset,
     pdk_root,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 GRID_UM = 0.005
 MT4_AREA_DBU2 = 562_500  # 0.5625um^2 at dbu 0.001

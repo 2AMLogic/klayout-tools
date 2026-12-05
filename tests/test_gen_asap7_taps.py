@@ -8,7 +8,8 @@ import shutil
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import gen, gen_asap7, gen_asap7_tap, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen, gen_asap7, gen_asap7_tap
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.gen_asap7 import (
@@ -36,12 +37,7 @@ _RING = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
