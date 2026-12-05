@@ -2039,6 +2039,19 @@ jobs:
     # job keeps its ASAP7 name -- a required-check context may be keyed on it
     # -- so the misnomer is accepted rather than risked.
     #
+    # It likewise runs, under the same guard, the four ASAP7 generator and
+    # repair modules whose deck checks gate on the binary (issue #9057):
+    # tests/test_gen_asap7.py and tests/test_gen_asap7_taps.py -- the finfet
+    # and tap DRC-clean sweeps, over a structural tmp `asap7_root` with no
+    # PDK data; tests/test_place_and_route_power_stack.py -- the power-stack
+    # repair's differential oracle against the real deck (issue #6909); and
+    # tests/test_drc_asap7_end_caps.py -- the end-cap seeded corpus against
+    # the deck. Before #9057 no job ran them with the binary, so their 56
+    # binary-gated instances skipped on every leg and read as a pass
+    # (84 passed / 56 skipped, pytest exit 0, with no `klayout` on PATH).
+    # All four pass on the apt 0.28.16 this job installs, so none is left
+    # out.
+    #
     # Its own job rather than an apt step in `test`: installing the binary
     # there would also switch on every other real-binary tier of the suite
     # across the whole matrix.
@@ -2046,6 +2059,12 @@ jobs:
     # No row in .github/ci-wall-clock-budget.json yet: an unbudgeted job
     # falls back to `default_job_budget_seconds` (600 s), the documented path
     # for a job with no measured baseline (docs/guides/ci-wall-clock-budget.md).
+    # #9057's extra pytest step gets no row either. Before it the job's compute
+    # was 124-138 s (median 133 s over 15 merge_group runs on 2026-12-05, a
+    # day its rolling budget was 269 s), and the added files' pytest cost
+    # less than the `ASAP7 deck fixtures` line on one box with the same
+    # binary (94-117 s against 209 s), so the total stays well inside both
+    # that and the job's `timeout-minutes: 10`.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2183,6 +2202,42 @@ jobs:
             exit 1
           fi
           echo "klayout-engine DRC tests ran to completion (not skipped)."
+
+      - name: Run the ASAP7 generator and repair tests against the real binary
+        # The four modules of issue #9057: tests/test_gen_asap7.py (22
+        # binary-gated instances), tests/test_gen_asap7_taps.py (27),
+        # tests/test_place_and_route_power_stack.py (6) and
+        # tests/test_drc_asap7_end_caps.py (1). Their binary-gated tests
+        # check generated or repaired geometry with the packaged ASAP7 deck
+        # through the real binary, and skip silently -- pytest exits 0 --
+        # on any leg without one. No job ran them with the binary before
+        # #9057, so a regression in them read as a pass
+        # (.loom/docs/ci-principles.md, rule 6): with no `klayout` on PATH
+        # the line below reports 84 passed / 56 skipped and exits 0. None
+        # needs the lambdapdk payload this job does not fetch. Whole files
+        # run, so their 84 non-gated instances run here a second time; they
+        # cost a few seconds. A separate step with its own log, `-vv` and
+        # `shell: bash` for the reasons spelled out at the klayout-engine
+        # step above.
+        shell: bash
+        run: |
+          uv run --frozen --extra dev pytest tests/test_gen_asap7.py tests/test_gen_asap7_taps.py tests/test_place_and_route_power_stack.py tests/test_drc_asap7_end_caps.py -vv -rs \
+            | tee pytest-asap7-gen-repair.log
+
+      - name: Assert the ASAP7 generator and repair tests actually ran (no silent skip)
+        # The klayout-engine guard above's twin, over the log of the step
+        # above only. It can be this strict because `shutil.which("klayout")`
+        # is the only skip gate in all four modules, so any skip here means
+        # the binary this job installs went missing. Checked against both
+        # logs: with no `klayout` on PATH the step's line reports 56 skipped
+        # and this grep matches; with the binary it reports 140 passed and
+        # the grep finds nothing.
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-asap7-gen-repair.log; then
+            echo "::error::the ASAP7 generator and repair modules reported SKIPPED tests -- the klayout binary was not on PATH or a test's gate was unmet; see pytest-asap7-gen-repair.log." >&2
+            exit 1
+          fi
+          echo "ASAP7 generator and repair tests ran to completion (not skipped)."
 
   native-extraction-cross-check:
     needs: main-coverage
