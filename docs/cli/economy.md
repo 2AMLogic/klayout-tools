@@ -46,10 +46,10 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   `area_eff` block with a `checks` sub-object holding only the checks that
   were requested. See "AREA-EFF bounds-check block" below.
 - `--leases` — path to a `leases.json` of **named-clearance leases** (issue
-  #8991): each names two instance or top-bbox edges and the band the
-  clearance between them must fall in. When given, adds a `leases` block
-  with one measured, judged row per lease. See "Named-clearance leases"
-  below.
+  #8991): each names two instance, top-bbox or ring inner edges (issue
+  #8992) and the band the clearance between them must fall in. When given,
+  adds a `leases` block with one measured, judged row per lease. See
+  "Named-clearance leases" below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -417,8 +417,8 @@ not require `--attribute`.
 
 #### Selector grammar
 
-`<instance>.<edge>` or `bbox.<edge>`, where `<edge>` is one of `left`,
-`right`, `bottom`, `top`.
+`<instance>.<edge>`, `bbox.<edge>` or `ring:<layer>/<datatype>.inner.<edge>`,
+where `<edge>` is one of `left`, `right`, `bottom`, `top`.
 
 - `<instance>` is a child instance name exactly as `--attribute` reports it
   in `attribution.children[].name`: `<cell>[<n>]` (the ordinal is assigned by
@@ -429,9 +429,36 @@ not require `--attribute`.
   dot, so a cell name may itself contain dots.
 - `bbox` is the top cell's own bbox, in the state the rest of the report
   measures (after any `--what-if` edit).
+- `ring:<layer>/<datatype>.inner.<edge>` (issue #8992) is the **inner** edge
+  of a perimeter ring drawn in the top cell: the `<edge>` of the bounding
+  box of the hole in the top cell's own geometry on that layer. That
+  geometry — the top cell's shapes on the layer, merged — must be exactly
+  **one polygon with exactly one hole**, so a ring drawn as four abutting
+  boxes and a ring drawn as one polygon with a hole read the same. The
+  selector is read from the layout directly: it needs neither `--attribute`
+  nor `--flatten-wrappers` and is not derived from `drawn_components[]`.
+  A named layer is honoured even when it is one of the reserved annotation
+  layers the report's own geometry excludes.
+  Like `bbox`, it is measured in the state the rest of the report measures,
+  and `--what-if` edits never touch the top cell's own shapes — a moved child
+  is measured by its instance selector while the ring stays where it was
+  drawn.
+
+A ring selector is recognised by its whole form, before the split at the last
+dot. Any other text — a mistyped ring selector such as `ring:1/0.left`
+included — is an instance selector and fails there as an unknown instance or
+edge; it never reads as a pass. When such a text begins with `ring:` and
+matches no instance, the error also points at the ring-selector form.
 
 Both selectors of a lease must be on the same axis: `left`/`right` together,
 or `bottom`/`top` together.
+
+A lease holding the clearance between child `A[0]` and the inside of a ring
+drawn on `1/0`:
+
+```json
+{"name": "ring|A", "between": ["ring:1/0.inner.left", "A[0].left"], "min_um": 0}
+```
 
 #### Sign convention and verdict
 
@@ -496,6 +523,11 @@ lease never silently reads as a pass:
 - a selector matches no instance, or more than one (an ambiguous glob is an
   error, as `--what-if`'s selector is). The message lists the instance names
   the top cell does have (the first 10).
+- a `ring:` selector names a layer the layout does not have, a layer with no
+  shapes drawn in the top cell, or top-level geometry on that layer that is
+  not exactly one polygon with exactly one hole — two separate rings, a
+  solid box, a polygon with two holes, or a ring with a notch that opens its
+  hole to the outside. The message says which of these was found.
 
 #### Composition and a known fragility
 

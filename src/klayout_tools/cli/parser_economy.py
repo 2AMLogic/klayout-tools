@@ -157,10 +157,13 @@ def add_economy_parser(
         metavar="LEASES_JSON",
         help=(
             "named-clearance check (issue #8991): judge each lease in "
-            "LEASES_JSON ({'leases': [{name, between: [<instance>.<edge>, "
-            "<instance>.<edge>], min_um?, max_um?}]}) against the layout and "
-            "add a 'leases' block with per-lease measured_um and "
-            "pass/below_min/above_max; a failing lease is a recorded verdict"
+            "LEASES_JSON ({'leases': [{name, between: [<selector>, "
+            "<selector>], min_um?, max_um?}]}) against the layout and add a "
+            "'leases' block with per-lease measured_um and "
+            "pass/below_min/above_max; a failing lease is a recorded verdict. "
+            "A selector is <instance>.<edge>, bbox.<edge>, or "
+            "ring:<layer>/<datatype>.inner.<edge> (issue #8992: an edge of "
+            "the hole in the top cell's single-polygon geometry on that layer)"
         ),
     )
     _add_format_arg(economy_parser)

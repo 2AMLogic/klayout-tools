@@ -320,11 +320,12 @@ def economy_report(
     block's ``legality`` is always ``"not_checked"``.
 
     ``leases`` is the path to a ``leases.json`` (issue #8991; schema in
-    :mod:`klayout_tools.economy_leases`): each named pair of instance or
-    top-bbox edges is measured and judged against its ``min_um``/``max_um``
-    band, and the report gains an additive ``leases`` block. A failing lease
-    is a recorded verdict, not an error; a lease whose selector resolves to
-    anything but exactly one instance is an error.
+    :mod:`klayout_tools.economy_leases`): each named pair of instance,
+    top-bbox or ring inner edges (issue #8992) is measured and judged against
+    its ``min_um``/``max_um`` band, and the report gains an additive
+    ``leases`` block. A failing lease is a recorded verdict, not an error; a
+    lease whose selector resolves to anything but exactly one instance, or to
+    top-level geometry that is not one polygon with one hole, is an error.
 
     ``attribute`` (issue #4660) adds an ``attribution`` block partitioning
     the top bbox into direct-child instance bboxes and gap components; see
