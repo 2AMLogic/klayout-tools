@@ -28,6 +28,7 @@
   reported as drift. `provenance.deck.options` (the `--deck-var` values) is
   left verbatim, because `--rerun` replays it. The flag is refused with
   `--check`, `--list-rules` and `--list-rule-categories` (no run report to
-  rewrite) and forwarded to the runner by `--backend batch`.
+  rewrite); under `--backend batch` it is applied on the caller to the
+  collected report (#9007).
   `klt env-provenance lint-envelope`'s recommendation now names the verbs
   that accept the field (`klt lvs`, `klt drc`, `klt place-and-route`).

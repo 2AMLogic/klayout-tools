@@ -16,6 +16,13 @@ committed envelope never lints clean as emitted and
 rewritten, after the engine has run on the real paths, and the default
 report is unchanged (no ``schema_version`` bump).
 
+A ``--backend batch`` report is rewritten the same way, but on the caller
+(issue #9007), never on the runner: the extracted tree there has no
+repository, so the rewrite runs once the collected report's runner paths are
+re-rooted under the caller's checkout. That is also what carries
+``environment.remote.batch_root`` -- the caller's own host path, which the
+runner never sees -- through the walker as a ``{path, scope}`` envelope.
+
 Some path leaves must stay *strings*: ``docs/schemas/drc-response.schema.json``
 types them ``string``, and ``klt drc --check`` reads ``deck`` with
 ``os.path.exists``. Each becomes a portable string instead of the
