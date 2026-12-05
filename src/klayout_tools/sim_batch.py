@@ -90,7 +90,6 @@ import math
 import os
 import random
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -100,7 +99,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
 from . import (
@@ -134,6 +133,9 @@ from .sim_batch_hints import (
     attribute_modelname,
     hint_existing_fatal,
     with_runner_hints,
+)
+from .sim_batch_kept_artifacts import (
+    install_batch_artifacts as _install_batch_artifacts,
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
@@ -169,7 +171,6 @@ from .sim_pin_settle import _enforce_published_engine_version_pin
 from .sim_remote import (
     _build_remote_request,
     _points_to_push,
-    _rewrite_remote_artifact_paths,
     _run_sharded,
     _shard_corner_points,
     _unrun_corner_report,
@@ -1676,48 +1677,6 @@ def read_collected_report(local_dir: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Artifact collection
-# --------------------------------------------------------------------------- #
-
-
-def _install_batch_artifacts(
-    corners: list[dict[str, Any]], *, collected_dir: str, artifacts_dir: str
-) -> None:
-    """Move the collected ``outputs/artifacts/`` tree into the caller's own
-    artifacts directory and rewrite every corner's ``artifacts.*`` path to
-    point at it.
-
-    The rewrite itself is :func:`sim_remote._rewrite_remote_artifact_paths`,
-    reused unmodified -- only the *remote root* has to be recovered
-    differently. The `remote` backend knows its remote job directory (it
-    chose it); here the job instance's ``$EDA_OUTPUT_DIR`` is picked by the
-    harness at boot and never reported back, so the root is recovered from
-    the reported paths themselves: every one of them is
-    ``<$EDA_OUTPUT_DIR>/artifacts/...`` because
-    :func:`_build_batch_job_spec` is what pointed ``--outdir`` there.
-    """
-    source = os.path.join(collected_dir, BATCH_ARTIFACTS_DIRNAME)
-    if not os.path.isdir(source):
-        return
-    os.makedirs(artifacts_dir, exist_ok=True)
-    shutil.copytree(source, artifacts_dir, dirs_exist_ok=True)
-    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
-    remote_root: str | None = None
-    for corner in corners:
-        for value in (corner.get("artifacts") or {}).values():
-            if isinstance(value, str) and marker in value:
-                remote_root = value[: value.rindex(marker) + len(marker) - 1]
-                break
-        if remote_root is not None:
-            break
-    if remote_root is None:
-        return
-    _rewrite_remote_artifact_paths(
-        corners, remote_root=remote_root, local_root=artifacts_dir
-    )
-
-
-# --------------------------------------------------------------------------- #
 # One job: submit -> wait -> collect
 # --------------------------------------------------------------------------- #
 
@@ -2933,6 +2892,11 @@ def _run_batch_job(
                 notify=notify,
                 launch_kwargs=launch_kwargs,
             )
+
+        @cache
+        def attached_include_sources() -> dict[str, str]:
+            return sim_batch_receipt.staged_include_sources(snapshot.staged)
+
         return _poll_and_collect(
             config=submitted,
             job_id=job_id,
@@ -2944,6 +2908,8 @@ def _run_batch_job(
             runner=runner,
             sleep=sleep,
             expected_inputs=snapshot.staged_digests,
+            client_netlist=netlist_path,
+            include_sources=attached_include_sources,
             timestamps=attach_timestamps,
             now=now,
             attach=True,
@@ -3007,6 +2973,8 @@ def _run_batch_job(
         timestamps=timestamps,
         now=now,
         expected_inputs=lambda: expected,
+        client_netlist=netlist_path,
+        include_sources=lambda: spec.include_sources,
         receipt_path=receipt_path,
         receipt=receipt,
         on_state=on_state,
@@ -3026,6 +2994,8 @@ def _poll_and_collect(
     sleep: Any,
     timestamps: dict[str, str | None],
     expected_inputs: Callable[[], tuple[str, list[str]]],
+    client_netlist: str,
+    include_sources: Callable[[], dict[str, str]],
     now: Callable[[], str],
     receipt_path: str | None = None,
     receipt: dict[str, Any] | None = None,
@@ -3115,7 +3085,12 @@ def _poll_and_collect(
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))
         if keep_artifacts:
             _install_batch_artifacts(
-                corners, collected_dir=collected, artifacts_dir=artifacts_dir
+                corners,
+                collected_dir=collected,
+                artifacts_dir=artifacts_dir,
+                client_netlist=client_netlist,
+                include_sources=include_sources,
+                job_id=job_id,
             )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
