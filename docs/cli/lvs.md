@@ -456,6 +456,20 @@ Live-verified with klayout 0.30.12 and the pinned `sg13g2.lvs` on the PDK's
 the same device tallies and findings as the native netlist; one swapped
 capacitor used to leave 68 of 69 paired and one swapped `rppd` 2 of 84.
 
+A native card this conversion writes is kept as written whether or not the
+request sets `reference.deck` (issue #8981). With `reference.deck:
+"sg13g2"` the curated bindings for `cap_cmim`, the poly resistors and the
+MOS models used to claim the card right after it was written and rewrite it
+to the generic `A=`/`P=` or `nfet`/`pfet` form, which purged the capacitor
+again and renamed the MOS class. The worked example below may set the field
+or omit it. That covers cards written from a call: a `C`/`R`/`M` card that
+is already in the native form in the source is still rewritten when
+`reference.deck` is set, so omit the field for such a reference (issue
+#8983). Live-verified with klayout 0.30.12 and the pinned `sg13g2.lvs` on
+the PDK's `cap_devices/cap_cmim` and `res_devices/{rppd,rsil}` testcases:
+with `reference.deck: "sg13g2"` every call compares with the same device
+tallies and findings as the native netlist, as without the field.
+
 For `sg13g2.lvs`, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
 `R`/`C`/`L` cards the runset's own reader keeps (a stand-in value, a varactor

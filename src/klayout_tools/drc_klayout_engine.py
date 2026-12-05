@@ -52,6 +52,7 @@ from .drc_klayout_assertion import _rerun_assertion_kwargs as _rerun_assertion_k
 from .drc_klayout_assertion import (
     _validate_expected_rule_categories,
     _validate_expected_rule_category_names,
+    check_control_fired_names,
     evaluate_category_assertion,
 )
 from .drc_klayout_assertion import (
@@ -247,7 +248,9 @@ def run_drc_klayout_engine(
     clean layout; there the set assertion accepts a ``missing`` name the same
     run's passed ``negative_control`` fired (issue #8979), records it as
     ``coverage_assertion.proven_by_negative_control`` and checks it. A
-    control alone still leaves coverage unknown.
+    control alone still leaves coverage unknown, and a name it fired that the
+    manifest omits fails the run before ``path`` is run (issue #8982; see
+    :func:`~klayout_tools.drc_klayout_assertion.check_control_fired_names`).
 
     Narrowed GF180 selections gate the assertion; see
     :func:`klayout_tools.drc_klayout_assertion.gate_assertion_on_selection`.
@@ -308,6 +311,7 @@ def run_drc_klayout_engine(
             klayout_binary=klayout_binary,
             native_deck=native_deck,
         )
+        check_control_fired_names(expected_names, negative_control_result)
 
     # Validates `path` (missing/directory/unreadable) before the subprocess
     # is launched, the same fail-fast order `run_drc` uses -- and gives this

@@ -1758,15 +1758,15 @@ def _prepare_decks_batch(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
-    """Resolve the batch config and the ``--batch-set`` deck ceiling assessment (the
-    issue #8243 one: enforced or warned here as there, returned for the report), then
+    """Resolve the batch config and the deck ceiling assessment (issue #8243), then
     build the one job spec before any S3 write -- every unit in series, plus slack."""
-    serial_worst_s = sim_batch_plan.deck_serial_worst_s(worker_request[DECKS_FIELD])
+    units = worker_request[DECKS_FIELD]
+    serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s
     )
     sim_batch._assess_deck_support(request, config)
-    job_ceiling = sim_batch_plan.plan_deck_job(config, serial_worst_s, request=request)
+    job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     spec = sim_batch.BatchJobSpec(
         cmd=_deck_batch_command(
             config.runner_version_check,

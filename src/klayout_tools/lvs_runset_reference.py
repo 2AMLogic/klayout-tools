@@ -166,11 +166,10 @@ def _sg13g2_reference_cards(
                 if model in _SG13G2_RF_CARDS
                 else native_card(tokens, positional, params)
             )
-            if card is None:
-                # Leave the original X call visible to the unresolved-call scan.
-                kept.add(i)
-            else:
+            if card is not None:
                 lines[i] = card
+            # The card or the unconverted call is kept as written (#8981).
+            kept.add(i)
     return "\n".join(lines), kept
 
 
@@ -200,11 +199,12 @@ def _protect_passthrough_calls(
     callees: list[str] = []
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if line.strip()[:1] not in ("X", "x"):
-            continue
-        positional, _ = split_params(tokenize(line)[1:])
-        name = positional[-1] if positional else ""
+        # A kept call or a written card is hidden alike and restored afterwards.
         if i not in kept:
+            if line.strip()[:1] not in ("X", "x"):
+                continue
+            positional, _ = split_params(tokenize(line)[1:])
+            name = positional[-1] if positional else ""
             if name.upper() not in passthrough or binding_known(name, binding):
                 continue
             callees.append(name)
