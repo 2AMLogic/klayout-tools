@@ -18,7 +18,10 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    ``negative_control``, ``expect_rule_categories_file``) must be tracked
    files under the root; host-path fields (``pdk_root``, ``klayout_binary``,
    ``keep_deck_artifacts``) are refused before any S3 write, naming the field.
-   ``output`` stays a caller-side copy of the collected report.
+   ``output`` stays a caller-side copy of the collected report, and
+   ``portable_paths`` (issue #9007) is applied to it on this host, never
+   sent: the extracted tree has no repository, so only the caller can write
+   the repo-relative forms a local run does.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
    recurse. The deck pin (``expect_deck_hash``) travels in the request, so a
@@ -27,7 +30,8 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    is in the report, and the exit code is recomputed from it here.
 3. **What comes back.** The runner's report becomes this run's report, with
    runner scratch paths rewritten to the caller's root and
-   ``environment.remote`` added.
+   ``environment.remote`` added; a ``portable_paths`` request is then applied
+   to it on this host.
 4. **No fallback, ever.** Every batch failure is a :class:`DrcBatchError`
    (exit 1, a ``batch_*`` code where the transport assigns one) naming the job
    id; nothing here runs DRC on this host.
@@ -79,8 +83,11 @@ INPUT_FILE_FIELDS = (
 )
 #: Request fields naming a host path the runner cannot see or return.
 REFUSED_PATH_FIELDS = ("keep_deck_artifacts", "klayout_binary", "pdk_root")
-#: Request fields applied on this host to the collected report.
-CALLER_SIDE_FIELDS = ("output",)
+#: Request fields applied on this host to the collected report, so never sent
+#: to the runner: ``output`` is written here, and ``portable_paths`` (issue
+#: #9007) rewrites the report here, after its runner paths are re-rooted under
+#: the caller's checkout -- the only place a repository exists.
+CALLER_SIDE_FIELDS = ("output", "portable_paths")
 
 _NO_FALLBACK = "(no local fallback: DRC was not run on this host)"
 
@@ -152,7 +159,7 @@ def package(
     """Validate ``request`` (a ``klt.drc.request/1`` body) and select the input
     tree, **without** building the archive. Returns the tree and the runner
     request: every input path made root-relative, caller-side fields
-    dropped."""
+    (:data:`CALLER_SIDE_FIELDS`) dropped."""
     refused = [key for key in REFUSED_PATH_FIELDS if request.get(key) is not None]
     if refused:
         raise DrcBatchError(

@@ -4,8 +4,12 @@ Kept out of ``cli/drc_cmd.py`` (under a file-size ceiling), which calls
 :func:`maybe_run` once before its local path. Both input forms are normalized
 by ``drc_cmd``'s own request-document loader, then turned back into one
 ``klt.drc.request/1`` body field for field, so the runner executes exactly
-the request a local run would have, and the request-document validation is
-shared rather than copied. The core is :mod:`klayout_tools.drc_batch`.
+the request a local run would have minus the caller-side fields, and the
+request-document validation is shared rather than copied. The core is
+:mod:`klayout_tools.drc_batch`. ``portable_paths`` is one of those
+caller-side fields (issue #9007): the collected report is rewritten here,
+where the layout's repository exists, by the same ``_drc_portable.apply`` the
+local path uses.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
+from . import _drc_portable
 from .output import emit_error
 
 #: Batch-only flags and their parser defaults; set under ``--backend local``
@@ -31,12 +36,9 @@ BATCH_ONLY_DEFAULTS: dict[str, Any] = {
 }
 
 #: Request fields that hold a path, resolved against a request document's
-#: directory before it is re-read inline.
-_PATH_FIELDS = (
-    *drc_batch.INPUT_FILE_FIELDS,
-    *drc_batch.REFUSED_PATH_FIELDS,
-    *drc_batch.CALLER_SIDE_FIELDS,
-)
+#: directory before it is re-read inline. ``output`` is the one caller-side
+#: field that does; ``portable_paths`` is a boolean.
+_PATH_FIELDS = (*drc_batch.INPUT_FILE_FIELDS, *drc_batch.REFUSED_PATH_FIELDS, "output")
 
 
 def maybe_run(args: argparse.Namespace) -> int | None:
@@ -91,7 +93,10 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             code=getattr(exc, "code", None),
             details=getattr(exc, "details", None) or None,
         )
-    return drc_cmd._emit_report(report, args)
+    # Issue #9007: the rewrite runs here, not on the runner -- ``args`` is
+    # normalized by ``_apply_request`` in the request-document branch, so
+    # ``args.portable_paths`` and ``args.file`` are set exactly as locally.
+    return drc_cmd._emit_report(_drc_portable.apply(report, args), args)
 
 
 def _refuse_batch_only_flags(args: argparse.Namespace) -> None:
