@@ -77,8 +77,8 @@ klt signoff --fleet <fleet-manifest-file> [--tiers-doc <path>] [--format text|js
 klt signoff --manifest <manifest-file> --check <committed-report> [--tiers-doc <path>] [--format text|json]
 klt signoff --fleet <fleet-manifest-file> --check <committed-report> [--tiers-doc <path>] [--format text|json]
 klt signoff --describe-grader [--format text|json]
-klt signoff --attest {1,8,9,10} --inventory <file> [-o <envelope> [--skip-local-only]] [--format text|json]
-klt signoff --attest {1,8,9,10} --inventory <file> --check <committed-envelope> [--format text|json]
+klt signoff --attest {1,8,9,10} --inventory <file> [-o <envelope> [--skip-local-only]] [--offline] [--format text|json]
+klt signoff --attest {1,8,9,10} --inventory <file> --check <committed-envelope> [--offline] [--format text|json]
 # The --attest 2 (stream) forms first ship in klt 0.9.0 (PyPI); 0.8.0 and earlier refuse --attest 2.
 klt signoff --attest 2 --input <stream> [--inventory <file>] [--generator CMD --regenerated-hash sha256:<hash>] [-o <envelope> [--skip-local-only]] [--format text|json]
 klt signoff --attest 2 --input <stream> --check <committed-envelope> [--format text|json]
@@ -168,6 +168,12 @@ klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--col
   `3` with `status: "drifted"` (a `provenance.klt_version` entry in `drift[]`)
   when the committed envelope was produced by a different `klt` build. See
   "Build drift". Refused without `--attest` and `--check`.
+- `--offline` — with `--attest` (issue #9158): when the item-9 `klt` pin
+  check fails, do not ask PyPI whether the pinned version can still be
+  installed. The inventories that share the pin and their
+  re-mint commands are still listed, and the output
+  says installability was not checked. Refused (exit `2`) without
+  `--attest`. See "When a pinned `klt` cannot be installed" below.
 - `--require-grading-ruleset` — with `--manifest`/`--fleet` (render or
   `--check`; issue #5847): refuse (exit `1`, error envelope on stderr,
   nothing on stdout, no evidence command run) unless the running build's
@@ -3361,6 +3367,106 @@ When upgrading an inventory that already pins klt, update the pin to the
 build you will use and regenerate its committed envelope to include the new
 check. The other tool versions and the PDK name and revision are checked for
 non-empty strings.
+
+**When a pinned `klt` cannot be installed (issue #9158).** A failed
+`tool_version` check says the pin differs from the running build; it does not
+say which move is right. A pin that merely differs may still be installable
+(install that build and attest under it), while one that no index serves can
+only be bumped. So on a failed check, `klt signoff --attest 9` asks PyPI
+whether `klayout-tools==<pinned>` exists
+(`https://pypi.org/pypi/klayout-tools/<pinned>/json`; `404` means it does
+not, which is always the answer for a `+local` or `.devN+...` build, since
+PyPI hosts neither) and reports the answer beside the failing check:
+
+- **Not installable.** klt says so, lists every git-tracked `*.json`
+  inventory in the repository whose top-level `pins.tools.klt` is the same
+  version (a literal, or a reference-form leaf that resolves to it), and
+  prints one re-mint command per inventory. `<ENVELOPE>` stays a literal
+  placeholder. Replace it with that inventory's envelope path and run the
+  command from the failing inventory's checkout root using the current fleet
+  klt. For a literal pin, `--update-tool-pin` writes the running version
+  after a passing re-attestation. For a reference, first set the indicated
+  key in the owner file to the running version, then run the ordinary
+  re-mint command for each inventory that references it.
+
+  By default the scan covers the failing inventory's checkout. Pass
+  `--repo-root DIR` to include only tracked siblings under that directory.
+  A relative `DIR` resolves from the current working directory. Inventory
+  and owner paths in the remedy are always relative to the checkout root.
+  The failing inventory is always included, even outside `DIR` or untracked.
+
+  ```text
+  [FAIL] pin klt 0.9.3.dev3782+gabc1234 (running 0.9.3.dev3800+gdef5678)
+
+  pin klt 0.9.3.dev3782+gabc1234 cannot be installed: PyPI serves no klayout-tools 0.9.3.dev3782+gabc1234 release
+  inventories sharing the pin (2):
+    attest/item9.json
+    blocks/b/attest/item9.json
+  bump and re-mint each with the current fleet klt (the bump pins the running version, 0.9.3.dev3800+gdef5678):
+    Before re-minting blocks/b/attest/item9.json, set tools.klt in toolchain.json to 0.9.3.dev3800+gdef5678.
+  Run from the inventory's checkout root:
+    klt signoff --attest 9 --inventory attest/item9.json --update-tool-pin -o <ENVELOPE>
+    klt signoff --attest 9 --inventory blocks/b/attest/item9.json -o <ENVELOPE>
+  ```
+
+- **Installable.** The output is exactly what it was: the pinned build can
+  be installed and the attestation run under it.
+- **Unknown** (the index did not answer within a few seconds: no route, a
+  timeout, any other status). Today's output plus one line saying so. The
+  lookup never changes the exit code and never fails the run.
+
+**Operator rule for attestation pins (operator ruling, 2026-12-06).**
+*Attestation pins follow the current fleet toolchain. When a pinned tool or
+PDK cannot be installed, bump the pin to the current version in the same PR,
+re-mint **every** envelope that shares the pin, and state the old and new
+pins in the PR body. Never hand-edit hashes. Heavy mints go to a Spot
+repo-script job.*
+
+Only `pins.tools.klt` is looked up: the PDK revision and the other
+`pins.tools.*` entries are checked as non-empty strings, so klt cannot say
+whether they are installable. A PDK hash with no published release is
+covered by the rule above, not by a lookup.
+
+`--offline` skips the lookup only. The inventories sharing the pin and the
+re-mint commands are still printed, and the output says installability was
+not checked -- on an air-gapped runner, that is how the path is printed at
+all. Without `--attest`, `--offline` is a usage error (exit 2).
+
+The answer rides on the failing result as an additive top-level
+`pin_remedy` object: on a generate-mode result, and on a `--check` response
+whose re-attestation failed the pin check. It never enters
+`attestation.checks[]`, which is hashed and drift-compared, and never
+`--output`, which a failing attestation does not write. The exit code stays
+3.
+
+```json
+"pin_remedy": {
+  "tool": "klt",
+  "pinned": "0.9.3.dev3782+gabc1234",
+  "running": "0.9.3.dev3800+gdef5678",
+  "installable": false,
+  "checked": true,
+  "inventories": ["attest/item9.json", "blocks/b/attest/item9.json"],
+  "pin_owners": {
+    "blocks/b/attest/item9.json": {"from": "toolchain.json", "key": "tools.klt"}
+  },
+  "commands": [
+    "klt signoff --attest 9 --inventory attest/item9.json --update-tool-pin -o <ENVELOPE>",
+    "klt signoff --attest 9 --inventory blocks/b/attest/item9.json -o <ENVELOPE>"
+  ]
+}
+```
+
+When any listed inventory uses a reference, `pin_owners` maps its inventory
+path to the owner file and dotted key to update before running its command.
+
+`installable` is `false` (PyPI serves no such release) or `null`; `checked`
+is `false` only under `--offline`, so `null` with `checked: true` is an
+inconclusive lookup. `inventories` and `commands` are filled when the pin is
+known not installable or was not checked, and empty when the lookup was
+inconclusive. An installable pin emits no `pin_remedy` at all, so a JSON
+consumer reads the three outcomes as: no object (installable),
+`installable: false`, or `installable: null`.
 
 **A pin declared by the file that owns it (issue #5563).** Instead of
 hand-copying a value the repo already tracks (a tool commit, a PDK revision),
