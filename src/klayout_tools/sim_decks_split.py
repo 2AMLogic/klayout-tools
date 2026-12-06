@@ -35,6 +35,11 @@ from . import (
     sim_decks_pool,
     sim_remote,
 )
+from .sim_decks_split_failure import (
+    RunnerVersionRefusal,
+    failure_report,
+    held_back_report,
+)
 from .sim_errors import SimError
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
@@ -148,18 +153,6 @@ def merge_reports(
     }
 
 
-def _failure_report(
-    worker_request: dict[str, Any], *, code: str, message: str, outdir: str
-) -> dict[str, Any]:
-    return sim_decks._synthesized_deck_report(
-        worker_request,
-        code=code,
-        message=message,
-        outdir=outdir,
-        environment={"provider": "aws-batch-fleet", "error": message},
-    )
-
-
 def run_split(
     request: dict[str, Any],
     pending_request: dict[str, Any],
@@ -212,9 +205,22 @@ def run_split(
         file=sys.stderr,
     )
 
+    refusal = RunnerVersionRefusal()
+
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
         index, ids, config, spec, worker = item
         job_id = manifest.planned_job_id(index) or sim_batch.new_job_id()
+        if (message := refusal.message) is not None:
+            manifest.record(
+                index,
+                job_id,
+                units_digest(ids),
+                state="failed",
+                runner_version_refusal=message,
+            )
+            return held_back_report(worker, message, outdir), _shard_summary(
+                index, ids, job_id, "failed"
+            )
         try:
             sim_batch.submit_job(config, job_id, spec)
             manifest.mark(index, "submitted")
@@ -227,10 +233,11 @@ def run_split(
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
             )
+            refusal.observe(index, report)
             manifest.mark(index, "collected")
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
-            report = _failure_report(
+            report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
                 message=str(exc),
@@ -354,6 +361,10 @@ def _attach_shard(
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found)."""
+    if entry.get("state") == "failed" and (
+        message := entry.get("runner_version_refusal")
+    ):
+        return held_back_report(worker, message, outdir), "failed"
     if collect_partial:
         state = "unlaunched" if entry.get("state") == "submitted" else None
         if state is None:
@@ -372,7 +383,7 @@ def _attach_shard(
                 "to wait for it"
             )
             return (
-                _failure_report(
+                failure_report(
                     worker, code=SHARD_UNFINISHED_CODE, message=message, outdir=outdir
                 ),
                 state,
@@ -380,7 +391,7 @@ def _attach_shard(
     if not sim_batch.job_exists(config, job_id):
         message = f"no batch job {job_id!r} for this shard (expired or wrong bucket)"
         return (
-            _failure_report(
+            failure_report(
                 worker, code=SHARD_LOST_CODE, message=message, outdir=outdir
             ),
             "failed",
