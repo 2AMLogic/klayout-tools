@@ -36,6 +36,9 @@ from .lvs_base import LvsError
 #: Seconds between stderr heartbeat lines.
 HEARTBEAT_INTERVAL_S = 30.0
 
+#: Maximum time to wait for a heartbeat still writing to stderr on context exit.
+_HEARTBEAT_JOIN_TIMEOUT_S = 0.25
+
 #: Grace period between ``terminate()`` and ``kill()`` of a timed-out child.
 _TERMINATE_GRACE_S = 5.0
 
@@ -105,6 +108,7 @@ class heartbeat:
 
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
+        self._thread.join(timeout=_HEARTBEAT_JOIN_TIMEOUT_S)
 
 
 def _child(conn: Any, run: Callable[[], bool]) -> None:
