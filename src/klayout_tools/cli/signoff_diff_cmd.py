@@ -53,6 +53,7 @@ _DIFF_REPORTS_EXCLUSIVE_FLAGS = (
     ("--artifact-manifest", "artifact_manifest"),
     ("--allow-generator-exec", "allow_generator_exec"),
     ("--generator-approvals", "generator_approvals"),
+    ("--record-run", "record_run"),
     ("-o/--output", "output"),
 )
 
