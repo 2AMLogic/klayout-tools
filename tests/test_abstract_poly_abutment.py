@@ -322,3 +322,91 @@ def test_retained_poly_counts_as_a_declared_layer_landing():
     )
     assert net is not None and declared
     assert net.cluster_id == l2n.probe_net(terminal, point).cluster_id
+
+
+def _stub_lvs(gds, tmp_path, leaf_pins, nodes):
+    """`klt lvs` of the array with `LEAF` abstracted, against a reference
+    whose `LEAF` stub declares ``leaf_pins`` and whose four instances each
+    bind ``nodes`` to it."""
+    reference = tmp_path / "reference.spice"
+    reference.write_text(
+        f".subckt LEAF {leaf_pins}\n.ends LEAF\n.subckt PROBE BUS\n"
+        + "".join(f"X{index} {nodes}\n" for index in range(4))
+        + ".ends PROBE\n"
+    )
+    request = tmp_path / "lvs.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {
+                    "file": str(gds),
+                    "deck": "gf180mcu",
+                    "top": "PROBE",
+                    "top_cell_pins": True,
+                    "abstract_cells": ["LEAF"],
+                },
+                "reference": {
+                    "netlist": str(reference),
+                    "top": "PROBE",
+                    "form": "subckt-call",
+                },
+                "options": {"flatten_reference": ["LEAF"]},
+            }
+        )
+    )
+    return run_lvs(str(request))
+
+
+def _pin_errors(report):
+    """The `pin.*` errors alone: the deck's unused-device-class warnings and
+    any other non-pin finding may coexist with them."""
+    return [
+        m
+        for m in report["mismatches"]
+        if m["category"].startswith("pin.") and m["severity"] == "error"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("leaf_pins", "nodes", "expected_status", "absent"),
+    [
+        ("WL", "BUS LEAF", "match", []),
+        ("WL EXTRA", "BUS BUS LEAF", "mismatch", ["EXTRA"]),
+        ("", "LEAF", "match", []),
+    ],
+    ids=["control", "reference-stub-has-extra-pin", "layout-only-extra-pin"],
+)
+def test_reference_stub_pin_the_abstract_leaf_lacks(
+    tmp_path, leaf_pins, nodes, expected_status, absent
+):
+    """Issue #9149: a reference stub pin the extracted `LEAF` does not declare
+    is a `pin.unmatched` error attributed to `LEAF` and a mismatch, also when
+    both stub terminals land on the same parent net. The one-pin control stays
+    a match with no pin error, and so does a stub declaring fewer pins than
+    the layout cell: only a pin the layout lacks is reported."""
+    gds = tmp_path / "array.gds"
+    _write_array(gds, "abut")
+
+    report = _stub_lvs(gds, tmp_path, leaf_pins, nodes)
+
+    assert report["status"] == expected_status
+    errors = _pin_errors(report)
+    assert [error["net"]["reference"] for error in errors] == absent
+    if not absent:
+        return
+    (error,) = errors
+    assert error["category"] == "pin.unmatched"
+    assert error["side"] == "reference"
+    assert error["net"] == {"layout": None, "reference": "EXTRA"}
+    assert error["circuit"] == {"layout": "LEAF", "reference": "LEAF"}
+    assert error["details"] == {
+        "layout_pins": ["WL"],
+        "reference_pins": ["WL", "EXTRA"],
+    }
+    assert error["description"] == (
+        "abstracted cell 'LEAF': reference stub declares 2 pin(s) (WL, EXTRA) "
+        "but the extracted layout cell declares 1 (WL); reference pin 'EXTRA' "
+        "has no counterpart on the layout side"
+    )
+    assert report["category_error_counts"] == {"pin.unmatched": 1}
+    assert report["error_count"] == 1
