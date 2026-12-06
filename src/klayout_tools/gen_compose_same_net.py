@@ -38,7 +38,34 @@ from __future__ import annotations
 
 from typing import Any
 
-from .gen_compose_plane_change import RouteConflict
+from .gen_compose_plane_change import RouteConflict, _segments_field
+
+
+def _routed_leg_record(
+    pins: list[dict[str, Any]],
+    i: int,
+    j: int,
+    result: dict[str, Any],
+    width_um: float,
+    *,
+    explicit: bool = False,
+) -> dict[str, Any]:
+    """The shared ``legs[]`` record shape for an accepted ``route_bundle()`` leg."""
+    return {
+        "pins": [pins[i], pins[j]],
+        "pin_indices": (i, j),
+        **({"explicit": True} if explicit else {}),
+        "routed": True,
+        "route_length_um": result["route_length_um"],
+        "reason": None,
+        "points_um": result["points_um"],
+        "via_drops": result.get("via_drops", []),
+        "stub_widen": result.get("stub_widen", []),
+        "route_layer": result.get("route_layer"),
+        "width_um": result.get("width_um", width_um),
+        "channel_track": result.get("channel_track", 0),
+        **(_segments_field(result) if explicit else {}),
+    }
 
 
 def _drawn_leg_parts(legs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -134,14 +161,17 @@ class SameNetLegLedger:
     """One net's accepted legs, for the same-net spacing check (#9156).
 
     ``verdict`` is the last check ``compose()``'s ``_leg_conflict`` runs,
-    after every other one has accepted a candidate: it compares the
-    candidate's per-layer regions with the metal this ledger holds for the
-    net's earlier legs and returns the rejection, or ``None`` after adding
-    the candidate to the ledger. Recording on that ``None`` is exact because
-    ``None`` *is* the hook's acceptance (``route_bundle``'s own contract: "a
-    rejection reason, or ``None`` to accept") -- every internal retry that
-    approves a footprint returns it as the leg's result, and a footprint
-    approved a second time only meets its own record, which adds no gap.
+    after every other check has accepted a candidate: it compares the
+    candidate's per-layer regions against the metal this ledger holds for the
+    net's already-accepted legs and returns the ``RouteConflict`` or ``None``,
+    without mutating the ledger. Keeping ``verdict`` pure is required because
+    ``_leg_conflict`` also probes multi-segment plane-change attempts and
+    plane-climb candidates that a later segment or landing-pad check can still
+    reject. Accepted legs are committed separately via :meth:`record_leg`
+    (wired to ``route_bundle(..., on_leg_accepted=...)`` through
+    :meth:`leg_recorder`), using :func:`_drawn_leg_parts` and
+    :func:`leg_part_regions` so the ledger holds the exact metal
+    ``accepted_route_regions`` later records.
     """
 
     def __init__(self, spacing_for: Any, dbu: float) -> None:
@@ -188,17 +218,45 @@ class SameNetLegLedger:
     def verdict(
         self, layer_regions: dict[tuple[int, int] | None, Any]
     ) -> RouteConflict | None:
-        """The same-net verdict on an otherwise-accepted candidate: its
-        ``RouteConflict``, or ``None`` once its regions are recorded."""
+        """Pure same-net spacing check on an otherwise-accepted candidate: its
+        ``RouteConflict``, or ``None`` if it introduces no sub-rule gap."""
         for layer, region in layer_regions.items():
             conflict = self._layer_verdict(layer, region)
             if conflict is not None:
                 return conflict
+        return None
+
+    def record(self, layer_regions: dict[tuple[int, int] | None, Any]) -> None:
+        """Commit an accepted leg part's per-layer regions into the ledger."""
         for layer, region in layer_regions.items():
             if region.is_empty():
                 continue
             accepted = self._accepted.get(layer)
             self._accepted[layer] = (
-                region if accepted is None else (accepted + region).merged()
+                region.dup() if accepted is None else (accepted + region).merged()
             )
-        return None
+
+    def record_leg(
+        self,
+        leg: dict[str, Any],
+        regions_for: Any,
+        fallback_layer: tuple[int, int] | None,
+        fallback_width_um: float,
+    ) -> None:
+        """Commit every drawn part of an accepted ``route_bundle()`` leg."""
+        for part in _drawn_leg_parts([leg]):
+            self.record(
+                leg_part_regions(part, regions_for, fallback_layer, fallback_width_um)
+            )
+
+    def leg_recorder(
+        self,
+        regions_for: Any,
+        fallback_layer: tuple[int, int] | None,
+        fallback_width_um: float,
+    ) -> Any:
+        """Return an ``on_leg_accepted`` callback bound to ``compose()``'s
+        region builder and net fallback plane/width."""
+        return lambda leg: self.record_leg(
+            leg, regions_for, fallback_layer, fallback_width_um
+        )

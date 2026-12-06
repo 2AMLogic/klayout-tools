@@ -3543,10 +3543,9 @@ def compose(
             ``accepted_route_regions`` yet, since a net is committed only
             once every one of its legs is accepted -- so two legs of one
             bundle net converging on their shared node are never compared
-            against each other here. Their same-net spacing is the ledger's
-            (``SameNetLegLedger``, #9156), consulted last: an overlap within
-            one net is the merge, but a near miss between two of its legs is
-            still a `klt drc` finding, and no earlier check sees it.
+            against each other here. ``SameNetLegLedger`` (#9156) checks a
+            candidate against earlier legs already accepted for this net
+            (committed via ``on_leg_accepted``): overlap merges, near misses fail.
 
             ``layer`` (issue #1386) is the *candidate*'s own effective
             drawing layer -- an already-accepted leg on a genuinely different
@@ -3778,7 +3777,6 @@ def compose(
             )
             if cut_conflict is not None:
                 return cut_conflict
-            # Last: the ledger records only a footprint nothing else rejected.
             return (
                 leg_pad_notch_conflict(
                     layer_regions[layer], layer, own_spacing, sources.dbu
@@ -3822,6 +3820,9 @@ def compose(
                 width_aware_conflict=_leg_conflict,
                 landing_pad_side=side_for_pair.drawn_side,
                 route_dbu=lambda: sources.dbu,
+                on_leg_accepted=same_net_ledger.leg_recorder(
+                    _leg_regions, net_route_layer, net_width_um
+                ),
             )
             notes.extend(_offgrid_leg_notes(net_label, result["legs"], net_grid_um))
         _well_tap.report(well_taps, net_label, net_index, result, blocks)

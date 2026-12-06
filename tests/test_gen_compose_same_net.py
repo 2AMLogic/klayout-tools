@@ -1,11 +1,12 @@
 """Same-net leg spacing in ``klt gen-compose`` routing (issue #9156).
 
-``SameNetLegLedger`` compares a candidate leg with the earlier legs of its
-own net. The route-vs-route check skips those pairs -- an overlap inside one
-net is the merge, not a short -- so a near miss between two of its legs
+``SameNetLegLedger`` compares a candidate leg with the earlier accepted legs of
+its own net. The route-vs-route check skips those pairs -- an overlap inside
+one net is the merge, not a short -- so a near miss between two of its legs
 reached the composed stream as a notch every leg reported ``routed: true``
-through. Pure ``klayout.db`` geometry, no PDK and no install: the end-to-end
-case, through the plan executor and the emitted stream, is
+through. Covers both pure ``klayout.db`` ledger geometry and ``compose()``
+regressions verifying rejected candidate attempts never leave phantom metal in
+the ledger; the plan-executor end-to-end case is
 ``tests/test_layout_plan_execute_same_net_gap.py``.
 """
 
@@ -14,11 +15,24 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.drc import run_drc
+from klayout_tools.gen_compose import compose
+from klayout_tools.gen_compose_plane_climb import PlaneClimbContext
 from klayout_tools.gen_compose_same_net import (
     SameNetLegLedger,
     _drawn_leg_parts,
     introduced_gap_um,
     leg_part_regions,
+)
+from test_gen_compose import (
+    _drain_bus_request,
+    _gate_net_crossing_plane_change,
+)
+from test_gen_compose import (
+    _isolate as _isolate,
+)
+from test_gen_compose import (
+    pdk_root as pdk_root,
 )
 
 DBU = 0.001
@@ -81,8 +95,11 @@ def _deck_gaps(region: kdb.Region) -> list[int]:
 
 def test_stub_overhang_over_an_under_lane_is_the_reported_notch():
     ledger = _ledger()
+    # verdict() is pure: probing a candidate does not commit it to the ledger.
     assert ledger.verdict({MET1: _tap_leg()}) is None
+    assert ledger.verdict({MET1: _lane_leg()}) is None
 
+    ledger.record({MET1: _tap_leg()})
     conflict = ledger.verdict({MET1: _lane_leg()})
 
     assert conflict is not None
@@ -101,7 +118,7 @@ def test_stub_overhang_over_an_under_lane_is_the_reported_notch():
 
 def test_the_verdict_does_not_depend_on_which_leg_came_first():
     lane_first = _ledger()
-    lane_first.verdict({MET1: _lane_leg()})
+    lane_first.record({MET1: _lane_leg()})
     tap_conflict = lane_first.verdict({MET1: _tap_leg()})
 
     assert tap_conflict is not None
@@ -110,7 +127,7 @@ def test_the_verdict_does_not_depend_on_which_leg_came_first():
 
 def _ledger_on(first: kdb.Region, second: kdb.Region):
     ledger = _ledger()
-    ledger.verdict({MET1: first})
+    ledger.record({MET1: first})
     return ledger.verdict({MET1: second})
 
 
@@ -171,14 +188,14 @@ def test_a_gap_the_accepted_metal_carries_alone_is_not_introduced_again():
 
 def test_only_metal_on_the_candidates_own_layer_is_compared():
     ledger = _ledger()
-    ledger.verdict({MET2: _tap_leg()})
+    ledger.record({MET2: _tap_leg()})
 
     assert ledger.verdict({MET1: _lane_leg()}) is None
 
 
 def test_a_layer_with_no_space_rule_keeps_the_overlap_only_checks():
     ledger = SameNetLegLedger(lambda layer: None, DBU)
-    ledger.verdict({MET1: _tap_leg()})
+    ledger.record({MET1: _tap_leg()})
 
     assert ledger.verdict({MET1: _lane_leg()}) is None
 
@@ -232,3 +249,183 @@ def test_leg_part_regions_reads_each_parts_own_plane_and_width():
         ([(0, 0), (1, 1)], 0.28, [{"drop": 1}], [{"widen": 1}], MET2),
         ([(2, 2), (3, 3)], 0.23, [], [], MET1),
     ]
+
+
+def test_leg_recorder_commits_accepted_segments_and_ignores_rejected_legs():
+    ledger = SameNetLegLedger(
+        lambda layer: RULE if layer in (MET1, MET2) else None, DBU
+    )
+    record_leg = ledger.leg_recorder(
+        lambda pts, width, _drops, _widen, layer: {layer: _wire(*pts, width=width)},
+        MET1,
+        0.23,
+    )
+
+    record_leg({"routed": False, "points_um": [(0.0, 0.0), (2.0, 0.0)]})
+    assert ledger.verdict({MET1: _wire((0.0, 0.35), (2.0, 0.35))}) is None
+
+    record_leg(
+        {
+            "routed": True,
+            "segments": [
+                {
+                    "points_um": [(0.0, 0.0), (2.0, 0.0)],
+                    "via_drops": [],
+                    "stub_widen": [],
+                    "route_layer": MET1,
+                    "width_um": 0.23,
+                },
+                {
+                    "points_um": [(2.0, 0.0), (4.0, 0.0)],
+                    "via_drops": [],
+                    "stub_widen": [],
+                    "route_layer": MET2,
+                    "width_um": 0.23,
+                },
+            ],
+        }
+    )
+    assert ledger.verdict({MET1: _wire((0.0, 0.35), (2.0, 0.35))}) is not None
+    assert ledger.verdict({MET2: _wire((2.0, 0.35), (4.0, 0.35))}) is not None
+
+
+@pytest.mark.parametrize(
+    ("glink_role", "first_routed", "second_routed"),
+    [
+        # GLINK on met2 rejects leg 0's second segment after segment 0 passed
+        # _leg_conflict on met1 at y=2.5; un-drawn segment 0 must not poison leg 1.
+        ("metal3", False, True),
+        # With GLINK staying on li1, leg 0 draws segment 0 on met1 at y=2.5 and
+        # leg 1 (0.08um above it) is declined by the committed ledger.
+        (None, True, False),
+    ],
+)
+def test_rejected_plane_changing_leg_does_not_poison_later_same_net_leg(
+    tmp_path, pdk_root, glink_role, first_routed, second_routed
+):
+    output = tmp_path / "plane_change_phantom.gds"
+    request = _drain_bus_request(tmp_path, pdk_root, output, "plane_change_phantom")
+    dbus = request["connectivity"][0]
+    dbus["legs"] = [
+        {
+            "from_pin": {"block": "u1", "port": "U0_D"},
+            "to_pin": {"block": "u2", "port": "U0_D"},
+            "layer_role": "metal2",
+            "waypoints_um": [
+                [6.0, 2.5],
+                [7.0, 2.5, "metal3"],
+                [10.3, 2.5],
+                [10.3, 0.21],
+            ],
+        },
+        {
+            "from_pin": {"block": "u0", "port": "U0_D"},
+            "to_pin": {"block": "u1", "port": "U0_D"},
+            "layer_role": "metal2",
+            "waypoints_um": [[1.5, 2.75], [7.0, 2.75], [7.0, 2.0], [5.5, 2.0]],
+        },
+    ]
+    request["connectivity"] = [_gate_net_crossing_plane_change(glink_role), dbus]
+
+    report = compose(request)
+    dbus_legs = report["nets"][1]["legs"]
+
+    assert dbus_legs[0]["routed"] is first_routed
+    assert dbus_legs[1]["routed"] is second_routed
+    if not first_routed:
+        assert "crosses already-routed net 'GLINK'" in dbus_legs[0]["reason"]
+    if not second_routed:
+        expected = (
+            "leaves a 0.08um gap against an earlier leg of this same net "
+            "on layer (68, 20)"
+        )
+        assert expected in dbus_legs[1]["reason"]
+    assert run_drc(str(output), "sky130")["status"] == "clean"
+
+
+def test_rejected_plane_climb_landing_does_not_pollute_same_net_ledger(
+    tmp_path, pdk_root, monkeypatch
+):
+    """When ``PlaneClimbContext._attempt_on`` runs ``route_two_pin`` on met1
+    (invoking ``leg_conflict`` inside ``_channel_track_retry``) and then rejects
+    met1 via ``_landings_clear``, the discarded met1 backbone must never enter
+    ``SameNetLegLedger._accepted`` or block a subsequent met1 leg of the net."""
+    met1 = (68, 20)
+    orig_landings_clear = PlaneClimbContext._landings_clear
+    orig_verdict = SameNetLegLedger.verdict
+    met1_probe_seen = False
+    accepted_on_met1_reject: list[bool] = []
+    ledgers: list[SameNetLegLedger] = []
+    orig_init = SameNetLegLedger.__init__
+
+    def spy_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        ledgers.append(self)
+
+    def spy_verdict(self, layer_regions):
+        nonlocal met1_probe_seen
+        if met1 in layer_regions and (69, 20) not in layer_regions:
+            met1_probe_seen = True
+        return orig_verdict(self, layer_regions)
+
+    def reject_met1_landing(self, drops, plane):
+        if plane == met1:
+            accepted_on_met1_reject.append(met1 in ledgers[-1]._accepted)
+            return False
+        return orig_landings_clear(self, drops, plane)
+
+    monkeypatch.setattr(SameNetLegLedger, "__init__", spy_init)
+    monkeypatch.setattr(SameNetLegLedger, "verdict", spy_verdict)
+    monkeypatch.setattr(PlaneClimbContext, "_landings_clear", reject_met1_landing)
+
+    output = tmp_path / "climb_phantom.gds"
+    request = _drain_bus_request(tmp_path, pdk_root, output, "climb_phantom")
+    # OBST spans y=-0.8..30 on li1 at x=2.5, exhausting u0.U0_G -> u1.U0_G's li1
+    # channel tracks so leg 0 climbs: met1 runs route_two_pin (calling verdict()
+    # on its y_top=1.985um jog) and is then rejected by _landings_clear, landing
+    # on met2. Leg 1 then routes on met1 with y_bot=2.065um (0.08um above the
+    # discarded met1 jog) and must succeed cleanly.
+    request["connectivity"] = [
+        {
+            "net": "OBST",
+            "pins": [
+                {"block": "u0", "port": "U0_S"},
+                {"block": "u1", "port": "U0_S"},
+            ],
+            "waypoints_um": [
+                [-0.8, -0.8],
+                [2.5, -0.8],
+                [2.5, 30.0],
+                [3.5, 30.0],
+                [3.5, 0.21],
+            ],
+        },
+        {
+            "net": "GBUS",
+            "pins": [
+                {"block": "u0", "port": "U0_G"},
+                {"block": "u1", "port": "U0_G"},
+                {"block": "u2", "port": "U0_G"},
+            ],
+            "legs": [
+                {
+                    "from_pin": {"block": "u0", "port": "U0_G"},
+                    "to_pin": {"block": "u1", "port": "U0_G"},
+                },
+                {
+                    "from_pin": {"block": "u1", "port": "U0_G"},
+                    "to_pin": {"block": "u2", "port": "U0_G"},
+                    "layer_role": "metal2",
+                    "waypoints_um": [[4.93, 3.0], [2.0, 3.0], [2.0, 2.15], [9.3, 2.15]],
+                },
+            ],
+        },
+    ]
+
+    report = compose(request)
+    gbus = report["nets"][1]
+
+    assert met1_probe_seen is True
+    assert accepted_on_met1_reject == [False]
+    assert [leg["routed"] for leg in gbus["legs"]] == [True, True]
+    assert run_drc(str(output), "sky130")["status"] == "clean"
