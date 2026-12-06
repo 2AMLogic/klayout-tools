@@ -11,6 +11,17 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **PR #9129**: feat(sim): add a crossings pulse_width reduction and pulse_width.max selector
+- **PR #9132**: fix(signoff): refuse --cwd/--timeout-s with every mode but --record-run
+- **PR #9126**: docs(place-and-route): record the ASAP7 v0.10.0 deck residual after a successful route
+- **PR #9136**: fix(lvs): resolve unnamed layout nets named in hints.same_nets
+- **PR #9120**: build(eda-sim): bump pinned klayout_tools to 0.10.0 and image to 0.1.1
+- **PR #9130**: docs(action): document the native deck selection in release notes and a hosted die DRC timing
+- **PR #9131**: fix: preserve the action commit in archive-built klt wheels
+- **Issue #9115** (closed): klt sim: no measurement grades the longest contiguous time a transient signal spends above/below a level (per-event pulse width)
+- **Issue #9121** (closed): klt signoff: --cwd/--timeout-s are silently ignored outside --record-run
+- **Issue #5322** (closed): lvs: resolve anonymous layout nets in hints.same_nets for GDS-start array comparison
+- **Issue #9122** (closed): Document the ASAP7 v0.10.0 V1 enclosure and M1 tip violations that can remain after place-and-route
 - **Issue #9112** (closed): Daily canary inventory check failed
 - **Issue #5730** (closed): klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift
 - **PR #9123**: fix(sim): stop submitting deck shards after a runner version refusal
