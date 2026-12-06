@@ -217,6 +217,7 @@ _MODE_FLAGS = [
     ["--generator-approvals", "a.json"],
     ["--skip-local-only"],
     ["--require-build-match"],
+    ["--offline"],
 ]
 
 _EARLIER_REFUSALS = [
