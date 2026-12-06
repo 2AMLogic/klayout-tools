@@ -646,7 +646,8 @@
         "klayout_tools.lef_abstract",
         "klayout_tools.lef_abstract_no_layout",
         "klayout_tools.lef_abstract_pins",
-        "klayout_tools.lef_abstract_resource"
+        "klayout_tools.lef_abstract_resource",
+        "klayout_tools.lef_abstract_write"
       ]
     },
     "lvs": {
