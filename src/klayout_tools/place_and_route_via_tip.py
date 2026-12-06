@@ -7,10 +7,10 @@ Why a flag and not another repair
 count, and TritonRoute's ASAP7 rule set does not carry the packaged deck's
 length-conditioned metal tip spacings (Table 3.12.1 ``M1.S.2``-``M1.S.5``,
 stated for ``M1`` and applying to ``M2``/``M3`` as well). A routed block can
-therefore report ``route_drc_violation_count: 0`` while
-``klt drc --deck asap7`` reports hundreds of tip-spacing violations against
-the very geometry the router inserted -- the disagreement issue #4495 asks
-this stage to surface.
+therefore report ``route_drc_violation_count: 0`` while the packaged ASAP7
+deck (``klt drc --engine klayout --deck-file``) reports hundreds of
+tip-spacing violations against the very geometry the router inserted -- the
+disagreement issue #4495 asks this stage to surface.
 
 The sibling landing repair can remove redundant pads, shrink protrusions, and
 lengthen facing M1 edges at a pair of placed landings or between a
