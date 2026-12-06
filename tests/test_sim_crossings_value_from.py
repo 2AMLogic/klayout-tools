@@ -38,6 +38,7 @@ from test_sim_crossings import (
     _write_body,
     _write_request,
 )
+from test_sim_crossings_reduce import _PULSE_TRACE
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -50,6 +51,12 @@ _DECL = {
         "value_from": "period.mean",
     },
 }
+
+#: The issue #9115 trace read through the window [0.5 s, 13.75 s]: three
+#: pulses above 0 of 0.5, 6 and 0.75 s -- and what no excursion reports.
+_PULSE = {"signal": "v(out)", "level": 0, "from": 0.5, "to": 13.75}
+_PULSE_WIDTH = {"n": 3, "min": 0.5, "max": 6.0, "mean": pytest.approx(7.25 / 3)}
+_NO_PULSE = {"n": 0, "min": None, "max": 0.0, "mean": None}
 
 
 # --------------------------------------------------------------------------- #
@@ -74,6 +81,7 @@ def test_refusal_message_lists_the_allowed_selectors():
         )
     assert "'period.mean'" in str(excinfo.value)
     assert "'frequency'" in str(excinfo.value)
+    assert "'pulse_width.max'" in str(excinfo.value)
 
 
 def test_value_from_is_refused_on_a_dc_sweep_before_any_run(tmp_path):
@@ -239,7 +247,17 @@ def test_truncated_series_is_reduced_over_the_returned_edges(tmp_path, monkeypat
     assert measurement["value"] == pytest.approx(2e-9)  # t[2] - t[0]
 
 
-def test_monte_carlo_statistics_pool_the_reduction(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("points", "crossings", "expected"),
+    [
+        (_TRIANGLE, _DECL["crossings"], 2e-9),
+        (_PULSE_TRACE, {**_PULSE, "value_from": "pulse_width.max"}, 6.0),
+    ],
+    ids=["period.mean", "pulse_width.max"],
+)
+def test_monte_carlo_statistics_pool_the_reduction(
+    tmp_path, monkeypatch, points, crossings, expected
+):
     _write_body(tmp_path)
     request = _write_request(
         tmp_path,
@@ -247,23 +265,23 @@ def test_monte_carlo_statistics_pool_the_reduction(tmp_path, monkeypatch):
             "netlist": "body.spice",
             "analysis": {"kind": "tran", "args": "1n 1u"},
             "monte_carlo": {"n": 3, "seed": 7, "vary": "mismatch"},
-            "measurements": [_DECL],
+            "measurements": [{"name": "t_ro1", "crossings": crossings}],
         },
     )
-    _stub_ngspice(monkeypatch, raw=_rawfile(_TRIANGLE))
+    _stub_ngspice(monkeypatch, raw=_rawfile(points))
 
     report = sim.run_sim(str(request))
 
     # Every sample sees the same stubbed waveform, so every statistic is the
-    # period -- what matters is that the rollup read the reduction, not the
-    # count (2 edges would read 2.0).
+    # selected reduction -- what matters is that the rollup read the
+    # reduction, not the count (2 edges would read 2.0).
     (entry,) = report["measurements"]
     assert entry["name"] == "t_ro1"
     assert entry["monte_carlo"]["n"] == 3
     assert entry["monte_carlo"]["errored"] == 0
-    assert entry["monte_carlo"]["mean"] == pytest.approx(2e-9)
-    assert entry["monte_carlo"]["min"] == pytest.approx(2e-9)
-    assert entry["monte_carlo"]["max"] == pytest.approx(2e-9)
+    assert entry["monte_carlo"]["mean"] == pytest.approx(expected)
+    assert entry["monte_carlo"]["min"] == pytest.approx(expected)
+    assert entry["monte_carlo"]["max"] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
@@ -411,3 +429,70 @@ def test_batch_run_carries_the_value_from_request_and_report(tmp_path, monkeypat
     assert measurement["crossings"]["reductions"]["period"]["mean"] == (
         pytest.approx(2e-9)
     )
+
+
+# --------------------------------------------------------------------------- #
+# pulse_width.max (issue #9115): the longest excursion is the graded value
+# --------------------------------------------------------------------------- #
+
+
+def test_pulse_width_max_alone_is_the_graded_value_in_seconds(tmp_path, monkeypatch):
+    """The selector alone asks for the reduction: `value` is the longest
+    excursion (6 s of the 0.5 / 6 / 0.75 s pulses), graded like any scalar
+    through `limits` and tagged by `spec_row`."""
+    crossings = {**_PULSE, "value_from": "pulse_width.max"}
+    passing = _run_request(
+        tmp_path,
+        monkeypatch,
+        _PULSE_TRACE,
+        crossings,
+        unit="s",
+        limits={"max": 6},
+        spec_row="dwell",
+    )
+    (measurement,) = passing["corners"][0]["measurements"]
+    assert (measurement["value"], measurement["unit"]) == (6.0, "s")
+    assert (measurement["status"], measurement["margin"]) == ("pass", 0.0)
+    assert measurement["crossings"]["reductions"] == {"pulse_width": _PULSE_WIDTH}
+    (entry,) = passing["measurements"]
+    assert (entry["name"], entry["spec_row"]) == ("t_ro1", "dwell")
+
+    failing = _run_request(
+        tmp_path, monkeypatch, _PULSE_TRACE, crossings, limits={"max": 5}
+    )
+    (measurement,) = failing["corners"][0]["measurements"]
+    assert (measurement["status"], measurement["margin"]) == ("fail", -1.0)
+    assert failing["status"] == "fail"
+
+
+def test_pulse_width_max_is_zero_with_no_excursion(tmp_path, monkeypatch):
+    """No excursion is a gradeable 0 s -- not the `[crossings_insufficient_edges]`
+    error the period selectors raise on zero edges."""
+    report = _run_request(
+        tmp_path,
+        monkeypatch,
+        [(0.0, -1.0), (1.0, -1.0), (2.0, -1.0)],
+        {**_PULSE, "from": 0.5, "to": 1.5, "value_from": "pulse_width.max"},
+        limits={"max": 1},
+    )
+    (measurement,) = report["corners"][0]["measurements"]
+    assert (measurement["value"], measurement["status"]) == (0.0, "pass")
+    assert measurement["crossings"]["times"] == []
+    assert measurement["crossings"]["reductions"]["pulse_width"] == _NO_PULSE
+
+
+def test_graded_pulse_width_names_a_missing_reduction():
+    """The selector evaluator (pure function) covers the defensive branches
+    the corner path guards against."""
+    value, reason = graded_value_from("m", None, "pulse_width.max")
+    assert value is None
+    assert "crossings.pulse_width was not computed" in reason
+    value, reason = graded_value_from(
+        "m",
+        {"pulse_width": {"omitted": "needs the raw samples (pass pulse_widths)"}},
+        "pulse_width.max",
+    )
+    assert value is None
+    assert "crossings.pulse_width needs the raw samples (pass pulse_widths)" in reason
+    graded = graded_value_from("m", {"pulse_width": _NO_PULSE}, "pulse_width.max")
+    assert graded == (0.0, None)

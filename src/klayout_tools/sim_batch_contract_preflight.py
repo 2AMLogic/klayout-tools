@@ -257,6 +257,20 @@ KLT_CROSSINGS_PROBE
     klt sim "$probe/probe.json" --backend local --dry-run --format json
 )"""
 
+# A 0.10.1 development image may accept period.mean yet predate the pulse-width
+# selector (#9115). Ask the installed worker CLI, not just its version.
+_CROSSINGS_PULSE_WIDTH_PROBE = """(
+    probe=$(mktemp -d) || exit 1
+    trap 'rm -f "$probe/deck.spice" "$probe/probe.json"; rmdir "$probe"' EXIT
+    echo 'V1 out 0 1' > "$probe/deck.spice" || exit 1
+    cat > "$probe/probe.json" <<'KLT_PULSE_WIDTH_PROBE' || exit 1
+{"netlist":"deck.spice","analysis":{"kind":"tran","args":"1n 4n"},
+ "measurements":[{"name":"dwell","crossings":{"signal":"v(out)","level":0.5,
+  "value_from":"pulse_width.max"}}]}
+KLT_PULSE_WIDTH_PROBE
+    klt sim "$probe/probe.json" --backend local --dry-run --format json
+)"""
+
 # The first supported release segment also identifies development images built
 # before phase selection and stepped eyes. Exercise the installed worker CLI.
 _EYE_STEP_PROBE = """(
@@ -367,6 +381,7 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         )
     for name, probe in (
         ("crossings_value_from", _CROSSINGS_VALUE_FROM_PROBE),
+        ("crossings_pulse_width", _CROSSINGS_PULSE_WIDTH_PROBE),
         ("eye_step_or_phase", _EYE_STEP_PROBE),
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
     ):
