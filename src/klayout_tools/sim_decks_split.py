@@ -32,6 +32,7 @@ from . import (
     sim_batch_plan,
     sim_batch_shards,
     sim_decks,
+    sim_decks_attach,
     sim_decks_pool,
     sim_remote,
 )
@@ -462,11 +463,13 @@ def _attach_single_job(
     outdir: str,
 ) -> dict[str, Any]:
     """``--attach <job_id>`` for a deck list (issue #3958): stage, upload and
-    launch nothing; confirm the job exists, then poll and collect it exactly
-    as a blocking run would. The request must be the one the job was
-    submitted from -- it names the unit directories installed under
-    ``outdir``; a collected report whose units differ is refused."""
+    launch nothing; confirm the job exists and was submitted from this
+    request, then poll and collect it exactly as a blocking run would. The
+    request names the unit directories installed under ``outdir``, so a job
+    submitted from another deck list is refused before it is polled
+    (issue #9140), and its collected report is checked again."""
     units = worker_request[sim_decks.DECKS_FIELD]
+    expected = [unit["id"] for unit in units]
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     try:
         config = sim_batch.resolve_batch_config(
@@ -480,18 +483,15 @@ def _attach_single_job(
                 code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
-        report = sim_decks._collect_decks_batch(
-            submitted, job_id, worker_request, outdir=outdir
+        sim_decks_attach.refuse_mismatched_job(submitted, job_id, expected)
+        return sim_decks._collect_decks_batch(
+            submitted,
+            job_id,
+            worker_request,
+            outdir=outdir,
+            read_report=partial(
+                sim_decks_attach.read_attached_report, job_id, expected
+            ),
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    expected = [unit["id"] for unit in units]
-    actual = [unit.get("id") for unit in report["units"]]
-    if actual != expected:
-        raise SimError(
-            f"batch job {job_id!r} ran decks {actual} but this request "
-            f"declares {expected}: --attach needs the request the job was "
-            "submitted from",
-            code="attach_request_mismatch",
-        )
-    return report
