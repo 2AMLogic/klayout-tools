@@ -1011,9 +1011,9 @@ def _side_error(
 ) -> dict[str, Any]:
     """Describe why a delta row errored (#3062). Select the diagnostic
     explaining the row's failure, including a confirmed measurement window miss.
-    A caller can supply the message and code directly. Include the side's
-    remote job metadata when available. A measurement-harness message alone
-    is an execute-stage error (#4555)."""
+    A caller can supply the message and code directly. ``remote`` references the
+    side's remote job(s) when available (:func:`pex_sim_evidence.job_reference`).
+    A measurement-harness message alone is an execute-stage error (#4555)."""
     remote = None
     if sim_report is not None:
         remote = (sim_report.get("environment") or {}).get("remote")
@@ -1040,8 +1040,8 @@ def _side_error(
     }
     if code:
         error["code"] = code
-    if remote is not None:
-        error["remote"] = copy.deepcopy(remote)
+    if (reference := pex_sim_evidence.job_reference(remote)) is not None:
+        error["remote"] = reference
     return error
 
 
