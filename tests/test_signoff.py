@@ -12872,14 +12872,13 @@ def test_cli_item_11_text_output_names_every_cited_part(tmp_path, capsys):
     assert "kind=place-and-route" in out
     assert "power delivery: supplies=VPWR, VGND" in out
     assert "power_connectivity=match" in out
-    # Issue #2234: nothing rested on a caller assertion here, so the
-    # marker-derived rendering is byte-for-byte what it was before.
-    assert "taps asserted by the caller" not in out
+    # Issue #2234: nothing rested on a caller assertion, so the rendering is unchanged.
+    assert "ties asserted by the caller" not in out
 
 
 def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     """Issue #2234: a tie whose tap geometry the caller asserted is still a
-    `met` item -- but the text rendering says which taps rested on the
+    `met` item -- but the text rendering says which ties rested on the
     caller's word, rather than leaving that only in the JSON."""
     envelope = {
         **ERC_CLEAN_ENVELOPE,
@@ -12912,7 +12911,9 @@ def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     main(["signoff", "--manifest", manifest_path])
 
     out = capsys.readouterr().out
-    assert 'taps asserted by the caller: 1 (erc.missing_tie:["nwell_tie"])' in out
+    expected = "ties asserted by the caller (tap region or net): 1 "
+    assert expected + '(erc.missing_tie:["nwell_tie"])' in out
+    assert "taps asserted" not in out
     # Issue #2255: the well side is a separate claim and was not made here.
     assert "well side rested on the caller's word" not in out
 
@@ -12960,9 +12961,8 @@ def test_cli_item_11_text_output_names_caller_asserted_substrate_regions(
         "well side rested on the caller's word (asserted region, or a "
         'box-selected class): 1 (erc.missing_tie:["substrate_tie"])'
     ) in out
-    # The tap side stayed marker-derived (`tap_is_dedicated`), so its own
-    # line is absent -- the two are reported independently.
-    assert "taps asserted by the caller" not in out
+    # Marker-derived tap side: its line is absent; the two are reported independently.
+    assert "ties asserted by the caller" not in out
 
 
 # --------------------------------------------------------------------------- #

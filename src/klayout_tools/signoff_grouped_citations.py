@@ -269,24 +269,28 @@ def print_power_delivery(citation: dict) -> None:
     :func:`print_group_coverage`, out of ``cli/signoff_cmd.py`` for its
     size-ratchet ceiling (issue #5597).
 
-    The second line (issue #2234) names the ties whose tap geometry rested
-    on a caller **assertion** (``ties[].tap_boxes``) rather than on a drawn
-    PDK marker. It is disclosure only -- such a tie is graded ``met``
-    exactly as a marker-derived one, and `klt erc` has already rejected a
+    The second line (issue #2234) names the ties that rested on a caller
+    **assertion** rather than on drawn geometry and label text: the tap
+    region (``ties[].tap_boxes``) or, since issue #9067, the net
+    (``ties[].anchor``). It is disclosure only -- such a tie is graded
+    ``met`` exactly as a derived one, and `klt erc` has already rejected a
     degenerate or unmatched assertion before the citation could reach here
     -- but leaving that provenance reachable only through the JSON would
     make the two indistinguishable in the rendering a reviewer actually
-    reads. Printed only when non-empty, so a purely marker-derived report
-    (and every report produced before the field existed) renders exactly as
-    it did before.
+    reads. The line names both forms rather than only the older one, for
+    the same reason the well-side line below does (issue #9079).
+    Printed only when non-empty, so a purely marker-derived report (and
+    every report produced before the field existed) renders exactly as it
+    did before.
 
     The third line (issue #2255) does the same for the *well* side: the ties
     whose substrate region was itself asserted (``ties[].well_layer: null``
     + ``ties[].well_boxes``), for a block that draws no well/tub layer at
     all. Same disclosure-only status, same print-when-non-empty rule, and
-    deliberately its own line rather than being folded into the tap one --
-    "which drawn geometry is the tap" and "where the substrate is" are
-    different claims, and the second is the weaker of the two.
+    deliberately its own line rather than being folded into the tap-or-net
+    one -- "which drawn geometry is the tap, or which conductor is the net"
+    and "where the substrate is" are different claims, and the second is
+    the weaker of the two.
     """
     power_delivery = citation.get("power_delivery")
     if not power_delivery:
@@ -300,8 +304,8 @@ def print_power_delivery(citation: dict) -> None:
     asserted = power_delivery.get("ties_checked_by_assertion") or []
     if asserted:
         print(
-            f"        taps asserted by the caller: {len(asserted)} "
-            f"({', '.join(asserted)})"
+            "        ties asserted by the caller (tap region or net): "
+            f"{len(asserted)} ({', '.join(asserted)})"
         )
     well_asserted = power_delivery.get("ties_checked_by_well_assertion") or []
     if well_asserted:

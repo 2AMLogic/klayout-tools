@@ -729,9 +729,11 @@ written to every block.
       provenance, not a weaker bar: a met citation's
       `power_delivery.ties_checked_by_well_assertion` names which ties
       rested on the caller's word about the well side, beside
-      `ties_checked_by_assertion` for the tap side — two distinct claims,
-      reported distinctly, so "the well itself was the caller's word" never
-      hides inside "a tap box was asserted".
+      `ties_checked_by_assertion`, which names those whose tap region or
+      net did (`ties[].tap_boxes`, issue #2234, or `ties[].anchor`, issue
+      #9067) — two distinct claims, reported distinctly, so "the well
+      itself was the caller's word" never hides inside "a tap box or a net
+      was asserted".
       **A block whose one drawn tub layer carries two differently-biased
       well classes** — device-body wells on one rail beside a vertical
       bipolar's base tub on the other, ordinary for a bandgap/bias block on
