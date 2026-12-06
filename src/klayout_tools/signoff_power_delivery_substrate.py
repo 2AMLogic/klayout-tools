@@ -18,6 +18,7 @@ from typing import Any
 REASON_SUBSTRATE_ISOLATION_UNDECIDABLE = "substrate_isolation_undecidable"
 #: ``erc_coverage.checked`` id of the substrate-path ``erc.supply_short`` work.
 _SUBSTRATE_WORK_ID = "erc.supply_short.substrate"
+_TIE_WORK_ID_PREFIX = "erc.missing_tie:"
 
 
 def _erc_substrate_undecidable(envelope: dict[str, Any]) -> list[str] | None:
@@ -104,6 +105,17 @@ def erc_ties_checked_by_assertion(envelope: dict[str, Any]) -> list[str]:
     record should not have to re-open the cited ERC envelope to discover.
     It does not change the verdict: item 11 is ``"met"`` on an asserted tie
     exactly as on a marker-derived one.
+
+    Filtered to tie identities (issue #9102). The cited run's list is not
+    only ties: `klt erc` files ``erc.supply_short.substrate`` under it when
+    the substrate path rested on caller-named isolation boxes
+    (``ties[].isolation_boxes``, issue #5343) or on a common native
+    substrate, and that is not an ``erc.missing_tie`` work identity. Only
+    identities with the ``erc.missing_tie:`` prefix are kept, in the run's
+    own order, so the list states what its name says. Nothing is lost by
+    the filter: the substrate path's reliance on the caller's coordinates
+    is stated by ``power_delivery.substrate_continuity.by_assertion``
+    (:func:`_erc_substrate_continuity`).
     """
     block = envelope.get("erc_coverage")
     if not isinstance(block, dict):
@@ -111,5 +123,5 @@ def erc_ties_checked_by_assertion(envelope: dict[str, Any]) -> list[str]:
     return [
         identity
         for identity in block.get("checked_by_assertion") or []
-        if isinstance(identity, str)
+        if isinstance(identity, str) and identity.startswith(_TIE_WORK_ID_PREFIX)
     ]

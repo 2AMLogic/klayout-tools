@@ -6425,6 +6425,21 @@ disclosed, supply-irrelevant defect" and "this block cited no supply
 evidence at all" are different states, and collapsing them into one token
 reads the first as *power delivery unverified*.
 
+**`power_delivery.ties_checked_by_assertion` holds ties only** (issue
+#9102). `klt erc` files every check that rested on a caller assertion under
+one coverage classification, `erc_coverage.checked_by_assertion`, and that
+list is not only ties: a run whose substrate-path `erc.supply_short` rested on
+caller-named isolation boxes (`ties[].isolation_boxes`, issue #5343) or on a
+common native substrate files `erc.supply_short.substrate` under it as well.
+A `met` citation's list keeps the `erc.missing_tie` work identities alone, in
+the run's own order — the ties, as the `power_delivery` row of the
+"`citation` fields" table below defines them — and the text rendering's
+"asserted by the caller" line counts those, so a run whose only assertion was
+the substrate path prints no such line. That path's reliance on the caller's
+coordinates is stated once, where it belongs:
+`power_delivery.substrate_continuity.by_assertion` (issue #5346). A run that
+asserted no substrate path reports exactly what it did before.
+
 **Item 11 does not grade the ERC envelope's own `status`.** A `klt erc`
 report is `"clean"` only when it has zero findings of *any* rule and no
 antenna violation anywhere; item 11 grades exactly the three supply rules
