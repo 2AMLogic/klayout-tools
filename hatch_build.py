@@ -64,12 +64,11 @@ Design notes:
   the checkout live in that case instead.
 - **The sdist gets one too.** ``uv build`` builds the wheel from the sdist,
   where no ``.git`` exists -- so the sdist must carry the record forward or a
-  real PyPI release wheel would report an unknown identity. When git facts
-  are unavailable the hook writes nothing at all rather than overwriting a
-  record the sdist already carries.
-- **Never fails the build.** Any git problem degrades to "no record" and a
-  ``X.Y.Z.dev0+unknown`` version -- honest, and never mistakable for a
-  release.
+  real PyPI release wheel would report an unknown identity. The hook preserves
+  a record the sdist already carries.
+- **Action archives.** When Git and an sdist record are both absent, a full
+  commit pin supplied by the composite action identifies the source. Without
+  that pin the distribution version falls back to ``X.Y.Z.dev0+unknown``.
 - **Untracked files never count as dirty (issue #2248).** ``git_identity()``'s
   ``dirty`` probe ignores untracked files on purpose -- a package manager
   building a ``git+...@<sha>`` install clones into a scratch checkout that it
@@ -288,6 +287,16 @@ def recorded_version(root: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _archive_commit(root: str) -> str | None:
+    """A full action pin, usable only when the source has no build record."""
+    ref = os.environ.get("KLT_BUILD_ACTION_REF", "")
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref) and not os.path.isfile(
+        os.path.join(root, _RELATIVE_PATHS["sdist"])
+    ):
+        return ref.lower()
+    return None
+
+
 def distribution_version(root: str, base: str) -> str:
     """The PEP 440 version a build of ``root`` declares (issue #2823).
 
@@ -295,8 +304,8 @@ def distribution_version(root: str, base: str) -> str:
     unpacked sdist (no ``.git``): the version the sdist's own record carries
     forward, so the sdist-to-wheel path preserves the originating checkout's
     version (hatchling also reuses ``PKG-INFO``'s version in that case; this
-    is the belt to that brace). Neither: ``<base>.dev0+unknown`` -- never the
-    bare release.
+    is the belt to that brace). With neither, render the action archive's
+    commit if available, otherwise ``<base>.dev0+unknown``.
     """
     scheme = load_version_scheme(root)
     facts = scheme.probe(root, base)
@@ -304,7 +313,7 @@ def distribution_version(root: str, base: str) -> str:
         carried = recorded_version(root)
         if carried:
             return carried
-        return scheme.render(base, None, None, None, None, None)
+        return scheme.render(base, _archive_commit(root), None, None, None, None)
     return scheme.render(base, **facts)
 
 
@@ -343,9 +352,10 @@ class BuildIdentityHook(BuildHookInterface):  # type: ignore[misc,valid-type]
 
         identity = git_identity(self.root)
         if identity is None:
-            # No git facts to record. Leave whatever the source tree already
-            # carries (an sdist-provided record) untouched.
-            return
+            commit = _archive_commit(self.root)
+            if commit is None:
+                return
+            identity = {"commit": commit, "tag": None, "dirty": None}
 
         self._tmp_dir = tempfile.mkdtemp(prefix="klt-build-info-")
         generated = os.path.join(self._tmp_dir, "_build_info.py")
