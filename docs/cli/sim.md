@@ -1750,7 +1750,11 @@ itself. The job's S3 prefix and partial results are left in place. Like
 
 The job is marked `cancelled` even when a termination call fails.
 Check the reported IDs with `klt sim --list-jobs` and manually terminate any
-that are still running.
+that are still running. If you gave `--cancel` a request file, pass the same
+file to `--list-jobs` (`klt sim request.json --list-jobs`): its `batch`
+profile and region select the fleet, and a bare `--list-jobs` can query a
+different one and show an empty inventory while the instance still runs. The
+text output prints this command with your request path filled in.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
