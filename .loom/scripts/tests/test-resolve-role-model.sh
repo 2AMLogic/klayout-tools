@@ -45,7 +45,7 @@ trap 'rm -rf "$WORKDIR"' EXIT
 FIX="$WORKDIR/repo"
 mkdir -p "$FIX/.git" "$FIX/.loom/scripts/lib" "$WORKDIR/home" "$WORKDIR/bin-tools" "$WORKDIR/bin-daemon"
 cp "$SCRIPTS_DIR/resolve-role-model.sh" "$FIX/.loom/scripts/"
-cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$FIX/.loom/scripts/lib/"
+cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$SCRIPTS_DIR"/lib/repo-root.sh "$FIX/.loom/scripts/lib/"
 SYSTEM_PATH="/usr/bin:/bin"
 
 # _fake_tools <path> — answers resolve-role-model with a canned payload.
@@ -146,7 +146,7 @@ printf -- '---\nname: loom-judge\ndescription: judge agent\ntools: Read, Bash\n-
 printf -- '---\nname: loom-judge\ndescription: judge agent\ntools: Read, Bash\nmodel: opus\n---\nbody\n' \
     > "$REPO/.claude/agents/loom-judge.md"
 cp "$SCRIPTS_DIR/resolve-role-model.sh" "$REPO/defaults/scripts/"
-cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$REPO/defaults/scripts/lib/"
+cp "$SCRIPTS_DIR"/lib/script-helper.sh "$SCRIPTS_DIR"/lib/locate-daemon-bin.sh "$SCRIPTS_DIR"/lib/repo-root.sh "$REPO/defaults/scripts/lib/"
 # The operator's setting, OUTSIDE every synced surface:
 cat > "$REPO/.loom/config.json" <<'JSON'
 {

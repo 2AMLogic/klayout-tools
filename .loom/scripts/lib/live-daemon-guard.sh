@@ -4,7 +4,7 @@
 # (nextest-daemon-guard.sh, #6528) can reuse the exact same logic instead of
 # duplicating it and risking the two definitions drifting apart.
 #
-# Source this file (do not exec). It defines three functions:
+# Source this file (do not exec). It defines these functions:
 #
 #   guard_repo_root_from <dir>
 #       Mirror of `find_repo_root()` in loom-daemon-start.sh/-stop.sh
@@ -22,11 +22,13 @@
 #       both run-ci-suites.sh and nextest-daemon-guard.sh set these before the
 #       `source` line.
 #
+#   live_daemon_pid_is_daemon <pid>
+#       Returns 0 only for a live, non-zombie loom-daemon dispatcher.
+#
 #   live_daemon_pidfiles_present
-#       Prints each EXISTING candidate as "<path> (pid <n>, ALIVE|not
-#       running)". Existence alone is the trigger, not liveness — see the
-#       function's own comment below. Empty output = no evidence of a live
-#       daemon on this host.
+#       Prints each existing candidate with its pid and status (ALIVE,
+#       not loom-daemon, or not running). The merge helper delegates only
+#       on ALIVE. The CI guards protect every existing pid file.
 #
 # LOOM_CI_DAEMON_PIDFILE_CANDIDATES=<path>[:<path>…]|none
 #       TEST-ONLY seam: replace the derived candidate list (`none` = no
@@ -96,7 +98,23 @@ live_daemon_pidfile_candidates() {
     return 0
 }
 
-# Print each existing candidate as "<path> (pid <n>, alive|not running)".
+# Only the bare dispatcher runs the reconciliation tick. A recycled pid
+# can belong to another executable or to a loom-daemon CLI subcommand.
+live_daemon_pid_is_daemon() (
+    set -o pipefail
+    local pid="${1:-}" stat comm args trim='s/^[[:space:]]*//; s/[[:space:]]*$//'
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    stat="$(ps -o stat= -p "$pid" 2>/dev/null | sed "$trim")" || return 1
+    [[ -n "$stat" && "$stat" != Z* ]] || return 1
+    # -ww keeps long paths and trailing arguments visible on both macOS and Linux.
+    comm="$(ps -ww -o comm= -p "$pid" 2>/dev/null | sed "$trim")" || return 1
+    [[ "${comm##*/}" == loom-daemon ]] || return 1
+    args="$(ps -ww -o args= -p "$pid" 2>/dev/null | sed "$trim")" || return 1
+    [[ "${args##*/}" == loom-daemon && "$args" != *loom-daemon[[:space:]]* ]]
+)
+
+# Print each existing candidate with its pid and dispatcher status.
 # Existence alone is the trigger, not liveness: the lifecycle suites `rm -f`
 # the pid file they resolve, so even a stale one is state this host owns and
 # these suites must not silently delete.
@@ -116,9 +134,11 @@ live_daemon_pidfiles_present() {
     local path pid
     while IFS= read -r path; do
         [[ -n "$path" && -f "$path" ]] || continue
-        pid="$(tr -dc '0-9' < "$path" 2>/dev/null | head -c 12)"
-        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        pid="$(tr -dc '0-9' < "$path" 2>/dev/null | head -c 12)" || pid=""
+        if live_daemon_pid_is_daemon "$pid"; then
             printf '%s (pid %s, ALIVE)\n' "$path" "$pid"
+        elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            printf '%s (pid %s, not loom-daemon)\n' "$path" "$pid"
         else
             printf '%s (pid %s, not running)\n' "$path" "${pid:-?}"
         fi

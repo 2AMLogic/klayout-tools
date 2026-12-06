@@ -152,11 +152,39 @@ OUT_OF_BAND_PHRASES=(
     'manually confirm'
 )
 
+# TWO whole-item exemptions from that vocabulary, both the `out-of-band: none`
+# DECLARATION: an item that states the absence of out-of-band checks and is
+# classified CI-checkable. Each is applied to the item's entire text -- after
+# bullet/checkbox stripping, case-folding and removing ` * _ emphasis
+# characters -- and each is anchored and whole-item on purpose: any additional
+# text in the same item, and any other phrasing of "none", still goes through
+# the vocabulary unchanged.
+#
+# - OUT_OF_BAND_NONE_RE (#16385): the declaration with its clause,
+#   `out-of-band: none; all criteria are ci-checkable` (optional `,`/`.`/`;`
+#   after `none`, optional trailing `.`). Without it the group-4 phrase
+#   `out-of-band` matched, and Champion held the close on a fully CI-verified
+#   issue (kicad-tools #10971).
+# - OUT_OF_BAND_NONE_BARE_RE (#16871): the declaration on its own,
+#   `out-of-band: none` (optional whitespace after the colon, one optional
+#   trailing `,`/`.`/`;`). The same statement without the clause matched
+#   `out-of-band`, and sixteen merged klayout-tools issues were held open and
+#   sent to `loom:operator` for a step nobody needed to perform
+#   (klayout-tools #9102).
+OUT_OF_BAND_NONE_RE='^out-of-band:[[:space:]]*none([,.;][[:space:]]*|[[:space:]]+)all[[:space:]]+criteria[[:space:]]+are[[:space:]]+ci-checkable\.?$'
+OUT_OF_BAND_NONE_BARE_RE='^out-of-band:[[:space:]]*none[,.;]?$'
+
 # Print the FIRST matching phrase for a criterion, or nothing. Case-insensitive;
-# iterates OUT_OF_BAND_PHRASES in declared order for determinism.
+# iterates OUT_OF_BAND_PHRASES in declared order for determinism. A whole-item
+# `out-of-band: none` declaration (OUT_OF_BAND_NONE_RE, OUT_OF_BAND_NONE_BARE_RE)
+# matches nothing.
 _ac_out_of_band_phrase_match() {
-    local item="$1" phrase lower_item
+    local item="$1" phrase lower_item norm
     lower_item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]')"
+    norm="$(printf '%s' "$lower_item" | tr -d '`*_')"
+    if [[ "$norm" =~ $OUT_OF_BAND_NONE_RE || "$norm" =~ $OUT_OF_BAND_NONE_BARE_RE ]]; then
+        return 1
+    fi
     for phrase in "${OUT_OF_BAND_PHRASES[@]}"; do
         if printf '%s' "$lower_item" | grep -qE -- "(^|[^a-z0-9])${phrase}"; then
             printf '%s' "$phrase"

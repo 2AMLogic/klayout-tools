@@ -18,7 +18,7 @@ tick), `ratification_dispatch.rs` (the two sessions),
 - [Marker format](#marker-format)
 - [Reading the markers: `ratification-lane status`](#reading-the-markers-ratification-lane-status)
 - [The gate](#the-gate)
-- [Author/operator identity collision](#authoroperator-identity-collision)
+- [The post-merge veto](#the-post-merge-veto)
 - [Trust model](#trust-model)
 - [Independence rule](#independence-rule)
 <!-- toc:end -->
@@ -67,7 +67,11 @@ them. Selection also honors `champion.ratificationPaths` / `ratificationPhrases`
    backed off ([Attempt bound](#attempt-bound-15315)), are dispatched (#14797),
    `ratification-ee` and `ratification-market`, in that order when both are
    missing. Each prompt is, in order: the pinned instructions, the PR
-   reference, for a market review of a public repo the public-sources-only
+   reference, **Loom's note on where the session runs** (#16371: it starts
+   in the workspace's primary checkout; read the PR's tree through
+   `./.loom/scripts/pr-worktree.sh <PR>` or `git show` / `git diff` at the
+   named head, never `git checkout` / `git switch` / `gh pr checkout` there),
+   for a market review of a public repo the public-sources-only
    line, and last **Loom's lane output contract** (#15315) — one line saying
    that Loom posts the final message (so no comment and no
    `scripts/ratify-key.sh`), that the review starts at the key's review
@@ -82,9 +86,12 @@ them. Selection also honors `champion.ratificationPaths` / `ratificationPhrases`
    parses as that key's review (below) the daemon posts one comment. A key
    that failed closed, whose session did not succeed, or whose output carries
    no verdict posts nothing and the reason is logged; the other key is
-   unaffected. A withheld key posts no marker, so it is still missing on a
-   later tick; whether it is dispatched again at the same head is the
-   attempt bound's decision, below.
+   unaffected. Right before a key's comment goes out the daemon reads the
+   PR's trusted comments once more, and a marker for that key already at the
+   head keeps this review off the PR
+   ([below](#duplicate-mints-16859)). A withheld key posts no marker, so it
+   is still missing on a later tick; whether it is dispatched again at the
+   same head is the attempt bound's decision, below.
 
 ### What a tick reads (#15864)
 
@@ -181,7 +188,10 @@ listing selects nothing and forgets nothing, a shed file list or comment
 history counts the PR unread and settles nothing, a shed head content leaves
 its file unread, a shed pin's commit or instruction file fails that key
 closed as a pin failure (no session, not counted against the attempt cap),
-and a shed visibility check is treated as public. The next tick reads again.
+a shed visibility check is treated as public, and a shed re-read right
+before a marker is posted withholds that key as `post_failed`
+([below](#duplicate-mints-16859)), never minting on an unread history. The
+next tick reads again.
 `ratification-lane status` reads the same endpoints as **Gate**: it is a
 report an operator acts on, not a pass, and takes any usable reader.
 
@@ -232,8 +242,9 @@ dispatch, and posts nothing to the PR.
     and `wait-failed`, or a launch-refusal class such as
     `preflight-no-cli-start`), or one the role timeout stopped on a saturated
     host: that key, for the repo;
-  - a marker post the forge refused (`post_failed`): that PR, head and key
-    only.
+  - a marker post the forge refused (`post_failed`), or the re-read of the
+    comments right before it that failed or was shed (#16859): that PR, head
+    and key only.
 
   A version roll stopping a session is neither counted nor backed off.
 - `ratification-lane status` prints each key's counted attempts and, when
@@ -264,11 +275,51 @@ file list or candidate file. An unreadable list never authorizes a rerun — tre
 "no markers" would duplicate completed keys. A successfully read empty list
 selects both keys as missing.
 
+The same rule covers the read right before a post (#16859): a comment
+listing that fails or is shed there withholds that key as `post_failed`
+instead of letting it mint on a history it did not read.
+
+### Duplicate mints (#16859)
+
+Selection reads the comments, then a key's session runs for minutes, then
+the marker is posted — and every host that manages a repo runs the lane over
+it. Two writers could each see a key missing at one head and each post a
+marker for it, and since `ratify-key.sh release` reads the latest marker, a
+verdict that differed between the two turned on which posted last.
+
+The lane now **re-checks right before it posts**. Immediately before a key's
+continuation comments and marker go out it reads the PR's trusted comments
+again — the same conditional reader, booked as `ratification.pr_comments`,
+and the same eligibility rule as selection: trusted author, this head, this
+PR's `block=`. The outcome for the key is one of:
+
+- **Still missing.** The review is posted as before.
+- **Already marked at the head.** Another host's or tick's mint, or a
+  hand-run apply, landed while the session ran. Nothing is posted: the key
+  is counted `superseded` on the tick ([below](#tick-outcome-counts)) and on
+  its [`ratification_lane.key` span](#per-key-spans-16859). No attempt is
+  counted and no backoff starts, because the key is complete at the head.
+- **The re-read failed or was shed.** The post is withheld as `post_failed`:
+  a backoff for that PR, head and key, never a counted attempt. The lane
+  does not mint on a history it did not read.
+
+**This narrows duplicate mints; it does not eliminate them.** The re-check
+closes the window that a session opens — the minutes between selection's
+read and the post — but two writers that both re-read in the same instant,
+before either posts, can still both post. The attempt ledger and the
+backoffs are per host, and the forge has no compare-and-set for a comment, so
+no cross-host atomicity is claimed. A marker that still lands twice reads as
+it always did in `ratification-lane status` (one effective, the other
+`superseded`), and the wasted seat is countable as
+`loom.ratification.outcome=superseded`. If that count stays material once
+the re-check is deployed, the next step is a cross-host lease on
+`(repo, PR, head, key)`, not another read.
+
 ## Tick outcome counts
 
 The existing `ratification_lane.tick` span reports one final outcome per
 attempted key. Each entry below is a count at
-`loom.ratification.<ee|market>.<outcome>`. All sixteen fields are present,
+`loom.ratification.<ee|market>.<outcome>`. All eighteen fields are present,
 including zeroes. Review content and diagnostic details stay off the span.
 
 | Outcome | When it is counted |
@@ -279,11 +330,13 @@ including zeroes. Review content and diagnostic details stay off the span.
 | `output_missing` | The invocation succeeded without captured output. |
 | `verdict_invalid` | The captured output did not parse as a review for that key. |
 | `verdict_placeholder` | The review's heading or verdict line is still the instruction template's placeholder (`<…>` or a `a \| b` list): the template was copied, not filled. |
-| `post_failed` | The review parsed and the forge did not accept one of its comments (a continuation or the marker). |
+| `post_failed` | The review parsed and the forge did not accept one of its comments (a continuation or the marker), or the re-read of the comments right before posting failed or was shed. |
 | `verdict_too_long` | The review needs more than 10 parts of 4000 characters ([below](#marker-format)): it is withheld whole, logged in full, and nothing is posted. |
+| `superseded` | The review parsed, but a trusted marker for the key was already at the head when the lane re-read right before posting: nothing was posted ([Duplicate mints](#duplicate-mints-16859)). |
 
-The two `posted` fields sum to `loom.ratification.posted`. The other
-fourteen sum to `loom.ratification.withheld`. A trusted marker for the current
+The two `posted` fields sum to `loom.ratification.posted`, the two
+`superseded` fields to `loom.ratification.superseded`, and the other
+fourteen to `loom.ratification.withheld`. A trusted marker for the current
 head skips that key, and a PR whose file list, candidate file or comment
 history is unreadable counts once in `loom.ratification.unreadable`. Neither
 case adds a key outcome.
@@ -322,9 +375,10 @@ WITH
   ['ee', 'market'] AS review_keys,
   ['posted', 'pre_launch_failed', 'invocation_failed', 'output_missing',
    'verdict_invalid', 'verdict_placeholder', 'post_failed',
-   'verdict_too_long'] AS outcomes,
+   'verdict_too_long', 'superseded'] AS outcomes,
   arrayConcat(
-    ['loom.ratification.posted', 'loom.ratification.withheld'],
+    ['loom.ratification.posted', 'loom.ratification.withheld',
+     'loom.ratification.superseded'],
     arrayFlatten(arrayMap(k -> arrayMap(o -> concat('loom.ratification.', k, '.', o),
                                         outcomes), review_keys)),
     ['loom.ratification.capped', 'loom.ratification.deferred',
@@ -347,13 +401,71 @@ WITH
   )
 SELECT count() AS ticks,
        countIf(NOT complete) AS incomplete_ticks,
-       countIf(complete AND (n[1] != n[3] + n[10]
-         OR n[2] != arraySum(arraySlice(n, 3, 14)) - n[3] - n[10])) AS unreconciled_ticks,
+       countIf(complete AND (n[1] != n[4] + n[13]
+         OR n[3] != n[12] + n[21]
+         OR n[2] != arraySum(arraySlice(n, 4, 18)) - n[4] - n[13] - n[12] - n[21])) AS unreconciled_ticks,
        mapFromArrays(fields,
          arrayResize(sumForEach(arrayMap(x -> if(complete, x, toUInt64(0)), n)),
                      length(fields), toUInt64(0))) AS totals
 FROM decoded;
 ```
+
+The reconciliation reads the fields in `fields` order (ClickHouse arrays are
+1-based): `n[1]` is `posted`, `n[2]` `withheld`, `n[3]` `superseded`; each
+key's block is nine fields, `posted` at `n[4]` (ee) and `n[13]` (market),
+`superseded` at `n[12]` and `n[21]`, so the fourteen withheld columns are
+`n[4]..n[21]` less those four.
+
+### Per-key spans (#16859)
+
+The tick span carries counts only, so it could never say **which** PR was
+minted, capped or withheld. Every decision a pass makes for a key of a PR is
+therefore also one `ratification_lane.key` span: an instant, its own root,
+through the ops sink, carrying
+
+| Attribute | Value |
+|---|---|
+| `loom.repo` | the repo under review, `owner/name` |
+| `loom.pr_number` | the PR |
+| `loom.head_sha` | the head the key was decided at, lowercase |
+| `loom.ratification.key` | `ee` or `market` |
+| `loom.ratification.outcome` | the key's outcome token |
+
+The outcome is `posted`, `superseded`, or a withheld class
+(`pre_launch_failed`, `invocation_failed`, `output_missing`,
+`verdict_invalid`, `verdict_placeholder`, `post_failed`,
+`verdict_too_long`) for a key the pass attempted, and `capped` or `deferred`
+for a missing key it did not dispatch. The host is the resource attributes
+the ops sink stamps on every envelope. Review text, reasons and marker
+bodies never reach the span. The trace and span IDs are derived from the six
+inputs ([`trace-identity.md`](trace-identity.md)), and the two keys are
+registered in the daemon's export allowlist and in the gateway collector's
+span `keep_keys` (both contract-tested), so they reach the store.
+
+One span per key outcome per tick means a held PR with a capped key emits
+one `capped` span per tick, per host, until the cap releases; that is the
+record of which PRs a cap is holding. To see whether duplicates survive the
+[re-check](#duplicate-mints-16859), group by head:
+
+```sql
+SELECT attributes_string['loom.repo'] AS repo,
+       attributes_string['loom.pr_number'] AS pr,
+       attributes_string['loom.head_sha'] AS head,
+       attributes_string['loom.ratification.key'] AS key,
+       countIf(attributes_string['loom.ratification.outcome'] = 'posted') AS posted,
+       countIf(attributes_string['loom.ratification.outcome'] = 'superseded') AS superseded
+FROM signoz_traces.signoz_index_v3
+WHERE name = 'ratification_lane.key'
+  AND attributes_string['loom.daemon.revision'] = '<deployed-sha>'
+  AND timestamp >= now() - INTERVAL 1 DAY
+GROUP BY repo, pr, head, key
+HAVING posted > 1 OR superseded > 0
+ORDER BY posted DESC, superseded DESC
+```
+
+A row with `posted > 1` is a duplicate mint that slipped through the
+re-read window: two markers at one head. A row with `posted = 1` and
+`superseded > 0` is the re-check working: one marker, one wasted seat.
 
 ## Marker format
 
@@ -461,25 +573,23 @@ every tick — and the markers exist in two formats. The read-only report
 loom-daemon ratification-lane status <PR> [--repo owner/name] [--root PATH]
 ```
 
-fetches the PR's current head and author, its complete, paginated comment
-history (trusted authors only, `.loom/docs/comment-trust.md`) and its review
-history, then prints the reviewed head, the author, and one row per key: the
+fetches the PR's current head and author and its complete, paginated comment
+history (trusted authors only, `.loom/docs/comment-trust.md`), then prints the
+reviewed head, the author, and one row per key: the
 **effective** marker — the review to read first — with a link, its verdict and
 its reviewer, one indented `superseded` link for every other eligible marker
 at the same head, and an explicit `MISSING` line when a complete read finds no
-marker for a key. Then it reads [the gate](#the-gate) off them: the operator
-approval it counts on this head, `GATE: PASS` or `GATE: HOLD` with what it
-waits on, and — when the author is an operator — the
-[author/operator collision](#authoroperator-identity-collision) and the path
-past it. An on-demand report also works for historical PR threads where both
-keys are already present and the lane has stopped posting. The command
+marker for a key. Then it reads [the gate](#the-gate) off them: `GATE: PASS`,
+naming the [post-merge veto](#the-post-merge-veto), or `GATE: HOLD` with what
+it waits on. An on-demand report also works for historical PR threads where
+both keys are already present and the lane has stopped posting. The command
 performs only reads: it never dispatches, posts, edits, minimises or deletes
-anything, and it never releases a hold. If the PR head, the comment history or
-the review history cannot be read (including a torn later page or a malformed
-record), it reports the error and exits non-zero rather than guessing.
+anything, and it never releases a hold. If the PR head or the comment history
+cannot be read (including a torn later page or a malformed record), it reports
+the error and exits non-zero rather than guessing.
 
-Its three reads (`ratification.pr_head`, `ratification.pr_comments`,
-`ratification.pr_reviews`) are **Gate** reads of the reader router, unlike the
+Its two reads (`ratification.pr_head`, `ratification.pr_comments`) are
+**Gate** reads of the reader router, unlike the
 lane's own: the headroom reserve (`shedPct`) never sheds them, only a reader
 that is actually out of budget or withdrawn does (#15928).
 
@@ -554,8 +664,7 @@ ee: MISSING — no trusted ee marker names this head
 market: effective 2026-11-20T19:14:25Z https://github.com/example-org/part-repo/pull/98#issuecomment-7048390167 (RATIFY-KEY) verdict=adequate-for-catalog reviewer=01a1fa5f-0873-7071-a338-184a562cfa55
   superseded 2026-11-20T19:00:37Z https://github.com/example-org/part-repo/pull/98#issuecomment-7048105117 (ratify:key, legacy)
 
-Operator approval: none on this head — no operator other than the author has a standing APPROVED review here.
-GATE: HOLD — waiting on: ee key, operator approval.
+GATE: HOLD — waiting on: ee key.
 ```
 
 The RATIFY-KEY review is the one to read first; the earlier legacy review is
@@ -564,72 +673,92 @@ even if it were the newer of the two, since it cannot say what it concluded.
 
 ## The gate
 
-Both keys in is two facts. Whether a PR is **ratified** at a head is three,
-and `ratification-lane status` reads all three off the PR — the same three
-the central `2am/ratification` check evaluates:
+Whether a PR is **ratified** at a head is two facts, both read off the PR's
+trusted markers at its **current head**:
 
 1. the ee key's effective marker carries `verdict=approve`;
-2. the market key's carries `competitive` or `adequate-for-catalog`;
-3. an **operator** other than the PR's author has a standing `APPROVED`
-   **GitHub review** on that head.
+2. the market key's carries `competitive` or `adequate-for-catalog`.
 
-The report prints `GATE: PASS` when all three hold, and `GATE: HOLD — waiting
-on: …` naming what is missing, with a non-approving verdict quoted. It is a
-report, not a merge check: the command exits non-zero only when something
-could not be read, and the human retains the decision.
+No operator sign-off is a gate fact (operator ruling 2026-12-03, #16708;
+#16711). The operator's control is the [post-merge veto](#the-post-merge-veto),
+not a review before the merge. `ratification-lane status` prints `GATE: PASS`
+when both keys approve, and `GATE: HOLD — waiting on: …` naming what is
+missing, with a non-approving verdict quoted. The status command is a report:
+it exits non-zero only when something could not be read. The Champion
+ratification hold reads the same gate
+(`loom-daemon champion-hold ratification`, `keys=pass`) and, when it passes,
+lets the PR proceed through the ordinary protected merge
+([`ratification-hold.md`](ratification-hold.md)). It reads each key's verdict
+off the same resolution too, so its hold notice shows what both keys said; and
+an ee `request-changes` at the head routes the PR to Doctor rather than
+leaving it held for an operator who cannot release it
+([`ratification-hold.md` § The ee key's rejection goes to Doctor](ratification-hold.md#the-ee-keys-rejection-goes-to-doctor-16715)).
 
-- **A prose "approve" is nothing.** A key is a marker in the full grammar and
-  the operator's approval is a review; a comment that says approve, from
-  anyone, is neither.
+- **A prose "approve" is nothing.** A key is a marker in the full grammar; a
+  comment that says approve, from anyone, is not one.
 - **An untrusted account is nothing.** Comments are filtered by
   `.loom/docs/comment-trust.md` before any marker is read, so a well-formed
   marker from anyone else is prose.
-- **Operator approval is a review, never a comment.** Only `APPROVED`,
-  `CHANGES_REQUESTED` and `DISMISSED` change an operator's standing review
-  (`COMMENTED` and `PENDING` do not, as on GitHub); the newest of those in
-  the forge's listing counts, and only while it is `APPROVED` *and* names the
-  head.
-- **Who is an operator** is the existing comment-trust rule
-  ([`comment-trust.md`](comment-trust.md)): a non-App account whose
-  association is `OWNER`/`MEMBER`/`COLLABORATOR`, or one on the fleet admin
-  roster. Nothing here changes who may approve.
 - **A negative verdict is still a key.** `request-changes`, `uncompetitive`
   and `escalate` are reviews that were performed: the key is complete, the
   lane does not repeat it, and the gate holds naming that verdict until a
   newer review supersedes it.
-- **A new commit invalidates all of it.** The markers name the old head and
-  the approval the old commit, so the gate holds on every fact again; the lane
-  re-applies both keys at the new head and the operator approves once more.
+- **A new commit invalidates both keys.** The markers name the old head, so
+  the gate holds again until the lane re-applies both keys at the new head.
+- **Another standing hold is not waived.** The keys release the ratification
+  hold only. A merge-risk or critical-file hold on the same PR (for example a
+  permission increase) governs the merge on its own terms.
 
-## Author/operator identity collision
+### The central `2am/ratification` check
 
-GitHub refuses an approving review on the reviewer's own pull request
-(`HTTP 422: Can not approve your own pull request`). So when an operator opens
-a spec PR from their own account, fact 3 can never be recorded on it — and
-with a sole operator, nobody else can record it either. Both keys can be in
-and every hosted check green, and the approval still fails
-(example-org/spec-repo#9).
+The `2am/ratification` commit status that 2AMLogic/2am's `github-write`
+broker computes (`infra/cloudflare/github-write/src/ratification.js`,
+separately owned) still requires an operator `APPROVED` review besides the two
+keys. Where a repository's ruleset makes that status **required**, a two-key PR
+still waits on it until its owner aligns the evaluator with #16708; Loom does
+not bypass a required check. On 2026-12-03 no enrolled repository
+(`2AMLogic/loom`, `loom-ui`, `gf180-cryo-char`) required it on `main`.
 
-- **Route spec PRs through the normal, non-operator authoring lane.** A PR the
-  Builder lane opens is authored by the fleet App, and the operator's approval
-  is then an ordinary review. A spec PR opened by hand from an operator account
-  is the collision.
-- **`status` says so before anyone asks GitHub for a review it will refuse.**
-  It prints `PR author: @<login>`, and when that account is an operator, the
-  `Author/operator collision` block. The author's own review never counts as
-  the operator approval, whoever the author is.
-- **Path for an affected PR.** The original PR and its evidence stay as they
-  are: nothing is closed, rewritten or re-posted.
-  1. Open a companion PR at the same commit `<sha>` from a non-operator
-     identity — the Builder lane opens PRs as the fleet App. Name the original
-     PR and `<sha>` in its body, so the audit trail leads back.
-  2. Let the lane apply both keys on the companion. A marker is bound to its
-     PR by `block=`, so the original's keys do not carry over.
-  3. Approve the companion's head with a GitHub review (Approve), not a
-     comment. The gate counts it only while it names `<sha>`.
+## The post-merge veto
 
-  Another operator may instead approve the original's head directly; the
-  collision is still reported, since it is still true of the author.
+The operator can veto a ratification merged on the keys for **24 hours from
+the forge's merge timestamp** (`mergedAt`): a full daily cycle to read what
+was ratified. The veto is an ordinary forge act; nothing holds the merge
+waiting for it.
+
+**Find what is in the window.** A PR the keys released carries a Champion
+notice whose third line is
+`<!-- champion:ratification-keys-pass head=<sha> -->`:
+
+```bash
+# Merged in the last 24 hours (macOS `date -v-1d`; GNU `date -d '1 day ago'`).
+SINCE=$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)
+gh pr list --state merged --search "merged:>=$SINCE" --json number,title,mergedAt
+# Which of them the keys ratified, and at which head:
+gh api "repos/{owner}/{repo}/issues/<N>/comments" --paginate \
+  --jq '.[] | select(.body | contains("champion:ratification-keys-pass")) | .html_url'
+gh pr view <N> --json mergedAt,mergeCommit --jq '{mergedAt, sha: .mergeCommit.oid}'
+```
+
+**Veto by revert.** Revert the merge commit on a branch and land the revert
+through the ordinary PR path:
+
+```bash
+SHA=$(gh pr view <N> --json mergeCommit --jq .mergeCommit.oid)
+git fetch origin && git switch -c revert/ratification-<N> origin/main
+git revert --no-edit -m 1 "$SHA"   # drop `-m 1` if the commit has one parent
+git push -u origin HEAD
+gh pr create --title "Revert #<N>: ratification vetoed" \
+  --body "Operator veto of #<N> within the 24 h window (ratification-lane.md, The post-merge veto). <why>"
+```
+
+**Veto by reopening the decision.** When the text should stay but the
+decision is not settled, open a PR that sets the record's `Status:` back to
+`Proposed` (or edits the clause) and say why on the original PR. Either way,
+comment on the original PR so its thread records the veto.
+
+After 24 hours the ratification stands; changing it is an ordinary new
+decision, not a veto.
 
 ## Trust model
 

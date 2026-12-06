@@ -25,6 +25,15 @@
 #   (y8) #10348: verb absent => probed once, 0 state reads, renewal unchanged
 #   (y9) #10348: dispatched marker + verb => 0 state reads, check gets "open",
 #        renewal continues, loop still ends when the watched pid dies
+#   (y10) #16947: every way out of the loop leaves one `exiting: reason=<token>`
+#        line on fd 9 -- watch-ended, yielded, a gate stop (with its exit code
+#        and receipt) and the age cap; (z6) pins no-lease's the same way, and
+#        the real daemon's closed stop carries its receipt token (r1)
+#   (y11) #16947: a failing cycle never ends the loop -- five rate-limited
+#        cycles are each logged, the loop outlives them and the first healthy
+#        cycle renews
+#   (y12) #16947: a command failing under `set -e` inside the loop is named
+#        (`reason=aborted`) instead of ending the loop without a trace
 #
 # With LEASE_RENEWER_DAEMON=<built loom-daemon> the stub hands `lease renewer`
 # to the real binary and (r1)-(r6) run end to end: closed issue, concurrent
@@ -100,6 +109,12 @@ if [[ "$method" == "GET" && "$path" == repos/*/issues/[0-9]* ]]; then
   exit 0
 fi
 if [[ "$method" == "PATCH" && "$path" == repos/*/issues/comments/* ]]; then
+  # #16947: an exhausted REST quota refuses every write until the flag is removed.
+  if [[ -f "$D/patch-fail" ]]; then
+    echo x >> "$D/failed-patches.log"
+    echo "gh: HTTP 403: API rate limit exceeded for the installation ID" >&2
+    exit 1
+  fi
   [[ ! -f "$D/patch-404-once" ]] || { rm -f "$D/patch-404-once"; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
   echo "${path##*/}" >> "$D/patch-calls.log"; echo '{}'; exit 0
 fi
@@ -111,6 +126,21 @@ cat > "$STUB_DIR/github-app-token.sh" <<'MINT'
 echo '{"status":"not_configured","message":"github app not configured"}'
 MINT
 chmod +x "$STUB_DIR/github-app-token.sh"
+# #16947: a `sleep` that fails from its third call on, for the loop only (the
+# suite's own sleeps stay on the ambient PATH).
+mkdir -p "$STUB_DIR/sleep-shim"
+cat > "$STUB_DIR/sleep-shim/sleep" <<'SHIM'
+#!/usr/bin/env bash
+d="${LOOM_TEST_STUB_DIR:?}"
+echo x >> "$d/sleep-calls"
+if [[ "$(wc -l < "$d/sleep-calls")" -ge 3 ]]; then
+    echo "sleep-shim: fork: Resource temporarily unavailable" >&2
+    exit 2
+fi
+exec "$LOOM_TEST_REAL_SLEEP" "$@"
+SHIM
+chmod +x "$STUB_DIR/sleep-shim/sleep"
+export LOOM_TEST_REAL_SLEEP="$(command -v sleep)"
 
 export LOOM_TEST_STUB_DIR="$STUB_DIR"
 export LOOM_LEASE_RENEW_STATE_DIR="$STUB_DIR/renew-state"
@@ -126,11 +156,20 @@ unset GH_TOKEN GITHUB_TOKEN LOOM_PERSONAL_GH_TOKEN LOOM_TERMINAL_ID LOOM_HOST_ID
 reset_state() {
     rm -f "$STUB_DIR"/comments.json "$STUB_DIR"/issue-state* "$STUB_DIR"/state-calls.log \
         "$STUB_DIR"/list-calls.log "$STUB_DIR"/patch-calls.log "$STUB_DIR"/renewer-* "$STUB_DIR"/r2-out.* \
-        "$STUB_DIR"/comments-fail "$STUB_DIR"/renewal-failed-observed "$STUB_DIR"/cred.log "$STUB_DIR"/app-* "$STUB_DIR"/forge-token-args.log "$STUB_DIR"/z-*.log
+        "$STUB_DIR"/comments-fail "$STUB_DIR"/renewal-failed-observed "$STUB_DIR"/cred.log "$STUB_DIR"/app-* "$STUB_DIR"/forge-token-args.log "$STUB_DIR"/z-*.log \
+        "$STUB_DIR"/y-*.log "$STUB_DIR"/r1.log "$STUB_DIR"/patch-fail "$STUB_DIR"/failed-patches.log "$STUB_DIR"/sleep-calls
     rm -rf "$LOOM_LEASE_RENEW_STATE_DIR" 2> /dev/null || true
     echo "[$Y_LEASE]" > "$STUB_DIR/comments.json"
 }
 patch_n() { cat "$STUB_DIR/patch-calls.log" 2> /dev/null | wc -l | tr -d ' '; }
+failed_patch_n() { cat "$STUB_DIR/failed-patches.log" 2> /dev/null | wc -l | tr -d ' '; }
+exit_lines() { grep "renewal loop for issue #$1 exiting" "$2" 2> /dev/null; }
+# gone <pid>: wait up to 12s for the pid to end; prints true or false.
+gone() {
+    local waited=0
+    while ((waited < 60)) && alive "$1"; do sleep 0.2; waited=$((waited + 1)); done
+    if alive "$1"; then echo false; else echo true; fi
+}
 wait_patches() {
     local waited=0
     while ((waited < 20)) && [[ "$(patch_n)" -lt "$1" ]]; do
@@ -145,6 +184,7 @@ yb() { if "$@"; then echo true; else echo false; fi; }
 gate() { echo "$1" > "$STUB_DIR/renewer-check-rc"; }
 
 Y_LEASE='{"id": 42, "created_at": "2026-10-01T00:00:00Z", "body": "<!-- loom:lease host=y-host sweep=y-sweep -->\nprose"}'
+Y_YIELD='{"id": 43, "created_at": "2026-10-01T00:01:00Z", "body": "<!-- loom:lease-yield host=y-host sweep=y-sweep earliest_host=other-host earliest_sweep=other-sweep -->\nprose"}'
 
 echo "Testing sweep-lease-renew.sh lifecycle (#10229)${LEASE_RENEWER_DAEMON:+ against $LEASE_RENEWER_DAEMON}..."
 
@@ -222,6 +262,80 @@ if [[ -z "${LEASE_RENEWER_DAEMON:-}" ]]; then
     wait_patches 2
     assert_eq "true" "$([[ "$(patch_n)" -ge 2 ]] && echo true || echo false)" "(y7) an unknown-verb exit still renews (fail-open)"
     kill "$LOOP" "$WATCH" 2> /dev/null
+
+    # (y10) #16947: every way out of the loop leaves exactly one reason line
+    # on fd 9. Only the age cap and the no-lease stop used to say anything, so
+    # a loop that ended on any other path left no trace of why.
+    reset_state
+    sleep 60 &
+    WATCH=$!
+    LOOP="$(env LOOM_SWEEP_LEASE_RENEW_SOURCE=dispatch "$SCRIPT" start 10235 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-10a.log")"
+    wait_patches 1
+    gate 3
+    assert_eq "true" "$(gone "$LOOP")" "(y10) a dispatched start's gate exit 3 ends the loop while the watched pid lives"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10235 exiting: reason=gate-stop watched_pid=$WATCH lease renewer check exit 3 gate_receipt=none" "$(exit_lines 10235 "$STUB_DIR/y-10a.log")" "(y10) the gate stop names its reason, the watched pid, the exit code and the missing receipt"
+    assert_eq "true" "$(yb alive "$WATCH")" "(y10) ...and the watched pid was untouched"
+    kill "$WATCH" 2> /dev/null
+
+    reset_state
+    sleep 60 &
+    WATCH=$!
+    LOOP="$("$SCRIPT" start 10235 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-10b.log")"
+    wait_patches 1
+    kill "$WATCH" 2> /dev/null
+    assert_eq "true" "$(gone "$LOOP")" "(y10) the loop ends once its watched pid is gone"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10235 exiting: reason=watch-ended watched_pid=$WATCH" "$(exit_lines 10235 "$STUB_DIR/y-10b.log")" "(y10) the watch-ended exit names its reason and the watched pid"
+
+    reset_state
+    echo "[$Y_LEASE, $Y_YIELD]" > "$STUB_DIR/comments.json"
+    sleep 60 &
+    WATCH=$!
+    LOOP="$("$SCRIPT" start 10235 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-10c.log")"
+    assert_eq "true" "$(gone "$LOOP")" "(y10) the own-yield guard ends the loop while the watched pid lives"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10235 exiting: reason=yielded watched_pid=$WATCH renew-once reported the own-yield guard (exit 4, #6485)" "$(exit_lines 10235 "$STUB_DIR/y-10c.log")" "(y10) the yielded exit names its reason"
+    assert_eq "0" "$(patch_n)" "(y10) ...and the yielded lease was never renewed"
+    kill "$WATCH" 2> /dev/null
+
+    reset_state
+    sleep 60 &
+    WATCH=$!
+    LOOP="$("$SCRIPT" start 10235 --interval 1 --max-age 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-10d.log")"
+    assert_eq "true" "$(gone "$LOOP")" "(y10) the age cap ends the loop while the watched pid lives"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10235 exiting: reason=age-cap watched_pid=$WATCH reached the 1s absolute lifetime cap (SWEEP_LEASE_RENEW_MAX_AGE_SECS / --max-age, #7825). The lease now ages out and the claim becomes reclaimable; set the cap to 0 to disable it." "$(exit_lines 10235 "$STUB_DIR/y-10d.log")" "(y10) the age-cap exit names its reason"
+    kill "$WATCH" 2> /dev/null
+
+    # (y11) #16947: a rate-limited cycle is logged and the loop goes on. Three
+    # such cycles were the last thing a live builder step's loop ever wrote; a
+    # failing cycle must never be what ends it.
+    reset_state
+    touch "$STUB_DIR/patch-fail"
+    sleep 60 &
+    WATCH=$!
+    LOOP="$(env LOOM_SWEEP_LEASE_RENEW_SOURCE=dispatch "$SCRIPT" start 10236 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-11.log")"
+    for ((attempt = 0; attempt < 80; attempt++)); do
+        [[ "$(failed_patch_n)" -lt 5 ]] || break
+        sleep 0.25
+    done
+    assert_eq "true" "$([[ "$(failed_patch_n)" -ge 5 ]] && yb alive "$LOOP" || echo false)" "(y11) the loop outlives five refused cycles (watched pid alive: $(yb alive "$WATCH"))"
+    rm -f "$STUB_DIR/patch-fail"
+    wait_patches 1
+    assert_eq "true" "$([[ "$(patch_n)" -ge 1 ]] && yb alive "$LOOP" || echo false)" "(y11) the first healthy cycle renews and the loop is still running"
+    assert_eq "$(failed_patch_n)" "$(grep -c 'renewal cycle for issue #10236 FAILED' "$STUB_DIR/y-11.log")" "(y11) every refused cycle left a FAILED line"
+    assert_eq "" "$(exit_lines 10236 "$STUB_DIR/y-11.log")" "(y11) ...and not one of them ended the loop"
+    kill "$LOOP" "$WATCH" 2> /dev/null
+
+    # (y12) #16947: a command failing under `set -e` inside the loop is the
+    # one exit no `break` reaches. The shim's third `sleep` fails, as a real
+    # one does when its fork is refused.
+    reset_state
+    sleep 60 &
+    WATCH=$!
+    LOOP="$(PATH="$STUB_DIR/sleep-shim:$PATH" "$SCRIPT" start 10237 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/y-12.log")"
+    wait_patches 2
+    assert_eq "true" "$(gone "$LOOP")" "(y12) the failing sleep aborts the loop"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10237 exiting: reason=aborted watched_pid=$WATCH exit_status=2 after=sleep" "$(exit_lines 10237 "$STUB_DIR/y-12.log")" "(y12) ...and the abort leaves a reason line naming the status and the command"
+    assert_eq "true" "$(yb alive "$WATCH")" "(y12) the watched pid is still alive: the exit was not its doing"
+    kill "$WATCH" 2> /dev/null
 else
     receipt_dir="$PWD/.loom/logs/lease-ensure"
     receipt_line_count() { if [[ -f "$1" ]]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
@@ -229,7 +343,7 @@ else
     reset_state
     sleep 30 &
     WATCH=$!
-    LOOP="$(start_loop 10229 "$WATCH")"
+    LOOP="$("$SCRIPT" start 10229 --interval 1 --watch-pid "$WATCH" --host y-host --sweep-id y-sweep 2> "$STUB_DIR/r1.log")"
     wait_patches 1
     echo closed > "$STUB_DIR/issue-state"
     sleep 3
@@ -237,6 +351,7 @@ else
     N="$(patch_n)"
     sleep 2
     assert_eq "$N" "$(patch_n)" "(r1) no PATCH after the close"
+    assert_eq "sweep-lease-renew: renewal loop for issue #10229 exiting: reason=gate-stop watched_pid=$WATCH lease renewer check exit 3 gate_receipt=closed" "$(exit_lines 10229 "$STUB_DIR/r1.log")" "(r1) the exit line carries the gate's receipt token (#16947)"
     check_closed_receipt() {
         jq -e '.issue == 10229 and .reason == "closed" and (.last_success | type == "string")' \
             "$receipt_dir/issue-10229.terminal.jsonl" >/dev/null 2>&1
@@ -575,6 +690,7 @@ assert_eq "false" "$(yb alive "$LOOP")" "(z6) a loop with no lease comment stops
 assert_eq "true" "$(yb alive "$WATCH")" "(z6) the interactive parent was untouched"
 assert_eq "2" "$(wc -l < "$STUB_DIR/list-calls.log" | tr -d ' ')" "(z6) after exactly two listings"
 assert_eq "true" "$(grep -q 'no lease comment to renew on two consecutive cycles' "$STUB_DIR/z-6.log" && echo true || echo false)" "(z6) the stop is logged"
+assert_eq "sweep-lease-renew: renewal loop for issue #10229 exiting: reason=no-lease watched_pid=$WATCH no lease comment to renew on two consecutive cycles (#10229)" "$(exit_lines 10229 "$STUB_DIR/z-6.log")" "(z6) the stop names its reason and the watched pid (#16947)"
 assert_eq "0" "$(patch_n)" "(z6) nothing was PATCHed"
 
 # (z7) a miss followed by a hit resets the count: the loop keeps renewing.
