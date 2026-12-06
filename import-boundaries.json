@@ -1294,6 +1294,7 @@
         "klayout_tools.sim_cycle_mean",
         "klayout_tools.sim_deck_expand",
         "klayout_tools.sim_decks",
+        "klayout_tools.sim_decks_attach",
         "klayout_tools.sim_decks_pool",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_split",

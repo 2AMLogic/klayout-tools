@@ -74,8 +74,30 @@ def measure_pool_overlap(monkeypatch, module, width):
 
 
 def read_job_contract(argv, specs):
-    """Serve a stored job.json, or an uncapped contract for a pre-existing job."""
+    """Serve a stored job.json, or an uncapped contract for a pre-existing job.
+
+    A read of a stored job's ``inputs/request.json`` (a deck ``--attach``
+    confirming which decks the job was submitted with) is answered with the
+    uploaded document; with no stored spec the object is absent, as the real
+    CLI reports a 404.
+    """
     uri, destination = argv[-2:]
+    if uri.endswith("/request.json"):
+        assert destination == "-"
+        spec = specs.get(uri.split("/")[-3])
+        content = spec and next(
+            (item.content for item in spec.inputs if item.name == "request.json"),
+            None,
+        )
+        if content is None:
+            return fake_completed(
+                returncode=1,
+                stderr=(
+                    f"download failed: {uri} to [0-1] An error occurred (404) "
+                    "when calling the HeadObject operation: Not Found"
+                ),
+            )
+        return fake_completed(content)
     assert uri.endswith("/job.json") and destination == "-"
     spec = specs.get(uri.split("/")[-2])
     return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
