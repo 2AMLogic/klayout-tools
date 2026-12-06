@@ -1,4 +1,8 @@
-"""Power-up state and SDF annotation on the same Icarus build."""
+"""Power-up state and SDF annotation on the same Icarus build.
+
+The cocotb-path tests stub the runner; the Verilog-bench form (issue #9111)
+runs a real marker bench and needs only `iverilog`/`vvp`.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
@@ -148,16 +153,156 @@ def test_benign_drops_count_build_and_first_run(tmp_path, monkeypatch):
     assert dropped["timingcheck"]["count"] == 2
 
 
-def test_verilog_bench_rejects_initial_state(tmp_path):
-    request = Path(_stage(tmp_path, _state()))
-    doc = json.loads(request.read_text())
-    doc["testbench"] = {"verilog_top": "tb", "dut_instance": "tb.dut"}
-    request.write_text(json.dumps(doc))
-    with pytest.raises(
-        FunctionalVerificationError,
-        match="initial_state cannot be combined with testbench.verilog_top",
-    ):
-        run_functional_verification(str(request))
+#: A self-checking marker bench for the same netlist. The power-up drive
+#: releases `D` at the end of the first full clock cycle (20 ns); the bench
+#: then steps the routed `D` net of the free flop and samples the cell pin
+#: 1 ns and 4 ns after each edge, so a 3 ns route delay reads `01 10` and an
+#: undelayed net `11 00`.
+TB_DELAY = """\
+`timescale 1ns/1ps
+module tb;
+  reg clk = 0;
+  reg rst_n = 1;
+  reg d_rst = 0;
+  reg d_free = 0;
+  wire q_rst, q_free;
+  reg [3:0] samples;
+  top dut (clk, rst_n, d_rst, d_free, q_rst, q_free);
+  always #5 clk = ~clk;
+  initial begin
+    #22;
+    // LATE_DIAGNOSTIC
+    d_free = 1; #1; samples[3] = dut.FLOP.D; #3; samples[2] = dut.FLOP.D;
+    d_free = 0; #1; samples[1] = dut.FLOP.D; #3; samples[0] = dut.FLOP.D;
+    case (samples)
+      4'b0110:  $display("tb: PASS delayed");
+      4'b1100:  $display("tb: PASS immediate");
+      default:  $display("tb: FAIL samples=%b", samples);
+    endcase
+    $finish;
+  end
+endmodule
+"""
+
+#: `TB_DELAY` printing an Icarus-shaped annotation error, but only in a run
+#: whose seeded `q_free` came up 0 (seed 3; seed 1 comes up 1) -- so the
+#: diagnostic sits in a *later* seed's transcript alone.
+TB_LATE_ERROR = TB_DELAY.replace(
+    "    // LATE_DIAGNOSTIC\n",
+    "    if (q_free === 1'b0)\n"
+    '      $display("SDF ERROR: route.sdf:9: Unable to match ModPath D -> Q");\n',
+)
+
+
+def _stage_bench(
+    tmp_path,
+    initial_state,
+    *,
+    escaped=False,
+    delay=3,
+    marker="delayed",
+    bench=TB_DELAY,
+):
+    """The staged fixture behind a marker bench ``tb`` nesting ``top`` as
+    ``dut``, expecting the given bench marker (``delayed``/``immediate``).
+    A Verilog bench has no ``options.timescale``, so only the HDL can supply
+    the unit a delayed module needs: the cell models declare it, and the
+    netlist -- which the gate-level parser admits only without a directive --
+    inherits it from them, first in ``sources``."""
+    models = "`timescale 1ns/1ps\n" + (EXAMPLE_DIR / "cell_models.v").read_text()
+    netlist = (EXAMPLE_DIR / "netlist.v").read_text()
+    if escaped:
+        netlist = netlist.replace(" f_free ", f" {ESCAPED_FLOP} ")
+        netlist = netlist.replace("  input clk;", "  wire g_0__sub_ff;\n  input clk;")
+    (tmp_path / "models.v").write_text(models)
+    (tmp_path / "net.v").write_text(netlist)
+    # The bench names the flop as the netlist does -- its escaped original --
+    # and the annotation's own rewrite renames both consistently.
+    flop = ESCAPED_FLOP + " " if escaped else "f_free"
+    (tmp_path / "tb.v").write_text(bench.replace("FLOP", flop))
+    (tmp_path / "route.sdf").write_text(
+        SDF.format(
+            instance=ESCAPED_SDF_NAME if escaped else "f_free",
+            triple=f"{delay}:{delay}:{delay}",
+        )
+    )
+    doc = {
+        "engine": "icarus",
+        "sources": ["models.v", "net.v", "tb.v"],
+        "hdl_toplevel": "top",
+        "testbench": {
+            "verilog_top": "tb",
+            "pass_marker": f"tb: PASS {marker}",
+            "fail_marker": "tb: FAIL",
+            "dut_instance": "tb.dut",
+        },
+        "options": {
+            "initial_state": initial_state,
+            "sdf": {"file": "route.sdf"},
+        },
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(doc))
+    return str(path)
+
+
+@needs_icarus
+@pytest.mark.parametrize(
+    "escaped, delay, marker, instance",
+    [
+        (False, 3, "delayed", "f_free"),
+        (True, 3, "delayed", ALIAS),
+        (False, 0, "immediate", "f_free"),
+        (True, 0, "immediate", ALIAS),
+    ],
+    ids=["ordinary", "renamed", "zero_delay_control", "zero_delay_control_renamed"],
+)
+def test_verilog_bench_released_pin_keeps_the_annotated_delay(
+    tmp_path, escaped, delay, marker, instance
+):
+    request = _stage_bench(
+        tmp_path, _state(seeds=[1, 2]), escaped=escaped, delay=delay, marker=marker
+    )
+    report = run_functional_verification(request)
+    assert report["status"] == "pass", report["tests"]
+    assert report["test_count"] == 2
+    assert report["environment"]["sdf"]["annotated"] is True
+    assert report["environment"]["sdf"].get("renamed", []) == (
+        [{"from": "g[0].sub.ff", "to": ALIAS}] if escaped else []
+    )
+    state = report["environment"]["initial_state"]
+    assert (state["seeds"], state["state_elements"], state["d_nets"]) == ([1, 2], 2, 2)
+    assert [(run["seed"], run["status"]) for run in state["runs"]] == [
+        (1, "pass"),
+        (2, "pass"),
+    ]
+    text = _shim(tmp_path)
+    assert f"force tb.dut.{instance}.D = klt_bit_1;" in text
+    assert f"release tb.dut.{instance}.D;" in text
+    assert "@(negedge tb.dut.clk);" in text
+    for seed in (1, 2):
+        log = (
+            tmp_path
+            / ".klt/functional-verification"
+            / (f"test_icarus_init_seed{seed}.log")
+        )
+        assert f"tb: PASS {marker}" in log.read_text()
+
+
+@needs_icarus
+def test_verilog_bench_annotation_error_in_a_later_seed_fails_the_run(tmp_path):
+    request = _stage_bench(tmp_path, _state(seeds=[1, 3]), bench=TB_LATE_ERROR)
+    with pytest.raises(FunctionalVerificationError, match="Unable to match ModPath"):
+        run_functional_verification(request)
+    logs = [
+        (
+            tmp_path
+            / ".klt/functional-verification"
+            / f"test_icarus_init_seed{seed}.log"
+        ).read_text()
+        for seed in (1, 3)
+    ]
+    assert ["SDF ERROR" in log for log in logs] == [False, True]
 
 
 def test_offline_check_detects_only_sdf_drift(tmp_path, monkeypatch, capsys):
