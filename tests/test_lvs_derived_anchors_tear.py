@@ -5,7 +5,11 @@ before comparing (issue #9146). That refinement is global, so on a circuit
 whose supply nets touch every cell one cut wire used to withdraw every
 anchor. A class holding different numbers of vertices on the two sides now
 contributes no edge to its neighbours' signatures, and a defect costs its
-own neighbourhood its anchors. Lives apart from
+own neighbourhood its anchors. The verdict on what a tear leaves unasserted
+is KLayout's: every cut here severs a wire between two cells, so both
+fragments touch a terminal and ``NetlistComparer`` reports the open, while a
+cut that leaves a top-level pin on a stub touching nothing compares
+``match`` until issue #9194. Lives apart from
 ``test_lvs_derived_anchors.py`` to respect the file-size ratchet.
 """
 

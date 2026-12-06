@@ -1581,23 +1581,36 @@ same net are two edges.
 **What gets asserted.** A final class holding exactly one net on each side is
 asserted with `NetlistComparer.same_nets(..., must_match=True)`. A class
 holding several nets on either side is a symmetry the refinement cannot
-break and is left to KLayout; so is a class holding nets on one side only. A
-cut wire tears classes apart as the difference propagates round by round, so
-a defective layout is compared with fewer anchors or none, and KLayout's own
-verdict stands — a fresh request never needs an intact extraction to name
-its pairs. The anchors are applied after `hints.same_nets`,
-`hints.constant_nets` and the top-level pin anchors and skip any pair whose
-endpoint one of them already names: the caller's declaration stays the
-authority on its nets. KLayout still decides `status`. A derived pair the
-comparer refuses is reported as `hints.rejected` with
-`details.derived_net_anchor` naming the method (see "`hints.rejected`"
-below).
+break and is left to KLayout; so is a class holding nets on one side only.
+The anchors are applied after `hints.same_nets`, `hints.constant_nets` and
+the top-level pin anchors and skip any pair whose endpoint one of them
+already names: the caller's declaration stays the authority on its nets.
+KLayout still decides `status`. A derived pair the comparer refuses is
+reported as `hints.rejected` with `details.derived_net_anchor` naming the
+method (see "`hints.rejected`" below). A fresh request never needs an intact
+extraction to name its pairs.
 
-**A cut can leave nothing asserted.** On a macro whose supply nets touch
-every device the tear does not stay local. On the GF180 256×32 SRAM one cut
-`CLK` wire made every net class one-sided within four rounds, so nothing was
-asserted and the unanchored compare reached no verdict in 60 minutes ("A
-large array from GDS" below; issue #9179).
+**Tear tolerance (issue #9179).** The refinement is global, and without a
+rule a defect costs far more than its own neighbourhood. A cut wire leaves
+its fragments in classes the other side lacks, every vertex next to them
+differs the next round, and on a circuit whose supply nets touch every cell
+the difference reaches every class within a few rounds. So in each round a
+class holding different numbers of vertices on the two sides — a one-sided
+class, or one a defect has left unequal — contributes no edge to its
+neighbours' signatures. Its own vertices are still re-classed on their own
+edges. The tear then stays local: the cut wire's pieces, what they touch and
+whatever only they could tell apart lose their anchors, and everything else
+keeps its pair. Two circuits that refine alike give every class the same
+count on both sides, so the rule never fires on an intact layout and the
+pairs and `rounds` are the ones it derives without the rule.
+
+What the tear leaves unasserted is KLayout's to decide, and its verdict
+there is its own. On the GF180 256×32 SRAM the rule keeps 1,862 of the
+1,863 pairs a cut `CLK` wire used to withdraw, and the compare finishes in
+seconds — but it reports `match`, because `kdb.NetlistComparer` raises no
+finding for a top-level pin on a layout net that touches nothing (issue
+#9194). See "A large array from GDS" below before trusting a `match` from a
+cut layout.
 
 **Reading the outcome from the report.** A run with the option on carries a
 top-level `derived_net_anchors` block:
@@ -3948,19 +3961,24 @@ which opens a 100 nm gap across the 350 nm-wide top-level `CLK` wire. `CLK`
 is the only label on that wire and no Via1 or Via2 sits in the cut. Its
 request is the one above with `layout.file` changed and nothing else.
 
-**Results.** Measured on 2026-12-06 on one shared Linux dispatch host
-(Intel Xeon Platinum 8488C), one process at a time under `nice 10`, with klt
-`0.10.1.dev696+g616a83edfe03`, KLayout 0.30.13 and the default `gf180mcu`
-deck options. Each row is one request in a fresh process. "Extractions"
-counts that process's calls to
+**Results.** Measured on 2026-12-06 on shared Linux dispatch hosts, one
+process at a time under `nice 10`, with KLayout 0.30.13 and the default
+`gf180mcu` deck options. Each row is one request in a fresh process.
+"Extractions" counts that process's calls to
 `klayout_tools.lvs.extract_netlist_from_layout`. "Derived pairs" is what the
 run's anchor derivation asserted: `derived_net_anchors.pair_count` in the
 report, or the same count from the run's trace when no report was written.
+The first two rows ran klt `0.10.1.dev696+g616a83edfe03`, before the tear
+tolerance (issue #9147). The last two ran klt
+`0.10.1.dev736+gbd5db9681ea0` — `main` at `6b97afb74` with issue #9179's
+change — on a less loaded host.
 
-| Macro | Verdict | Exit | Nets (layout / reference) | Peripheral devices matched | Errors | Extractions | Derived pairs | Wall time |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Intact, as committed | `match` | 0 | 1,863 / 1,863 | 4,476 / 4,476 | 0 | 1 | 1,863 | 24.25 s |
-| `CLK` cut | no verdict in 60 min | — | — | — | — | 1 | 0 | stopped at 3,600 s |
+| Macro | Request | Verdict | Exit | Nets (layout / reference) | Peripheral devices matched | Errors | Extractions | Derived pairs | Wall time |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intact, as committed | as above | `match` | 0 | 1,863 / 1,863 | 4,476 / 4,476 | 0 | 1 | 1,863 | 24.25 s |
+| `CLK` cut | as above, before issue #9179 | no verdict in 60 min | — | — | — | — | 1 | 0 | stopped at 3,600 s |
+| `CLK` cut | as above, `layout.file` changed | `match` | 0 | 1,864 / 1,863 | 4,476 / 4,476 | 0 | 1 | 1,862 | 15.32 s |
+| `CLK` cut | the same plus `options.anchor_top_level_pins: true` (guarded by `compare_timeout_s: 600`) | `mismatch` | 3 | 1,864 / 1,863 | 4,474 / 4,476 | 4 | 1 | 1,754 | 15.88 s |
 
 The intact report binds the committed files: `environment.layout_sha256` is
 the macro's digest above and `environment.reference_sha256` is the stub's.
@@ -3968,7 +3986,9 @@ the macro's digest above and `environment.reference_sha256` is the stub's.
 class with no devices, the reference flattening and the derived anchors.
 `abstracted_cells` lists `sram_bitcell_6t` with 8,192 instances and 5 pins.
 Of the 24.25 s, the extraction took 15.6 s, the anchor derivation about 7 s
-and the compare 0.4 s.
+and the compare 0.4 s. With the tear tolerance the intact request is
+unchanged: the same `match`, and the same 1,863 pairs in 37 rounds, pair for
+pair the ones the derivation asserts with the rule switched off (14.71 s).
 
 **Anchor provenance.** The intact report's `derived_net_anchors` block gives
 `method: "connectivity_refinement"`, `pair_count: 1863`,
@@ -3981,21 +4001,38 @@ request in fresh processes produced byte-identical reports (18.70 s and
 19.04 s when the host was less loaded), so the names and the pairs are
 stable across extractions of the same file.
 
-**The cut does not reach a verdict.** On the cut macro the same derivation
-asserts nothing: all 3,727 final net classes hold nets from one side only. A
-probe that runs the same extraction and derivation and skips the compare
-shows why. The `CLK` classes split in the first refinement round and `VDD`
-and `VSS` follow in the second, because the control block the `CLK` wire
-feeds also touches both supplies; by the fourth round no net class holds
-nets from both sides. The compare therefore runs with no anchors at all --
-the regime described at the top of this section -- and was stopped after 60
-minutes (3,600 s of wall time, about 3,300 s of it on the CPU) with no
-report. The anchors are all-or-nothing on this macro: one cut wire withdraws
-all 1,863. Until that changes (issue #9179), a defective macro of this size
-has one measured route to a bounded `mismatch`: the explicit pair list of the
-historical runs below, which was derived from the intact inputs.
-`options.compare_timeout_s` bounds the wait, but only to `status:
-"inconclusive"` (exit 4), which is no verdict either.
+**The cut keeps 1,862 anchors, and the verdict is still wrong.** Before the
+tear tolerance the cut macro's derivation asserted nothing: all 3,727 final
+net classes held nets from one side only. The `CLK` classes split in the
+first refinement round and `VDD` and `VSS` followed in the second, because
+the control block the `CLK` wire feeds also touches both supplies; by the
+fourth round no net class held nets from both sides. The compare then ran
+with no anchors at all -- the regime described at the top of this section --
+and was stopped after 60 minutes (3,600 s of wall time, about 3,300 s of it
+on the CPU) with no report. With the tolerance (issue #9179) the same
+request derives 1,862 of the 1,863 pairs in 37 rounds and the compare takes
+about 0.3 s. Only `CLK` is left out: its labelled stub and its internal
+piece `$146` end in one-sided classes, as does the reference `CLK`, so
+`derived_net_anchors` reports `unmatched_class_count: 3`.
+
+The verdict of that run is `match`, exit `0`, and it should not be. The
+labelled stub keeps the `CLK` pin and touches nothing; `$146` still feeds
+the two gates of the clock buffer `XCTRL.XCB1`. `kdb.NetlistComparer` pairs
+`$146` with the reference `CLK` and leaves the pin-only layout net without a
+finding, so the open clock shows only in the report: `counts.nets` is
+`1864 / 1863`, and `net_correspondence` holds `{"layout": "CLK",
+"reference": null, "pin": true}`. This is KLayout's own behaviour for a
+top-level pin on a net with no terminal, with or without
+`options.derive_net_anchors` (issue #9194); this request never returned it
+before, because its compare never finished. Until that finding exists, a
+defective macro of this size has two measured routes to a `mismatch`:
+`options.anchor_top_level_pins: true` on the same request -- the last row
+above, whose four errors are the refused `CLK` pin anchor, `net.unmatched`
+for `$146` and the two unmatched devices, the same four as the historical
+explicit-pair run below -- or that run's explicit pair list. A `match` that
+rests on derived anchors does not prove a top-level pin is wired: check
+`net_correspondence` for a `pin: true` row whose `reference` is `null`, or
+set `anchor_top_level_pins`.
 
 **The leaf check is a separate request** with its own extraction, and it
 needs no anchors:
@@ -4104,8 +4141,12 @@ reaches `mismatch` (exit 3) with one `hints.rejected` entry when that wire is
 paired with an incompatible reference net. `tests/test_lvs_derived_anchors.py`
 runs the same GDS through `options.derive_net_anchors`: a single extraction
 discloses the wire paired with the reference `WIRE`, a physical gap in the
-bridge reaches a native `mismatch` with nothing asserted, and two wires with
-identical neighbourhoods are left unasserted.
+bridge reaches a native `mismatch` with `IN` and `OUT` still asserted and
+both fragments left to KLayout, and two wires with identical neighbourhoods
+are left unasserted. `tests/test_lvs_derived_anchors_tear.py` keeps the
+CI-sized form of the tear: four cells on shared `VDD` and `VSS` rails derive
+a byte-identical block with the tolerance switched off, and one cut signal
+wire costs that wire its pair and nothing else.
 
 ## Output file (`-o`, issue #4984)
 
@@ -4207,7 +4248,7 @@ each resolves relative paths inside the document.
 | `options.compare_mos_flavour` | boolean | Issue #3650. Default `false`: every flavour of a MOS model (sky130 `nvt`/`hvi`, gf180mcu `06v0`, sg13g2 `hv`, ...) is compared as the base `nfet`/`pfet` class, so a wrong-flavour reference of matching topology still matches. `true` compares flavour too: each flavoured layout device (the flavour inline extraction tagged it with) and each flavoured reference `X` card is put in a flavour-specific device class (`nfet__nvt`), so a flavour mismatch surfaces as an ordinary `device.unmatched` pair, and those class names appear in `mismatches[].device.class`. Requires `engine: "klayout"`, an inline-extracted `layout.file` (a pre-extracted `layout.netlist` carries no flavour) and `reference.form: "subckt-call"` (the flavour is the model name of the `X` card); any other combination is an application error (exit 1) rather than a silent unchecked match. Options that name a device class (`combine_devices` list, `compare_parameters`) see the flavoured class names `nfet__nvt` etc. Resistor, capacitor and bipolar flavours are not covered. Echoed under `options.compare_mos_flavour` and replayed by `--check --rerun`. A non-boolean value is an application error (exit 1). |
 | `options.strict_top_level_pin_count` | boolean | Issue #2845. Default `false`: a difference between the two top circuits' pin counts is informational only (visible in `counts.pins`) and never changes `status` — layout-only supply pins against a gate-level reference stay a `match`. `true` makes unequal counts a `status: "mismatch"` with one `pin.count` error finding whose `details` carry `layout_pin_count` and `reference_pin_count`. Pin **names and order are not compared**; equal counts with renamed/reordered pins pass this check, and the ordinary topology comparison (and any anchoring) still runs, its findings preserved alongside. Equal counts do not prove equal connectivity, so this is not a detector for every split net. **Count timing:** counts are taken from the circuits actually compared — after `flatten_layout`/`flatten_reference`, `combine_devices*` and the power-only layout prune — i.e. exactly `counts.pins.layout`/`.reference`. Supported on both engines (the count is read from the parsed circuits, independent of the engine). **With `combine_devices`:** a `pin.count` error is never downgraded to `status: "inconclusive"` by an exhausted `combine_devices` retry (`device.combine_incomplete`) — device combining cannot change a circuit's declared pins, so the pin-count difference is a real mismatch either way and `status` stays `"mismatch"`. `counts.pins.matched` follows the engine's own matching semantics (netgen: the layout count on a match, `0` otherwise) and under permissive comparison can exceed the smaller declared pin count; it is neither clamped nor used to invent pin correspondences. A non-boolean value is an application error (exit 1). Echoed under `options.strict_top_level_pin_count`. |
 | `options.anchor_top_level_pins` | boolean | Issue #2692. Whether every top-level pin name declared on **both** sides is used as a compare **anchor** — for each such name, the layout net that pin lands on is asserted to be the same node as the reference net of the same-named pin (`NetlistComparer.same_nets(..., must_match=True)`, the mechanism `hints.same_nets` exposes by hand). Omitted (the default) means **on for `reference.form: "gate-level-verilog"`** — whose reference is generated from the same DEF/Verilog the layout's pin names come from, so a shared pin name names the same boundary node by construction — and **off for every other form**, whose reference is arbitrary SPICE only conventionally related to the layout; `true` opts any form in, `false` compares on topology alone. Without it, two boundary nets with identical topology (every bit of a black-box macro's bus wired straight through) are interchangeable and a bit-reversed bus compares clean — see "Top-level pin anchoring" above for the full rationale, the disclosure it emits, and what it deliberately does not reach. Names are matched case-insensitively; a name present on only one side, or declared by more than one pin on one side, is skipped rather than treated as an error. `"engine": "klayout"` only — an explicit `true` on the netgen engine is an application error (exit 1), the same boundary `request.hints` has; an explicit `false` is accepted on both. A non-boolean value is an application error (exit 1), never a silent no-op. Echoed back verbatim under `options.anchor_top_level_pins` in the response (`null` when the option was omitted, which means the form-dependent default applied — read the top-level `top_level_pin_anchoring` block for the effective setting and the anchored-pin count, and the `topology.top_level_pins_anchored` entry for *which* pins) and reconstructed verbatim by `--check --rerun`, including `false`. |
-| `options.derive_net_anchors` | boolean | Issue #9146. Default `false`. `true` asserts, before comparing, every net pair a joint connectivity refinement of the two **prepared** top circuits finds unique on both sides — the automatic counterpart of a hand-written `hints.same_nets` pair, available where an unnamed layout net has no name a request could state before its own extraction (a regular array's wiring; see "Derived net anchors" above and "Large regular arrays" below). **Method** (`connectivity_refinement`): each circuit is a graph of its nets, devices and subcircuit instances; a net starts in a class given by the top-level pin names it carries that the other side declares too, and both graphs are refined together — each round re-classes a vertex by its current class and its edges' sorted `(role, neighbour class)` list — until no class splits further. A role is a terminal name, with MOS source/drain and both terminals of a two-terminal passive sharing one (the exchanges `NetlistComparer` makes itself), or a subcircuit pin name, with an `hints.equivalent_pins` group sharing one. A final class holding exactly one net on each side is asserted with `NetlistComparer.same_nets(..., must_match=True)`; a class with several members on either side is a symmetry left to KLayout, and one with members on a single side is left unmatched — a cut wire tears classes apart as the difference propagates, so a defective layout is compared with fewer anchors or none and KLayout's own verdict stands. Applied **after** `hints.same_nets`, `hints.constant_nets` and the top-level pin anchors, and skips any pair whose endpoint one of them already names: the caller's declaration stays the authority on its nets. `"engine": "klayout"` only (an explicit `true` on the netgen engine is an application error, exit `1`); a non-boolean value is an application error (exit `1`). Echoed as `options.derive_net_anchors: true` and disclosed in the top-level `derived_net_anchors` block, both present only when the option was on, so a request without it is byte-identical; a run that asserted at least one pair adds a `severity: "warning"` `topology.net_anchors_derived` entry, and a derived pair the comparer refuses is a `hints.rejected` entry carrying `details.derived_net_anchor`. `--check --rerun` replays the opt-in only — the pairs name nets of one extraction — so the rerun derives its own. |
+| `options.derive_net_anchors` | boolean | Issue #9146. Default `false`. `true` asserts, before comparing, every net pair a joint connectivity refinement of the two **prepared** top circuits finds unique on both sides — the automatic counterpart of a hand-written `hints.same_nets` pair, available where an unnamed layout net has no name a request could state before its own extraction (a regular array's wiring; see "Derived net anchors" above and "Large regular arrays" below). **Method** (`connectivity_refinement`): each circuit is a graph of its nets, devices and subcircuit instances; a net starts in a class given by the top-level pin names it carries that the other side declares too, and both graphs are refined together — each round re-classes a vertex by its current class and its edges' sorted `(role, neighbour class)` list — until no class splits further. A role is a terminal name, with MOS source/drain and both terminals of a two-terminal passive sharing one (the exchanges `NetlistComparer` makes itself), or a subcircuit pin name, with an `hints.equivalent_pins` group sharing one. A final class holding exactly one net on each side is asserted with `NetlistComparer.same_nets(..., must_match=True)`; a class with several members on either side is a symmetry left to KLayout, and one with members on a single side is left unmatched. **Tear tolerance** (issue #9179): in each round a class holding different numbers of vertices on the two sides contributes no edge to its neighbours' signatures, so a defect costs its own neighbourhood its anchors instead of the whole circuit — on the GF180 256×32 SRAM one cut wire leaves 1,862 of the 1,863 pairs asserted, where none were asserted before — and an intact layout derives the same pairs in the same rounds as without the rule. KLayout decides what the tear leaves unasserted, and it raises no finding for a top-level pin on a layout net that touches nothing (issue #9194). Applied **after** `hints.same_nets`, `hints.constant_nets` and the top-level pin anchors, and skips any pair whose endpoint one of them already names: the caller's declaration stays the authority on its nets. `"engine": "klayout"` only (an explicit `true` on the netgen engine is an application error, exit `1`); a non-boolean value is an application error (exit `1`). Echoed as `options.derive_net_anchors: true` and disclosed in the top-level `derived_net_anchors` block, both present only when the option was on, so a request without it is byte-identical; a run that asserted at least one pair adds a `severity: "warning"` `topology.net_anchors_derived` entry, and a derived pair the comparer refuses is a `hints.rejected` entry carrying `details.derived_net_anchor`. `--check --rerun` replays the opt-in only — the pairs name nets of one extraction — so the rerun derives its own. |
 | `options.supply_nets` | array<string> | Exact supply names for the additive `net.supply_fragmented` finding. Defaults to `["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"]`; a supplied list replaces the defaults, and `[]` disables this finding. Names are trimmed, upper-cased and deduplicated; matching is case-insensitive. Independent of `options.power_connectivity` and supported with either comparator/reference form. On the FinFET `gate-level-verilog` route the same resolved allowlist also scopes the derived `power_connectivity` verdict (issue #5757 — a candidate allowlist graded by intersection: the derivation fires only when at least one of these names is proven on a matched `net_correspondence` row, so `[]` there means no supply is ever proven, not "all supplies proven"). See "Supply fragmentation" below. |
 | `options.ignore_mos_bulk` | boolean | Issue #5125. Default `false`. `true` disconnects the bulk (`B`) terminal of every MOS device on **both** netlists before comparing, so a tap-less planar layout (bulks on deck-synthesized or anonymous nets) can still have its gate/drain/source topology graded against a rail-bulk reference. Each affected device class and side adds a `device.bulk_ignored` warning; `body_verification` is unchanged. `engine: "klayout"` only; a non-boolean or `engine: "netgen"` is an application error. Echoed and replayed by `--check --rerun`. See "`device.bulk_ignored`". |
 | `options.finfet_bulk` | object | Issue #2813. FinFET decks only (e.g. `asap7`): `{"nmos": "<layout net>", "pmos": "<layout net>"}` (either key optional) — opt-in tie of each polarity's bulk net to the named layout net before comparing, disclosed as `device.finfet_bulk_tied` warnings. Default off. A non-FinFET deck, an absent/ambiguous net or ambiguous bulk is an application error. See "FinFET decks" above. |
