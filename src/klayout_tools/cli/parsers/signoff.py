@@ -108,7 +108,9 @@ def add_signoff_parser(
             "instead of the nearest `.git` ancestor of the evidence file -- "
             "for grading evidence copied outside any git checkout (a source "
             "archive, a vendored copy, an unpacked CI artifact). Must be an "
-            "existing directory. Only meaningful with --manifest/--fleet. "
+            "existing directory. With --attest 9, limit the shared-pin "
+            "inventory scan to this directory. Run the printed commands "
+            "from the inventory's checkout root. "
             "See docs/cli/signoff.md's 'Grading outside a git checkout' "
             "section."
         ),
@@ -233,7 +235,7 @@ def add_signoff_parser(
             "with --attest (issue #9158): when the item-9 klt pin check "
             "fails, do not ask pypi.org whether the pinned version can be "
             "installed. The inventories sharing the pin and their "
-            "--update-tool-pin re-mint commands are still printed, and the "
+            "re-mint commands are still printed, and the "
             "output says installability was not checked. Refused without "
             "--attest."
         ),

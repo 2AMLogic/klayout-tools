@@ -8,8 +8,11 @@ reaches an index."""
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from helpers.signoff_item9 import make_repo
 from klayout_tools import signoff_attest_pin_remedy as remedy
@@ -80,6 +83,8 @@ def test_every_tracked_inventory_sharing_the_pin_is_listed_and_nothing_else(
     _write(repo, "notes.json", "not json {")
     _write(repo, "plain.json", json.dumps({"schema_version": 1}))
     _write(repo, "pins-list.json", json.dumps({"pins": []}))
+    _write(repo, "escaped.json", same.replace('"pins"', r'"p\u0069ns"'))
+    (repo / "alias.json").symlink_to("attest/item9.json")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "inventories")
     _write(repo, "attest/untracked.json", same)  # never `git add`ed
@@ -91,17 +96,24 @@ def test_every_tracked_inventory_sharing_the_pin_is_listed_and_nothing_else(
         "attest/item9.json",
         "blocks/b/attest/item9.json",
         "blocks/d/attest/item9.json",
+        "escaped.json",
     ]
     remedy_object = json.loads(capsys.readouterr().out)["pin_remedy"]
     assert remedy_object["inventories"] == inventories
-    assert remedy_object["commands"] == [_command(path) for path in inventories]
+    commands = [
+        _command("attest/item9.json"),
+        _command("blocks/b/attest/item9.json"),
+        "klt signoff --attest 9 --inventory blocks/d/attest/item9.json -o <ENVELOPE>",
+        _command("escaped.json"),
+    ]
+    assert remedy_object["commands"] == commands
 
     assert main(args) == 3
 
     text = capsys.readouterr().out
-    assert "inventories sharing the pin (3):" in text
+    assert "inventories sharing the pin (4):" in text
     assert "\n".join(f"  {path}" for path in inventories) in text
-    assert "\n".join(f"  {_command(path)}" for path in inventories) in text
+    assert "\n".join(f"  {command}" for command in commands) in text
 
 
 def test_the_failing_inventory_is_listed_without_a_git_index(
@@ -121,13 +133,14 @@ def test_the_failing_inventory_is_listed_without_a_git_index(
     ]
 
 
-def test_inventories_sharing_pin_without_a_root_names_only_the_failing_one():
-    assert remedy.inventories_sharing_pin(None, PIN, "a.json") == ["a.json"]
-
-
-def test_a_reference_form_pin_gets_the_remedy_too(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("discover_root", [True, False])
+def test_a_reference_form_pin_gets_the_remedy_too(
+    tmp_path, capsys, monkeypatch, discover_root
+):
     _set_version(monkeypatch, RUNNING)
     repo = make_repo(tmp_path)
+    if not discover_root:
+        monkeypatch.setattr(remedy, "repo_root_for", lambda path: None)
     _write(repo, "tools.json", json.dumps({"versions": {"klt": PIN}}))
     _lookup(monkeypatch, False)
 
@@ -138,6 +151,81 @@ def test_a_reference_form_pin_gets_the_remedy_too(tmp_path, capsys, monkeypatch)
     remedy_object = json.loads(capsys.readouterr().out)["pin_remedy"]
     assert remedy_object["pinned"] == PIN
     assert remedy_object["inventories"] == ["attest/item9.json"]
+    assert remedy_object["pin_owners"]["attest/item9.json"] == {
+        "from": "tools.json",
+        "key": "versions.klt",
+    }
+
+
+def test_scan_limits_siblings_and_resolves_their_owners_from_the_checkout(
+    tmp_path, capsys, monkeypatch
+):
+    repo = _checkout(tmp_path)
+    _set_version(monkeypatch, RUNNING)
+    args = _attest_args(repo, PIN)
+    owner = {"from": "tools.json", "key": "versions.klt"}
+    _write(repo, owner["from"], json.dumps({"versions": {"klt": PIN}}))
+    _write(repo, "blocks/b.json", _ref(owner["from"], owner["key"]))
+    _write(repo, "other.json", _ref(owner["from"], owner["key"]))
+    _git(repo, "add", ".")
+
+    argv = [*args, "--repo-root", str(repo / "blocks"), "--offline", "--format", "json"]
+    assert main(argv) == 3
+    result = json.loads(capsys.readouterr().out)["pin_remedy"]
+    assert result["inventories"] == ["attest/item9.json", "blocks/b.json"]
+    assert result["pin_owners"] == {"blocks/b.json": owner}
+
+    assert main([*args, "--repo-root", str(repo / "missing"), "--offline"]) == 1
+    assert "not an existing directory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_replay_scoped_remedies_for_literal_and_reference_pins(
+    tmp_path, capsys, monkeypatch, output_format
+):
+    repo = _checkout(tmp_path)
+    _set_version(monkeypatch, RUNNING)
+    _lookup(monkeypatch, False)
+    literal = "attest/spaced 'inventory'.json"
+    original = Path(_attest_args(repo, PIN)[-1])
+    (repo / literal).write_bytes(original.read_bytes())
+    (repo / "outside.json").write_bytes(original.read_bytes())
+    owner = {"from": "owner file.json", "key": "versions.klt"}
+    _write(repo, owner["from"], json.dumps({"versions": {"klt": PIN}}))
+    args = _attest_args(repo, owner)
+    _git(repo, "add", literal, "outside.json")  # failing reference stays untracked
+    monkeypatch.chdir(repo / "tb")
+
+    argv = [*args, "--offline", "--repo-root", "../attest", "--format", output_format]
+    assert main(argv) == 3
+    output = capsys.readouterr().out
+    if output_format == "json":
+        diagnostic = json.loads(output)["pin_remedy"]
+        assert diagnostic["pin_owners"] == {"attest/item9.json": owner}
+        commands = diagnostic["commands"]
+    else:
+        assert f"set versions.klt in owner file.json to {RUNNING}" in output
+        commands = [
+            line.strip() for line in output.splitlines() if line.startswith("  klt ")
+        ]
+
+    monkeypatch.chdir(repo)
+    _write(repo, owner["from"], json.dumps({"versions": {"klt": RUNNING}}))
+    assert len(commands) == 2
+    for command, inventory in zip(
+        commands, ["attest/item9.json", literal], strict=True
+    ):
+        executable, *argv = shlex.split(command)
+        assert executable == "klt"
+        assert argv[argv.index("--inventory") + 1] == inventory
+        assert ("--update-tool-pin" in argv) == (inventory == literal)
+        assert argv[-1] == "<ENVELOPE>"
+        argv[-1] = inventory + ".envelope.json"
+        assert main(argv) == 0
+        envelope = json.loads(Path(argv[-1]).read_text())
+        assert envelope["status"] == "pass"
+        assert envelope["source"] == inventory
+    assert json.loads(Path(literal).read_text())["pins"]["tools"]["klt"] == RUNNING
 
 
 # --------------------------------------------------------------------------- #

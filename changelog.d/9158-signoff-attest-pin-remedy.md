@@ -7,15 +7,19 @@
   `klayout-tools==<pinned>` exists and reports the answer beside the failing
   check. Not installable (`404`, which is always the answer for a `+local`
   or `.devN+...` build): the text output names every git-tracked inventory
-  in the repository that pins the same version and prints
+  in the scan directory (`--repo-root`, defaulting to the checkout root)
+  that pins the same version, plus the failing inventory. It prints
   `klt signoff --attest 9 --inventory <INV> --update-tool-pin -o
-  <ENVELOPE>` for each, with a reminder to run it under the current fleet
-  klt. Inconclusive (timeout after five seconds, no route, any other
+  <ENVELOPE>` for literal pins. For a reference it names the owner file and
+  key to update, then prints the re-mint command without `--update-tool-pin`.
+  Run these commands from the checkout root using the current fleet klt.
+  Inconclusive (timeout after five seconds, no route, any other
   status): today's output plus one line saying so; the lookup never changes
   the exit code and never fails the run. Installable: the output is exactly
   what it was. The answer is also an additive top-level `pin_remedy` object
   (`tool`, `pinned`, `running`, `installable`, `checked`, `inventories`,
-  `commands`) on a failing `--attest 9` result and on a `--check` response
+  `commands`, and `pin_owners` for references) on a failing `--attest 9`
+  result and on a `--check` response
   whose re-attestation failed the pin check; it never enters the hashed
   `attestation.checks[]` or the `--output` envelope. The new `--offline`
   flag skips the lookup only (the inventories and commands still print, and

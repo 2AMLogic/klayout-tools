@@ -30,6 +30,7 @@ from ..signoff_attest_text import attestation_check_line as _attestation_check_l
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
+from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
 #: ``--attest`` passed and its envelope still reproduces and passes.
@@ -138,6 +139,8 @@ def _attest_flag_problem(
             "--attest requires --inventory <file> (the versioned attestation "
             "inventory; see docs/cli/signoff.md)"
         )
+    if args.attest == 9:
+        return repo_root_problem(getattr(args, "repo_root", None))
     return None
 
 

@@ -167,13 +167,13 @@ klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--col
 - `--require-build-match` — with `--attest` and `--check` (issue #5875): exit
   `3` with `status: "drifted"` (a `provenance.klt_version` entry in `drift[]`)
   when the committed envelope was produced by a different `klt` build. See
+  "Build drift". Refused without `--attest` and `--check`.
 - `--offline` — with `--attest` (issue #9158): when the item-9 `klt` pin
   check fails, do not ask PyPI whether the pinned version can still be
   installed. The inventories that share the pin and their
-  `--update-tool-pin` re-mint commands are still listed, and the output
+  re-mint commands are still listed, and the output
   says installability was not checked. Refused (exit `2`) without
   `--attest`. See "When a pinned `klt` cannot be installed" below.
-  "Build drift". Refused without `--attest` and `--check`.
 - `--require-grading-ruleset` — with `--manifest`/`--fleet` (render or
   `--check`; issue #5847): refuse (exit `1`, error envelope on stderr,
   nothing on stdout, no evidence command run) unless the running build's
@@ -3382,10 +3382,18 @@ PyPI hosts neither) and reports the answer beside the failing check:
   inventory in the repository whose top-level `pins.tools.klt` is the same
   version (a literal, or a reference-form leaf that resolves to it), and
   prints one re-mint command per inventory. `<ENVELOPE>` stays a literal
-  placeholder, because klt does not know where an inventory's committed
-  envelope lives, and every command must run under the current fleet klt,
-  because `--update-tool-pin` pins the build that runs it. A reference-form
-  pin is bumped in the file that owns it, not by the flag.
+  placeholder. Replace it with that inventory's envelope path and run the
+  command from the failing inventory's checkout root using the current fleet
+  klt. For a literal pin, `--update-tool-pin` writes the running version
+  after a passing re-attestation. For a reference, first set the indicated
+  key in the owner file to the running version, then run the ordinary
+  re-mint command for each inventory that references it.
+
+  By default the scan covers the failing inventory's checkout. Pass
+  `--repo-root DIR` to include only tracked siblings under that directory.
+  A relative `DIR` resolves from the current working directory. Inventory
+  and owner paths in the remedy are always relative to the checkout root.
+  The failing inventory is always included, even outside `DIR` or untracked.
 
   ```text
   [FAIL] pin klt 0.9.3.dev3782+gabc1234 (running 0.9.3.dev3800+gdef5678)
@@ -3395,8 +3403,10 @@ PyPI hosts neither) and reports the answer beside the failing check:
     attest/item9.json
     blocks/b/attest/item9.json
   bump and re-mint each with the current fleet klt (the bump pins the running version, 0.9.3.dev3800+gdef5678):
+    Before re-minting blocks/b/attest/item9.json, set tools.klt in toolchain.json to 0.9.3.dev3800+gdef5678.
+  Run from the inventory's checkout root:
     klt signoff --attest 9 --inventory attest/item9.json --update-tool-pin -o <ENVELOPE>
-    klt signoff --attest 9 --inventory blocks/b/attest/item9.json --update-tool-pin -o <ENVELOPE>
+    klt signoff --attest 9 --inventory blocks/b/attest/item9.json -o <ENVELOPE>
   ```
 
 - **Installable.** The output is exactly what it was: the pinned build can
@@ -3437,12 +3447,18 @@ whose re-attestation failed the pin check. It never enters
   "installable": false,
   "checked": true,
   "inventories": ["attest/item9.json", "blocks/b/attest/item9.json"],
+  "pin_owners": {
+    "blocks/b/attest/item9.json": {"from": "toolchain.json", "key": "tools.klt"}
+  },
   "commands": [
     "klt signoff --attest 9 --inventory attest/item9.json --update-tool-pin -o <ENVELOPE>",
-    "klt signoff --attest 9 --inventory blocks/b/attest/item9.json --update-tool-pin -o <ENVELOPE>"
+    "klt signoff --attest 9 --inventory blocks/b/attest/item9.json -o <ENVELOPE>"
   ]
 }
 ```
+
+When any listed inventory uses a reference, `pin_owners` maps its inventory
+path to the owner file and dotted key to update before running its command.
 
 `installable` is `false` (PyPI serves no such release) or `null`; `checked`
 is `false` only under `--offline`, so `null` with `checked: true` is an

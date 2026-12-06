@@ -27,8 +27,7 @@ the output exactly as it was.
 from __future__ import annotations
 
 import http.client
-import json
-import os
+import shlex
 import subprocess
 import urllib.error
 import urllib.parse
@@ -37,8 +36,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .env_provenance import find_repo_root
-from .signoff_attest import _normalize_repo_path
+from .env_provenance import repo_root_for
+from .signoff_attest import _normalize_repo_path, _read_inventory
 from .signoff_attest_pins import _pin_leaf
 from .signoff_base import SignoffError
 
@@ -119,53 +118,50 @@ def _tracked_json(root: str) -> list[str]:
     ]
 
 
-def _pins_klt(root: str, path: str, pinned: str) -> bool:
-    """Whether the JSON file at ``path`` has a top-level ``pins.tools.klt``
-    equal to ``pinned``, literally or through a reference-form leaf that
-    resolves to it (the resolution an attestation applies). Anything else --
-    unreadable, not JSON, no ``pins`` mapping, an unusable reference -- is
-    ``False``."""
+def _inventory_pin(root: str, path: Path) -> tuple[Any, dict[str, Any] | None]:
+    """Read a candidate with the attestation reader and resolve its klt pin."""
     try:
-        raw = Path(root, path).read_bytes()
-    except OSError:
-        return False
-    # Nearly every tracked JSON file (an envelope, a lockfile) mentions
-    # neither key, and is skipped without the parse.
-    if b'"pins"' not in raw or b'"klt"' not in raw:
-        return False
-    try:
-        document = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
-        return False
-    pins = document.get("pins") if isinstance(document, dict) else None
-    tools = pins.get("tools") if isinstance(pins, dict) else None
-    if not isinstance(tools, dict) or "klt" not in tools:
-        return False
-    try:
-        value, _ = _pin_leaf(tools["klt"], "pins.tools.klt", root, _normalize_repo_path)
-    except SignoffError:
-        return False  # a ``from`` no inventory may name resolves to nothing
-    return value == pinned
+        document, _ = _read_inventory(str(path))
+        pins = document.get("pins")
+        tools = pins.get("tools") if isinstance(pins, dict) else None
+        if isinstance(tools, dict):
+            return _pin_leaf(
+                tools.get("klt"), "pins.tools.klt", root, _normalize_repo_path
+            )
+    except (SignoffError, RecursionError):
+        pass  # Unreadable inventory or unusable reference.
+    return None, None
 
 
-def inventories_sharing_pin(root: str | None, pinned: str, failing: str) -> list[str]:
-    """The git-tracked ``*.json`` inventories under ``root`` that pin klt at
-    ``pinned``, sorted, and always naming ``failing`` -- the inventory whose
-    own check failed, whether or not git tracks it."""
-    sharing = {failing}
+def inventories_sharing_pin(
+    root: str | None, scan_root: str | None, pinned: str, envelope: Mapping[str, Any]
+) -> dict[str, dict[str, Any] | None]:
+    """Map checkout-relative inventory paths to their owners (None for literals)."""
+    failing = envelope["source"]
+    tools = next(
+        check
+        for check in envelope["attestation"]["checks"]
+        if check.get("role") == "tools"
+    )
+    sharing = {failing: tools.get("resolved_from", {}).get("klt")}
     if root is not None:
-        sharing.update(
-            path for path in _tracked_json(root) if _pins_klt(root, path, pinned)
-        )
-    return sorted(sharing)
+        scope = Path(scan_root or root).resolve()
+        for name in _tracked_json(root):
+            path = Path(root, name)
+            if name != failing and path.is_relative_to(scope):
+                value, owner = _inventory_pin(root, path)
+                if value == pinned:
+                    sharing[name] = owner
+    return dict(sorted(sharing.items()))
 
 
-def remedy_command(inventory: str) -> str:
-    """The one-line bump-and-re-mint for ``inventory`` (repo-relative), with
-    the envelope left a literal placeholder."""
+def remedy_command(inventory: str, *, update_pin: bool) -> str:
+    """A shell command to re-mint from the checkout root after any owner edit."""
+    path = f"./{inventory}" if inventory.startswith("-") else inventory
+    bump = " --update-tool-pin" if update_pin else ""
     return (
-        f"klt signoff --attest 9 --inventory {inventory} "
-        f"--update-tool-pin -o {ENVELOPE_PLACEHOLDER}"
+        f"klt signoff --attest 9 --inventory {shlex.quote(path)}{bump} "
+        f"-o {ENVELOPE_PLACEHOLDER}"
     )
 
 
@@ -198,20 +194,23 @@ def attach_pin_remedy(result: dict[str, Any], args: Any, inventory: str | None) 
             installable = None
         if installable:
             return
-    inventories = []
+    inventories = {}
     if offline or installable is False:
-        root = find_repo_root(
-            os.path.dirname(os.path.realpath(os.path.abspath(inventory)))
+        inventories = inventories_sharing_pin(
+            repo_root_for(inventory), args.repo_root, pinned, envelope
         )
-        inventories = inventories_sharing_pin(root, pinned, envelope["source"])
+    owners = {path: owner for path, owner in inventories.items() if owner is not None}
     result["pin_remedy"] = {
         "tool": "klt",
         "pinned": pinned,
         "running": check["running"],
         "installable": installable,
         "checked": not offline,
-        "inventories": inventories,
-        "commands": [remedy_command(path) for path in inventories],
+        "inventories": list(inventories),
+        **({"pin_owners": owners} if owners else {}),
+        "commands": [
+            remedy_command(path, update_pin=path not in owners) for path in inventories
+        ],
     }
 
 
@@ -243,5 +242,11 @@ def pin_remedy_lines(remedy: Mapping[str, Any] | None) -> list[str]:
         f"inventories sharing the pin ({len(remedy['inventories'])}):",
         *(f"  {path}" for path in remedy["inventories"]),
         f"{lead} (the bump pins the running version, {remedy['running']}):",
+        *(
+            f"  Before re-minting {path}, set {owner['key']} in {owner['from']} "
+            f"to {remedy['running']}."
+            for path, owner in remedy.get("pin_owners", {}).items()
+        ),
+        "Run from the inventory's checkout root:",
         *(f"  {command}" for command in remedy["commands"]),
     ]
