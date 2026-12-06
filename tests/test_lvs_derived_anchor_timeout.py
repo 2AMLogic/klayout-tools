@@ -99,6 +99,30 @@ def _rounded_lvs(tmp_path, **options) -> dict:
     return run_lvs(path)
 
 
+def _swapped_pairing_request(tmp_path, **options) -> str:
+    """The repeated-label request whose first pass mismatches on the
+    extractor-order ``$k`` pairing and whose neutral-name retry matches."""
+    return _request(
+        tmp_path,
+        repeated._REPEATED_LABEL_LAYOUT_SPICE,
+        repeated._REPEATED_LABEL_REFERENCE_SPICE,
+        top="top",
+        anchor_top_level_pins=True,
+        **options,
+    )
+
+
+def _first_compare_takes(monkeypatch, clock, seconds: float) -> list:
+    """Let the run's first guarded compare consume ``seconds`` of its pass's
+    budget, as if the compare had taken that long."""
+    return _spy(
+        monkeypatch,
+        lvs,
+        "_guarded_compare",
+        before=lambda calls: clock.advance(seconds) if calls == 1 else None,
+    )
+
+
 def _cli(path: str, capsys) -> tuple[int, dict]:
     rc = main(["lvs", path, "--format", "json"])
     captured = capsys.readouterr()
@@ -309,12 +333,7 @@ def test_each_tolerance_repass_gets_a_fresh_budget(tmp_path, clock, monkeypatch)
     """The first pass's compare uses nearly all of its own budget; the
     re-pass still derives under a full one and pays only its own derivation
     from it."""
-    compares = _spy(
-        monkeypatch,
-        lvs,
-        "_guarded_compare",
-        before=lambda calls: clock.advance(9.0) if calls == 1 else None,
-    )
+    compares = _first_compare_takes(monkeypatch, clock, 9.0)
     derivations = _delay_before_derivation(monkeypatch, clock, nth=2, seconds=1.0)
 
     report = _rounded_lvs(
@@ -352,14 +371,8 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     the report is that first pass -- ``mismatch``, exit 3, no
     ``compare.timeout`` entry -- and its mismatches equal those of a run
     that never retried."""
-    path = _request(
-        tmp_path,
-        repeated._REPEATED_LABEL_LAYOUT_SPICE,
-        repeated._REPEATED_LABEL_REFERENCE_SPICE,
-        top="top",
-        anchor_top_level_pins=True,
-        derive_net_anchors=True,
-        compare_timeout_s=_BUDGET,
+    path = _swapped_pairing_request(
+        tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET
     )
     derivations = _delay_before_derivation(monkeypatch, clock, nth=2)
 
@@ -385,3 +398,22 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
 
     assert expired["mismatches"] == without_retry["mismatches"]
     assert expired["derived_net_anchors"] == without_retry["derived_net_anchors"]
+
+
+def test_the_repeated_label_retry_pays_its_own_derivation_from_a_fresh_budget(
+    tmp_path, clock, monkeypatch
+):
+    """The first pass's compare uses nearly all of its own budget and still
+    mismatches; the retry then derives under a fresh one and hands its
+    compare the budget less exactly that derivation's time."""
+    compares = _first_compare_takes(monkeypatch, clock, 9.0)
+    _delay_before_derivation(monkeypatch, clock, nth=2, seconds=1.0)
+
+    report = run_lvs(
+        _swapped_pairing_request(
+            tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET
+        )
+    )
+
+    assert report["status"] == "match"
+    assert _handed(compares) == [_BUDGET, _BUDGET - 1.0]
