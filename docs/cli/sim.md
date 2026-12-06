@@ -1858,12 +1858,12 @@ for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
-in); the request must declare the same decks the job ran, or it fails with
-`error.code: "attach_request_mismatch"`. That check comes first: `klt` reads
-the request the job was submitted with (`inputs/request.json` under the job's
-prefix) and refuses a mismatch **before** anything under the outdir is
-modified -- before the job is polled, so nothing is collected and no unit
-directory is removed
+in). Before polling the job, `klt` compares the requested deck IDs, in
+order, with the job's submitted request (`inputs/request.json`). When the
+job produces a deck report, `klt` also compares its unit IDs with the
+requested IDs while the artifacts are still in a temporary directory.
+Either mismatch returns `error.code: "attach_request_mismatch"`
+and preserves every file under the outdir
 ([#9140](https://github.com/2AMLogic/klayout-tools/issues/9140)). One shard of
 a split deck list, attached by its job id with the whole request, therefore
 leaves the other shards' unit directories as they are; collect a split run

@@ -484,10 +484,14 @@ def _attach_single_job(
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
         sim_decks_attach.refuse_mismatched_job(submitted, job_id, expected)
-        report = sim_decks._collect_decks_batch(
-            submitted, job_id, worker_request, outdir=outdir
+        return sim_decks._collect_decks_batch(
+            submitted,
+            job_id,
+            worker_request,
+            outdir=outdir,
+            read_report=partial(
+                sim_decks_attach.read_attached_report, job_id, expected
+            ),
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    sim_decks_attach.refuse_mismatched_report(job_id, report, expected)
-    return report

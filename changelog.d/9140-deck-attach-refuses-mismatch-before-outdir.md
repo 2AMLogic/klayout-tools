@@ -7,7 +7,9 @@
   directories before failing with `attach_request_mismatch`. `klt` now reads
   the request the job was submitted with (`inputs/request.json` under the
   job's prefix) and refuses a mismatch before the job is polled, so nothing
-  under `-o` is collected, removed or written; the message says so. A job
+  under `-o` is collected, removed or written. If the submitted request
+  matches, `klt` also checks the downloaded report's deck IDs before
+  installing its unit trees, including when it recovers a failed job. A job
   whose submitted request cannot be read, or is not a deck-list request, is
   refused the same way (`batch backend failed: …`), before the outdir is
   touched. A matching attach is unchanged, and `--attach <batch-shards.json>`

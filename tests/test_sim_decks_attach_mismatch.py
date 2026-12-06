@@ -74,6 +74,14 @@ def _collected_trees(outdir: Path, ids: list[str]) -> None:
         )
 
 
+@pytest.fixture(
+    params=[_DONE, {"state": "failed", "exit_code": "1"}], ids=["done", "failed"]
+)
+def fleet_with_report(request):
+    """Both terminal paths can yield a complete, downloadable report."""
+    return _FakeFleet(request.param)
+
+
 class TestAttachRequestMismatch:
     """``--attach <job id>`` whose job was not submitted from this request."""
 
@@ -197,36 +205,40 @@ class TestAttachRequestMismatch:
         assert "fake-bucket" not in str(err.value)
 
     def test_a_job_reporting_other_decks_than_it_was_submitted_with_is_refused(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, fleet_with_report
     ):
-        """The check on collection stays: a job whose ``inputs/request.json``
-        names this request's decks but whose report names others is refused
-        with the same code -- without the claim that ``-o`` is untouched."""
+        """A mismatch in a downloaded report leaves existing unit trees intact,
+        including the tree of a deck that *does* appear in the report."""
         write_stub_engine(tmp_path)
-        calls = _install(monkeypatch, _FakeFleet(dict(_DONE)))
-        _run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        calls.clear()
+        calls = _install(monkeypatch, fleet_with_report)
         declared = batch_deck_request(tmp_path)
-        declared["decks"] = [{**declared["decks"][0], "id": "ff_27c"}]
-        _serve_submitted_request(
-            monkeypatch, fake_completed(json.dumps({"decks": [{"id": "ff_27c"}]}))
-        )
+        submitted = _run(tmp_path, declared, submit_only=True)
+        calls.clear()
+        declared["decks"][1]["id"] = "ff_27c"
+        _serve_submitted_request(monkeypatch, fake_completed(json.dumps(declared)))
+        outdir = tmp_path / "out"
+        _collected_trees(outdir, ["tt_27c", "ff_27c"])
+        before = _tree(outdir)
 
         with pytest.raises(SimError) as err:
-            _run(tmp_path, declared, attach_job_id="klt-sim-old")
+            _run(tmp_path, declared, attach_job_id=submitted["job_id"])
 
         assert err.value.code == _MISMATCH
-        assert (
-            "ran decks ['tt_27c', 'ss_125c'] but this request declares ['ff_27c']"
-        ) in str(err.value)
-        assert _UNTOUCHED not in str(err.value)
         assert calls == ["poll", "collect"]
+        assert _tree(outdir) == before
+        assert (
+            "ran decks ['tt_27c', 'ss_125c'] but this request declares "
+            "['tt_27c', 'ff_27c']"
+        ) in str(err.value)
+        assert _UNTOUCHED in str(err.value)
 
-    def test_a_matching_attach_still_polls_and_collects(self, tmp_path, monkeypatch):
+    def test_a_matching_attach_still_polls_and_collects(
+        self, tmp_path, monkeypatch, fleet_with_report
+    ):
         """The control: a job submitted from this very request is attached
         as before -- polled once, collected once, unit trees installed."""
         write_stub_engine(tmp_path)
-        calls = _install(monkeypatch, _FakeFleet(dict(_DONE)))
+        calls = _install(monkeypatch, fleet_with_report)
         request = batch_deck_request(tmp_path)
         submitted = _run(tmp_path, request, submit_only=True)
         calls.clear()

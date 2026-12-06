@@ -10,8 +10,8 @@ its sibling shards' unit directories before failing. A job's own
 ``inputs/request.json`` names its decks before anything is polled: it is
 read first (:func:`refuse_mismatched_job`), and a job submitted from another
 deck list is refused with :data:`ATTACH_MISMATCH_CODE` while ``outdir`` is
-still untouched. The collected report is checked again on collection
-(:func:`refuse_mismatched_report`).
+still untouched. :func:`read_attached_report` checks the downloaded report
+while its unit trees are still in the temporary collection directory.
 
 Imports :mod:`sim_batch` and :mod:`sim_decks` at load time;
 :mod:`sim_decks_split` imports this module at load time.
@@ -28,13 +28,14 @@ from .sim_errors import SimError
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
 
 
-def _mismatch_message(job_id: str, ran: list[str], expected: list[str]) -> str:
-    """The ``attach_request_mismatch`` message for a job that ran decks
-    ``ran`` under a request declaring ``expected``."""
-    return (
-        f"batch job {job_id!r} ran decks {ran} but this request declares "
-        f"{expected}: --attach needs the request the job was submitted from"
-    )
+def _require_matching_ids(job_id: str, ran: list[str], expected: list[str]) -> None:
+    if ran != expected:
+        raise SimError(
+            f"batch job {job_id!r} ran decks {ran} but this request declares "
+            f"{expected}: --attach needs the request the job was submitted from "
+            "(refused before the output directory was modified)",
+            code=ATTACH_MISMATCH_CODE,
+        )
 
 
 def _submitted_deck_ids(config: sim_batch.BatchConfig, job_id: str) -> list[str]:
@@ -80,23 +81,14 @@ def refuse_mismatched_job(
     :class:`~klayout_tools.sim_batch.BatchError` (the caller's ``batch
     backend failed``): a job that cannot say which decks it was submitted
     with is not attached either."""
-    ran = _submitted_deck_ids(config, job_id)
-    if ran != expected:
-        raise SimError(
-            f"{_mismatch_message(job_id, ran, expected)} (refused before the "
-            "output directory was modified)",
-            code=ATTACH_MISMATCH_CODE,
-        )
+    _require_matching_ids(job_id, _submitted_deck_ids(config, job_id), expected)
 
 
-def refuse_mismatched_report(
-    job_id: str, report: dict[str, Any], expected: list[str]
-) -> None:
-    """Refuse a collected ``report`` whose units are not exactly ``expected``:
-    the same check on what the job says it ran, once
-    :func:`refuse_mismatched_job` has matched what it was submitted with."""
+def read_attached_report(
+    job_id: str, expected: list[str], local_dir: str
+) -> dict[str, Any]:
+    """Read the downloaded deck report and verify its IDs before installation."""
+    report = sim_decks._read_deck_report(local_dir)
     ran = [unit.get("id") for unit in report["units"]]
-    if ran != expected:
-        raise SimError(
-            _mismatch_message(job_id, ran, expected), code=ATTACH_MISMATCH_CODE
-        )
+    _require_matching_ids(job_id, ran, expected)
+    return report
