@@ -336,6 +336,8 @@ from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
+    _compare_timeout_replay_options,
+    _derive_net_anchors_replay_options,
     _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
@@ -450,14 +452,6 @@ def _compare_timeout_mismatch(
             **context,
         },
     )
-
-
-def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
-    """`{"compare_timeout_s": n}` when set, else `{}` (issue #4165): used both
-    to echo the option and to replay it, so an unset option leaves the report
-    and the reconstructed request byte-identical to before."""
-    value = echoed.get("compare_timeout_s")
-    return {} if value is None else {"compare_timeout_s": value}
 
 
 def _compare_context(layout_circuit: Any, reference_circuit: Any) -> dict[str, int]:
@@ -788,7 +782,9 @@ def _aggregate_lvs_findings(
     # "warning"`: anchoring only ever removes a degree of freedom, so it never
     # changes `status` on its own -- it keeps a match that rests on
     # name-anchored boundary pins from being indistinguishable from one
-    # reached by topology alone. Extended unconditionally (an empty list is a
+    # reached by topology alone. Issue #9146's
+    # `topology.net_anchors_derived` disclosure reaches this list the same
+    # way, for the same reason. Extended unconditionally (an empty list is a
     # no-op) for the same `run_lvs`-complexity reason, see
     # `scripts/check_complexity_baseline.py`.
     mismatches.extend(anchor_warnings)
@@ -1467,6 +1463,7 @@ def run_lvs(
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
         anchored_pins=comparison.anchored_pins,
+        derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
         counts=comparison.counts,
         device_classes=device_classes,
@@ -1828,6 +1825,7 @@ def _reconstruct_lvs_request(
     # `_reconstruct_lvs_request` is complexity-baselined (see
     # `scripts/check_complexity_baseline.py`).
     options.update(_anchor_top_level_pins_replay_options(echoed))
+    options.update(_derive_net_anchors_replay_options(echoed))
     options.update(_strict_top_level_pin_count_replay_options(echoed))
     # Issue #2682: replay the echoed retry budget verbatim (never through the
     # boolean flag loop); a malformed recorded value stays malformed so the
