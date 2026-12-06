@@ -24,6 +24,7 @@ from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
 from .lef_abstract_no_layout import (
     resolve_dbu_um,
     resolve_tech_context,
+    tech_lef_reference,
 )
 from .lef_abstract_pins import group_pins_by_name, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
@@ -34,14 +35,13 @@ from .socket_check import (
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
-#: JSON shape -- see docs/json-contract.md.
-#:
-#: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
-#: absolute) path string to the ``{path, scope}`` shape
-#: ``env_provenance.repo_relative_path`` defines (as `klt drc`/`klt extract`/
-#: `klt lvs` did in issue #2659), so a committed report's
-#: ``provenance.input`` layout can be re-verified by `klt signoff` from any
-#: checkout. ``socket`` and ``output`` stay plain strings.
+#: JSON shape -- see docs/json-contract.md. Bumped 1 -> 2 (issue #2703):
+#: ``file`` went from a raw, usually absolute path string to the
+#: ``{path, scope}`` shape ``env_provenance.repo_relative_path`` defines (as
+#: `klt drc`/`klt extract`/`klt lvs` did in issue #2659), so a committed
+#: report's ``provenance.input`` layout can be re-verified by `klt signoff`
+#: from any checkout. ``socket`` and ``output`` stay plain strings. Since
+#: #9155 ``tech_lef`` is a ``$PDK_ROOT/<relative>`` token, not a host path.
 SCHEMA_VERSION = 2
 
 #: Fallback synthesized-pin square size (micrometres) when neither the
@@ -207,7 +207,7 @@ def run_lef_abstract(
         "symmetry": symmetry or [],
         "size_um": {"width": round(width_um, 6), "height": round(height_um, 6)},
         "cell_library": cell_library,
-        "tech_lef": tech_lef,
+        "tech_lef": tech_lef_reference(tech_lef, pdk_info),
         "pins": [
             {
                 "name": pin["name"],

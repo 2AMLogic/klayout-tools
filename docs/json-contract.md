@@ -1162,6 +1162,14 @@ Same field types, no `schema_version` bump. See
 [`docs/cli/drc.md`](cli/drc.md)'s "--check" and
 [`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
 
+`klt lef-abstract` writes its `tech_lef` the same way since issue #9155: the
+tech LEF it read, relative to the root `find_pdk` resolved for
+`provenance.pdk` -- whichever way that root was given -- so a report written
+from a repo-relative invocation passes `klt env-provenance lint-envelope` as
+emitted. A report written before #9155 carries the producing host's absolute
+path. Same field type, no `schema_version` bump. See
+[`docs/cli/lef-abstract.md`](cli/lef-abstract.md)'s "Tech-LEF plumbing".
+
 `klt signoff` emits **no** `provenance` block of its own — it resolves no
 PDK, applies no deck, and reads no single input stream; the evidence it
 aggregates carries its own. Its two doc-parsing modes (`--manifest`,

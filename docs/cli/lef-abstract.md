@@ -86,6 +86,18 @@ LEF importer does not expose:
 An unresolvable PDK, tech LEF, or KLayout layer-map file is a clear
 application error (exit `1`), matching `klt place-and-route`'s own posture.
 
+The report's `tech_lef` names that tech LEF without the install's location
+(issue #9155). The file is read from its path on disk, but the report carries
+it as the `"$PDK_ROOT/<relative>"` token `klt drc` and `klt lvs` use for a
+deck inside the install (#8493): relative to the root the PDK search resolved
+— `$PDK_ROOT`, `--pdk-root`, or a store — so it is the same string wherever
+the install is mounted, and a report written from a repo-relative invocation
+passes `klt env-provenance lint-envelope` without post-processing. A reading
+host expands `$PDK_ROOT` against its own install (see the `tech_lef` row
+below). A symlink inside the root that leads out of it, to a store elsewhere,
+keeps the in-root spelling, which still resolves to the file that was read;
+a tech LEF outside the root is reported as given.
+
 ## Socket descriptor to LEF MACRO translation
 
 | Socket descriptor field | LEF translation |
@@ -226,7 +238,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "symmetry": [],
   "size_um": { "width": 5.0, "height": 5.0 },
   "cell_library": "sky130_fd_sc_hd",
-  "tech_lef": "/abs/path/sky130_fd_sc_hd__nom.tlef",
+  "tech_lef": "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
   "pins": [
     { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]] },
     { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]] }
@@ -268,7 +280,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `symmetry` | array\<string\> | Echo of `--symmetry` (split on whitespace), or `[]`. |
 | `size_um` | object | `{width, height}` — the outline's own extent. |
 | `cell_library` | string | Echo of `--cell-library`. |
-| `tech_lef` | string | The resolved tech LEF path this run's routing-layer/`SITE` header came from. |
+| `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
 | `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
