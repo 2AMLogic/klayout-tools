@@ -233,7 +233,7 @@ geometry is recognised (still exactly one drawn ``FuseTop``-over-``Metal4``
 overlap, never duplicated) -- only what device it is reported as and what
 capacitance it reports.
 
-Twenty-five rules below approximate the official DRM rule in some way (each
+Some of the rules below approximate the official DRM rule in some way (each
 is called out again in its own docstring below); the threshold *values* used
 are always the real, unmodified DRM values:
 
