@@ -3321,25 +3321,46 @@ left, gains only the 2 nm right end (`m1_v1_enclosures_repaired` 1,
 drops exactly that landing's `V1.M1.EN.1` marker. With an M1 neighbour, a
 V0, a V1, a resistor marker, a capacitor marker or an M1 label on each
 candidate site, it gains nothing (`repaired` 0, `remaining` 2) and its M1 is
-unchanged. The tip extensions apply only to pairs on complete sides of such
-landings and are refused by the same guards:
+unchanged. The tip extensions are refused by the same guards. `M1.S.2` and
+`M1.S.4` pairs are eligible only on complete sides of such landings:
 `tests/test_place_and_route_via_tip_repair.py` leaves an `M1.S.4` pair in
 `tip_check` with `m1_landing_pairs_extended: 0` when a V0 sits on each side
 the landing could grow toward, and on the public UCIe slice all 24 `M1.S.4`
 markers stayed, no candidate passing the guards (extending a landing alone
 trades `M1.S.4` for `M1.S.2`; extending the facing cell edge would touch a
 V0 cut), as reviewed in
-[PR #7828](https://github.com/2AMLogic/klayout-tools/pull/7828). The reported
-block's geometry was not available here, so which guard refused each of its
-landings and tips is not attributed: the counters say how many were refused,
-not why.
+[PR #7828](https://github.com/2AMLogic/klayout-tools/pull/7828). An `M1.S.5`
+notch does not need a complete side: the routed lip can grow when it faces
+just part of a recessed pad side. In
+`test_routed_notch_opposite_exposed_part_of_via`
+(`tests/test_place_and_route_via_pad_neighbors.py`), a lip opposite 9 nm of
+exposed pad gains one extension (`m1_landing_pad_wire_pairs_extended` 1) and
+loses its target `M1.S.5` marker. If a V0 cut, passive marker or M1 label
+sits on the extension, or the pad's cut is inset, its via is nested under
+another cell, or the wire is split, M1 is unchanged and the marker stays.
 
-**Read the three levels separately.** The enclosure counters count eligible
-single-cut placements. `tip_check.rules[].via_pads` is the per-rule subset of
-`M1`–`M3` tip hits that touch a placed `VIA_*` landing: attribution, not a
-repair count. Neither is a deck run. `tip_check` covers only the tip family
-on `M1`–`M3` and the enclosure counters only eligible placements, so `klt
-drc` on `gds_path` is the verdict.
+The reported block's geometry was not available here, so which guard left
+each of its 269 remaining placements short is not attributed:
+`m1_v1_enclosures_remaining` counts the eligible placements that remain short
+after repair, not why. The 153 tip hits carry no refusal count at all; see
+below.
+
+**Read the three levels separately.** `m1_v1_enclosures_remaining` counts
+eligible single-cut placements still short of the enclosure after repair; it
+is the only one of the three that tracks refused edits.
+`tip_check.rules[].violations` counts residual geometry: the tip hits still in
+the merged GDS after every repair, not edits that were attempted and refused.
+A tip hit can have no eligible repair at all. The public wire-only fixture
+(`test_pad_free_wire_tips_stay_reported`, run through `trim_via_pads`) keeps
+its one `M1.S.4` hit with `via_pads` 0 and `m1_landing_pairs_extended` 0,
+because no placed `VIA_*` landing sits on it. The repair loop considers only
+`M1.S.2`, `M1.S.4` and `M1.S.5`, so the reported 47 `M1.S.3` hits are not
+rejected edit attempts either. For tips, report how many hits remain
+(`violations`) and how many touch pads (`via_pads`, the per-rule subset that
+touches a placed `VIA_*` landing): attribution, not a repair or refusal count.
+None of the three is a deck run. `tip_check` covers only the tip family on
+`M1`–`M3` and the enclosure counters only eligible placements, so `klt drc` on
+`gds_path` is the verdict.
 
 **Grade your own routed GDS** with the DRC guide's packaged-deck invocation
 ([ASAP7 deck](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)):
