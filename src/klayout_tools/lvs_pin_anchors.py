@@ -136,6 +136,7 @@ def _retry_with_neutral_family_names(
     first_pass: tuple[Any, ...],
     first_pass_timeout: CompareTimeout | None,
     anchor_top_level_pins: bool,
+    derive_net_anchors: bool,
     compare_timeout_s: float | None,
     compare_context: Mapping[str, Any],
 ) -> tuple[Any, ...]:
@@ -149,9 +150,9 @@ def _retry_with_neutral_family_names(
 
     ``first_pass`` is ``(compare_result, logger, same_nets_hints,
     equivalent_pins_applied, constant_bindings, constant_warnings,
-    anchored_pins, anchor_warnings)`` of the first compare and is returned
-    unchanged when the first pass already matched or timed out, when neither
-    side has such a family, or when the retry does not produce a real
+    anchored_pins, anchor_warnings, derived)`` of the first compare and is
+    returned unchanged when the first pass already matched or timed out, when
+    neither side has such a family, or when the retry does not produce a real
     ``match``. Otherwise the same-shaped tuple of the matching retry (with
     the disclosure added) is returned.
     """
@@ -173,11 +174,13 @@ def _retry_with_neutral_family_names(
         retry_constant_warnings,
         retry_anchored,
         retry_anchor_warnings,
+        retry_derived,
     ) = _setup_comparer(
         request.get("hints") or {},
         layout_circuit,
         reference_circuit,
         anchor_top_level_pins=anchor_top_level_pins,
+        derive_net_anchors=derive_net_anchors,
     )
     # Hints/anchors above resolved names to net objects already, so renaming
     # now cannot disturb them.
@@ -209,6 +212,7 @@ def _retry_with_neutral_family_names(
             retry_anchor_warnings,
             sorted(set(layout_family) | set(reference_family)),
         ),
+        retry_derived,
     )
 
 
