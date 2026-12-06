@@ -1798,13 +1798,7 @@ def run_functional_verification(
         output_dir, results_xml, build_dir, coverage_requested=coverage_requested
     )
 
-    # Build args are computed, not selected from a constant (spike §4.2's
-    # one structural change): coverage and SDF annotation each contribute
-    # their own flags, and they compose rather than overwrite -- even though
-    # the two are mutually exclusive by engine today (coverage is
-    # Verilator-only, SDF is Icarus-only), so is any later addition. The
-    # caller's own `options.build_args` composes last, after both (see
-    # :func:`_resolve_build_args`).
+    # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
     # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
     # for this build+test -- the real DUT unless `options.sdf` swaps in the
@@ -1846,25 +1840,27 @@ def run_functional_verification(
         sdf_paths = prepared.sdf_paths
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
+    # DUT lookup must see the same scoped defines and includes as the build (#3290).
+    sources, scoped_include_dirs = _write_scoped_define_wrappers(
+        sources, source_defines, output_dir
+    )
+    includes = [*includes, *scoped_include_dirs]
     initial_state_info: dict[str, Any] = {}
     if initial_state is not None:
+        scope = _initial_state_scope(
+            verilog_tb, hdl_toplevel, sdf, sources, includes, defines, user_build_args
+        )
         shim_path, initial_state_info = _write_initial_state_shim(
             initial_state,
             sources=run_inputs.source_paths,
             hdl_toplevel=hdl_toplevel,
             output_dir=output_dir,
-            scope=_initial_state_scope(verilog_tb, hdl_toplevel, sources, sdf=sdf),
+            scope=scope,
             renamed=sdf_renamed,
         )
         sources = [*sources, shim_path]
         build_args += ["-s", INITIAL_STATE_MODULE]
     build_args += user_build_args
-    # Issue #3290: scoped defines are applied last, to the build source list
-    # only -- the port parse and source-text scans above read the real files.
-    sources, scoped_include_dirs = _write_scoped_define_wrappers(
-        sources, source_defines, output_dir
-    )
-    includes = [*includes, *scoped_include_dirs]
     if sdf is not None:
         _check_sdf_time_units(
             sdf,

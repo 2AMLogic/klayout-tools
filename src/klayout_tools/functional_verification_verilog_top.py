@@ -15,9 +15,12 @@ from typing import Any
 
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
-from ._text import read_text
 from ._verilog_top import require_module_declared
-from .functional_verification_hdl_units import _hdl_code, direct_instance_names
+from .functional_verification_hdl_units import (
+    _active_sources,
+    _build_system_verilog,
+    direct_instance_names,
+)
 from .functional_verification_initial_state import resolve_module_plusargs
 from .functional_verification_sdf_pipeline import verify_sdf_diagnostics
 
@@ -38,7 +41,7 @@ _VERILOG_TOP_REJECTED_OPTIONS = (
 )
 
 
-def _verilog_top_fields(testbench: dict[str, Any]) -> dict[str, Any]:
+def _verilog_top_fields(testbench: dict[str, Any], options: Any) -> dict[str, Any]:
     """Shape-check the ``verilog_top`` testbench fields."""
     if "module" in testbench:
         raise _fv.FunctionalVerificationError(
@@ -73,8 +76,11 @@ def _verilog_top_fields(testbench: dict[str, Any]) -> dict[str, Any]:
                 f"request.testbench.{name} must be a non-empty string when given"
             )
         resolved[name] = value
+    state = options.get("initial_state") if isinstance(options, dict) else None
     resolved["plusargs"] = resolve_module_plusargs(
-        testbench, _fv.FunctionalVerificationError
+        testbench,
+        _fv.FunctionalVerificationError,
+        reserve_seed=isinstance(state, dict) and state.get("mode") == "random",
     )
     return resolved
 
@@ -124,7 +130,7 @@ def _resolve_verilog_top(
     """
     if not isinstance(testbench, dict) or "verilog_top" not in testbench:
         return None
-    resolved = _verilog_top_fields(testbench)
+    resolved = _verilog_top_fields(testbench, options)
     _reject_verilog_top_options(engine, options)
     _check_dut_instance(resolved["dut_instance"], options)
     top = resolved["verilog_top"]
@@ -181,45 +187,36 @@ def _check_verilog_top_sdf(
 def _initial_state_scope(
     verilog_tb: dict[str, Any] | None,
     hdl_toplevel: str,
-    sources: list[str],
-    *,
     sdf: dict[str, str] | None,
+    sources: list[str],
+    includes: list[str],
+    defines: dict[str, str | None],
+    build_args: list[str],
 ) -> str:
-    """Hierarchical path the power-up shim drives its flops under. On the
-    cocotb path it is the netlist's top (the SDF wrapper's copy of it when
-    ``options.sdf`` swaps one in). On a Verilog bench the DUT sits inside the
-    bench (issue #9111): at ``testbench.dut_instance`` -- which ``options.sdf``
-    then needs anyway -- or wherever the bench instantiates it."""
+    """The elaborated scope that the power-up shim drives."""
     if sdf is not None:
         return _fv._sdf_annotate_scope(verilog_tb)
     if verilog_tb is None:
         return hdl_toplevel
     if verilog_tb["dut_instance"]:
         return verilog_tb["dut_instance"]
-    return _bench_dut_scope(hdl_toplevel, verilog_tb, sources)
-
-
-def _bench_dut_scope(
-    hdl_toplevel: str, verilog_tb: dict[str, Any], sources: list[str]
-) -> str:
-    """The DUT's path in a Verilog bench that gives no ``dut_instance``: the
-    bench's one plain instance of ``hdl_toplevel``. Anything else -- no such
-    instance, several, a ``generate`` region in the bench, or an escaped
-    instance name -- is a request error asking for the field, never a guess
-    Icarus would fail to bind."""
     top = verilog_tb["verilog_top"]
-    assert top is not None
-    texts = [_hdl_code(text) for text in map(read_text, sources) if text is not None]
-    names = direct_instance_names(texts, top, hdl_toplevel)
+    diagnostic = (
+        "options.initial_state with testbench.verilog_top requires "
+        f"testbench.dut_instance unless bench '{top}' has a single plain, direct "
+        f"instance of module '{hdl_toplevel}' (e.g. '{top}.u_dut')"
+    )
+    try:
+        system_verilog = _build_system_verilog(build_args)
+        texts = _active_sources(sources, includes, defines, build_args, None)
+    except _fv.FunctionalVerificationError as exc:
+        raise _fv.FunctionalVerificationError(f"{diagnostic}: {exc}") from exc
+    names = direct_instance_names(
+        texts, top, hdl_toplevel, system_verilog=system_verilog
+    )
     if len(names) == 1:
         return f"{top}.{names[0]}"
-    raise _fv.FunctionalVerificationError(
-        "options.initial_state with testbench.verilog_top requires "
-        "testbench.dut_instance when the DUT is not the bench's single plain "
-        f"instance: found {len(names)} instance(s) of module '{hdl_toplevel}' "
-        f"in bench '{top}' outside any generate region -- give the DUT's "
-        f"hierarchical path inside the bench (e.g. '{top}.u_dut')"
-    )
+    raise _fv.FunctionalVerificationError(diagnostic)
 
 
 def _verilog_top_sdf_gate(

@@ -22,6 +22,9 @@ from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
 )
+from klayout_tools.functional_verification_check import (
+    check_functional_verification_report,
+)
 from test_functional_verification_check import _check, _forbid_simulation
 
 CELLS = """\
@@ -322,11 +325,23 @@ def test_x_mode_is_one_unseeded_run(tmp_path, monkeypatch):
     spy = _spy_simulator(monkeypatch)
 
     report = run_functional_verification(
-        _request(tmp_path, initial_state={"mode": "x", "netlist": "netlist.v"})
+        _request(
+            tmp_path,
+            initial_state={"mode": "x", "netlist": "netlist.v"},
+            plusargs=["+klt_init_seed=5"],
+        )
     )
 
     assert [cmd[0] for cmd in spy.argvs] == ["iverilog", "vvp"]
-    assert len(spy.argvs[1]) == 2  # vvp <sim.vvp>: no seed plusarg
+    assert spy.argvs[1][2:] == ["+klt_init_seed=5"]  # Only the caller supplies a seed.
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+    assert (
+        check_functional_verification_report(
+            str(saved), str(tmp_path / "request.json")
+        )["status"]
+        == "match"
+    )
     assert report["test_count"] == 1
     assert "initial_state_seed" not in report["tests"][0]
     # On this hold-register bench an unknown power-up state is the FAIL marker.
@@ -371,35 +386,43 @@ def test_enable_flop_is_still_refused_naming_the_instance(tmp_path, monkeypatch)
     assert not _artifact(tmp_path, "build_icarus.log").exists()
 
 
-#: ``(bench, plain instances of ``dut``, the DUT's elaborated path)`` for
-#: benches whose DUT is not the bench's single plain instance: the path is
-#: required, and naming it drives that DUT.
+# Each explicit path drives the DUT whose output the marker bench observes.
 HARD_TO_FIND_DUT = [
-    (TB_TWO_DUTS, 2, "tb.u_b"),
-    (TB_WRAPPED, 0, "tb.u_wrap.u_inner"),
-    (TB_GENERATE, 0, "tb.genblk1.u_dut"),
-    (TB_ESCAPED, 0, "tb.\\u.dut "),
+    pytest.param(TB_TWO_DUTS, "tb.u_b", id="two_duts"),
+    pytest.param(
+        TB_TWO_DUTS.replace("u_b (", r"\u.b ("), "tb.\\u.b ", id="mixed_escaped"
+    ),
+    pytest.param(
+        TB_TWO_DUTS.replace("u_b (", "u_b[0:0] ("), "tb.u_b[0]", id="mixed_array"
+    ),
+    pytest.param(TB_WRAPPED, "tb.u_wrap.u_inner", id="wrapped"),
+    pytest.param(TB_GENERATE, "tb.genblk1.u_dut", id="generate_region"),
+    pytest.param(
+        TB.replace("dut u_dut", "if (1) dut u_dut"),
+        "tb.genblk1.u_dut",
+        id="implicit_generate",
+    ),
+    pytest.param(TB_ESCAPED, "tb.\\u.dut ", id="escaped_name"),
+    pytest.param(
+        TB.replace("u_dut (", r"\always ("), "tb.\\always ", id="escaped_keyword"
+    ),
 ]
-HARD_TO_FIND_IDS = ["two_duts", "wrapped", "generate_region", "escaped_name"]
 
 
-@pytest.mark.parametrize("bench, count, path", HARD_TO_FIND_DUT, ids=HARD_TO_FIND_IDS)
+@pytest.mark.parametrize("bench, path", HARD_TO_FIND_DUT)
 def test_dut_instance_is_required_when_the_dut_is_not_the_one_plain_instance(
-    tmp_path, bench, count, path
+    tmp_path, bench, path
 ):
     with pytest.raises(
-        FunctionalVerificationError,
-        match=r"testbench.dut_instance.*found "
-        + str(count)
-        + r" instance\(s\) of module 'dut' in bench 'tb' outside any generate "
-        "region",
+        FunctionalVerificationError, match=r"requires testbench\.dut_instance"
     ):
         run_functional_verification(_request(tmp_path, bench=bench))
+    assert not _artifact(tmp_path, "build_icarus.log").exists()
 
 
 @needs_icarus
-@pytest.mark.parametrize("bench, count, path", HARD_TO_FIND_DUT, ids=HARD_TO_FIND_IDS)
-def test_dut_instance_drives_the_dut_it_names(tmp_path, bench, count, path):
+@pytest.mark.parametrize("bench, path", HARD_TO_FIND_DUT)
+def test_dut_instance_drives_the_dut_it_names(tmp_path, bench, path):
     report = run_functional_verification(
         _request(tmp_path, bench=bench, dut_instance=path)
     )
@@ -407,6 +430,24 @@ def test_dut_instance_drives_the_dut_it_names(tmp_path, bench, count, path):
     assert report["status"] == "pass"
     shim = _artifact(tmp_path, "klt_initial_state.v").read_text()
     assert f"@(negedge {path}.clk);" in shim
+
+
+@needs_icarus
+def test_inference_uses_only_active_declarations(tmp_path):
+    bench = TB.replace("dut u_dut", "`ifdef ENABLE_DUT\n    dut u_dut").replace(
+        ".q(q));", ".q(q));\n`endif"
+    )
+    request = Path(_request(tmp_path, bench=bench))
+    with pytest.raises(
+        FunctionalVerificationError, match=r"requires testbench\.dut_instance"
+    ):
+        run_functional_verification(str(request))
+    assert not _artifact(tmp_path, "build_icarus.log").exists()
+
+    doc = json.loads(request.read_text())
+    doc["options"]["source_defines"] = {"tb.v": {"ENABLE_DUT": None}}
+    request.write_text(json.dumps(doc))
+    assert run_functional_verification(str(request))["status"] == "pass"
 
 
 def test_reserved_seed_plusarg_is_refused_before_any_build(tmp_path):

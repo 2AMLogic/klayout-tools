@@ -54,12 +54,6 @@ _MODULE_HEADER = re.compile(
     rf"(?:{_HEADER_SPACE}import\b{_HEADER_FIELD};)*{_HEADER_FIELD};"
     rf"{_HEADER_SPACE}(?:timeprecision\s+{_UNIT}\s*;{_HEADER_SPACE})?"
 )
-# The keyword alone: neither `endgenerate` nor an identifier such as
-# `generate_clk` matches.
-_GENERATE_RE = re.compile(r"(?<![\w$])generate(?![\w$])")
-# An unescaped Verilog identifier. The instance index drops the backslash of
-# an escaped one, so a name with any other character was escaped.
-_PLAIN_IDENT_RE = re.compile(r"[A-Za-z_][\w$]*\Z")
 
 
 def _hdl_code(text: str, literals: re.Pattern[str] = _HDL_LITERAL) -> str:
@@ -136,7 +130,7 @@ def _build_system_verilog(args: list[str]) -> bool:
             continue
         elif arg not in _UNIT_NEUTRAL_SWITCHES:
             raise FunctionalVerificationError(
-                f"cannot verify time units with options.build_args entry {option!r}"
+                f"cannot determine active HDL with options.build_args entry {option!r}"
             )
     return system_verilog
 
@@ -169,8 +163,6 @@ def _active_sources(
     cmd = [
         "iverilog",
         "-g2012",
-        "-gspecify",
-        "-ginterconnect",
         *flags,
         "-E",
         "-o",
@@ -359,25 +351,53 @@ def _verilog_time_units(
     return units
 
 
+_BODY_TOKEN = re.compile(r"\\\S+|[\w$]+|\S")
+# A module type followed by parameters or by an instance name and ports/range.
+_DECLARATOR_START = re.compile(rf"\s*(?:#|{_NAME}\s*[\[(])")
+
+
 def direct_instance_names(
-    source_texts: list[str], module_name: str, cell: str
+    source_texts: list[str], module_name: str, cell: str, *, system_verilog: bool = True
 ) -> list[str]:
-    """Instance names of ``cell`` that are plain module items of the module
-    ``module_name`` -- directly in its body, outside every ``generate``
-    region (an unnamed conditional gives its instances a ``genblk`` scope the
-    source does not spell), under an unescaped name. ``[]`` when the module
-    is not among ``source_texts``, holds a ``generate`` region, or does not
-    instantiate ``cell`` that way."""
-    units = _verilog_time_units(source_texts, None)
+    """Return names only if every candidate is a plain, direct instance.
+
+    Inspect the declaration before the time-unit index normalizes escaped
+    names or drops instance arrays. Only a complete module item at a statement
+    boundary can supply a path. A generate condition without begin/end still
+    prefixes the declaration and gives the DUT an implicit genblk scope.
+    """
+    units = _verilog_time_units(source_texts, None, system_verilog)
     module = units.top.get(module_name)
-    if module is None:
+    if module is None or cell in module.children:
         return []
-    if any(_GENERATE_RE.search(units.text[start:end]) for start, end in module.body):
-        return []
-    if module.instances is None:
-        module.instances = _instance_types(units.text, module)
-    return [
-        path[0]
-        for path, inst_cell in module.instances.items()
-        if inst_cell == cell and len(path) == 1 and _PLAIN_IDENT_RE.fullmatch(path[0])
-    ]
+    body = _collapse_parentheses(
+        ";".join(units.text[start:end] for start, end in module.body)
+    )
+    names = []
+    depth = 0
+    previous = ";"
+    for token in _BODY_TOKEN.finditer(body):
+        word = token[0]
+        if word == "generate":
+            return []
+        if word == "begin":
+            depth += 1
+        elif word == "end":
+            depth -= 1
+        elif word.removeprefix("\\") == cell and _DECLARATOR_START.match(
+            body, token.end()
+        ):
+            item = _MODULE_ITEM.match(body, token.start())
+            if (
+                depth
+                or previous not in (";", "end", "endcase", "endtask", "endfunction")
+                or not item
+                or not item["instances"]
+            ):
+                return []
+            declared = _INSTANCE_NAME.findall(item["instances"])
+            if any(name.startswith("\\") for name in declared):
+                return []
+            names.extend(declared)
+        previous = word
+    return names
