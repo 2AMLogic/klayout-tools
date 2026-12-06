@@ -16,7 +16,11 @@ import pytest
 from helpers.pdk_install_fixtures import make_install
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
-from klayout_tools.gen_res_sab import _res_sab_geometry_um
+from klayout_tools.gen_res_sab import (
+    _deck_min_area_um2,
+    _res_sab_geometry_um,
+    _sab_area_side_extension_um,
+)
 
 _SAB = (49, 0)  # gf180mcu SAB (salicide block)
 _FLAVORS = ("generic", "1k", "2k", "3k")
@@ -158,3 +162,21 @@ def test_res_sab_geometry_stays_absent_off_gf180mcu(family, flavor):
 
 def test_res_sab_side_extension_is_not_drawn_for_a_metal_body():
     assert _res_sab_geometry_um("gf180mcu", "generic", 1, 1.0, 0.42) == (0.0, 0.0)
+
+
+def test_sab_area_floor_is_absent_without_a_registered_deck():
+    """No deck to read an area rule from: the floor adds no extension."""
+    assert _deck_min_area_um2("no-such-family", _SAB) is None
+    assert _sab_area_side_extension_um("no-such-family", _SAB, 2.0, 0.42) == 0.0
+
+
+def test_sab_area_side_extension_is_unrounded_without_an_ongrid_rule(monkeypatch):
+    """A SAB layer with no `ongrid` rule has no grid to round up to or to pad
+    by, so the extension is the bare `(area / length - width) / 2`."""
+    monkeypatch.setattr(
+        "klayout_tools.gen_layer_params.mfg_grid_um", lambda family, layer: 0.0
+    )
+
+    extension_um = _sab_area_side_extension_um("gf180mcu", _SAB, 2.0, 0.42)
+
+    assert extension_um == pytest.approx(0.29)
