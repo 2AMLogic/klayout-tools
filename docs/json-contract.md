@@ -2634,7 +2634,12 @@ All eight share one contract:
   committed `--engine klayout` report predates issue #5660 (no
   `provenance.klayout_module_version`) — that change redefined the flag's
   input from the pip wheel to the standalone binary, so a pre- and a
-  post-change value are not comparable. The
+  post-change value are not comparable. One case moves a field the other
+  way: with a `shape_mismatch` present, `klt signoff --attest --check`
+  reports a committed-only scalar under `provenance.input` in `drift[]`
+  (issue #6627) — there the binding's key set is itself the evidence that
+  changed — so that response never pairs `shape_mismatch` with
+  `status: "match"`. The
   `--format text` renderer lists the skipped field names in a
   `not compared:` block, so a non-zero exit always means "something that
   could be compared did not match".

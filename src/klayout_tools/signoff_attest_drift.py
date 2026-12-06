@@ -31,7 +31,7 @@ from typing import Any
 
 from . import signoff_attest_item9 as item9
 from ._report_verify import VOLATILE_PROVENANCE_PATHS, build_rerun_result
-from .signoff_attest_shape import shape_mismatch
+from .signoff_attest_shape import promote_committed_only_input_scalars, shape_mismatch
 
 #: Volatile envelope paths ``--check`` excludes from drift: the producing
 #: build's version strings. A `klt` upgrade that attests byte-identical
@@ -212,7 +212,10 @@ def drift_result(
     :func:`annotate_check_drift`.
 
     For item 1, ``shape_mismatch`` also names a change in the
-    ``provenance.input`` binding keys across releases (#4764)."""
+    ``provenance.input`` binding keys across releases (#4764), and the
+    committed-only input scalars that change implies are promoted into
+    ``drift`` (#6627) -- so a ``shape_mismatch`` never accompanies
+    ``status: "match"``."""
     # ``skipped`` marks a local_only check this run did not execute; its
     # (carried-through) outcome is the committed one, so it is reported beside
     # the diff rather than as a difference from the committed envelope.
@@ -259,6 +262,7 @@ def drift_result(
     mismatch = shape_mismatch(committed, fresh)
     if mismatch is not None:
         result["shape_mismatch"] = mismatch
+        promote_committed_only_input_scalars(result, committed, fresh)
     annotate_check_drift(result["drift"], checks)
     notes = yaml_notes(committed, fresh)
     if notes:
