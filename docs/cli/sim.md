@@ -1746,6 +1746,11 @@ itself. The job's S3 prefix and partial results are left in place. Like
 | `job_id`, `state` | The cancelled job; `state` is `"cancelled"` |
 | `bucket`, `region`, `job_uri` | Where the job lived |
 | `warnings` | Additive: the fleet script's stderr lines (bucket redacted), only when it warned — e.g. an instance it could not terminate |
+| `unterminated_instances` | Instance IDs the fleet script reported it could not terminate, listed once each in warning order. Present only when a warning names an affected instance. |
+
+The job is marked `cancelled` even when a termination call fails.
+Check the reported IDs with `klt sim --list-jobs` and manually terminate any
+that are still running.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:

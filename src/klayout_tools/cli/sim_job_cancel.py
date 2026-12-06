@@ -76,3 +76,9 @@ def _print_job_cancel_text(payload: dict) -> None:
     print(f"job: {payload['job_uri']}  (s3 prefix left in place)")
     for line in payload.get("warnings") or []:
         print(f"warning: {line}")
+    if instances := payload.get("unterminated_instances"):
+        print(
+            "The job is marked cancelled, but the fleet could not terminate "
+            f"{', '.join(instances)}, so check `klt sim --list-jobs` and "
+            "manually terminate any of these instances still running."
+        )
