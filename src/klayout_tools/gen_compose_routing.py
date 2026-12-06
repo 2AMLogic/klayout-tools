@@ -116,10 +116,10 @@ from .gen_compose_plane_change import (
     _pin_ref,
     _PlaneChangeContext,
     _route_plane_change_leg,
-    _segments_field,
     _unrouted_leg_record,
 )
 from .gen_compose_plane_climb import PlaneClimbContext, _endpoint_geometry_for
+from .gen_compose_same_net import _routed_leg_record
 
 #: ``direction_deg`` values a *stub-widen* (#496) applies to -- a port's own
 #: outward-facing north/south stub, never an east/west one. Scoped this
@@ -3995,6 +3995,7 @@ def route_bundle(
     width_aware_conflict: Any = None,
     landing_pad_side: Any = None,
     route_dbu: Any = None,
+    on_leg_accepted: Any = None,
 ) -> dict[str, Any]:
     """Route one ``connectivity[]`` net of *any* pin count (issue #1073).
 
@@ -4502,23 +4503,10 @@ def route_bundle(
             if uf.union(i, j):
                 components -= 1
             total_length_um += result["route_length_um"]
-            legs.append(
-                {
-                    "pins": [pins[i], pins[j]],
-                    "pin_indices": (i, j),
-                    "explicit": True,
-                    "routed": True,
-                    "route_length_um": result["route_length_um"],
-                    "reason": None,
-                    "points_um": result["points_um"],
-                    "via_drops": result.get("via_drops", []),
-                    "stub_widen": result.get("stub_widen", []),
-                    "route_layer": result.get("route_layer"),
-                    "width_um": result.get("width_um", width_um),
-                    "channel_track": result.get("channel_track", 0),
-                    **_segments_field(result),
-                }
-            )
+            leg = _routed_leg_record(pins, i, j, result, width_um, explicit=True)
+            legs.append(leg)
+            if on_leg_accepted is not None:
+                on_leg_accepted(leg)
         else:
             legs.append(
                 _unrouted_leg_record(pins, i, j, reason, blocking_net, explicit=True)
@@ -4557,21 +4545,10 @@ def route_bundle(
             uf.union(i, j)
             components -= 1
             total_length_um += result["route_length_um"]
-            legs.append(
-                {
-                    "pins": [pins[i], pins[j]],
-                    "pin_indices": (i, j),
-                    "routed": True,
-                    "route_length_um": result["route_length_um"],
-                    "reason": None,
-                    "points_um": result["points_um"],
-                    "via_drops": result.get("via_drops", []),
-                    "stub_widen": result.get("stub_widen", []),
-                    "route_layer": result.get("route_layer"),
-                    "width_um": result.get("width_um", width_um),
-                    "channel_track": result.get("channel_track", 0),
-                }
-            )
+            leg = _routed_leg_record(pins, i, j, result, width_um)
+            legs.append(leg)
+            if on_leg_accepted is not None:
+                on_leg_accepted(leg)
         else:
             legs.append(_unrouted_leg_record(pins, i, j, reason, blocking_net))
 
