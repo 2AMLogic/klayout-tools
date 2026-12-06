@@ -27,6 +27,7 @@ from .lef_abstract_no_layout import (
 )
 from .lef_abstract_pins import group_pins_by_name, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
+from .lef_abstract_write import _write_lef
 from .socket_check import (
     SocketCheckError,
     classify_pin_by_name,
@@ -127,6 +128,7 @@ def run_lef_abstract(
     outline = descriptor["outline"]
     origin_x_dbu = round(outline["x0"] / dbu_um)
     origin_y_dbu = round(outline["y0"] / dbu_um)
+    frame_um = (origin_x_dbu * dbu_um, origin_y_dbu * dbu_um)
     width_um = outline["x1"] - outline["x0"]
     height_um = outline["y1"] - outline["y0"]
 
@@ -171,8 +173,10 @@ def run_lef_abstract(
         symmetry=symmetry or [],
         width_um=width_um,
         height_um=height_um,
+        foreign_um=frame_um,
         pin_groups=pin_groups,
         obs=obs_report,
+        error=LefAbstractError,
     )
 
     # Issue #2769: validate the bytes actually written, not `pins_report`.
@@ -206,6 +210,7 @@ def run_lef_abstract(
         "site": None,
         "symmetry": symmetry or [],
         "size_um": {"width": round(width_um, 6), "height": round(height_um, 6)},
+        "frame_shift_um": {"x": round(frame_um[0], 6), "y": round(frame_um[1], 6)},
         "cell_library": cell_library,
         "tech_lef": tech_lef,
         "pins": [
@@ -573,88 +578,6 @@ def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
             for pt in simple.each_point()
         ],
     }
-
-
-# --------------------------------------------------------------------------- #
-# LEF text emission
-# --------------------------------------------------------------------------- #
-
-
-def _rect_line(x0: float, y0: float, x1: float, y1: float) -> str:
-    coords = " ".join(_fmt_num(v) for v in (x0, y0, x1, y1))
-    return f"        RECT {coords} ;"
-
-
-def _fmt_num(value: float) -> str:
-    """Format a micrometre coordinate for LEF text: fixed 4-decimal
-    precision -- e.g. ``1.5`` -> ``"1.5000"``, ``0.375`` -> ``"0.3750"``.
-    A trailing run of zeros is harmless LEF syntax; fixed precision (rather
-    than trimming) keeps every emitted coordinate the same width and avoids
-    ever emitting a bare integer token some LEF readers are stricter about."""
-    return f"{value:.4f}"
-
-
-def _write_lef(
-    *,
-    output_path: str,
-    macro_name: str,
-    macro_class: str,
-    symmetry: list[str],
-    width_um: float,
-    height_um: float,
-    pin_groups: list[list[dict[str, Any]]],
-    obs: list[tuple[str, list[dict[str, Any]]]],
-) -> None:
-    lines: list[str] = [
-        "VERSION 5.7 ;",
-        'BUSBITCHARS "[]" ;',
-        'DIVIDERCHAR "/" ;',
-        "",
-        f"MACRO {macro_name}",
-        f"  CLASS {macro_class} ;",
-        f"  FOREIGN {macro_name} 0 0 ;",
-        "  ORIGIN 0 0 ;",
-        f"  SIZE {_fmt_num(width_um)} BY {_fmt_num(height_um)} ;",
-    ]
-    if symmetry:
-        lines.append(f"  SYMMETRY {' '.join(symmetry)} ;")
-
-    for group in pin_groups:
-        name = group[0]["name"]
-        lines.append(f"  PIN {name}")
-        lines.append(f"    DIRECTION {group[0]['direction']} ;")
-        lines.append(f"    USE {group[0]['use']} ;")
-        for pin in (pin for pin in group if pin["rects_um"]):
-            lines += ["    PORT", f"      LAYER {pin['lef_layer']} ;"]
-            lines += [_rect_line(*rect) for rect in pin["rects_um"]]
-            lines.append("    END")
-        lines.append(f"  END {name}")
-
-    for lef_layer, shapes in obs:
-        if not shapes:
-            continue
-        lines.append("  OBS")
-        lines.append(f"    LAYER {lef_layer} ;")
-        for shape in shapes:
-            if shape["kind"] == "rect":
-                lines.append(_rect_line(*shape["rect_um"]))
-            else:
-                coords = " ".join(
-                    f"{_fmt_num(x)} {_fmt_num(y)}" for x, y in shape["points_um"]
-                )
-                lines.append(f"        POLYGON {coords} ;")
-        lines.append("  END")
-
-    lines.append(f"END {macro_name}")
-    lines.append("END LIBRARY")
-
-    try:
-        with open(output_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise LefAbstractError(
-            f"could not write LEF abstract '{output_path}': {exc}"
-        ) from exc
 
 
 # --------------------------------------------------------------------------- #
