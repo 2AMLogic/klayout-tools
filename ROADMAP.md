@@ -9,15 +9,15 @@ timing-closed), and mixed-signal (both paths plus the signoff seam
 between them). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how
 the pieces fit and how new engines are adopted.
 
-**Status as of 2026-11-13, `main` @ `d9bc36811`.** Work is tracked in GitHub issues (Loom-orchestrated);
+**Status as of 2026-12-05, `main` @ `ae519b792`.** Work is tracked in GitHub issues (Loom-orchestrated);
 [WORK_PLAN.md](WORK_PLAN.md) is the generated per-label queue. This document says where we are going
 and in what order, not who is doing what. When an issue or epic contradicts it, one of the two gets updated.
 
 ## Where it stands
 
-Latest tag `v0.9.1`; `site/src/data/cli.generated.json` records 68 verbs, 95 MCP tools and 5 curated
-decks, and `src/klayout_tools/pdk_families.py` names five families: sky130, gf180mcu, sg13g2,
-sg13cmos5l, asap7. The build order mirrored kicad-tools, adapted to IC layout; the phases are kept here
+Latest tag `v0.10.0`, on PyPI since 2026-12-05. `site/src/data/cli.generated.json` records 70 verbs, 102 MCP
+tools and 5 curated decks, and `src/klayout_tools/pdk_families.py` names five families: sky130, gf180mcu,
+sg13g2, sg13cmos5l, asap7. The build order mirrored kicad-tools, adapted to IC layout; the phases are kept here
 as the record of how the surface was built.
 
 | Phase | State | Evidence |
@@ -43,42 +43,67 @@ Beyond the phases, each capability arrived by a design spike (docs/ARCHITECTURE.
 - **Extraction fidelity** ([roadmap](docs/design/extract-fidelity-roadmap.md)): Stage 0, Stage 2a (#760),
   scoped first increments of 2b (#976) and 3 (#977), a resistance graph (#2982), and the Method of
   Moments solver `klt mom` (Epic #701, closed). Stage 2c is not started.
-- **Field simulation:** [em-field-sim-spike](docs/design/em-field-sim-spike.md) is still a proposal;
-  the finite-element epic (#708) is back with the Architect for revision.
-- **Changed since the last edit of this file (2026-10-27):** ERC now evaluates `erc.supply_short` through
-  the substrate (#5342–#5345, signoff item 11 grading in PR #5366); `klt sim` batch runs gained shard
-  splitting, partial collection and resume (#5364–#5387); `klt characterize` gained capacity wait,
-  re-attach, concurrency and `--split-grid` (#5348–#5411); `run_extract` and `run_lvs` are being split
-  into stage helpers (PR #5414, #5144).
+- **Field simulation:** `klt em` wraps Geode for electrostatic capacitance on a labelled layout region and
+  PDK stackup, for steady heat and for Joule self-heating (Epic #708, closed; PRs #5937, #6686, #6803,
+  #7894). Driven and eigenmode solves, ports and frequency sweeps remain proposals
+  ([em-field-sim-spike](docs/design/em-field-sim-spike.md)).
+- **Changed since the last edit of this file (2026-11-13):** 68 → 70 verbs, 95 → 102 MCP tools. One line
+  per capability, citing the issue or PR that landed it:
+  - **ASAP7 digital route:** `klt place-and-route` counts deck `M1.S.2`–`M1.S.5` hits on router via pads
+    (#4495, PR #5739), repairs off-grid M4 and the pdngen M2–M5 power stack after the DEF→GDS merge
+    (#7817, #6909), and takes `--from-def` to run that merge alone (#7721).
+  - **Layer assignment:** `klt gen-compose` searches for a replayable per-net routing plane with
+    `routing.suggest_layers` (#1962, PR #7943); `klt layout-plan execute` retries an incomplete route
+    with a replacement that must match under LVS and pass curated DRC (#8633); well-tap repair (#8879)
+    and compact column placement (#8880) joined it.
+  - **DRC and decks:** `klt drc --backend batch` (#8360) and `klt deck diff` (#5680); gf180mcu `DF.1c`
+    (#5719) and sky130 `difftap.10` (PR #9055) transcribed into the curated decks.
+  - **LVS and extraction:** per-instance power domains in `power_connectivity.domains` (#8996), substrate
+    body pins (#8325) and `klt lvs --omit-mismatches` (#5610); `klt pex --engine klayout-runset` (#6559)
+    and `klt pex --resistance-network` (#6899); gf180mcu `metal_sidewalls` curated (#5742).
+  - **Simulation:** `klt sim --check` (#5821), `--regrade` (#6778), `--cancel` (#4351) and
+    `batch.job_timeout_s` (#5544); gate-level netlist sources (#5638) and `measurements[].derive` (#7184).
+  - **Signoff:** `klt signoff --repin` (#5527), `{"glob": ...}` inventory members (#5614) and
+    `--diff-reports` (#6850).
+  - **Agent surface:** request schemas served as MCP resources (#5420, PR #5425), `klt cell-hash` for
+    foundry-cell signoff exceptions (#6946, PR #7104), and the `klt verify` action publishing the rendered
+    layout to a rolling release (#8580, PR #8590).
+  - **Benchmarks:** a seeded 40-design sky130A sample with a published baseline (#8183) and the Tiny
+    Tapeout ABC-recipe sweep (#8184), which closed Epic #520.
+  - **Release:** v0.9.2 and v0.10.0 cut; release prep assembles `changelog.d/` fragments (#6424) and
+    creates the GitHub Release from the CHANGELOG (#5861). The cadence-gated automated release (#5005)
+    is in review as PR #7859.
 
 ## Now
 
-Can start today; one PR each. Items marked *claimed* had a Builder lease on 2026-11-13.
+Can start today; one PR each. Rebuilt from the open tracker on 2026-12-05 (22:55 UTC): an item is listed
+only if it is open, not held (`loom:blocked`, `loom:operator`) and without an open PR. Seven qualify and
+every one is already claimed (*claimed*: Builder lease on 2026-12-05), so nothing here is free to pick
+up. Every other open issue is claimed, held, or named under **Next** or **Blocked and waiting**.
 
 | What | Done when | Issue |
 |---|---|---|
-| Report deck M1 tip violations on ASAP7 router V1 landing pads | `place-and-route` report counts `M1.S.2`–`M1.S.5` hits instead of `route_drc_violation_count: 0` | #4495 *claimed* |
-| ASAP7 DRC fixture job breaches the CI wall-clock budget | budget check green on three consecutive `main` runs, or the measured budget is re-derived per `docs/guides/ci-wall-clock-budget.md` | #4372 *claimed* |
-| Live-verify `floating_gate_allowed` on ASAP7 `DFFASRHQNx1` | `klt erc` envelope recorded on the issue showing the three named gates reach M1 | #4827 *claimed* |
-| sky130 native-Vt NMOS in `klt gen` and `klt lvs` | a generated `nfet_05v0_nvt` device reaches LVS `match` in a test | #2912 |
-| gf180mcu DRC on a composed layout-plan GDS | `klt drc --deck gf180mcu` run recorded with no `*.ongrid.1` outside resistor cells | #4308 |
-| Signoff item 11: live ERC/LVS agreement | side-by-side `klt erc` / `klt lvs` envelopes on a real layout cited on the issue (the CI-checkable half merged in PR #5366) | #5346 |
-| README status is stale (says v0.5.0, 44 verbs) | README status and quick-start figures match `cli.generated.json`, with a test that fails when they drift; four unindexed `examples/` directories listed | #5419 |
-| MCP resources for request schemas | `klt mcp serve` lists each `docs/schemas/*.schema.json` as an MCP resource; test covers list and read | #5420 |
-| Extraction-fidelity roadmap status is stale | its header and summary table mark what shipped (#760, #976, #977, #2982) and what has not (2c) | #5421 |
+| gf180mcu curated DRC deck lacks `SB.13` (minimum SAB area, 2 µm²) | `klt drc --deck gf180mcu` reports `sab.area.1` on a SAB shape below 2 µm² and not on one of exactly 2 µm² | #9059 *claimed* |
+| `klt gen res_array` rounds each series unit to the grid and drops the remainder without saying so | the report carries `drc_hints.length_drawn` with the requested and drawn lengths, and a `warnings[]` entry naming both totals | #9066 *claimed* |
+| `klt erc` finds a tie's net only through stream label text, so a well class biased at an unlabelled net reads `erc.missing_tie` whether or not it is strapped | a tie `anchor` grades such a class: `clean` when every well is strapped, one `erc.missing_tie` on a well whose taps are deleted, a spec error for an anchor on no conductor | #9067 *claimed* |
+| `substrate_bodies[].ties` is `[]` for a passing tie whose `net` is not also declared in `nets[]` | a tie whose labelled net reaches a body appears in that body's `ties`, declared in `nets[]` or not | #9068 *claimed* |
+| A `subckt-call` reference reads a standard SPICE scale suffix (`420000u`) as micrometres, 1e6× too large | under `.option scale=1.0u`, `w=420000u l=150000u` matches a 0.42 × 0.15 µm device; without the directive it draws a `device.implausible_dimensions` warning naming the missing `.option scale` | #9069 *claimed* |
+| The sky130 reference device map lacks the standard-cell library's own `sky130_fd_pr__special_*` wrappers, so its SPICE cannot resolve | the library's SPICE serves as a reference source as shipped, without a hand-written `reference.device_map` | #9070 *claimed* |
+| `routing.suggest_layers` publishes no replayable mapping when no complete assignment is found, though a better partial one was evaluated | on `budget_exhausted` and `conflict`, `layer_suggestions.closest_trial` carries the best partial `assignments`, and replaying it reports the same `unrouted_nets` | #9071 *claimed* |
 
 ## Next (unblocked by a named item above or by curation)
 
-- **Trim protruding ASAP7 `VIA_*` M1 pad tips** (#4508) after #4495 lands. Done: routed block clean on `M1.S.2`–`M1.S.5`.
-- **Close out the substrate ERC work** (#5336, #5334) once #5346's live run is recorded.
-- **`run_lvs` stage 4** (#5160) and the **next `run_extract` slice** (#5196): land in order, one
-  behaviour-preserving move per PR; done when the file-size baseline tightens with each.
-- **One shared SPICE inline-comment stripper** (#5417, a Hermit proposal awaiting promotion). Done: six local copies deleted.
-- **`gen-compose` layer/track assignment across many mutually crossing nets** (#1962, in triage;
-  design input in [gen-compose-track-assignment](docs/design/gen-compose-track-assignment.md)). Needs curation into builder-sized pieces first.
-- **Extraction Stage 2c** (side-overlap fringe): the last unread coefficient family; done when per-net
-  total capacitance is graded against the magic oracle per the fidelity roadmap. No issue yet; needs a scope note first because 2b is only partly shipped.
-- **Hierarchical LVS of large regular arrays** (#5322): the CI-size criteria merged in PR #5326; the remaining full-size run awaits a decision on where it runs.
+- **Finish the `cli/parser.py` split** (#3962). The 2026-12-02 ruling keeps it a living tracker and has
+  Curator file one child issue per cluster; the extract and DRC clusters have moved. Done when each
+  verb's argparse registration lives in its own module.
+- **Extraction Stage 2c** (side-overlap fringe): the fidelity roadmap still records it "**not started** —
+  no coefficient field on `ParasiticsDeck`, no deck data, no geometry pass". Done when per-net total
+  capacitance is graded against the magic oracle per that roadmap. No issue yet; needs a scope note
+  first because 2b is only partly shipped.
+- **gen-compose track assignment on one plane:** the decision record leaves crossing (non-nested,
+  partially overlapping) span pairs "deferred here, not solved". Its second-plane exit is now searchable
+  (`routing.suggest_layers`, under **Where it stands**); what remains is the up-front, column-level track
+  assigner. No issue yet; needs a scope note first.
 
 ## Later
 
@@ -88,26 +113,32 @@ Direction; each needs its question answered first.
   as a contract beyond the MCP bridge plus `klt kb`, and which friction issues would it close?
 - **Curated per-verb MCP tools, prompts, HTTP transport** (out of scope of the first increment per
   `docs/guides/mcp-server.md`). Question: which verbs do agents misuse through the generic schema?
-- **Tiny Tapeout corpus as regression and benchmark** (Epic #520; phase 1 is 3 of 4 closed). Question: #5084's open decision on where sharded runs execute and whether a DRC-only CI sample is acceptable.
-- **Finite-element full-field solver** (#708). Question: does an existing engine clear the accuracy bar on real layout geometry before anything is built?
+- **Driven, full-wave `klt em` solves** (spiral-inductor L/Q/SRF, block-boundary S-parameters). Question:
+  pin/net-name ports or raw geometric ports, and does Geode meet its Mohan/MoM-PEEC oracle on a fixture
+  drawn by this repo's own pipeline?
 - **Mixed-signal co-simulation.** Question: commit to the surveyed real-number-modeling contract, or wait for a block that demands it?
-- **A digital worked example** beside the analog one in `examples/`. Question: which CI host carries the real OpenROAD/Yosys binaries (see #4417)?
+- **A digital worked example** beside the analog one in `examples/`. Question: which CI host carries the real OpenROAD/Yosys binaries?
 - **Knowledge base** of published circuit designs (`kb/`, open sources only) keeps growing alongside.
 
 ## Blocked and waiting
 
-- **Operator-held (20 open issues carry `loom:operator`).** Live verifications that need real tool
-  binaries or the batch fleet: #3289, #4409, #4417, #4449, #4845, #5153. Decisions: #3962 (how the
-  `cli/parser.py` split continues), #4002, #4091, #5084. Reported defects awaiting a ruling or
-  reproduction: #4675, #4902, #5002, #5074, #5311, #5313, #5332, #5406. #4891 is fixed and awaits closing.
-- **Parked PRs.** #2771, #3531, #4334, #4602, #4737 and #4772 were last reviewed in October with CI red
-  for reasons the reviewers judged unrelated to the diff. Each needs a rebase onto current `main` and a
-  fresh run; until then their issues (#2340, #3462, #4312, #2835, #4771, #3420) do not move.
-- **Release automation** (#5005): cadence-gated 0.9.x patch releases wait on a publisher target outside this repo.
-- **Remote-sim image for ihp-sg13g2** (#2570, #2574): operator-only build.
-- **Fleet measurements:** #378, #485, #527, #528, #3522 need live fleet runs; #3073 and #4351 need a fleet-side primitive.
-- **Tool-version or environment gated:** #3147 and #4075 (ASAP7 deck), #4277 and #4371 (real `sv2v`),
-  #4397 and #5405 (SG13G2 runset, needs KLayout >= 0.29), #4410, #4424.
+Open at 2026-12-05; grouped by what each waits on.
+
+- **A live run under operator authority.** #3289 (`klt signoff` generator-command evidence needs a real
+  Spot launch), #4449 (`klt sim commands` on the Spot fleet with the rebuilt eda-sim image), #4351
+  (`klt sim --cancel` needs a captain or administrator profile), #5332 (a real eight-worker Spot submission).
+- **Fleet measurements.** #378 waits on a published SKY130A worker and 384 Standard vCPUs; #528, then
+  #527, wait on #378; #485 waits on the digital canary (2AMLogic/marketing#56); #3073 waits on a
+  fleet-side progress signal.
+- **A reviewed fix.** #5002 (its `options.sdf` hold stays until klt ships one) and #5322 (the
+  `hints.same_nets` change that matched a full GF180 SRAM from the GDS is still local).
+- **A parked PR.** #4771 waits on PR #4772, which awaits a decision on the per-member plan and result
+  contract.
+- **An image bake (administrator step).** #2570 waits on #2574, the ihp-sg13g2 remote-sim AMI that only
+  `--backend remote` needs; #6897 waits on the batch-runner image being rebaked at 0.10.0, which PyPI
+  already serves.
+- **A CI environment.** #4075: `Install the klayout binary` still times out in the ASAP7 DRC deck
+  fixtures job.
 
 ## How progress is driven
 
