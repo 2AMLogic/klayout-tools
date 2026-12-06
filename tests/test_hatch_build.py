@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -315,12 +317,13 @@ def test_render_build_info_records_the_version(tmp_path):
     assert loaded.VERSION == "9.9.10.dev1+gaaaaaaaaaaaa"
 
 
-def test_distribution_version_from_a_checkout(tmp_path):
+def test_distribution_version_from_a_checkout(tmp_path, monkeypatch):
     module = _load_hatch_build()
     repo = tmp_path / "repo"
     _make_repo(repo)
     _git(repo, "tag", "v9.9.9")
     _copy_version_scheme(repo)
+    monkeypatch.setenv("KLT_BUILD_ACTION_REF", "f" * 40)
     # The scheme module is untracked here; untracked files never count as
     # dirty, so this is still the clean release.
     assert module.distribution_version(str(repo), "9.9.9") == "9.9.9"
@@ -344,12 +347,26 @@ def test_distribution_version_carries_the_sdist_record_forward(tmp_path):
     )
 
 
-def test_distribution_version_without_git_or_record_is_never_the_release(tmp_path):
+@pytest.mark.parametrize(
+    ("ref", "local"),
+    [
+        ("", "unknown"),
+        ("main", "unknown"),
+        ("v9.9.9", "unknown"),
+        ("a" * 39, "unknown"),
+        ("a" * 41, "unknown"),
+        ("g" * 40, "unknown"),
+        ("a" * 40 + "\n", "unknown"),
+        ("ABCDEF01" * 5, "gabcdef01abcd"),
+    ],
+)
+def test_distribution_version_from_an_action_archive(tmp_path, monkeypatch, ref, local):
     module = _load_hatch_build()
     root = tmp_path / "tarball"
     _copy_version_scheme(root)
+    monkeypatch.setenv("KLT_BUILD_ACTION_REF", ref)
     assert module.recorded_version(str(root)) is None
-    assert module.distribution_version(str(root), "9.9.9") == "9.9.9.dev0+unknown"
+    assert module.distribution_version(str(root), "9.9.9") == f"9.9.9.dev0+{local}"
 
 
 def test_version_from_pyproject_for_this_repo():

@@ -9,8 +9,9 @@ version, and -- the bug itself -- that an exact `==X.Y.Z` request against a
 local index holding both a clean-release and a post-tag build selects only
 the release, whose every runtime surface then agrees.
 
-Skipped when `uv` is unavailable. The builds need `hatchling`, which `uv`
-fetches into its isolated build environment (from its cache when warm).
+The action archive test runs the real pip install step in a fresh environment
+and runs DRC with the installed CLI. The builds need hatchling, and the pip
+install also needs access to this package's runtime dependencies.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 _ROOT = Path(__file__).resolve().parents[1]
 _UV = shutil.which("uv")
@@ -285,7 +287,9 @@ def test_post_tag_build_declares_a_distinct_public_version(artifacts):
     assert packaging_version.Version(wheel_version) > packaging_version.Version(_BASE)
 
 
-def test_wheel_rebuilt_from_an_unpacked_sdist_keeps_its_version(artifacts, tmp_path):
+def test_wheel_rebuilt_from_an_unpacked_sdist_keeps_its_version(
+    artifacts, tmp_path, monkeypatch
+):
     """Even with `PKG-INFO` removed (so hatchling cannot reuse it), the
     record the sdist carries preserves the originating checkout's version."""
     with tarfile.open(_sdist(artifacts["dev"])) as archive:
@@ -297,9 +301,70 @@ def test_wheel_rebuilt_from_an_unpacked_sdist_keeps_its_version(artifacts, tmp_p
     assert not (unpacked / ".git").exists()
     (unpacked / "PKG-INFO").unlink()
 
+    monkeypatch.setenv("KLT_BUILD_ACTION_REF", "f" * 40)
     out = tmp_path / "rebuilt"
     _build(unpacked, out, "--wheel")
     assert _wheel_version(_wheel(out)) == _wheel_version(_wheel(artifacts["dev"]))
+    probe = _install_and_probe(tmp_path, out, str(_wheel(out)))
+    assert probe["git_commit"] == artifacts["dev_commit"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="action uses shell: bash")
+def test_pinned_action_archive_installs_its_commit_in_drc_provenance(tmp_path):
+    """Run the composite install step with the files a runner archive carries."""
+    pin = "866d2c6fa6ee4271e0cda0073bd924c229bebf8e"
+    archive = tmp_path / "action"
+    archive.mkdir()
+    for name in ("src", "docs", "data"):
+        shutil.copytree(
+            _ROOT / name, archive / name, ignore=shutil.ignore_patterns("__pycache__")
+        )
+    for name in ("pyproject.toml", "hatch_build.py", "README.md", "LICENSE", "uv.lock"):
+        shutil.copy(_ROOT / name, archive)
+
+    venv = tmp_path / "venv"
+    _run(sys.executable, "-m", "venv", str(venv))
+    scripts = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join((str(scripts), os.environ["PATH"])),
+        "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        "GITHUB_SHA": "1" * 40,
+    }
+    env.pop("PYTHONPATH", None)
+    env.pop("KLT_BUILD_ACTION_REF", None)
+    action = yaml.safe_load((_ROOT / "action.yml").read_text())
+    step = next(s for s in action["runs"]["steps"] if s["name"] == "Install klt")
+    context = {
+        "${{ inputs.klt-version }}": "",
+        "${{ github.action_path }}": str(archive),
+        "${{ github.action_ref }}": pin,
+        "${{ github.sha }}": env["GITHUB_SHA"],
+    }
+    step_env = {name: context[value] for name, value in step["env"].items()}
+    log = _run("bash", "-c", step["run"], cwd=tmp_path, env={**env, **step_env})
+    klt = str(scripts / "klt")
+    version = _run(klt, "--version", cwd=tmp_path, env=env)
+    assert version.endswith(f".dev0+g{pin[:12]}")
+    assert f"klt installed: {version}" in log.splitlines()
+
+    layout = _ROOT / "tests/corpus/sky130/sky130_fd_sc_hd__inv_1.gds"
+    report = json.loads(
+        _run(
+            klt,
+            "drc",
+            str(layout),
+            "--deck",
+            "sky130",
+            "--format",
+            "json",
+            cwd=tmp_path,
+            env=env,
+        )
+    )
+    assert report["provenance"]["klt_version"] == version.removeprefix("klt ")
+    assert report["provenance"]["klt_git_commit"] == pin
+    assert report["provenance"]["klt_reinstall_spec"] is None
 
 
 def test_exact_pin_selects_only_the_tagged_release(artifacts, tmp_path):
