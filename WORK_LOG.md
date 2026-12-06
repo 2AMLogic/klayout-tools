@@ -11,6 +11,13 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **PR #9152**: feat(lvs): derive net anchors from the compared circuits
+- **PR #9150**: feat(lvs): declare missing abstract-cell pin labels in the request
+- **PR #9151**: fix(pex): errored delta rows reference remote jobs, not the job record
+- **PR #9143**: fix(sim): refuse a mismatched deck --attach job before touching -o
+- **PR #9127**: fix: promote committed-only provenance.input scalars to attest drift
+- **Issue #9146** (closed): LVS: derive regular-array net anchors from the inline comparison circuits
+- **Issue #9145** (closed): LVS: declare missing abstract-cell pin labels in the GDS request
 - **PR #9134**: fix(erc): name the wrong-rail tap in a substrate short's body.joins
 - **PR #9139**: docs: cite the packaged ASAP7 deck in two repair-pass docstrings
 - **PR #9138**: docs(place-and-route): fix the ASAP7 deck-verdict command references

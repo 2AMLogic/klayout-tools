@@ -100,6 +100,52 @@ def _power_port_parameters(
     }
 
 
+def _sibling_datatypes(layout: Any, layer: tuple[int, int]) -> list[tuple[int, int]]:
+    """The other datatypes of GDS layer ``layer[0]`` present in the layout,
+    datatype 20 first, then ascending -- the order ``klt lef-abstract``'s own
+    sibling lookup prefers (``lef_abstract._sibling_lef_layer``), so both
+    verbs resolve a label-purpose datatype to the same conductor (issue
+    #9154). PDK-free: ``socket-check`` reads no layer map, so it cannot tell
+    a drawing datatype from any other purpose."""
+    present = {
+        info.datatype
+        for info in (layout.get_info(index) for index in layout.layer_indexes())
+        if info.layer == layer[0]
+    }
+    present.discard(layer[1])
+    return [
+        (layer[0], datatype) for datatype in sorted(present, key=lambda d: (d != 20, d))
+    ]
+
+
+def _find_port(
+    layout: Any,
+    top_cells: list[Any],
+    layers: list[tuple[int, int]],
+    probe: Any,
+    region_cache: dict[tuple[int, int], Any],
+) -> tuple[Any, Any, tuple[int, int]] | None:
+    """``(merged region, port, layer)`` for the first of ``layers`` whose
+    merged region interacts with ``probe`` -- the port being that interacting
+    part -- else ``None``. Regions are memoised in ``region_cache`` by layer
+    tuple, so a sibling datatype shared by several pins is merged once."""
+    import klayout.db as kdb
+
+    for layer in layers:
+        if layer not in region_cache:
+            region = kdb.Region()
+            layer_index = layout.find_layer(layer[0], layer[1])
+            if layer_index is not None:
+                for cell in top_cells:
+                    region.insert(kdb.Region(cell.begin_shapes_rec(layer_index)))
+            region_cache[layer] = region.merged()
+        merged = region_cache[layer]
+        port = merged.interacting(probe)
+        if not port.is_empty():
+            return merged, port, layer
+    return None
+
+
 def _port_facts(
     layout: Any,
     top_cells: list[Any],
@@ -110,12 +156,20 @@ def _port_facts(
 ) -> dict[str, Any]:
     """Measure one supply pin's port geometry against the outline. Pure
     facts -- no parameter is applied here, so a consumer can re-grade them
-    under its own edge band/edges/layers (:func:`grade_power_ports`)."""
+    under its own edge band/edges/layers (:func:`grade_power_ports`).
+
+    The conductor is looked up on the pin's explicit ``metal_layer``, else on
+    its declared ``layer`` and then on that layer's other datatypes (issue
+    #9154): a pin declared on a label-purpose datatype has its strap on the
+    drawing datatype of the same GDS layer number. ``metal_layer`` reports
+    the layer the conductor was found on and ``metal_layer_source`` how it
+    was chosen, so ``allowed_layers`` grades the conductor's actual layer."""
     import klayout.db as kdb
 
     dbu_um = layout.dbu
     use, use_source = _supply_use(pin)
-    metal = pin["metal_layer"] or pin["layer"]
+    declared_metal = pin["metal_layer"]
+    metal = declared_metal or pin["layer"]
     label_violation = _pin_violation(pin, texts_by_name, dbu_um)
 
     facts: dict[str, Any] = {
@@ -124,6 +178,7 @@ def _port_facts(
         "use_source": use_source,
         "layer": _fmt_layer(pin["layer"]),
         "metal_layer": _fmt_layer(metal),
+        "metal_layer_source": "label_layer" if declared_metal is None else "declared",
         "x_um": pin["x"],
         "y_um": pin["y"],
         "label_found": label_violation is None,
@@ -134,21 +189,19 @@ def _port_facts(
         "channel_clear": None,
     }
 
-    if metal not in region_cache:
-        region = kdb.Region()
-        layer_index = layout.find_layer(metal[0], metal[1])
-        if layer_index is not None:
-            for cell in top_cells:
-                region.insert(kdb.Region(cell.begin_shapes_rec(layer_index)))
-        region_cache[metal] = region.merged()
-    merged = region_cache[metal]
-
     x_dbu = round(pin["x"] / dbu_um)
     y_dbu = round(pin["y"] / dbu_um)
     probe = kdb.Region(kdb.Box(x_dbu - 1, y_dbu - 1, x_dbu + 1, y_dbu + 1))
-    port = merged.interacting(probe)
-    if port.is_empty():
+    layers = [metal]
+    if declared_metal is None:
+        layers += _sibling_datatypes(layout, pin["layer"])
+    found = _find_port(layout, top_cells, layers, probe, region_cache)
+    if found is None:
         return facts
+    merged, port, conductor = found
+    if conductor != metal:
+        facts["metal_layer"] = _fmt_layer(conductor)
+        facts["metal_layer_source"] = "sibling_datatype"
 
     others = merged.not_interacting(probe)
     bbox = port.bbox()
@@ -210,7 +263,9 @@ def assess_power_port(
     with a clear approach channel (no other conductor on the same layer
     between the port and the edge). ``allowed_layers`` (``"layer/datatype"``
     strings, matched against the port's ``metal_layer`` or label ``layer``)
-    restricts which layers count; ``None`` allows any.
+    restricts which layers count; ``None`` allows any. ``metal_layer`` names
+    the layer the conductor was found on -- a sibling datatype when the
+    label's own carries none -- so the restriction grades that layer.
 
     Pure: reads only the JSON fact record, so ``klt signoff`` grades a cited
     envelope with exactly this function under its own parameters.
