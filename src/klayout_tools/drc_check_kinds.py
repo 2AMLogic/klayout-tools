@@ -57,7 +57,9 @@ _ANTENNA_CHECKS = {"antenna"}
 # every distance check above, so `run_drc()` reports them through the same
 # edge-pair path -- but neither reads `threshold_dbu` (see `DrcRule.grid_um`/
 # `angle_limit_deg`), so they are dispatched ahead of `_run_check` rather
-# than inside it.
+# than inside it. `_run_vertex_check` likewise takes the layout's own `dbu`
+# rather than a scale: `"ongrid"` measures against it, and `_run_check`'s
+# `dbu_scale` has already divided it out.
 #
 # `"ongrid"` is the manufacturing-grid check the open PDKs' own shipped
 # KLayout decks declare as an on-by-default rule group (sky130's
