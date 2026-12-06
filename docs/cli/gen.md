@@ -1338,7 +1338,11 @@ The body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
 neighbouring rows' `SAB` overlap and merge. A gf180mcu `res_array` cell is
 therefore `0.22` µm taller on each side and `0.20` µm longer than before; with
 `flavor` `1k`/`2k`/`3k` it reports no `SB.*` violation from the PDK's
-`run_drc.py`. (`generic` still reports `PRES.5`/`PRES.6`/`PP.9`, which are not
+`run_drc.py` except `SB.13`, the minimum `SAB` area of `2` µm². That one fails
+on the default geometry, where the `SAB` is `length_um` by `width_um + 0.44` µm
+(`1.72` µm²): the PDK deck reports `SB.13` and the curated deck `sab.area.1`
+(#9059) on every flavour, and the generator fix is tracked in #9085.
+(`generic` still reports `PRES.5`/`PRES.6`/`PP.9`, which are not
 salicide-block rules.) sky130 and sg13g2 output is unchanged.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn over each body |

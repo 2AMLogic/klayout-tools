@@ -1705,9 +1705,10 @@ stability statement, concrete precedents, and drift-detection guidance, and
     deck does *not* check, and are covered only to the extent their source
     text lives in a hashed file.
     Where a deck assembles one from a sibling module `DRC_RULE_SOURCES` does
-    not name (e.g. `gf180mcu`, which declares none), adding or removing an
-    entry can leave `content_hash` unchanged, so citing the hash next to such
-    a list does not make that list drift-detectable. Compare the emitted list
+    not name (e.g. the `gf180mcu` disclosure lists, whose sibling modules the
+    tuple does not list), adding or removing an entry can leave
+    `content_hash` unchanged, so citing the hash next to such a
+    list does not make that list drift-detectable. Compare the emitted list
     itself when its exact contents matter.
   - `path` (issue #3785, optional, additive) — the `{path, scope}` envelope
     (`env_provenance.repo_relative_path`) of the resolved deck file, emitted
