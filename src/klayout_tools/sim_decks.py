@@ -78,6 +78,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -1657,17 +1658,12 @@ def _recover_failed_deck_job(
     status: dict[str, Any],
     *,
     outdir: str,
-    runner: remote_transport.CommandRunner | None,
+    read_report: Callable[[str], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Bounded, collection-only recovery after a terminal job failure: one outputs
-    download; a complete deck report in it wins (evidence beats the state label) and
-    its unit trees replace ``outdir/<id>/``; otherwise the job's klt error envelope
-    (report.json or the stderr tee) is attached to every unit's diagnostic and every
-    unit directory in ``outdir`` is cleared (no previous run's files may pose as this
-    job's evidence). Never resubmits and never raises -- a collection problem is
-    recorded on the units while the primary job failure stays authoritative. The
-    caller fills in the report's ``outdir``; ``environment.remote`` carries the runner
-    identity read from the collected outputs."""
+    """Download outputs once. A usable deck report and its unit trees take
+    precedence over the job's failure state. An attach mismatch propagates
+    before installation. Without a usable report, clear stale unit trees
+    and report the job failure with any recovered runner diagnostic."""
     units = worker_request[DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -1683,10 +1679,10 @@ def _recover_failed_deck_job(
     }
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            sim_batch.collect_outputs(config, job_id, collected, runner=runner)
+            sim_batch.collect_outputs(config, job_id, collected)
             environment.update(sim_batch._read_job_identity(collected, worker_request))
             try:
-                report = _read_deck_report(collected)
+                report = read_report(collected)
             except sim_batch.BatchError:
                 # Not a deck report: the preflight (or klt itself) writes
                 # its klt error envelope to report.json, so classify that
@@ -1788,13 +1784,12 @@ def _collect_decks_batch(
     *,
     outdir: str,
     prelaunch: dict[str, Any] | None = None,
+    read_report: Callable[[str], dict[str, Any]] = _read_deck_report,
 ) -> dict[str, Any]:
-    """Poll ``job_id`` to a terminal state and collect its deck report --
-    the second half of a blocking batch run, and the whole of ``--attach``.
-    Raises :class:`~klayout_tools.sim_batch.BatchError` on a transport
-    failure; a failed or timed-out job returns a report instead. A submit path
-    passes its pre-launch ``feature_diagnostic`` as ``prelaunch``; ``--attach``
-    has none."""
+    """Poll and collect a deck job. Transport errors raise ``BatchError``.
+    Failed or timed-out jobs return a recovered or synthesized report.
+    Submits pass a pre-launch feature diagnostic. Single-job attaches
+    supply a reader that checks deck IDs before installing artifacts."""
     units = worker_request[DECKS_FIELD]
     try:
         status = sim_batch.poll_status(config, job_id)
@@ -1827,12 +1822,17 @@ def _collect_decks_batch(
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
     ):
         report = _recover_failed_deck_job(
-            config, job_id, worker_request, status, outdir=outdir, runner=None
+            config,
+            job_id,
+            worker_request,
+            status,
+            outdir=outdir,
+            read_report=read_report,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
-            report = _read_deck_report(collected)
+            report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
                 **sim_batch._read_job_identity(collected, worker_request),

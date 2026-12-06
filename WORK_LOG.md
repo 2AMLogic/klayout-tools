@@ -11,6 +11,26 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **PR #9134**: fix(erc): name the wrong-rail tap in a substrate short's body.joins
+- **PR #9139**: docs: cite the packaged ASAP7 deck in two repair-pass docstrings
+- **PR #9138**: docs(place-and-route): fix the ASAP7 deck-verdict command references
+- **PR #9119**: feat: run options.initial_state on the Verilog-bench path
+- **PR #9129**: feat(sim): add a crossings pulse_width reduction and pulse_width.max selector
+- **PR #9132**: fix(signoff): refuse --cwd/--timeout-s with every mode but --record-run
+- **PR #9126**: docs(place-and-route): record the ASAP7 v0.10.0 deck residual after a successful route
+- **PR #9136**: fix(lvs): resolve unnamed layout nets named in hints.same_nets
+- **PR #9120**: build(eda-sim): bump pinned klayout_tools to 0.10.0 and image to 0.1.1
+- **PR #9130**: docs(action): document the native deck selection in release notes and a hosted die DRC timing
+- **PR #9131**: fix: preserve the action commit in archive-built klt wheels
+- **Issue #9112** (closed): Daily canary inventory check failed
+- **Issue #5730** (closed): klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift
+- **PR #9123**: fix(sim): stop submitting deck shards after a runner version refusal
+- **PR #5987**: test(signoff): preserve drift reporting for legacy item-1 attestations
+- **PR #9118**: fix(ci): register four public GF180 canaries missing from the manifest
+- **Issue #8748** (closed): klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section
+- **Issue #8481** (closed): klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
+- **PR #8542**: feat(signoff): serve attested commands from a job-scoped run ledger
+- **Issue #8727** (closed): klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run'
 - **Issue #6902** (closed): signoff: a matching sky130 klayout-runset LVS report can never grade item 4 or 11 met (zero-instance declared classes, case-different census, sky130.lvs not pinned)
 - **Issue #8327** (closed): Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
 - **PR #8401**: refactor(drc): route implant-extension conversions through _foundry_dbu, drop dead far branch

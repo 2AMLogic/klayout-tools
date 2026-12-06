@@ -258,7 +258,7 @@ def _check_sdf_time_units(
             sources,
             includes,
             defines,
-            user_build_args,
+            ["-gspecify", "-ginterconnect", *user_build_args],
             cocotb_build_dir,
         )
     except FunctionalVerificationError as exc:

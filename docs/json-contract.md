@@ -2287,7 +2287,7 @@ which reads the input field only (`signoff.py`'s `_INPUT_ARTIFACT_FIELDS`).
 | `place-and-route` | `netlist` — the input netlist `provenance.input.content_hash` pins (additive, no bump) | 1 | #3751 |
 | `sta` | `def_path`, `verilog_path`, `spef_path` (`null` when the request does not use that input) | 2 | #2879 (moved from the plain-string table; schema-1 evidence carries absolute strings) |
 | `sta` | `sdf` / `corners[].sdf` — a written output: the envelope plus `content_hash` (`null` unless `request.sdf: true`; additive, no bump) | 2 | #2886 |
-| `functional-verification` | `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml`, `mutation_testing.results[].log_path` (`{path: null, scope: "absent"}` when there is none, e.g. `results_xml` on the Verilog-bench path; `--format text` still prints the real paths), and (schema_version 3, #5784) the echoed *inputs*: `environment.sdf.file`, `environment.initial_state.netlist`, and `environment.source_defines` — the last retyped from an absolute-path-keyed object to a list of `{"source": <envelope>, "defines": {...}}` (an envelope cannot be a JSON object key, and a source outside the repo has no path to key on; `[]` when absent). The `environment.{results_xml,test_log,build_log}` and `initial_state.runs[].results_xml` envelopes also carry an additive `sha256` (`sha256:<hex>` of the file as written, `null` when it was not produced, #4931). These fields and `environment.sources[]` use the repo containing the base for relative paths in the request. By default the base is the request file's directory, or the invoking directory for stdin and inline JSON, whose envelopes can therefore differ between invocations. `--base-dir` overrides either default. The same request file with its default base, or a fixed absolute `--base-dir`, keeps the classification repo stable. A relative `-o/--outdir` follows the invoking directory, so an artifact's path or scope can still change. If the base is outside every repo, present paths have scope `external` (#6762). Version 4 adds `coverage.info_path` in the same hashed envelope, anchored to the request repo | 4 | #4279 (moved from the plain-string table; schema-1 evidence carries absolute strings), #5784 (the echoed inputs; schema-2 evidence carries absolute strings) |
+| `functional-verification` | `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml`, `mutation_testing.results[].log_path` (`{path: null, scope: "absent"}` when there is none, e.g. `results_xml` on the Verilog-bench path, and every `initial_state.runs[].results_xml` there, issue #9111; `--format text` still prints the real paths), and (schema_version 3, #5784) the echoed *inputs*: `environment.sdf.file`, `environment.initial_state.netlist`, and `environment.source_defines` — the last retyped from an absolute-path-keyed object to a list of `{"source": <envelope>, "defines": {...}}` (an envelope cannot be a JSON object key, and a source outside the repo has no path to key on; `[]` when absent). The `environment.{results_xml,test_log,build_log}` and `initial_state.runs[].results_xml` envelopes also carry an additive `sha256` (`sha256:<hex>` of the file as written, `null` when it was not produced, #4931). These fields and `environment.sources[]` use the repo containing the base for relative paths in the request. By default the base is the request file's directory, or the invoking directory for stdin and inline JSON, whose envelopes can therefore differ between invocations. `--base-dir` overrides either default. The same request file with its default base, or a fixed absolute `--base-dir`, keeps the classification repo stable. A relative `-o/--outdir` follows the invoking directory, so an artifact's path or scope can still change. If the base is outside every repo, present paths have scope `external` (#6762). Version 4 adds `coverage.info_path` in the same hashed envelope, anchored to the request repo | 4 | #4279 (moved from the plain-string table; schema-1 evidence carries absolute strings), #5784 (the echoed inputs; schema-2 evidence carries absolute strings) |
 | `array-check` | `file` (the hashed input layout) | 2 | #5788 |
 
 **Plain-string fields** — intentionally unchanged:
@@ -2634,7 +2634,12 @@ All eight share one contract:
   committed `--engine klayout` report predates issue #5660 (no
   `provenance.klayout_module_version`) — that change redefined the flag's
   input from the pip wheel to the standalone binary, so a pre- and a
-  post-change value are not comparable. The
+  post-change value are not comparable. One case moves a field the other
+  way: with a `shape_mismatch` present, `klt signoff --attest --check`
+  reports a committed-only scalar under `provenance.input` in `drift[]`
+  (issue #6627) — there the binding's key set is itself the evidence that
+  changed — so that response never pairs `shape_mismatch` with
+  `status: "match"`. The
   `--format text` renderer lists the skipped field names in a
   `not compared:` block, so a non-zero exit always means "something that
   could be compared did not match".
@@ -3518,6 +3523,29 @@ No existing field changes name, type or meaning, so **no
 `schema_version` bump**. See [`cli/pex.md`](cli/pex.md)'s
 `--resistance-network` and [`cli/extract.md`](cli/extract.md)'s "Reduced
 terminal networks" paragraphs.
+
+### `klt pex` `delta[].error.remote` job reference (issue #9142)
+
+`remote` on an errored `delta[]` row **narrows** from a verbatim copy of the
+blamed side's whole `environment.remote` to a reference to its jobs:
+`{"job_id": "<id>"}` for a single job, or `{"job_ids": [...]}` for a sharded
+`fleet[]` — one slot per shard in fleet order, `null` where a shard was lost
+or reports no usable job id (a nonempty string). The key is omitted when the
+side names no usable job id: a local run, an empty fleet, a fleet of only lost
+or instance-only shards, a single record without a job id. Before this change
+a sharded batch leg repeated every shard's job record and
+`worker_environment` on each of its errored rows (one run reported in issue
+#9142: 180 byte-identical 14.5 KB blocks, 2.68 MB of a 4.77 MB envelope).
+The job identity [`cli/pex.md`](cli/pex.md) documented for the key — the
+batch job id — is kept (`job_id` for a single job, `job_ids` for a fleet's
+shards), and nothing leaves the envelope: the complete record was never
+row-only and stays once per leg at
+`testbenches[].sides.<side>.environment.remote`. A consumer that read other
+keys off `error.remote` (a `fleet[]` entry, `worker_environment`, instance
+metadata) must read them from that side record instead, so this is a
+narrowing rather than a purely additive change. The top-level payload shape
+and the documented job identity are unchanged, so **no `schema_version`
+bump**: `klt pex` stays at `2`.
 
 ### `klt corner-matrix check` coverage verdict (issue #5865)
 

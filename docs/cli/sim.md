@@ -1858,11 +1858,21 @@ for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
-in); the request must declare the same decks the job ran, or it fails with
-`error.code: "attach_request_mismatch"`. `--resume` is refused with
-`--submit-only` and `--attach`. `--wait-for-capacity` is refused with
-`--attach` (attach launches nothing, so there is no capacity to wait for) but
-combines with `--submit-only`.
+in). Before polling the job, `klt` compares the requested deck IDs, in
+order, with the job's submitted request (`inputs/request.json`). When the
+job produces a deck report, `klt` also compares its unit IDs with the
+requested IDs while the artifacts are still in a temporary directory.
+Either mismatch returns `error.code: "attach_request_mismatch"`
+and preserves every file under the outdir
+([#9140](https://github.com/2AMLogic/klayout-tools/issues/9140)). One shard of
+a split deck list, attached by its job id with the whole request, therefore
+leaves the other shards' unit directories as they are; collect a split run
+through its shard map (`--attach <batch-shards.json>`). A job whose submitted
+request cannot be read, or is not a deck-list request, is not attached
+either: it fails with `batch backend failed: …`, likewise before the outdir
+is touched. `--resume` is refused with `--submit-only` and `--attach`.
+`--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
+there is no capacity to wait for) but combines with `--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -6604,7 +6614,8 @@ runs -- `--dry-run` included), quoting the expression and the exact
 crossing *series*, or a supply-relative `level`
 (`{"frac_of": "vdd", "fraction": 0.5}`) resolved per corner. Note a
 `crossings` entry's `value` is the **count** of crossings, not a time (unless
-`crossings.value_from` grades a period/frequency reduction instead — see
+`crossings.value_from` grades a period, frequency or pulse-width reduction
+instead — see
 "Threshold-crossing time series"); the times are on its `crossings.times[]`
 array.
 
@@ -7195,7 +7206,7 @@ declaration returns the whole ordered list instead:
 | `edge`   | no       | `"rise"` (default), `"fall"`, or `"either"`. |
 | `from`/`to` | no    | Window, inclusive, in seconds: a number or a SPICE time literal (`"10n"`). A crossing outside it is not counted. |
 | `max`    | no       | Cap on the returned times, integer in `[1, 100000]`; default `1000`. |
-| `value_from` | no   | `"period.mean"` or `"frequency"` (issue #6913): the entry's graded `value` becomes that reduction of the series instead of the crossing count. Refused on `dc` and for any other value, before any run — see "Grading a reduction (`crossings.value_from`)". |
+| `value_from` | no   | `"period.mean"`, `"frequency"` or `"pulse_width.max"` (issues #6913, #9115): the entry's graded `value` becomes that reduction of the series instead of the crossing count. Refused on `dc` and for any other value, before any run — see "Grading a reduction (`crossings.value_from`)". |
 
 **Sampled-offset `level`.** `{"sample_at": "50n", "offset": -0.9}` is the
 signal's own value at `sample_at` (a number of seconds or a SPICE time literal),
@@ -7297,24 +7308,108 @@ member:
 
 ### Reductions (`crossings.reduce`)
 
-Add `"reduce": ["period", "cycle_to_cycle", "tie"]` (any subset; unknown names
-are refused by name) to a `crossings` object and the entry gains
-`crossings.reductions`, computed over the returned (interpolated) `times`. The
-member is absent when `reduce` is not requested; `value` stays the crossing
-count unless `value_from` selects a reduction (next section). With `k` = 1
-for `edge` `rise`/`fall` and 2 for `either` (a full cycle spans two edges),
-and `t` the returned `times` (so a `truncated` series is reduced over the
-returned part only):
+Add `"reduce": ["period", "cycle_to_cycle", "tie", "pulse_width"]` (any
+subset; unknown names are refused by name) to a `crossings` object and the
+entry gains `crossings.reductions`. `period`, `cycle_to_cycle` and `tie` are
+computed over the returned (interpolated) `times`; `pulse_width` over the
+signal's own samples (next section). The member is absent when `reduce` is
+not requested; `value` stays the crossing count unless `value_from` selects
+a reduction ("Grading a reduction" below). With `k` = 1 for `edge`
+`rise`/`fall` and 2 for `either` (a full cycle spans two edges), and `t` the
+returned `times` (so a `truncated` series is reduced over the returned part
+only):
 
 | Name | Definition | Fields |
 |------|------------|--------|
 | `period` | `t[i+k] - t[i]` | `n`, `mean`, `std` (**population** std, divisor `n`), `min`, `max` |
 | `cycle_to_cycle` | `period[i+1] - period[i]` | `n`, `rms`, `peak` (largest absolute value) |
 | `tie` | `t[i] - (a + b*i)`, `(a, b)` the least-squares line over all returned crossings | `n`, `rms`, `peak_to_peak`, `fit_period` (`k*b`) |
+| `pulse_width` | duration of each excursion above (`rise`) or below (`fall`) the level, clipped to the window; not derived from `t` | `n`, `min`, `max`, `mean` |
 
 A reduction without enough crossings (`period` needs `k+1`, `cycle_to_cycle`
 `k+2`, `tie` 3) is `{"omitted": "<reason>"}`, never zeros. For `either`, a
 duty cycle away from 50 % appears as TIE. All values are seconds.
+
+### Pulse width (`pulse_width`)
+
+Issue [#9115](https://github.com/2AMLogic/klayout-tools/issues/9115). The
+longest contiguous time a transient signal spends above (or below) a level
+is a per-event quantity: `.meas ... TRIG/TARG` grades one event per card, an
+integral over the window adds short events into one long one, and reading
+the run length off `expr` needs `analysis.linearize`, which resamples every
+other expression's plot too. `pulse_width` is measured from the samples
+`crossings` already reads inside the corner, so it needs neither.
+
+- **Polarity.** `edge` names the side measured: `"rise"` (the default) is
+  the time **strictly above** the resolved `level`, `"fall"` the time
+  **strictly below** it. `"either"` is refused before any run (`--dry-run`
+  included) with a message naming the two valid choices: it alternates the
+  excursions above and below the level, so there is no single side to time.
+- **Interpolation and clipping.** An excursion opens where the signal,
+  linearly interpolated between two solver samples, reaches the level and
+  closes where it leaves it; one already open at the first sample, or still
+  open at the last, reaches that sample. Each excursion is clipped to the
+  intersection of the `from`/`to` window and the sampled time span, so a
+  window that cuts a pulse short contributes only the part inside it. A
+  sample exactly on the level marks the pulse boundary at its recorded
+  timestamp. A span at the threshold adds no duration and separates two
+  excursions.
+- **Reported fields.** `crossings.reductions.pulse_width` carries `n`,
+  `min`, `max` and `mean`, in seconds, over the excursions of positive
+  duration inside the window. They are computed from the samples over the
+  whole window whether or not `crossings.max` truncates the returned
+  `times`: the returned edge list has no opposite polarity and no starting
+  state, so it could not yield them.
+- **Empty and invalid windows.** A valid window in which the signal never
+  reaches the selected side reports `{"n": 0, "min": null, "max": 0,
+  "mean": null}`: a gradeable 0 s, not an error. A window entirely on the
+  selected side yields one pulse for its full duration. A window that shares
+  no instant with the sampled span (entirely before the first sample or
+  after the last) is `status: "error"` with a `code: "measurement"`
+  diagnostic naming the window and the span, never a `0` that would pass a
+  `limits.max`. A non-finite signal sample also produces a measurement
+  error if it falls inside the window or is needed to interpolate a boundary.
+- **Transient only.** Like the other reductions, `pulse_width` is refused on
+  a `dc` sweep before any run.
+
+To grade the longest excursion, select its maximum. The request below
+bounds the time `v(reset)` stays high, however many reset pulses a corner
+produces:
+
+```json
+{
+  "name": "reset_high_dwell",
+  "unit": "s",
+  "spec_row": "RESET-4",
+  "limits": {"max": 5e-6},
+  "crossings": {
+    "signal": "v(reset)",
+    "level": 0.9,
+    "edge": "rise",
+    "from": "200n",
+    "value_from": "pulse_width.max"
+  }
+}
+```
+
+`value_from: "pulse_width.max"` asks for the reduction by itself (`reduce`
+may list it as well) and makes the entry's `value` the longest excursion in
+seconds, so `limits`, `plausible_range`, Monte Carlo statistics and
+`klt signoff`'s `spec_row` grade it like any scalar. With `reduce` alone the
+entry's `value` stays the crossing count and the durations ride
+`crossings.reductions`. On a trace that crosses 0 V at 1, 4, 10 and 13 s,
+read over the window `[0.5 s, 13.75 s]`, `edge: "rise"` reports widths 0.5,
+6 and 0.75 s (`max` 6 s, `n` 3) and `edge: "fall"` widths 3 and 3 s.
+
+**Runner version.** `pulse_width` lands after `v0.10.0` and is the mandatory
+batch runner feature `crossings_pulse_width` (first release segment
+`0.10.1`), whether it is asked for through `reduce` or through the selector.
+On `batch` and `remote` a runner that predates it is refused whatever
+`runner_version_check` says: before launch when the published image is known
+to be older, otherwise by the worker's own preflight before `klt sim` runs.
+That preflight also dry-runs a minimal request carrying
+`"value_from": "pulse_width.max"`, so a development runner that reports the
+same release segment but predates the selector is refused as well.
 
 ### Grading a reduction (`crossings.value_from`)
 
@@ -7345,14 +7440,16 @@ reads:
 | (absent)         | crossing count (unchanged default; every existing request and committed record is byte-identical) |
 | `"period.mean"`  | `crossings.reductions.period.mean`, seconds |
 | `"frequency"`    | `1 / reductions.period.mean`, Hz |
+| `"pulse_width.max"` | `crossings.reductions.pulse_width.max`, seconds (issue #9115; see "Pulse width") |
 
-- `value_from` **implies** the `period` reduction is computed and reported on
+- `value_from` **implies** the reduction it names is computed and reported on
   the entry (`crossings.reductions.period` appears as evidence even when
-  `reduce` does not list it); a declared `reduce` list is still honoured
-  alongside. The window is the existing `from`/`to` — that is where
-  start-up edges are excluded — and the existing `max` cap applies (a
-  `truncated` series is reduced over the returned edges only, so size `max`
-  above the edge count you intend to grade).
+  `reduce` does not list it; `reductions.pulse_width` likewise); a declared
+  `reduce` list is still honoured alongside. The window is the existing
+  `from`/`to` — that is where start-up edges are excluded. For the period
+  selectors the existing `max` cap applies (a `truncated` series is reduced
+  over the returned edges only, so size `max` above the edge count you
+  intend to grade); `pulse_width` ignores it.
 - `limits`, `plausible_range`, Monte Carlo statistics and `spec_row` all read
   the entry's `value`, so they grade the period/frequency with no further
   declaration. The entry's `unit` stays whatever the request declared — set
@@ -7366,9 +7463,10 @@ reads:
   on that side (see [`pex.md`](pex.md) → "Oscillators: a `crossings`
   measurement is delta'd on its `value`").
 - **Refused before any run** (exit 1, `--dry-run` included): a `value_from`
-  that is not exactly `"period.mean"` or `"frequency"` (by name), and any
-  `value_from` on a `dc` analysis (next to the `crossings.reduce`-on-dc
-  refusal; the dc `value` stays the first crossing abscissa).
+  that is not exactly `"period.mean"`, `"frequency"` or `"pulse_width.max"`
+  (by name), `pulse_width` under `edge: "either"`, and any `value_from` on a
+  `dc` analysis (next to the `crossings.reduce`-on-dc refusal; the dc `value`
+  stays the first crossing abscissa).
 - **Runner version:** `value_from` first ships in `klt` v0.9.3 (it is not in
   v0.9.2). On the `batch` backend it is a mandatory runner feature
   (`crossings_value_from`): a fleet runner older than v0.9.3 is refused
@@ -7376,6 +7474,9 @@ reads:
   diagnostic. Before running the user deck, batch and remote workers also
   dry-run a minimal local request to verify that the installed CLI understands
   the selector. This distinguishes development builds with the same version prefix.
+  `pulse_width.max` (and `reduce: ["pulse_width"]`) lands after `v0.10.0` and
+  is the mandatory feature `crossings_pulse_width`, floor `0.10.1`, with its
+  own probe request — see "Pulse width".
 - Additive request field reading the existing `value` slot: no
   `schema_version` bump.
 
@@ -7389,7 +7490,8 @@ jitter. A segment is a rising crossing when `y0 < level <= y1` and a falling
 one when `y0 > level >= y1`: a sample exactly on the level counts once, and a
 signal that merely *starts* above the level has no crossing at t=0.
 Reductions over the series (period, cycle-to-cycle, TIE) are not computed
-here — see issue #56; they can consume `times` directly.
+here — see issue #56; they can consume `times` directly. `pulse_width`
+cannot: it reads the same samples, not the edge list (issue #9115).
 
 ### What `klt sim` generates, and why it works off-host
 

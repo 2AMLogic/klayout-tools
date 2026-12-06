@@ -328,40 +328,59 @@ def test_prelaunch_refuses_crossings_value_from_on_an_old_image(tmp_path, monkey
         assert "the request was not submitted and no instance was launched" in message
 
 
+#: (selector, worker CLI version, registry feature) -- one row per selector.
+_CROSSINGS_SELECTORS = [
+    ("period.mean", "0.9.3.dev1", "crossings_value_from"),
+    ("pulse_width.max", "0.10.1.dev1", "crossings_pulse_width"),
+]
+
+
+def _selector_request(selector: str) -> dict:
+    crossings = {"signal": "v(ro1)", "level": 0.9, "value_from": selector}
+    return {
+        **_CROSSINGS_VALUE_FROM_REQUEST,
+        "measurements": [{"name": "f_ro1", "crossings": crossings}],
+    }
+
+
+@pytest.mark.parametrize(("selector", "worker", "feature"), _CROSSINGS_SELECTORS)
 @pytest.mark.parametrize("backend", ["batch", "remote"])
 @pytest.mark.parametrize("accepts_selector", [False, True])
 def test_crossings_preflight_checks_the_worker_parser(
-    tmp_path, backend, accepts_selector
+    tmp_path, backend, accepts_selector, selector, worker, feature
 ):
     from klayout_tools.sim_batch_contract_preflight import (
         remote_feature_preflight,
         runner_preflight_script,
     )
 
-    worker = tmp_path / "klt"
-    worker.write_text(
+    request = _selector_request(selector)
+    worker_cli = tmp_path / "klt"
+    worker_cli.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = "--version" ]; then echo "klt 0.9.3.dev1"; exit 0; fi\n'
+        f'if [ "$1" = "--version" ]; then echo "klt {worker}"; exit 0; fi\n'
         'test "$1" = sim && grep -Fq "value_from" "$2" || exit 1\n'
         'test -f "$(dirname "$2")/deck.spice" || exit 1\n'
         'test "$3 $4 $5" = "--backend local --dry-run" || exit 1\n'
         'touch "$EDA_OUTPUT_DIR/probed"\n'
-        + ("exit 0\n" if accepts_selector else "exit 1\n")
+        # Refusing, the CLI rejects exactly this selector (accepts the other).
+        + (f'! grep -Fq "{selector}" "$2"\n' if not accepts_selector else "exit 0\n")
     )
-    worker.chmod(0o755)
+    worker_cli.chmod(0o755)
     environment = dict(
         os.environ,
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         EDA_OUTPUT_DIR=str(tmp_path),
         TMPDIR=str(tmp_path),
     )
-    request = _CROSSINGS_VALUE_FROM_REQUEST
 
     def preflight(req):
         if backend == "remote":
             return remote_feature_preflight(req)
         return runner_preflight_script(
-            "0.9.3", enforce=True, required_features=tuple(sb._request_features(req))
+            worker.removesuffix(".dev1"),
+            enforce=True,
+            required_features=tuple(sb._request_features(req)),
         )
 
     plain = subprocess.run(["bash", "-c", preflight({}) + " true"], env=environment)
@@ -376,12 +395,18 @@ def test_crossings_preflight_checks_the_worker_parser(
     assert (tmp_path / "launched").exists() == accepts_selector
     assert result.returncode == (0 if accepts_selector else 87)
     if not accepts_selector:
-        assert "crossings_value_from" in result.stderr
+        assert feature in result.stderr
     assert not list(tmp_path.glob("*/probe.json"))
 
 
 @pytest.mark.parametrize(
-    "feature", ["crossings_value_from", "eye_step_or_phase", "osdi_pdk_relative"]
+    "feature",
+    [
+        "crossings_value_from",
+        "crossings_pulse_width",
+        "eye_step_or_phase",
+        "osdi_pdk_relative",
+    ],
 )
 @pytest.mark.parametrize("supported", [True, False], ids=["accept", "refuse"])
 def test_same_release_runner_probes_the_requested_sim_feature(
@@ -408,8 +433,11 @@ request = Path(sys.argv[2])
 doc = json.loads(request.read_text())
 assert (request.parent / doc["netlist"]).read_text().strip()
 feature = os.environ["PROBE_FEATURE"]
+crossings = doc.get("measurements", [{}])[0].get("crossings")
 if feature == "crossings_value_from":
-    assert doc["measurements"][0]["crossings"]["value_from"] == "period.mean"
+    assert crossings["value_from"] == "period.mean"
+elif feature == "crossings_pulse_width":
+    assert crossings["value_from"] == "pulse_width.max"
 elif feature == "eye_step_or_phase":
     assert doc["analysis_steps"][0]["measurements"][0]["eye"]["phase"] == "500p"
 elif feature == "osdi_pdk_relative":
@@ -427,7 +455,10 @@ sys.exit(int(os.environ["PROBE_EXIT"]))
     )
     worker.chmod(0o755)
     log = tmp_path / "validated"
-    shell = "rv=0.9.3.dev10; " + _mandatory_feature_probe_shell((feature,))
+    # Each feature is probed at its own floor: an older `rv` is refused on
+    # version alone and never reaches the probe.
+    rv = {"crossings_pulse_width": "0.10.1.dev10"}.get(feature, "0.9.3.dev10")
+    shell = f"rv={rv}; " + _mandatory_feature_probe_shell((feature,))
     proc = subprocess.run(
         ["bash", "-c", shell + 'printf "%s" "$mmiss"'],
         env={

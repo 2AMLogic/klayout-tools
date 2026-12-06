@@ -275,11 +275,10 @@ def add_signoff_parser(
     signoff_parser.add_argument(
         "--cwd",
         metavar="DIR",
-        default=".",
         help=(
             "with --record-run: the command's working directory, "
             "repository-relative like an inventory command's cwd (default: "
-            "the repository root)."
+            "the repository root). Refused with every other mode."
         ),
     )
     signoff_parser.add_argument(
@@ -289,7 +288,7 @@ def add_signoff_parser(
         help=(
             "with --record-run: the command's time limit in seconds, "
             "positive and at most 21600 like an inventory command's "
-            "timeout_s (default: 1800)."
+            "timeout_s (default: 1800). Refused with every other mode."
         ),
     )
     add_skip_local_only_argument(signoff_parser)

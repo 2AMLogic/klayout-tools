@@ -31,6 +31,7 @@ from . import (
 from .sim_batch_contract import (
     REQUEST_FEATURE_MIN_RUNNER_VERSION,
 )
+from .sim_crossings_reduce import pulse_width_measurements
 
 # --------------------------------------------------------------------------- #
 # job.json (2am's shell-command contract)
@@ -187,6 +188,7 @@ def _runner_gate_release(version: str) -> str | None:
 #: ``crossings_value_from`` (``measurements[].crossings.value_from``, #6913)
 #: likewise first ships in ``0.9.3``; an older runner would reject the unknown
 #: key (at best) or grade the raw crossing count, hence mandatory.
+#: ``crossings_pulse_width`` (#9115) lands after v0.10.0, so its floor is 0.10.1.
 #: Scanned mismatch_params (#5486) and exclusive_bounds (#7645) require 0.9.3.
 def _step_measurements(request: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for step in request.get("analysis_steps") or []:
@@ -264,6 +266,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
             for spec in request.get("measurements") or []
         ),
     ),
+    "crossings_pulse_width": ((0, 10, 1), _declared(pulse_width_measurements)),
     "post_commands": (
         (0, 9, 3),
         lambda request: sim_post_commands.is_declared(request.get("analysis")),
@@ -338,6 +341,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "snm",
         "slope_band",
         "crossings_value_from",
+        "crossings_pulse_width",
         "exclusive_bounds",
         "osdi_pdk_relative",
         "search",
