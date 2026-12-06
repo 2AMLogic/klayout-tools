@@ -43,6 +43,9 @@ the caller left unpinned:
   request is run once at the caller's output (outside the search budget),
   so the response and the written GDS are exactly what replaying the
   suggestion through the ordinary command produces.
+* **An incomplete search publishes its closest trial** (#9071): when no
+  assignment routes every net, a trial that left fewer nets open than the
+  request is published as ``closest_trial``, a partial mapping to pin.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ from functools import partial
 from itertools import chain
 from typing import Any, NamedTuple
 
+from . import gen_compose_layer_suggest_closest as _closest
 from . import gen_compose_well_tap as _well_tap
 from ._jsonnum import is_int
 from .gen_compose_base import GenComposeError, LayerRuleError
@@ -151,6 +155,7 @@ def compose_with_layer_suggestions(
         )
     # +1: the repaired request as written, a trial beyond the combinations.
     space = (len(roles) + 1) ** len(searchable) + (1 if repairs else 0)
+    open_nets = baseline if isinstance(baseline, list) else []
 
     search = _search_for_assignment(
         search_request,
@@ -158,7 +163,7 @@ def compose_with_layer_suggestions(
         searchable,
         roles,
         budget,
-        baseline if isinstance(baseline, list) else [],
+        open_nets,
         compose_trial,
         repaired=bool(repairs),
     )
@@ -179,7 +184,7 @@ def compose_with_layer_suggestions(
         )
         resolved = {
             "status": _STATUS_RESOLVED,
-            "assignments": _assignments(labels, roles, search.winner),
+            "assignments": _closest.assignments(labels, roles, search.winner),
             **common,
         }
         # Only a resolved search completed with the ties (nothing to replay).
@@ -196,18 +201,19 @@ def compose_with_layer_suggestions(
         "before the candidate space was covered -- raise the budget or pin "
         "connectivity[].layer_role values by hand"
     )
-    return _with_suggestions(
-        compose_trial(plain, request_dir),
-        {
-            "status": _STATUS_CONFLICT
-            if search.covered_space
-            else _STATUS_BUDGET_EXHAUSTED,
-            "assignments": {},
-            "unresolved_nets": search.best_unrouted,
-            "note": note,
-            **common,
-        },
+    incomplete = {
+        "status": _STATUS_CONFLICT
+        if search.covered_space
+        else _STATUS_BUDGET_EXHAUSTED,
+        "assignments": {},
+        "unresolved_nets": search.best_unrouted,
+        "note": note,
+        **common,
+    }
+    _closest.note_closest_trial(
+        incomplete, search, connectivity, searchable, roles, open_nets, repairs
     )
+    return _with_suggestions(compose_trial(plain, request_dir), incomplete)
 
 
 def verified_layer_route(
@@ -331,6 +337,8 @@ class _SearchOutcome(NamedTuple):
     evaluated: int
     #: Unrouted nets of the closest candidate (the baseline's at worst).
     best_unrouted: list[str]
+    #: Its climb tuple; ``None`` when no trial left fewer nets open than the baseline.
+    best_climbs: tuple[int, ...] | None
     #: True when the generator ran out: the whole space was evaluated.
     covered_space: bool
 
@@ -356,6 +364,7 @@ def _search_for_assignment(
     """
     evaluated = 1  # The baseline spent one trial even when it raised an error.
     best_unrouted = baseline_unrouted
+    best_climbs: tuple[int, ...] | None = None
     winner: tuple[int, ...] | None = None
     covered_space = False
     unchanged = ((0,) * len(searchable),) if repaired else ()
@@ -383,6 +392,7 @@ def _search_for_assignment(
                 break
             if not best_unrouted or len(unrouted) < len(best_unrouted):
                 best_unrouted = unrouted
+                best_climbs = climbs
         else:
             # The generator ran out: every assignment in the space was
             # evaluated (budget permitting -- a budget break above leaves
@@ -394,6 +404,7 @@ def _search_for_assignment(
         winner=winner,
         evaluated=evaluated,
         best_unrouted=best_unrouted,
+        best_climbs=best_climbs,
         covered_space=covered_space,
     )
 
@@ -479,18 +490,6 @@ def _climbs_at(
             available += climbs[pos]
         else:
             return
-
-
-def _assignments(
-    labels: list[str], roles: tuple[str, ...], climbs: tuple[int, ...]
-) -> dict[str, str]:
-    """The replayable ``{net: layer_role}`` mapping one climb tuple encodes:
-    only the nets that actually moved, in declaration order."""
-    return {
-        label: roles[climb - 1]
-        for label, climb in zip(labels, climbs, strict=True)
-        if climb
-    }
 
 
 def _with_suggestions(report: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:

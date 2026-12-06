@@ -1086,12 +1086,21 @@ When the common-substrate assertion enables the check, the report records
 `provenance.substrate_bodies`, the measured effect of each assertion (bodies
 produced; empty when the boxes cover no tap) is echoed in
 `provenance.isolation_assertions`, and the substrate work is also listed in
-`erc_coverage.checked_by_assertion`. A declared `nets[].same_net_as` pair
-suppresses the substrate-path `erc.supply_short` for that pair, and
-`erc.expected_short_missing` is satisfied by a short on the primary graph **or**
-through the substrate; a pair satisfied only through the substrate is listed in
-`provenance.substrate_declared_joins` with `via: "substrate"`. The
-`klt lvs` cross-check (`hints.short_nets`) still applies.
+`erc_coverage.checked_by_assertion`. Every `provenance.substrate_bodies[]`
+entry — `vsubs`, `vsubs_iso<n>`, an `isolation_box[…]` body or a drawn well —
+carries `ties`, naming every live (non-degenerate) tie whose own `net` reaches
+that body through a tap, whether or not `nets[]` declares that net (issue
+#9068); a tie whose net does not reach the body is not named, so `[]` marks a
+body no tie's net reached. An undeclared tie net never becomes a supply: it
+adds no `erc.supply_short` and no `provenance.substrate_declared_joins` entry,
+and a substrate-path `erc.supply_short` keeps naming, as `body.ties`, only the
+body's ties whose `net` is declared in `nets[]`. A declared
+`nets[].same_net_as` pair suppresses the substrate-path `erc.supply_short` for
+that pair, and `erc.expected_short_missing` is satisfied by a short on the
+primary graph **or** through the substrate; a pair satisfied only through the
+substrate is listed in `provenance.substrate_declared_joins` with
+`via: "substrate"`. The `klt lvs` cross-check (`hints.short_nets`) still
+applies.
 
 **Isolation layers per deck (issue #5345).** The substrate-continuity
 post-pass and `klt extract`/`klt lvs` split a body only for a layer the

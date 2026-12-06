@@ -104,6 +104,7 @@ from .gen_layer_params import (
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
 from .gen_res_metal_floors import _res_spacing_widen_reason
+from .gen_res_rounding import _res_array_rounding
 from .gen_res_serpentine import (
     _res_array_series_note,
     _res_serpentine_describe,
@@ -1134,8 +1135,10 @@ def _res_array_describe(
             + _res_head_note(head_len_um)
         )
 
-    snapped = spacing_snapped or _grid_snapped(
-        dbu, params["length_um"], params["width_um"], effective_spacing_um
+    # Grid rounding (issue #9066): `snapped_to_grid`, the `length_drawn`
+    # record stating the body length drawn per unit, and their warnings.
+    snapped, length_drawn, rounding_warnings = _res_array_rounding(
+        params, info, dbu, spacing_snapped, effective_spacing_um
     )
 
     # #2638: gen-compose needs the rule clearance from foreign geometry.
@@ -1151,12 +1154,9 @@ def _res_array_describe(
             "matched_group_id": f"res_array:{params['num']}",
             "snapped_to_grid": snapped,
             "notes": notes,
+            **({"length_drawn": length_drawn} if length_drawn else {}),
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        )
+        "warnings": rounding_warnings
         + (
             []
             if metal_level
