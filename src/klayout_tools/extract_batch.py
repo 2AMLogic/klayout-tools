@@ -7,7 +7,7 @@ shipped to the same S3 job contract ``klt sim`` and ``klt netlist`` already
 use. Like :mod:`klayout_tools.netlist_batch`, **this module owns no transport
 of its own**: submit, launch, poll, collect, the runner-version preflight and
 the fleet-config / job-ceiling resolution are all :mod:`klayout_tools.sim_batch`'s,
-and the git-tracked input tree is :mod:`klayout_tools.netlist_batch`'s. What is
+and the git-tracked input tree is :mod:`klayout_tools._batch_tree`'s. What is
 extract-specific:
 
 1. **What is uploaded.** One ``tree.tar.gz`` of the git-tracked files under
@@ -27,8 +27,10 @@ extract-specific:
    the caller's root and ``environment.remote`` added.
 4. **The ceiling is honest.** ``timeout_seconds`` is the extract timeout plus
    the batch overhead, never capped client-side; one above the fleet's
-   ``max_job_seconds`` goes through ``sim_batch._assess_job_ceiling`` and is
-   refused (or warned about) before any S3 write, naming the setting to raise.
+   ``max_job_seconds`` goes through
+   :func:`klayout_tools.sim_batch_job_timeout.check_single_unit_job_ceiling`
+   (``klt drc``'s check too) and is refused (or warned about) before any S3
+   write, naming the setting to raise.
 5. **No fallback, ever.** Every batch failure is an :class:`ExtractError`
    (exit 1) naming the job id; nothing here runs the extraction on this host.
 """
@@ -36,23 +38,25 @@ extract-specific:
 from __future__ import annotations
 
 import functools
-import io
-import json
 import math
 import os
 import sys
-import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import _batch_collect, _batch_common, _warn, remote_transport, sim_batch
-from . import netlist_batch as _nb
+from . import (
+    _batch_collect,
+    _batch_common,
+    _batch_tree,
+    remote_transport,
+    sim_batch,
+    sim_batch_job_timeout,
+)
 from .extract_base import REQUEST_SCHEMA
-from .extract_netlist_target import _default_output_path
+from .extract_netlist_target import default_output_path
 from .extract_spef import ExtractError
-from .netlist import NetlistError
 
 #: ``--backend`` > ``$KLT_EXTRACT_BACKEND`` > ``local``. A dedicated variable,
 #: not ``$KLT_SIM_BACKEND``: a dispatch host's blanket sim default would
@@ -88,10 +92,6 @@ def resolve_backend(flag: str | None) -> str:
     return _batch_common.resolve_backend_value(
         flag, BACKEND_ENV, SUPPORTED_BACKENDS, ExtractError
     )
-
-
-def _translate(exc: NetlistError) -> ExtractError:
-    return ExtractError(str(exc), code=exc.code, job_id=exc.job_id, details=exc.details)
 
 
 # --------------------------------------------------------------------------- #
@@ -149,10 +149,15 @@ def _root_relative_request(
     runner_request = dict(request)
 
     def _input(path: str, what: str) -> str:
-        rel = _nb._relative_tracked(
-            _abs(path, base_dir), root, tracked, what=what, flag=""
+        rel = _batch_tree.relative_tracked(
+            _abs(path, base_dir),
+            root,
+            tracked,
+            what=what,
+            flag="",
+            err_cls=ExtractError,
         )
-        _nb._require_selected(rel, selected, what=what)
+        _batch_tree.require_selected(rel, selected, what=what, err_cls=ExtractError)
         return rel
 
     runner_request["file"] = _input(layout, "layout")
@@ -165,28 +170,6 @@ def _root_relative_request(
     return runner_request
 
 
-def _measure_tree(
-    root: str, files: Sequence[str], selected: set[str]
-) -> tuple[list[str], int]:
-    """The selected files that exist on disk (directories skipped) and their
-    total uncompressed size."""
-    present: list[str] = []
-    total = 0
-    for rel in files:
-        if rel not in selected:
-            continue
-        path = os.path.join(root, rel)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue
-        if os.path.isdir(path) and not os.path.islink(path):
-            continue
-        present.append(rel)
-        total += info.st_size
-    return present, total
-
-
 def package(
     request: dict[str, Any],
     base_dir: str,
@@ -195,67 +178,40 @@ def package(
     include: Sequence[str],
     exclude: Sequence[str],
     max_bytes: int | None = None,
-) -> tuple[_nb.BatchTree, dict[str, Any]]:
+) -> tuple[_batch_tree.TrackedTree, dict[str, Any]]:
     """Validate ``request`` and select the input tree, **without** building
     the archive. Returns the tree and the runner request: ``request`` with
     every input path made root-relative, the output pinned to the runner's
     ``netlist.spice`` (or absent under ``no_netlist``) and ``progress`` on.
     """
     layout = _checked_layout(request, base_dir)
-    try:
-        root = _nb._resolve_root(layout, batch_root)
-        files = _nb._tracked_files(root)
-        selected = set(_nb._select_files(files, include, exclude))
-        runner_request = _root_relative_request(
-            request, base_dir, layout, root, set(files), selected
-        )
-    except NetlistError as exc:
-        raise _translate(exc) from exc
+    root = _batch_tree.resolve_root(
+        layout, batch_root, what="layout", err_cls=ExtractError
+    )
+    files = _batch_tree.tracked_files(root, err_cls=ExtractError)
+    selected = _batch_tree.select_files(files, include, exclude)
+    runner_request = _root_relative_request(
+        request, base_dir, layout, root, set(files), set(selected)
+    )
 
     runner_request.pop("output", None)
     if not request.get("no_netlist"):
         runner_request["output"] = BATCH_NETLIST_FILENAME
     runner_request["progress"] = True
 
-    present, total = _measure_tree(root, files, selected)
-    cap = max_bytes if max_bytes is not None else _nb.MAX_BATCH_TREE_BYTES
-    if total > cap:
-        raise ExtractError(
-            f"--backend batch input tree under {root} is {total} bytes "
-            f"uncompressed across {len(present)} git-tracked files, above the "
-            f"{cap}-byte cap; pass a narrower --batch-root, or select the "
-            "needed files with --batch-include <glob> / --batch-exclude <glob>",
-            code=_nb.BATCH_INPUT_TOO_LARGE_CODE,
-        )
-    tree = _nb.BatchTree(
-        root=root,
-        files=tuple(present),
-        total_bytes=total,
-        schematic=runner_request["file"],
-        rcfile_arg=None,
-        rcfile_pdk_relative=False,
+    tree = _batch_tree.measure_tree_within_cap(
+        root, selected, err_cls=ExtractError, max_bytes=max_bytes
     )
     return tree, runner_request
 
 
 def build_tarball(
-    tree: _nb.BatchTree, runner_request: dict[str, Any], path: str
+    tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
 ) -> None:
     """The tracked files plus the generated ``request.json`` member."""
-    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
-    with tarfile.open(path, "w:gz") as archive:
-        for rel in tree.files:
-            archive.add(
-                os.path.join(tree.root, rel),
-                arcname=rel,
-                recursive=False,
-                filter=_batch_common.scrub_tarinfo,
-            )
-        info = tarfile.TarInfo(BATCH_REQUEST_FILENAME)
-        info.size = len(body)
-        info.mode = 0o644
-        _batch_common.scrub_tarinfo(info)
-        archive.addfile(info, io.BytesIO(body))
+    _batch_tree.write_request_tarball(
+        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -318,35 +274,6 @@ def _resolve_config(pdk: str, timeout_s: float) -> sim_batch.BatchConfig:
     return _batch_common.resolve_batch_config(
         pdk, timeout_s, ExtractError, _NO_FALLBACK
     )
-
-
-def _check_ceiling(config: sim_batch.BatchConfig, timeout_s: float) -> dict[str, Any]:
-    """The pre-submit whole-job ceiling assessment (``sim_batch``'s own, one
-    unit), acted on before any S3 write: refused under
-    ``job_ceiling_check: enforce``, else a stderr warning, as for ``klt sim``.
-    The message names what to raise, not ``klt sim``'s ``remote.hosts``."""
-    assessment = sim_batch._assess_job_ceiling(
-        unit_count=1, per_unit_timeout_s=timeout_s, config=config
-    )
-    if not assessment["exceeds_ceiling"]:
-        return assessment
-    ceiling = assessment["max_job_seconds"]
-    message = (
-        f"extract job bound {assessment['job_bound_s']:g}s (--timeout-s "
-        f"{timeout_s:g} + {assessment['overhead_s']:g}s overhead) exceeds the "
-        f"fleet's whole-job ceiling of {ceiling:g}s (max_job_seconds from "
-        f"{assessment['max_job_seconds_source']}); a job still running at the "
-        f"ceiling is killed. Raise the fleet's max_job_seconds "
-        f"(${sim_batch.MAX_JOB_SECONDS_ENV}), or lower --timeout-s to at most "
-        f"{max(0.0, ceiling - assessment['overhead_s']):g}"
-    )
-    if assessment["check"] == "enforce":
-        raise ExtractError(
-            f"backend 'batch' refused before submission: {message} {_NO_FALLBACK}",
-            code=sim_batch.BATCH_JOB_CEILING_CODE,
-        )
-    _warn.warn(f"klt extract: warning: {message}")
-    return assessment
 
 
 def _transport_error(job_id: str, exc: sim_batch.BatchError) -> ExtractError:
@@ -460,9 +387,16 @@ def run_extract_batch(
     )
     no_netlist = bool(request.get("no_netlist"))
     if output is None and not no_netlist:
-        output = _default_output_path(_abs(request["file"], base_dir))
+        output = default_output_path(_abs(request["file"], base_dir))
     config = _resolve_config(pdk, timeout_s)
-    ceiling = _check_ceiling(config, timeout_s)
+    ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
+        config,
+        timeout_s,
+        verb="extract",
+        timeout_flag="--timeout-s",
+        err_cls=ExtractError,
+        no_fallback=_NO_FALLBACK,
+    )
     job_id = _batch_common.make_job_id("extract")
 
     with tempfile.TemporaryDirectory(prefix="klt-extract-batch-") as scratch:
@@ -492,8 +426,8 @@ def run_extract_batch(
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
         remote = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_runner_identity(collected),
+            **sim_batch.batch_environment(config, job_id, status),
+            **sim_batch.read_runner_identity(collected),
             "batch_root": tree.root,
             "input_files": len(tree.files),
             "input_bytes": tree.total_bytes,

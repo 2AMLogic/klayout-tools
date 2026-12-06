@@ -19,7 +19,6 @@ must match the locally resolved corner when available.
 from __future__ import annotations
 
 import contextlib
-import copy
 import os
 import shutil
 import tarfile
@@ -43,6 +42,8 @@ from .place_and_route_batch_job import (
     BATCH_THREADS_EXCEED_VCPUS_CODE,
     BATCH_TREE_FILENAME,
     build_job_spec,
+    declared_input_fields,
+    unit_request,
 )
 from .place_and_route_request_checks import _validate_request_level
 
@@ -96,7 +97,7 @@ def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) ->
             f"unsupported {source} '{backend}' for place-and-route "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    backend = sim._yield_host_default_backend(
+    backend = sim.yield_host_default_backend(
         backend, from_host_default, reason_ok=units > 1
     )
     return backend
@@ -121,22 +122,12 @@ def _tree_files(request_dir: str) -> list[tuple[str, str]]:
 
 
 def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Absolute paths of the netlist and each macro LEF/GDS the request names."""
-    paths = [_resolve_netlist(request["netlist"], request_dir)]
-    for macro in request.get("macros") or []:
-        if not isinstance(macro, dict):
-            continue
-        for key in ("lef", "gds"):
-            value = macro.get(key)
-            if isinstance(value, str) and value:
-                paths.append(
-                    os.path.abspath(
-                        value
-                        if os.path.isabs(value)
-                        else os.path.join(request_dir, value)
-                    )
-                )
-    return paths
+    """Validate the netlist and resolve every declared input against the submit root."""
+    _resolve_netlist(request["netlist"], request_dir)
+    return [
+        os.path.abspath(os.path.join(request_dir, owner[key]))
+        for owner, key in declared_input_fields(request)
+    ]
 
 
 def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, str]]:
@@ -176,16 +167,6 @@ def _build_tarball(files: list[tuple[str, str]], path: str) -> None:
             )
 
 
-def unit_request(request: dict[str, Any], corner: str) -> dict[str, Any]:
-    """``request`` as one single-corner unit: ``pdk.rebuild_corners`` becomes
-    ``pdk.corner`` and ``backend`` is dropped."""
-    unit = copy.deepcopy(request)
-    unit["pdk"].pop("rebuild_corners", None)
-    unit["pdk"]["corner"] = corner
-    unit.pop("backend", None)
-    return unit
-
-
 def new_job_id() -> str:
     """A fresh ``[A-Za-z0-9._-]+`` job id, recognisable in the bucket."""
     return _batch_common.make_job_id("par")
@@ -208,7 +189,7 @@ def _job_timeout_s(request: dict[str, Any]) -> float:
 def _resolve_config(
     request: dict[str, Any], pdk_variant: str | None, timeout_s: float
 ) -> sim_batch.BatchConfig:
-    """:func:`sim_batch._resolve_batch_config` fed a synthetic request, so the
+    """:func:`sim_batch.resolve_batch_config` fed a synthetic request, so the
     fleet config resolves exactly as for ``klt sim``/``klt netlist``."""
     synthetic: dict[str, Any] = {}
     if pdk_variant:
@@ -216,7 +197,7 @@ def _resolve_config(
     if isinstance(request.get("batch"), dict):
         synthetic["batch"] = request["batch"]
     try:
-        return sim_batch._resolve_batch_config(
+        return sim_batch.resolve_batch_config(
             synthetic, corner_count=1, timeout_s=timeout_s, sim_image_profiles=False
         )
     except (sim.SimError, sim_batch.BatchError) as exc:
@@ -269,7 +250,7 @@ def _job_failure(
     message, code, _ = _batch_common.job_failure_parts(
         job_id=job_id,
         state=str(status.get("state") or ""),
-        exit_code=sim_batch._status_exit_code(status),
+        exit_code=sim_batch.status_exit_code(status),
         detail="",
         runner_error=error,
         note="; ".join(item for item in (note, error_note) if item),
@@ -320,7 +301,7 @@ def _completed_open_report(collected: str, status: dict, note: str) -> dict | No
     if (
         note
         or status.get("state") not in {"done", "failed"}
-        or sim_batch._status_exit_code(status) != 1
+        or sim_batch.status_exit_code(status) != 1
     ):
         return None
     try:
@@ -491,7 +472,7 @@ def run_rebuild_corners_batch(
             job_id = new_job_id()
             spec = build_job_spec(
                 request_name=request_name,
-                unit=unit_request(request, name),
+                unit=unit_request(request, name, request_dir),
                 tarball_path=tarball,
                 pdk_variant=pdk_variant,
                 timeout_s=timeout_s,
@@ -560,9 +541,9 @@ def _finish_unit(
         status = sim_batch.poll_status(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
         raise _transport_failure(job_id, exc) from exc
-    remote = sim_batch._batch_environment(config, job_id, status)
+    remote = sim_batch.batch_environment(config, job_id, status)
     done = status.get("state") == "done" and (
-        sim_batch._status_exit_code(status) in (0, None)
+        sim_batch.status_exit_code(status) in (0, None)
     )
     note = ""
     try:
@@ -583,7 +564,7 @@ def _finish_unit(
     report.setdefault("environment", {}).setdefault("threads", 1)
     for stage in report.get("stages", []):
         stage.setdefault("threads", 1)
-    remote.update(sim_batch._read_runner_identity(collected))
+    remote.update(sim_batch.read_runner_identity(collected))
     artifacts = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
     if os.path.isdir(artifacts):
         os.makedirs(unit_dir, exist_ok=True)

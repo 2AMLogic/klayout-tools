@@ -68,9 +68,8 @@ from .lvs_net_identity import (
     pair,
     record_circuit_nets,
 )
-from .lvs_supply_universe import (  # noqa: F401  (re-exported)
+from .lvs_supply_universe import (
     _is_unverified_supply_correspondence,
-    _net_name_aliases,
     _SupplyPinUniverse,
 )
 
@@ -81,8 +80,8 @@ from .lvs_supply_universe import (  # noqa: F401  (re-exported)
 #: * ``lvs.py``'s ``_apply_reference_placeholder_values`` (issue #1907), which
 #:   ignores a converted reference class's literal ``0`` placeholder value via
 #:   ``EqualDeviceParameters.ignore``; and
-#: * ``lvs.py``'s ``_apply_compare_parameters`` (issue #1928), which disables
-#:   every parameter the caller did not name via
+#: * ``lvs_compare_parameters.py``'s ``apply_compare_parameters`` (issue
+#:   #1928), which disables every parameter the caller did not name via
 #:   ``DeviceClass.enable_parameter(name, False)``.
 #:
 #: Both already disclose what they excluded (``device.placeholder_value`` /
@@ -1543,7 +1542,7 @@ def _degraded_param_pair(
     the pre-extracted shape recovered -- the same defect reported at two
     different granularities depending on the request shape. Case-folding is
     the SPICE-honest reading of "same name" (the convention
-    ``lvs.py``'s ``_find_device_class`` already applies, issue #585) and
+    ``lvs_base.py``'s ``find_device_class`` already applies, issue #585) and
     loosens nothing structural: device identity here is proven by the
     terminal-by-terminal *net* correspondence, not by any name.
 

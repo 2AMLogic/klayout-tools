@@ -372,17 +372,17 @@ def test_pex_dry_run_agrees_with_the_real_run_on_caps(bench):
 
 def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path):
     """Without `--resistance-graph-r-cut`, and on a deck that curates no
-    value for the landing type (gf180mcu's poly contact), the two-level net
+    value for the landing type (SG13G2 Via1), the two-level net
     is `unsupported`: the source stays `legacy` and the written netlist is
     unchanged (the graph request alone writes nothing new)."""
-    from helpers.resistance_graph_fixtures import make_gf180mcu_poly_contact_layout
+    from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
     from test_pex import _write_gds
 
-    layout = _write_gds(make_gf180mcu_poly_contact_layout(), tmp_path / "pc.gds")
+    layout = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
     base = run_pex(
         layout,
         [],
-        "gf180mcu",
+        "sg13g2",
         output=str(tmp_path / "b.spice"),
         artifacts_dir=str(tmp_path / "art_b"),
         extract_only=True,
@@ -390,7 +390,7 @@ def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path):
     graph = run_pex(
         layout,
         [],
-        "gf180mcu",
+        "sg13g2",
         output=str(tmp_path / "g.spice"),
         artifacts_dir=str(tmp_path / "art_g"),
         extract_only=True,

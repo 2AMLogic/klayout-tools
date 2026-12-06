@@ -21,16 +21,18 @@
 # by one position in both the Ready and Proposed sections and nothing else),
 # and the same tie flapped again on the next tick.
 #
-# THE FIX: every one of `render_plan_body()`'s 10 forge listings pipes through
+# THE FIX: every one of `render_plan_body()`'s forge listings pipes through
 # `sort_by(.number)` — a stable, content-derived key — before formatting
 # bullets. `approved_json` is sorted once at the source so both the
 # `approved` and `held` derivations inherit it (without reintroducing the
-# second query #6457 removed).
+# second query #6457 removed); #16147 moved `review` onto the same sorted
+# inventory.
 #
 # Verifies that:
 #   1. STRUCTURE: every `--jq` pipeline inside `render_plan_body()` carries
-#      `sort_by(.number)` (all 11 of them), and `approved_json` is sorted at
-#      the source so the `approved`/`held` split stays consistent.
+#      `sort_by(.number)` (all 10 of them), and `approved_json` is sorted at
+#      the source so the `approved`/`held`/`review` derivations stay
+#      consistent.
 #   2. THE REGRESSION, executed rather than grepped: the REAL
 #      `render_plan_body()` (extracted from guide.md and eval'd against a
 #      stubbed `$GH_READ`) fed the SAME issue/PR set in two DIFFERENT
@@ -79,9 +81,7 @@ fi
 # the first line starting at column 0 after the opening line (its nested
 # `section()`/`count()` helpers are indented).
 RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-# #14785: render_plan_body() now calls the shared open-PR linkage helpers, so
-# they ride along in every eval of the extracted body.
-HELPERS_BODY="$(awk '/^open_pr_linkage_rows\(\) \{/{f=1} f{print} /^\}/{if(f) exit}' "$GUIDE_MD"; awk '/^open_pr_annotation\(\) \{/{f=1} f{print} /^\}/{if(f) exit}' "$GUIDE_MD")"
+HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
 
 # ---------------------------------------------------------------------------
 # Test 1: STRUCTURE — every forge listing in render_plan_body() sorts
@@ -96,7 +96,7 @@ fi
 pass "render_plan_body() body extracted from $GUIDE_MD"
 
 JQ_LINES="$(grep -c -- '--jq' <<<"$RPB_BODY")"
-assert_eq "$JQ_LINES" "11" "render_plan_body() has the expected 11 --jq forge pipelines"
+assert_eq "$JQ_LINES" "10" "render_plan_body() has the expected 10 --jq forge pipelines"
 
 UNSORTED="$(grep -n -- '--jq' <<<"$RPB_BODY" | grep -v 'sort_by(\.number)' || true)"
 if [[ -z "$UNSORTED" ]]; then
@@ -106,10 +106,10 @@ else
 fi
 
 # #14785: the open-PR inventory must be sorted AT THE SOURCE, so the
-# `approved_json`/linkage derivations (which share it, per #6457) can never
-# disagree on order.
+# `approved_json`/`review`/linkage derivations (which share it, per #6457)
+# can never disagree on order.
 if grep -A3 'pr_inventory=\$("\$GH_READ" pr list' <<<"$RPB_BODY" | grep -q "sort_by(\.number)"; then
-    pass "the open-PR inventory is sorted at the source (covers \$approved and \$held, #6457)"
+    pass "the open-PR inventory is sorted at the source (covers \$approved, \$held and \$review, #6457/#16147)"
 else
     fail "expected the inventory query to pipe through sort_by(.number)"
 fi
@@ -193,14 +193,15 @@ mk_fixtures() {
     _write issue-loom_building.json \
         '{"number":6500,"title":"Building A"}' \
         '{"number":6501,"title":"Building B"}'
-    _write pr-loom_review-requested.json \
-        '{"number":6980,"title":"PR awaiting review A"}' \
-        '{"number":6981,"title":"PR awaiting review B"}'
-    # #14785: the unlabelled open-PR inventory fixture (approved_json is now a
-    # filter of this fetch, not its own labelled query).
+    # #14785/#16147: the unlabelled open-PR inventory fixture (approved_json
+    # and review are now filters of this fetch, not their own labelled
+    # queries) — the review rows arrive interleaved with the approved ones,
+    # so only the source sort puts each section in order.
     _write pr-.json \
+        '{"number":6980,"title":"PR awaiting review A","state":"open","labels":[{"name":"loom:review-requested"}],"closingIssuesReferences":[],"body":""}' \
         '{"number":6732,"title":"Approved PR held","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[],"body":""}' \
         '{"number":6742,"title":"Approved PR free","state":"open","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[],"body":""}' \
+        '{"number":6981,"title":"PR awaiting review B","state":"open","labels":[{"name":"loom:review-requested"}],"closingIssuesReferences":[],"body":""}' \
         '{"number":6817,"title":"Approved PR held two","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[],"body":""}'
     _write issue-loom_curated.json \
         '{"number":6612,"title":"Issue six-six-one-two"}' \

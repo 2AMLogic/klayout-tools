@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from . import sim_supply_waveform
-from ._jsonnum import is_finite_number, is_number
+from ._jsonnum import is_finite_number, is_int, is_number
 from .sim_corner_point import (
     CornerPoint,
     _validate_param_scalar,
@@ -90,8 +90,11 @@ def _validate_ngspice_options(value: Any) -> dict[str, Any]:
 #: ``corners.options`` (issue #3125): the numeric solver ``.options`` a
 #: corner axis may sweep. A subset of :data:`NGSPICE_SOLVER_OPTIONS` -- the
 #: flag/token options (``method``, ``noopiter``) are not numbers -- plus
-#: ``itl3``. ngspice silently ignores an unknown ``.options`` name, so the
-#: allow-list turns a typo into a named error.
+#: ``itl3``, plus ``seed`` (issue #9014: a client that owns its Monte Carlo
+#: sample-seed formula sweeps the list as one request instead of one batch
+#: job per sample; integers only, see :func:`_validate_corner_option_value`).
+#: ngspice silently ignores an unknown ``.options`` name, so the allow-list
+#: turns a typo into a named error.
 CORNER_OPTION_NAMES = (
     "abstol",
     "gmin",
@@ -102,6 +105,7 @@ CORNER_OPTION_NAMES = (
     "itl4",
     "pivtol",
     "reltol",
+    "seed",
     "srcsteps",
     "vntol",
 )
@@ -115,6 +119,50 @@ def _validate_corner_option_name(name: Any, where: str) -> str:
             f"option; supported: {', '.join(CORNER_OPTION_NAMES)}"
         )
     return lowered
+
+
+def _validate_corner_option_value(name: str, value: Any, where: str) -> int | float:
+    """The per-value check of the ``corners.options`` axis: any finite number
+    (:func:`_validate_param_scalar`), except ``seed``, which must be an
+    integer from 1 through 2147483647 inclusive -- the range
+    ``options.transient_noise_seed`` already pins (``sim_transient_noise.
+    validate_seed``).
+
+    Measured on ngspice-47: a seed card outside that range is *skipped*
+    (``Cannot convert 'option seed=0' to seed value``) and the run stays on
+    ngspice's default, unseeded stream, so the corner would echo an
+    ``options.seed`` it did not run with. That is why ``0`` is refused
+    (issue #9014). An integral float normalises to the integer every other
+    option coordinate gets.
+    """
+    scalar = _validate_param_scalar(value, where)
+    if name == "seed" and not (is_int(scalar) and 1 <= scalar < 2**31):
+        raise SimError(
+            f"{where} must be an integer from 1 through 2147483647 (inclusive): "
+            "ngspice skips an .options seed= outside that range and the corner "
+            f"would run on its default seed (got {scalar!r})"
+        )
+    return scalar
+
+
+def _refuse_swept_seed_with_monte_carlo(points: list[CornerPoint]) -> None:
+    """Refuse a Monte Carlo expansion of points that already carry a swept
+    ``corners.options.seed`` (issue #9014), before any corner runs.
+
+    The Monte Carlo deck writes its own ``.options seed=<rndseed>`` ahead of
+    the swept card and ngspice honors the first card that sets a name, so the
+    swept value would be silently ignored while the corner's ``options.seed``
+    echo claimed otherwise. A client with its own seed list puts the samples
+    on the seed axis *instead of* ``monte_carlo``.
+    """
+    if any("seed" in point.options for point in points):
+        raise SimError(
+            "corners.options.seed cannot be combined with monte_carlo: the "
+            "Monte Carlo deck writes its own .options seed= first and ngspice "
+            "honors the first card that sets a name, so the swept seed would "
+            "be ignored; put the samples on the seed axis instead of "
+            "monte_carlo, or drop the seed axis"
+        )
 
 
 def _parse_process_entry(
@@ -184,7 +232,7 @@ def _parse_process_section(section: Any) -> tuple[str, str | None]:
     (``None`` library ref -- today's behaviour); an object
     ``{"lib": str, "section": str}`` names the model library that section is
     read from instead (issue #2522). The ref is returned exactly as declared;
-    :func:`_resolve_corner_section_libs` is what resolves and
+    :func:`resolve_corner_section_libs` is what resolves and
     existence-checks it.
     """
     if isinstance(section, str) and section:

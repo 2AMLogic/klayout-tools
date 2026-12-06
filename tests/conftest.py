@@ -11,6 +11,14 @@ Environment:
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
+
+A second tripwire (issue #8502) fails the session at startup unless the
+``klayout_tools`` that this conftest imported came from this checkout's
+``src/``: an interpreter whose editable install points at another checkout
+(the primary ``.venv`` run from a worktree) would otherwise test that other
+checkout's source and report it as this one's result. The check is skipped
+when the checkout has no ``src/klayout_tools`` (a copied conftest) and, under
+pytest-xdist, runs on the controller only.
 """
 
 import os
@@ -21,8 +29,13 @@ from types import SimpleNamespace
 
 import pytest
 
+import klayout_tools
 from klayout_tools import _paths as paths_module
-from klayout_tools import _version_scheme, build_identity, sim_batch_image
+from klayout_tools import (
+    _version_scheme,
+    sim_batch_image,
+    sim_batch_runner_version,
+)
 
 
 @pytest.fixture(scope="session")
@@ -55,10 +68,11 @@ def real_build_identity_git(monkeypatch):
     real = SimpleNamespace(
         run=subprocess.run, SubprocessError=subprocess.SubprocessError
     )
-    # ``_version_scheme`` runs the live-checkout version probe for an
-    # editable install (issue #2823), so it needs the same protection.
-    for module in (build_identity, _version_scheme):
-        monkeypatch.setattr(module, "subprocess", real)
+    # Every git probe behind the build identity runs in ``_version_scheme``:
+    # its own live-checkout version probe for an editable install (issue
+    # #2823), and ``build_identity``'s as well, through its ``_git``
+    # (issue #9049).
+    monkeypatch.setattr(_version_scheme, "subprocess", real)
 
 
 @pytest.fixture
@@ -94,6 +108,14 @@ def _no_host_sim_backend_default(monkeypatch):
     """
     # Unit tests resolve fleet configs without accessing a host's live AWS profile.
     monkeypatch.setattr(sim_batch_image, "read_batch_runner_images", lambda *args: [])
+    # That stand-in publishes no runner image, which under the default
+    # `runner_version_check: "enforce"` raises the unknown-runner advisory
+    # (issue #9009) in every batch test -- the fixture's artifact, not the
+    # host's finding. Mute it suite-wide; tests/test_sim_batch_runner_unknown.py
+    # re-arms it for the flows that are about the advisory.
+    monkeypatch.setattr(
+        sim_batch_runner_version, "warn_unknown_runner", lambda *_: None
+    )
     monkeypatch.delenv("KLT_SIM_BACKEND", raising=False)
     # The same for `klt netlist`'s host default (issue #3182): a host that
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
@@ -133,6 +155,7 @@ def _tripwire_active(config):
 
 
 def pytest_sessionstart(session):
+    _check_import_origin(session.config)
     if not _tripwire_active(session.config):
         return
     snapshot = _untracked_paths()
@@ -161,3 +184,30 @@ def pytest_sessionfinish(session, exitstatus):
     )
     if int(session.exitstatus) == 0:
         session.exitstatus = 1
+
+
+# --- import-origin tripwire (issue #8502) -------------------------------------
+
+_SRC_ROOT = _REPO_ROOT / "src"
+
+
+def _check_import_origin(config):
+    if hasattr(config, "workerinput"):
+        return
+    expected = _SRC_ROOT.resolve()
+    # A conftest copied into a checkout without this layout has nothing to
+    # compare against.
+    if not (expected / "klayout_tools").is_dir():
+        return
+    imported = Path(klayout_tools.__file__).resolve()
+    if imported.is_relative_to(expected):
+        return
+    raise pytest.UsageError(
+        "klayout_tools was imported from\n"
+        f"  {imported}\n"
+        "but this checkout's tests exercise\n"
+        f"  {expected / 'klayout_tools'}\n"
+        "(issue #8502): the run would silently test another checkout's source. "
+        'Re-run with PYTHONPATH="$PWD/src" or from an environment installed '
+        "for this checkout."
+    )

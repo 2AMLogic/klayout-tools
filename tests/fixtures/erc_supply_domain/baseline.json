@@ -1,0 +1,120 @@
+{
+  "schema_version": 2,
+  "file": {
+    "path": null,
+    "scope": "external"
+  },
+  "top": "TOP",
+  "spec": "<TMP>/t.erc.json",
+  "pdk": null,
+  "findings_only": false,
+  "gate_role": "poly",
+  "gate_count": 0,
+  "antenna_tables_omitted": false,
+  "gates": [],
+  "nets": [
+    {
+      "name": "VDD",
+      "matched_islands": 1,
+      "expected_islands": 1,
+      "roles": [],
+      "unlabelled_islands": null,
+      "unlabelled_area_um2": null,
+      "unlabelled_bbox": null,
+      "unlabelled_allowed_islands": null
+    },
+    {
+      "name": "VDDX",
+      "matched_islands": 1,
+      "expected_islands": 1,
+      "roles": [],
+      "unlabelled_islands": null,
+      "unlabelled_area_um2": null,
+      "unlabelled_bbox": null,
+      "unlabelled_allowed_islands": null
+    }
+  ],
+  "erc_findings": [],
+  "erc_finding_count": 0,
+  "erc_status": "clean",
+  "status": "not_checked",
+  "coverage": {
+    "scope": "antenna",
+    "schema_version": 1,
+    "known": true,
+    "checked": [],
+    "skipped": [],
+    "inapplicable": [
+      {
+        "id": "antenna:[]",
+        "reason": "no_gates"
+      }
+    ],
+    "unknown": [],
+    "nothing_checked": true,
+    "nothing_checked_reasons": [
+      "no_gates"
+    ]
+  },
+  "erc_coverage": {
+    "scope": "connectivity",
+    "schema_version": 1,
+    "known": true,
+    "checked": [
+      "erc.net_connectivity:[\"VDD\"]",
+      "erc.net_connectivity:[\"VDDX\"]"
+    ],
+    "skipped": [],
+    "inapplicable": [
+      {
+        "id": "erc.missing_tie:[]",
+        "reason": "no_ties_declared"
+      },
+      {
+        "id": "erc.supply_short",
+        "missing": [
+          "ties[] entries declaring the substrate/well tap geometry"
+        ],
+        "reason": "substrate_isolation_undecidable"
+      }
+    ],
+    "unknown": [],
+    "nothing_checked": false,
+    "nothing_checked_reasons": [],
+    "missing_tie_checked": false,
+    "checked_by_assertion": [],
+    "checked_by_well_assertion": [],
+    "layers_in_stream_without_declaration": [
+      "12/0",
+      "22/0",
+      "32/0",
+      "55/0"
+    ],
+    "well_assertion_coverage": []
+  },
+  "ties_disclosure": null,
+  "provenance": {
+    "klt_version": "<klt_version>",
+    "klt_git_commit": "<klt_git_commit>",
+    "klt_reinstall_spec": "<klt_reinstall_spec>",
+    "klayout_version": "<klayout_version>",
+    "pdk": null,
+    "deck": null,
+    "input": {
+      "content_hash": "<layout hash>",
+      "role": "layout"
+    },
+    "spec": {
+      "content_hash": "sha256:542653ab0f7e08d7a0aaafd32079db6fc6fb83344ba0482a7ce82add0e6b42b4"
+    },
+    "devices": [],
+    "net_exclusions": [],
+    "label_layers": [
+      {
+        "name": "metal1",
+        "label_layer": "34/10",
+        "label_text_count": 2
+      }
+    ]
+  }
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 # `\$<n>` -- the escaped spelling `spice_safe_net_name` gives every anonymous
@@ -133,6 +133,35 @@ def _rewrite_net_name(value: Any, name_map: Mapping[str, str]) -> Any:
     return canonical_name + value[len(raw_name) :]
 
 
+def _memoized_attachment_sort_key(
+    devices: list[Any], index: Mapping[str, list[str]]
+) -> Callable[[Any], tuple[Any, str]]:
+    """The ``(name, structural attachment key)`` sort key for the top-level
+    ``nets[]`` re-sort in :func:`_canonicalize_extract_report_for_rerun_diff`,
+    computing each distinct net name's key once per returned function
+    (issue #8477). The key depends on the name alone, so entries sharing a
+    name -- un-strapped same-labelled islands, the #765/#811 case -- share one
+    computed key instead of each re-sorting that name's whole attachment list,
+    which made the re-sort O(nets * attachments) on a flat extraction of
+    un-strapped leaves. A non-string name skips the memo and takes the same
+    uncached path as before."""
+    attachment_keys: dict[str, str] = {}
+
+    def sort_key(entry: Any) -> tuple[Any, str]:
+        if not isinstance(entry, dict):
+            return ("", "")
+        name = entry.get("name", "")
+        if isinstance(name, str):
+            key = attachment_keys.get(name)
+            if key is None:
+                key = _net_attachment_key(name, devices, index)
+                attachment_keys[name] = key
+            return (name, key)
+        return (name, _net_attachment_key(name, devices, index))
+
+    return sort_key
+
+
 def _canonicalize_extract_report_for_rerun_diff(
     report: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -196,15 +225,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     if isinstance(nets, list) and isinstance(devices, list):
         index = _net_attachment_index(devices)
         normalized["nets"] = sorted(
-            nets,
-            key=lambda entry: (
-                (
-                    entry.get("name", ""),
-                    _net_attachment_key(entry.get("name", ""), devices, index),
-                )
-                if isinstance(entry, dict)
-                else ("", "")
-            ),
+            nets, key=_memoized_attachment_sort_key(devices, index)
         )
 
     parasitics = normalized.get("parasitics")
@@ -226,7 +247,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     return normalized
 
 
-def _normalized_netlist_sha256(devices: list[Any], nets: list[Any]) -> str:
+def normalized_netlist_sha256(devices: list[Any], nets: list[Any]) -> str:
     """Issue #3407: SHA-256 hex digest of this run's flat ``devices[]`` /
     ``nets[]`` connectivity with KLayout's anonymous-net numbering
     normalized away -- the same ``net_id``/``structural_id`` strip,

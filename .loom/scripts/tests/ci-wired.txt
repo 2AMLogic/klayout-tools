@@ -30,6 +30,7 @@ test-agent-destroy.sh
 test-app-permission-fallback.sh
 test-approval-history-per-issue-events.sh
 test-archive-transcripts.sh
+test-atomic-mkdir.sh
 test-blame-issue.sh
 test-branch-landed.sh
 test-body-repo-affinity.sh
@@ -60,6 +61,7 @@ test-champion-merge-risk-self-release.sh
 test-champion-pr-merge-digest-dedup.sh
 test-champion-pr-merge-hold-release.sh
 test-champion-pr-merge-negation-guard.sh
+test-champion-pr-merge-unblock-gates.sh
 test-champion-park-marker-dedupe.sh
 test-champion-post-claim-recheck.sh
 test-champion-premise-false-close.sh
@@ -67,6 +69,7 @@ test-champion-promotion-throughput.sh
 test-champion-ratification-hold.sh
 test-doctor-champion-hold-conflict.sh
 test-champion-resync-waiver.sh
+test-champion-stack-root-notice.sh
 test-champion-standing-authorization.sh
 test-champion-targeted-modes.sh
 test-champion-terminal-verdicts.sh
@@ -120,6 +123,9 @@ test-filing-lock.sh
 test-fleet-check.sh
 test-forge-helpers.sh
 test-forge-helpers-rate-limit-fallback.sh
+# #15793: forge_detect / _load_gitea_config fail closed with a diagnostic when
+# loom_resolve_config fails. Hermetic: stub jq under mktemp -d, no network.
+test-forge-helpers-resolve-failure.sh
 test-forge-transient-classification.sh
 test-gh-cached.sh
 test-github-app-token.sh
@@ -144,6 +150,7 @@ test-guide-superseding-block-merge-state.sh
 test-guide-work-log-rotation.sh
 test-guide-unblock-open-crossrepo.sh
 test-guide-split-parent-unblock.sh
+test-guide-stack-roots.sh
 test-guide-skip-docs.sh
 test-guide-work-log-debounce.sh
 test-guide-work-log-issue-out-of-order.sh
@@ -154,8 +161,10 @@ test-guide-work-log-provenance.sh
 test-guide-work-log-self-loop.sh
 test-guide-work-plan-approved-review-label-fidelity.sh
 test-guide-work-plan-debounce.sh
+test-guide-work-plan-held-approved-reason.sh
 test-guide-work-plan-held-issue-suffix.sh
 test-guide-work-plan-held-unbucketed-count.sh
+test-guide-work-plan-inventory-read-guard.sh
 test-guide-work-plan-operator-hold-exclude.sh
 test-guide-work-plan-provenance.sh
 test-guide-work-plan-ready-open-pr-exclude.sh
@@ -186,7 +195,6 @@ test-loom-status.sh
 test-mcp-config.sh
 test-mcp-pnpm-selfrepair.sh
 test-memory-budget.sh
-test-merge-admission-telemetry.sh
 test-merge-pr-app-permission-fallback.sh
 test-merge-pr-expected-head.sh
 test-merge-pr-pr-state.sh
@@ -208,6 +216,8 @@ test-recover-orphaned-shepherds-diagnostics.sh
 test-repo-mismatch-fallback.sh
 test-require-daemon-bin.sh
 test-require-daemon-bin-provenance.sh
+test-resolve-config-checked.sh
+test-resync-conflict-union-gate.sh
 test-resync-installed-agent-skills-guard.sh
 test-resync-installed-agents-hooks.sh
 test-resync-installed-gh-config-guard.sh
@@ -226,6 +236,8 @@ test-resync-installed-output-staging.sh
 test-resync-installed-source.sh
 test-resync-installed.sh
 test-resync-installed-payload-fallback.sh
+test-resync-installed-user-scope.sh
+test-resync-pr-upstream-defects.sh
 test-review-feedback-reconciliation.sh
 test-run-ci-suites-daemon-guard.sh
 test-run-ci-suites-failure-excerpt.sh
@@ -309,6 +321,10 @@ tests/hooks/test-post-worktree-target-dir.sh
 # — covers .githooks/pre-commit failing closed on a missing/failing formatter,
 # wired since #10123.
 tests/hooks/test-pre-commit-missing-formatter.sh
+# #15512: the destructive harness's hermetic env baseline — an `env -i` bash
+# sources the real harness with every baseline name exported and asserts each
+# one is unset. Hermetic: temp fixture + the harness's own throwaway repo.
+tests/hooks/test-guard-destructive-harness-baseline.sh
 
 # defaults/hooks/tests/ — remaining unwired guard-hook suites, wired since #4451.
 defaults/hooks/tests/test-guard-background-subagents.sh
@@ -390,3 +406,7 @@ test-guide-transient-first-at.sh
 # passthrough, the 0.19.1312 version floor, and the resync-keeps-the-setting
 # recheck (agents stay unpinned, config survives). Hermetic: mocks only.
 test-resolve-role-model.sh
+# #15532: spawn-agy.sh's v0.20.41 mandatory-pool daemon floor via
+# spawn-worker.sh handoff, self-pin precedence, malformed/failing --version, and
+# skip-switch immunity. Hermetic: controlled daemon/CLI stubs only.
+test-spawn-agy-daemon-floor.sh

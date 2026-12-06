@@ -16,6 +16,10 @@ return the same scalars and only the reduced numbers leave the corner::
     let __klt_eye_<k> = <signal>
     write <corner_dir>/eye_<k>.raw __klt_eye_<k>
 
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
+
 Method
 ------
 The window ``[from, from + uis * ui]`` holds ``uis`` unit intervals. The
@@ -104,17 +108,13 @@ def _seconds(name: Any, body: dict[str, Any], key: str) -> float | None:
 def validate_eye_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].eye`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'eye' must be an object, e.g. "
-            '{"signal": "v(rx)", "ui": "100p", "uis": 64}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown eye key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="eye",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"signal": "v(rx)", "ui": "100p", "uis": 64}',
+    )
     sim_crossings._validate_signal(name, body.get("signal"))
     ui = _seconds(name, body, "ui") if body.get("ui") is not None else None
     if ui is None or ui <= 0:
@@ -357,13 +357,14 @@ def extract_corner_eyes(
 ) -> dict[int, EyeOutcome]:
     """``{position in measurements_spec: outcome}`` for every eye entry of one
     finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_eye,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

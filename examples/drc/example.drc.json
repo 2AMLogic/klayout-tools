@@ -27,7 +27,7 @@
       "bbox": {
         "left": 3000,
         "bottom": 0,
-        "right": 3010,
+        "right": 3015,
         "top": 200
       },
       "polygon": [
@@ -40,12 +40,12 @@
           200
         ],
         [
-          3010,
-          10
+          3015,
+          185
         ],
         [
-          3010,
-          190
+          3015,
+          15
         ]
       ]
     },
@@ -61,7 +61,7 @@
         "left": 3000,
         "bottom": 0,
         "right": 3200,
-        "top": 10
+        "top": 15
       },
       "polygon": [
         [
@@ -69,12 +69,12 @@
           0
         ],
         [
-          3190,
-          10
+          3015,
+          15
         ],
         [
-          3010,
-          10
+          3185,
+          15
         ],
         [
           3200,
@@ -92,18 +92,14 @@
       "source_path": null,
       "bbox": {
         "left": 3000,
-        "bottom": 190,
+        "bottom": 185,
         "right": 3200,
         "top": 200
       },
       "polygon": [
         [
-          3010,
-          190
-        ],
-        [
-          3190,
-          190
+          3015,
+          185
         ],
         [
           3000,
@@ -112,6 +108,10 @@
         [
           3200,
           200
+        ],
+        [
+          3185,
+          185
         ]
       ]
     },
@@ -124,7 +124,7 @@
       "source_cell": null,
       "source_path": null,
       "bbox": {
-        "left": 3190,
+        "left": 3185,
         "bottom": 0,
         "right": 3200,
         "top": 200
@@ -135,12 +135,12 @@
           0
         ],
         [
-          3190,
-          190
+          3185,
+          15
         ],
         [
-          3190,
-          10
+          3185,
+          185
         ],
         [
           3200,
@@ -192,6 +192,7 @@
       "64/20",
       "65/20",
       "65/44",
+      "66/13",
       "66/20",
       "66/44",
       "67/20",
@@ -213,6 +214,7 @@
       "78/44",
       "79/20",
       "80/20",
+      "81/2",
       "81/125",
       "82/64",
       "86/20",
@@ -361,6 +363,7 @@
       "rpm.ongrid.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
@@ -439,6 +442,7 @@
       "capm.6",
       "capm.7",
       "capm.8",
+      "ct.1",
       "ct.3",
       "ct.3_a",
       "ct.3_b",
@@ -472,7 +476,6 @@
       "depmos.8",
       "depmos.9a",
       "depmos.9b",
-      "difftap.10",
       "difftap.11",
       "difftap.1_a",
       "difftap.1_b",
@@ -767,6 +770,21 @@
       "vpp.5c",
       "vpp.8",
       "vpp.9"
+    ],
+    "unmodeled_notes": [
+      {
+        "topic": "implant_enclosure_overlap",
+        "rules": [
+          "n/psdm.10a",
+          "n/psdm.10b",
+          "n/psdm.5a",
+          "n/psdm.5b",
+          "n/psdm.6",
+          "n/psdm.7",
+          "n/psdm.8"
+        ],
+        "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      }
     ],
     "schema_version": 1,
     "known": true,
@@ -1193,6 +1211,10 @@
       },
       {
         "id": "tap.angle.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "tap.enclosed.nwell.1",
         "reason": "no_applicable_geometry"
       },
       {

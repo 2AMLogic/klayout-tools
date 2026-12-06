@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+import pytest
+
 from klayout_tools import sim, sim_bin_range, sim_model_bins
 
 
 def _preflight(path, lib=None):
-    return sim_bin_range.preflight_with_bins(
-        path, lib, sim._find_width_ceiling_culprit, sim._MODEL_WIDTH_CEILING_UM
-    )
+    return sim_bin_range.preflight_with_bins(path, lib, sim._find_width_ceiling_culprit)
 
 
 LIB = """\
@@ -74,6 +76,28 @@ def test_preflight_names_instance_and_nearest_bin(tmp_path):
 def test_preflight_falls_back_to_heuristic_without_bins(tmp_path):
     netlist = tmp_path / "n.spice"
     netlist.write_text("X1 d g s b other_model w=128u l=1u\n")
-    diag = _preflight(str(netlist), _lib(tmp_path))
-    assert diag is not None and diag["instance"] == "X1" and "nearest_bin" not in diag
-    assert _preflight(str(netlist), None) is not None
+    for lib in (_lib(tmp_path), None):
+        with patch("builtins.open", wraps=open) as opened:
+            diag = _preflight(str(netlist), lib)
+        assert diag is not None
+        assert diag["instance"] == "X1"
+        assert "nearest_bin" not in diag
+        assert sum(call.args[0] == str(netlist) for call in opened.call_args_list) == 1
+
+
+@pytest.mark.parametrize("failing_check", ["parse_bins", "find_miss"])
+def test_preflight_reuses_netlist_after_bin_error(tmp_path, failing_check):
+    netlist = tmp_path / "n.spice"
+    netlist.write_text("X1 d g s b nfet_03v3 w=128u l=1u\n")
+    lib = _lib(tmp_path)
+    with (
+        patch.object(sim_model_bins, failing_check, side_effect=ValueError),
+        patch("builtins.open", wraps=open) as opened,
+    ):
+        diag = _preflight(str(netlist), lib)
+
+    assert diag is not None
+    assert diag["instance"] == "X1"
+    assert diag["w_um"] == 128.0
+    assert "nearest_bin" not in diag
+    assert sum(call.args[0] == str(netlist) for call in opened.call_args_list) == 1

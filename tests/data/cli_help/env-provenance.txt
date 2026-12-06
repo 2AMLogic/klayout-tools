@@ -3,12 +3,14 @@ relative paths only, a stable pseudonymous `host-<8hex>` id instead of the
 hostname, and no login/author field beyond what git already records (see
 docs/design-evidence-tiers.md, 'Provenance hygiene in evidence records').
 `emit` produces that block; `scan` reports home-directory-shaped absolute
-paths in files that already exist, so a regression is caught at PR time. A
-Python harness can import klayout_tools.env_provenance directly for the same
-payload with no subprocess.
+paths in existing files, so a regression is caught at PR time; `lint-envelope`
+flags any absolute host path in a committed JSON envelope; `check-engine`
+compares a report's recorded KLayout engine with this environment's. A Python
+harness can import klayout_tools.env_provenance directly: same payload, no
+subprocess.
 
 positional arguments:
-  <subcommand> emit emit the environment-provenance block for an evidence record scan scan files for home-directory-shaped absolute paths lint-envelope lint committed JSON envelopes for absolute host paths
+  <subcommand> emit emit the environment-provenance block for an evidence record scan scan files for home-directory-shaped absolute paths lint-envelope lint committed JSON envelopes for absolute host paths check-engine check committed reports' recorded KLayout engine version against this environment
 
 options:
   -h, --help show this help message and exit
@@ -25,6 +27,7 @@ emit (exit 1) if any collected value would carry a local identifier.
 options:
   -h, --help show this help message and exit
   --path LABEL=PATH a path to record under LABEL, normalised repo-relative (e.g. --path netlist=sim/bandgap/bandgap.spice). Repeatable.
+  --repo-root PATH the repo root each --path entry is normalised against, for a caller that cannot cd into the checkout a record belongs to (default: discovered automatically). Relative --path values still resolve from the current directory.
   --format {text,json} output format (default: text)
 
 --- klt env-provenance scan ---
@@ -65,4 +68,28 @@ options:
   -h, --help show this help message and exit
   --allow-prefix PREFIX an absolute install prefix that may legitimately appear (e.g. --allow-prefix /usr/share/pdk). Matched on a path-component boundary, so /opt/pdk admits /opt/pdk/sky130A/... but not /opt/pdk-scratch/... Repeatable.
   --json-stream treat each FILE as whitespace-separated JSON documents (default: each FILE is a single JSON document); findings gain a 0-based `document` index
+  --format {text,json} output format (default: text)
+
+--- klt env-provenance check-engine ---
+
+Compare each committed `klt --format json` report's recorded KLayout engine
+version with the engine this environment would use (issue #8511), so drift
+under an unchanged klayout-tools pin is detectable from the report itself. A
+report carrying provenance.klayout_module_version (`klt drc --engine klayout`)
+names the standalone application in provenance.klayout_version: that is
+compared with the selected application's own -v (--klayout-binary, then
+$KLT_KLAYOUT_BINARY, then `klayout` on PATH), and the pip wheel is compared
+separately and reported as `wheel`. Any other report's
+provenance.klayout_version is the pip wheel, which is what is compared. Exits
+0 only when every file matches; 3 when any file differs, records no engine
+version (unrecorded) or has no determinable current engine (unresolved); 1 if
+a file cannot be read, is not valid JSON, or a named --klayout-
+binary/$KLT_KLAYOUT_BINARY is not runnable.
+
+positional arguments:
+  FILE committed JSON reports to check (.json or .json.gz)
+
+options:
+  -h, --help show this help message and exit
+  --klayout-binary PATH the standalone KLayout application a binary-backed report is compared against; defaults to $KLT_KLAYOUT_BINARY, else `klayout` on PATH (the order `klt drc --engine klayout` uses)
   --format {text,json} output format (default: text)

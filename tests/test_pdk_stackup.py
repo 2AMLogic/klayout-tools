@@ -24,9 +24,11 @@ derived split, for each curated family:
 
 import json
 import math
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk, pdk_stackup
 from klayout_tools.cli import main
 from klayout_tools.lef_header import parse_lef_header
@@ -48,11 +50,7 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    (variant_dir / "libs.ref").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=("libs_ref",))
 
 
 def _write_tech_lef(variant_dir, cell_library, corner, layers_text):

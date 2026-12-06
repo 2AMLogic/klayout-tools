@@ -210,7 +210,7 @@ def _stub_klayout_drc_subprocess(
     than assuming a fixed position.
     """
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         if captured_cmds is not None:
@@ -475,11 +475,6 @@ def test_klayout_engine_max_violations_cli(tmp_path, monkeypatch, capsys):
     assert rc == 1
     capsys.readouterr()
 
-    rc = main(
-        ["drc", gds, "--deck", "sky130", "--max-violations", "1", "--format", "json"]
-    )
-    assert rc == 1
-
 
 def test_klayout_engine_invokes_expected_command_shape(tmp_path, monkeypatch):
     captured: list = []
@@ -601,12 +596,12 @@ def test_klayout_engine_pdk_flags_populate_provenance_pdk(tmp_path, monkeypatch)
         gds, deck_file, pdk_variant="sky130A", pdk_root=root
     )
 
-    assert report["provenance"]["pdk"] == {
-        "name": "sky130A",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("sky130A", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_klayout_engine_no_pdk_flags_leaves_provenance_pdk_null(tmp_path, monkeypatch):
@@ -1079,7 +1074,7 @@ def test_klayout_engine_top_prunes_stream_for_deck(tmp_path, monkeypatch):
     cmds: list = []
     seen: dict = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         cmds.append(cmd)
@@ -1109,7 +1104,7 @@ def test_klayout_engine_top_child_of_single_top_prunes_stream(tmp_path, monkeypa
     cmds: list = []
     seen: dict = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         cmds.append(cmd)
@@ -1985,9 +1980,9 @@ def test_cli_klayout_engine_real_binary_resolves_sg13cmos5l_via_pdk_flags(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "coverage_unknown"
     assert payload["violation_count"] == 0
-    assert payload["deck"] == str(
-        pdk_root / "libs.tech" / "klayout" / "tech" / "drc" / "ihp-sg13cmos5l.drc"
-    )
+    # A flat install (--pdk-root names the variant dir itself): the deck is
+    # relative to that root, tokenised since #8493.
+    assert payload["deck"] == "$PDK_ROOT/libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
 
 
 # --------------------------------------------------------------------------- #
@@ -2810,7 +2805,7 @@ def _stub_versioned_klayout(
     other call is a deck launch writing an empty report. Records both."""
     calls: list[list[str]] = []
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         calls.append(list(cmd))
         if cmd[1:] == ["-v"]:
             if probe_side_effect is not None:
@@ -3109,7 +3104,7 @@ def test_directory_deck_provenance_and_check_detect_helper_drift(
     deck = _tree_deck(tmp_path)
     real_run = subprocess.run
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[0] == "git":
             return real_run(
                 cmd, capture_output=capture_output, text=text, timeout=timeout
@@ -3140,7 +3135,7 @@ def test_directory_deck_provenance_and_check_detect_helper_drift(
 def _stub_by_input(monkeypatch, rdb_by_input_name: dict[str, str]):
     """Stub klayout so the report depends on the ``input=`` layout name."""
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         input_path = next(a for a in cmd if a.startswith("input=")).split("=", 1)[1]

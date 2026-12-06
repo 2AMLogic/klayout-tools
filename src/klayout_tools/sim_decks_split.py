@@ -32,6 +32,7 @@ from . import (
     sim_batch_plan,
     sim_batch_shards,
     sim_decks,
+    sim_decks_pool,
     sim_remote,
 )
 from .sim_errors import SimError
@@ -67,7 +68,7 @@ def plan_slices(
 
 
 def _plan_config(request: dict[str, Any], units: list[dict[str, Any]]) -> Any:
-    return sim_batch._resolve_batch_config(
+    return sim_batch.resolve_batch_config(
         request,
         corner_count=1,
         timeout_s=sim_batch_plan.deck_serial_worst_s(units),
@@ -103,12 +104,16 @@ def merge_reports(
 ) -> dict[str, Any]:
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
-    shards."""
+    shards and keeping the first slice's pool diagnostic and report-level
+    ``diagnostics[]``, when any slice reported one."""
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
     base = reports[0]
+    diagnostics: list[dict[str, Any]] = next(
+        (r["diagnostics"] for r in reports if r.get("diagnostics")), []
+    )
     environment = dict(base.get("environment") or {})
     engine_version = next(
         (
@@ -125,6 +130,7 @@ def merge_reports(
         "shard_count": len(shards),
         "shard_map": shard_map,
         "shards": shards,
+        **sim_decks_pool.split_pool_diagnostic(reports),
         **(extra_remote or {}),
     }
     return {
@@ -138,6 +144,7 @@ def merge_reports(
         "outdir": os.path.abspath(outdir),
         "backend": "batch",
         "environment": environment,
+        **({"diagnostics": diagnostics} if diagnostics else {}),
     }
 
 
@@ -175,7 +182,7 @@ def run_split(
         sub = _slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         try:
-            config, spec = sim_decks._prepare_decks_batch(sub, files, worker)
+            config, spec, _ceiling = sim_decks._prepare_decks_batch(sub, files, worker)
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         prepared.append((index, ids, config, spec, worker))
@@ -214,7 +221,11 @@ def run_split(
             sim_batch.launch_job(config, job_id, on_phase=partial(manifest.mark, index))
             manifest.mark(index, "launched")
             report = sim_decks._collect_decks_batch(
-                config, job_id, worker, outdir=outdir
+                config,
+                job_id,
+                worker,
+                outdir=outdir,
+                prelaunch=config.feature_diagnostic,
             )
             manifest.mark(index, "collected")
             state = "collected" if report.get("status") == "pass" else "failed"
@@ -232,8 +243,9 @@ def run_split(
     with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
         results = list(pool.map(run_one, prepared))
     manifest.flush()
+    reports = [report for report, _s in results]
     return merge_reports(
-        [report for report, _s in results],
+        reports,
         [summary for _r, summary in results],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
@@ -246,12 +258,7 @@ def _load_shard_map(
 ) -> tuple[list[list[str]], dict[int, dict[str, Any]]]:
     """Read and validate a deck-list shard map against ``request``; return its
     deck-id slices and per-shard entries."""
-    if os.path.basename(manifest_path) != sim_batch.BATCH_SHARDS_FILENAME:
-        raise SimError(
-            f"--attach {manifest_path}: expected a job id or a "
-            f"{sim_batch.BATCH_SHARDS_FILENAME} shard map",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    sim_batch_shards.check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -309,7 +316,7 @@ def attach_split(
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
         try:
-            config = sim_batch._resolve_batch_config(
+            config = sim_batch.resolve_batch_config(
                 sub,
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
@@ -451,7 +458,7 @@ def _attach_single_job(
     units = worker_request[sim_decks.DECKS_FIELD]
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     try:
-        config = sim_batch._resolve_batch_config(
+        config = sim_batch.resolve_batch_config(
             request, corner_count=1, timeout_s=serial_worst_s
         )
         if not sim_batch.job_exists(config, job_id):

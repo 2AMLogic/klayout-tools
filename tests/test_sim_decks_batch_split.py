@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from klayout_tools import sim, sim_decks
+from klayout_tools import sim, sim_decks, sim_decks_split
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shards as sbs
 from test_sim_decks import (
@@ -22,6 +22,7 @@ from test_sim_decks import (
     write_request,
     write_stub_engine,
 )
+from test_sim_decks_batch_feature_gate import PROBE, PROBE_ID, _predating
 
 
 class _MultiFleet(_FakeFleet):
@@ -154,6 +155,49 @@ def test_failed_shard_keeps_other_shards(tmp_path, monkeypatch):
     assert [s["state"] for s in shards] == ["collected", "failed"]
 
 
+def _probe_split_request(tmp_path) -> dict:
+    """Every unit uses the #9032 probe feature, under ``warn``."""
+    request = _request(tmp_path, count=4, max_units_per_job=2)
+    for index, deck in enumerate(request["decks"]):
+        deck["id"] = f"{PROBE_ID}_{index}"
+    request["batch"]["runner_version_check"] = "warn"
+    return request
+
+
+def test_split_report_keeps_the_prelaunch_diagnostic(tmp_path, monkeypatch):
+    """Issue #9032: every slice is a submit, so the pre-launch ``warn``
+    diagnostic a collected slice carries rides the merged report."""
+    _predating(monkeypatch)
+    _install_and_fleet(monkeypatch)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    assert report["environment"]["remote"]["shard_count"] == 2
+    (diagnostic,) = report["diagnostics"]
+    assert diagnostic["code"] == sb.BATCH_RUNNER_FEATURE_PREDATED_CODE
+    assert diagnostic["source"] == "manifest"
+    assert diagnostic["features"] == [PROBE]
+
+
+def test_failed_first_slice_does_not_drop_the_prelaunch_diagnostic(
+    tmp_path, monkeypatch
+):
+    """A slice that failed before collection carries none; the merged report
+    keeps the first slice's that does, as it does the pool diagnostic."""
+    _predating(monkeypatch)
+    fleet = _install_and_fleet(monkeypatch)
+    real_submit = fleet.submit
+
+    def submit(config, job_id, spec, **kw):
+        if _staged_ids(spec)[0] == f"{PROBE_ID}_0":
+            raise sb.BatchError("boom", code="batch_submit_failed")
+        real_submit(config, job_id, spec, **kw)
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    shards = report["environment"]["remote"]["shards"]
+    assert [s["state"] for s in shards] == ["failed", "collected"]
+    assert report["diagnostics"][0]["source"] == "manifest"
+
+
 def _submit_split(tmp_path, monkeypatch, count=4):
     fleet = _install_and_fleet(monkeypatch)
     request = _request(tmp_path, count=count)
@@ -270,6 +314,72 @@ def test_collect_partial_without_attach_still_refused(tmp_path):
     with pytest.raises(sim.SimError) as err:
         _run(tmp_path, _request(tmp_path), collect_partial=True)
     assert err.value.code == "collect_partial_requires_attach"
+
+
+# --- `--attach <shard map>` basename refusal (issue #8503) -------------------
+
+_OTHER_BASENAMES = ["member.batch-shards.json", "Batch-Shards.json", "shards.json"]
+
+
+@pytest.mark.parametrize("basename", _OTHER_BASENAMES)
+def test_attach_refuses_a_shard_map_under_another_basename(
+    tmp_path, monkeypatch, basename
+):
+    """Issue #8503: a deck-list shard map whose basename is not exactly
+    `batch-shards.json` is refused with a code of its own (it used to be
+    reported as a fingerprint mismatch) and a message naming the required
+    basename, the offending one and the fix."""
+    _install_and_fleet(monkeypatch)
+    request = _request(tmp_path)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    wrong = archive / basename
+    wrong.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(sim.SimError) as err:
+        _run(tmp_path, request, attach_job_id=str(wrong), max_units_per_job=2)
+
+    message = str(err.value)
+    assert err.value.code == sb.BATCH_SHARD_FILENAME_CODE
+    assert message.startswith(f"--attach {wrong}: ")
+    assert sb.BATCH_SHARDS_FILENAME in message
+    assert f"(got {basename!r})" in message
+    assert f"copy or rename it to {archive / sb.BATCH_SHARDS_FILENAME}" in message
+    assert "job id" in message
+
+
+def test_load_shard_map_basename_refusal_precedes_reading_the_map(tmp_path):
+    """A parent directory that does not exist gets the same filename refusal,
+    not the "unreadable" one: the file is never opened. The control: the same
+    bytes under the fixed name get past the basename check and fail on content
+    with the code they always had."""
+    request = _request(tmp_path)
+    missing = tmp_path / "does-not-exist" / "member.batch-shards.json"
+    with pytest.raises(sim.SimError) as err:
+        sim_decks_split._load_shard_map(request, str(missing))
+    assert err.value.code == sb.BATCH_SHARD_FILENAME_CODE
+
+    named = tmp_path / sb.BATCH_SHARDS_FILENAME
+    named.write_text("{}", encoding="utf-8")
+    with pytest.raises(sim.SimError) as err:
+        sim_decks_split._load_shard_map(request, str(named))
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "unreadable" in str(err.value)
+
+
+def test_load_shard_map_raises_through_the_shared_basename_check(tmp_path, monkeypatch):
+    """Issue #8503: one definition of the check and its message -- the
+    deck-list path calls `sim_batch_shards.check_shard_map_filename` rather
+    than carrying its own copy."""
+    sentinel = sim.SimError("shared check", code=sb.BATCH_SHARD_FILENAME_CODE)
+
+    def _refuse(manifest_path):
+        raise sentinel
+
+    monkeypatch.setattr(sbs, "check_shard_map_filename", _refuse)
+    with pytest.raises(sim.SimError) as err:
+        sim_decks_split._load_shard_map(_request(tmp_path), str(tmp_path / "m.json"))
+    assert err.value is sentinel
 
 
 @pytest.mark.parametrize(

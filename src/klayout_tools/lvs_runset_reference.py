@@ -11,7 +11,9 @@ import re
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import read_netlist
 from .lvs_base import LvsError
+from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
     prepare_reference_top,
@@ -38,9 +40,7 @@ def refuse_unsupported(
                 f"the {RUNSET_ENGINE} engine delegates the whole compare to "
                 "the PDK's own runset"
             )
-    # ``reference.form: "subckt-call"`` (+ ``deck``/``device_map``) converts the
-    # reference with the "klayout" engine's own conversion before the runset
-    # sees it; every other ``reference.*`` key stays refused.
+    # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form not in _RUNSET_REFERENCE_FORMS:
         raise LvsError(
@@ -54,7 +54,12 @@ def refuse_unsupported(
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
     for side, spec, allowed, why in (
-        ("layout", layout_spec, ("file", "top"), "the runset does its own extraction"),
+        (
+            "layout",
+            layout_spec,
+            ("file", "top", "abstract_cells"),
+            "the runset does its own extraction",
+        ),
         (
             "reference",
             ref_spec,
@@ -109,24 +114,19 @@ def _drop_capacitor_placeholder(text: str, placeholder_classes: dict[str, str]) 
 _SG13G2_RF_CARDS = {"INDUCTOR", "SG13_HV_SVARICAP"}
 
 
-def _sg13g2_rf_card(tokens: list[str], positional: list[str]) -> str:
-    name = positional[-1]
-    prefix, count = PASSIVE_CARD_SHAPES[name.upper()]
-    terminals = len(positional) - 1
-    if terminals != count:
-        raise LvsError(f"SG13G2 {name} requires {count} terminals, got {terminals}")
-    return " ".join(
-        [prefix + tokens[0][1:], *(t for t in tokens[1:] if t.lower() != "params:")]
-    )
-
-
 def _sg13g2_reference_cards(
     text: str, source: str, binding: Any, explicit: frozenset[str]
 ) -> tuple[str, set[int]]:
-    """Write native element cards and preserve hierarchical or unresolved X calls."""
+    """Write native element cards and preserve hierarchical or unresolved X calls
+    and the ``M``/``C``/``R`` cards already native in the source."""
     from ._spice_text import fold_spice_continuations
-    from .lvs_runset_sg13g2_cards import native_card, native_primitive_names
-    from .netlist_normalize import _binding_known, _split_params, _tokenize
+    from .lvs_runset_sg13g2_cards import (
+        native_card,
+        native_primitive_names,
+        native_source_cards,
+        rf_card,
+    )
+    from .netlist_normalize import binding_known, split_params, tokenize
     from .netlist_normalize_scan import recovery_subckt_names
 
     primitives = _SG13G2_RF_CARDS | native_primitive_names()
@@ -144,13 +144,13 @@ def _sg13g2_reference_cards(
             enclosing = ""
         elif head[0][:1].lower() == "x":
             # The CDL pin/model separator is not a terminal of the native card.
-            tokens = [token for token in _tokenize(line) if token != "/"]
-            positional, params = _split_params(tokens[1:])
+            tokens = [token for token in tokenize(line) if token != "/"]
+            positional, params = split_params(tokens[1:])
             name = positional[-1] if positional else ""
             model = name.upper()
             if model not in primitives or name in explicit:
                 continue
-            if model in _SG13G2_RF_CARDS and _binding_known(name, binding):
+            if model in _SG13G2_RF_CARDS and binding_known(name, binding):
                 continue
             # A fixture may name its top after the primitive it contains.
             # Keep hierarchy and calls with a native-only backslash separator.
@@ -158,16 +158,15 @@ def _sg13g2_reference_cards(
                 kept.add(i)
                 continue
             card = (
-                _sg13g2_rf_card(tokens, positional)
+                rf_card(tokens, positional)
                 if model in _SG13G2_RF_CARDS
                 else native_card(tokens, positional, params)
             )
-            if card is None:
-                # Leave the original X call visible to the unresolved-call scan.
-                kept.add(i)
-            else:
+            if card is not None:
                 lines[i] = card
-    return "\n".join(lines), kept
+            # The card or the unconverted call is kept as written (#8981).
+            kept.add(i)
+    return "\n".join(lines), kept | native_source_cards(lines, explicit)
 
 
 def _protect_passthrough_calls(
@@ -177,41 +176,44 @@ def _protect_passthrough_calls(
     device_map: Any,
     *,
     sg13g2_reference: str | None = None,
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, dict[str, str], Passthrough]:
     """Issue #5402: hide ``X`` cards that call a ``passthrough`` subcircuit
     no curated/``device_map`` binding claims (curated wins) behind comment
     markers, so the conversion leaves them for the runset's own reader."""
     from .netlist_normalize import (
-        _binding_known,
-        _build_subckt_map,
-        _split_params,
-        _tokenize,
+        binding_known,
+        build_subckt_map,
+        split_params,
+        tokenize,
     )
 
-    binding, explicit = _build_subckt_map(deck, device_map)
+    binding, explicit = build_subckt_map(deck, device_map)
     kept: set[int] = set()
     if sg13g2_reference is not None:
         text, kept = _sg13g2_reference_cards(text, sg13g2_reference, binding, explicit)
     saved: dict[str, str] = {}
+    callees: list[str] = []
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if line.strip()[:1] not in ("X", "x"):
-            continue
-        positional, _ = _split_params(_tokenize(line)[1:])
-        name = positional[-1] if positional else ""
-        if i in kept or (
-            name.upper() in passthrough and not _binding_known(name, binding)
-        ):
-            marker = f"* __klt_passthrough_{i}__"
-            saved[marker] = line
-            lines[i] = marker
-    return "\n".join(lines), saved
+        # A kept call or a written card is hidden alike and restored afterwards.
+        if i not in kept:
+            if line.strip()[:1] not in ("X", "x"):
+                continue
+            positional, _ = split_params(tokenize(line)[1:])
+            name = positional[-1] if positional else ""
+            if name.upper() not in passthrough or binding_known(name, binding):
+                continue
+            callees.append(name)
+        marker = f"* __klt_passthrough_{i}__"
+        saved[marker] = line
+        lines[i] = marker
+    return "\n".join(lines), saved, Passthrough(sorted(set(callees)), len(callees))
 
 
 def prepare_reference(
     reference: str, request: dict[str, Any], work_dir: str, deck_file: str
-) -> tuple[str, str | None, str | None]:
-    """Prepare ``reference`` in ``work_dir``; return ``(path, scan_top, ref_top)``."""
+) -> tuple[str, str | None, str | None, Passthrough]:
+    """Return the prepared path, scan top, source top and DEVICE_LIST passthrough."""
     from .lvs_runset import _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
 
@@ -231,14 +233,15 @@ def prepare_reference(
     )
     rename = bool(layout_top and effective_top and layout_top != effective_top)
     scan_top = source_top and (layout_top or effective_top)
+    passthrough = Passthrough([], 0)
     if not subckt_call and not rename and not top_changed:
-        return reference, scan_top, source_top
+        return reference, scan_top, source_top, passthrough
     # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
     if subckt_call:
         deck, device_map = ref_spec.get("deck"), ref_spec.get("device_map")
-        text, saved = _protect_passthrough_calls(
+        text, saved, passthrough = _protect_passthrough_calls(
             text,
             _deck_device_list(deck_file),
             deck,
@@ -264,7 +267,7 @@ def prepare_reference(
     out = os.path.join(work_dir, "reference_converted.sp")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(converted)
-    return out, scan_top, source_top
+    return out, scan_top, source_top, passthrough
 
 
 def convert_reference(
@@ -481,7 +484,7 @@ def _unresolved_reference_calls(
 
     netlist = kdb.Netlist()
     try:
-        netlist.read(reference_path, reference_spice_reader(deck_file))
+        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
     except Exception:
         return []
     return find_unresolved(

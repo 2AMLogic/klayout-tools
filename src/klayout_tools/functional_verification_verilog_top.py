@@ -13,11 +13,11 @@ import os
 import subprocess
 from typing import Any
 
-from ._artifact_envelope import RepoRoot
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
 from ._verilog_top import plusargs, require_module_declared
 from .functional_verification_initial_state import resolve_module_plusargs
+from .functional_verification_sdf_pipeline import verify_sdf_diagnostics
 
 VERILOG_TOP_FIELDS = (
     "verilog_top",
@@ -133,48 +133,6 @@ def _resolve_testbench_target(
     return top, [request_dir], None, verilog_tb["plusargs"]
 
 
-def _sdf_annotate_scope(
-    verilog_tb: dict[str, Any] | None, sdf_scope: str | None = None
-) -> str:
-    """Hierarchical scope the generated ``$sdf_annotate`` shim targets;
-    ``options.sdf.scope`` (issue #4521) descends further below the DUT."""
-    if verilog_tb is None:
-        base = f"{_fv.SDF_WRAPPER_MODULE}.{_fv.SDF_WRAPPER_DUT_INSTANCE}"
-        return f"{base}.{_fv._sdf_scope_reference(sdf_scope)}" if sdf_scope else base
-    dut_instance = verilog_tb["dut_instance"]
-    assert dut_instance is not None
-    return dut_instance
-
-
-def _sdf_extend_sources(
-    verilog_tb: dict[str, Any] | None,
-    sources: list[str],
-    *,
-    wrapper_path: str,
-    shim_path: str,
-    hdl_toplevel: str,
-    ports: Any,
-    wrapper_parameters: tuple[str, list[str]] = ("", []),
-) -> tuple[list[str], str]:
-    """Add the SDF scaffolding to ``sources``; return it with the build top.
-
-    A Verilog bench already nests the DUT one level down, so there is no
-    pass-through wrapper: the bench itself is the second root alongside the
-    shim.
-    """
-    if verilog_tb is not None:
-        top = verilog_tb["verilog_top"]
-        assert top is not None
-        return [*sources, shim_path], top
-    _fv._write_sdf_dut_wrapper(
-        wrapper_path,
-        hdl_toplevel=hdl_toplevel,
-        ports=ports,
-        parameters=wrapper_parameters,
-    )
-    return [*sources, wrapper_path, shim_path], _fv.SDF_WRAPPER_MODULE
-
-
 def _check_verilog_top_sdf(
     verilog_tb: dict[str, Any] | None, sdf: Any, parameters: Any
 ) -> None:
@@ -214,24 +172,15 @@ def _verilog_top_sdf_gate(
 ) -> dict[str, int]:
     """Raise on SDF back-annotation diagnostics; return the dropped counts.
 
-    Issue #5854: the raised error carries the same ``sdf.dropped`` accounting
-    the success-path report emits -- both refusal sites build it through the
-    shared helper in ``functional_verification_sdf_steps``, which (issue
-    #5769) also reads the annotation context stashed into the resolved
-    ``sdf`` dict to name confirmed-rejected non-zero bit-selected-input
-    arcs in the message."""
-    if sdf is None:
-        return {}
-    diagnostics, scanned = _fv._scan_sdf_diagnostics(build_log, test_log)
-    merged = {**sdf_pre_dropped_counts, **scanned}
-    if diagnostics:
-        raise _fv._sdf_refusal_error(
-            sdf,
-            engine,
-            diagnostics,
-            _fv._sdf_dropped_report(merged, sdf_pre_dropped_arcs),
-        )
-    return merged
+    The Verilog bench's single-test-log entry into the gate both report
+    builders share, :func:`verify_sdf_diagnostics`. Issue #5854: the raised
+    error carries the same ``sdf.dropped`` accounting the success path
+    emits; issue #5769's attribution suffix reads the annotation context
+    stashed into the resolved ``sdf`` dict.
+    """
+    return verify_sdf_diagnostics(
+        sdf, engine, build_log, [test_log], sdf_pre_dropped_counts, sdf_pre_dropped_arcs
+    )
 
 
 def _verilog_top_error(
@@ -268,7 +217,7 @@ def _run_verilog_top(
     sdf_renamed: list[dict[str, str]],
     source_defines: dict[str, Any],
     tools: list[dict[str, Any]],
-    repo_root: RepoRoot,
+    repo_root: str | None,
 ) -> dict[str, Any]:
     """Build the bench with ``iverilog``, run it with ``vvp`` and assemble the
     ordinary report (issue #4083). No cocotb is involved. ``repo_root`` is the
@@ -373,19 +322,13 @@ def _run_verilog_top(
                 "sdf": (
                     None
                     if sdf is None
-                    else {
-                        # Retyped to the hashed envelope (issue #5784).
-                        "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
-                        "corner": sdf["corner"],
-                        "entries": sdf["entries"],
-                        **({"scope": sdf["scope"]} if "scope" in sdf else {}),
-                        "annotated": True,
-                        "partial": bool(sdf_dropped_counts),
-                        "dropped": _fv._sdf_dropped_report(
-                            sdf_dropped_counts, sdf_pre_dropped_arcs
-                        ),
-                        **_fv._sdf_renamed_report(sdf_renamed),
-                    }
+                    else _fv._sdf_annotation_report(
+                        sdf,
+                        repo_root,
+                        sdf_dropped_counts,
+                        sdf_pre_dropped_arcs,
+                        sdf_renamed,
+                    )
                 ),
             },
         }

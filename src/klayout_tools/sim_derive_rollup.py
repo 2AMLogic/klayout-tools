@@ -326,9 +326,11 @@ def _group_coverage(
     skipped: list[dict[str, str]],
     inapplicable: list[dict[str, str]],
 ) -> None:
-    """The ``sim._measurement_coverage`` rules, per group: a
-    ``derived_measurement`` observation and one ``derived_limit`` per bound
-    applied; an ungraded group skips them, naming why."""
+    """Apply the measurement coverage rules to each derived group.
+
+    Record one ``derived_measurement`` observation and one ``derived_limit``
+    per bound. An ungraded group records why these checks were skipped.
+    """
     group_id = group["group_id"]
     observation = work_id("derived_measurement", name, group_id) + "/observation"
     if not limits:

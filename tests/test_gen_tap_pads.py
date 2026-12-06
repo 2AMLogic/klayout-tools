@@ -12,7 +12,8 @@ from itertools import pairwise
 
 import pytest
 
-from klayout_tools import gen, gen_layer_params, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen, gen_layer_params
 from klayout_tools.decks import gf180mcu
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
@@ -21,12 +22,7 @@ from klayout_tools.tap_distance import run_tap_distance
 COMP, POLY, PPLUS, NPLUS, NWELL = "22/0", "30/0", "31/0", "32/0", "21/0"
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

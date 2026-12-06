@@ -13,7 +13,7 @@ from klayout_tools.gen_compose import (
     _draw_routed_entry,
     _parse_blocks,
 )
-from klayout_tools.gen_compose_layer_rules import _resolve_landing_pad_sizes
+from klayout_tools.gen_compose_layer_rules import resolve_landing_pad_sizes
 from klayout_tools.gen_compose_port_access import _stack_sizes
 from klayout_tools.gen_compose_via_cuts import (
     landing_pad_half_dbu,
@@ -93,7 +93,7 @@ def _drawn_m1_pad():
         ],
     }
     via_size = {VIA1: via_drop_cut_side_um(VARIANT, VIA1)}
-    pads = _resolve_landing_pad_sizes([route], VARIANT, via_size)
+    pads = resolve_landing_pad_sizes([route], VARIANT, via_size)
     _draw_routed_entry(layout, top, route, DBU, M2, None, via_size, pads)
     return kdb.Region(top.begin_shapes_rec(layout.layer(*M1))).bbox()
 

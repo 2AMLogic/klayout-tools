@@ -4,7 +4,7 @@ Split out of ``place_and_route.py`` (issue #3904, following #1808/#3699) as a
 self-contained subsystem: the near-pure ``*_lines(...) -> list[str]`` OpenROAD
 Tcl emitters and the per-stage script assembly (:func:`_stage_script_lines`).
 The orchestration (``run_place_and_route``) stays in ``place_and_route.py``,
-which re-exports every name here so
+which re-exports the still-referenced helpers so
 ``klayout_tools.place_and_route.<name>`` keeps resolving.
 """
 
@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from ._dont_use import effective_patterns
-from ._openroad_engine import _timing_violation_report_lines
+from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import (
@@ -48,9 +48,10 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
-from .place_and_route_pins import pin_constraint_lines
 from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
     resizer_pass_lines,
@@ -60,16 +61,6 @@ from .place_and_route_unconstrained import (
 # --------------------------------------------------------------------------- #
 # Tcl script generation
 # --------------------------------------------------------------------------- #
-
-
-def _write_script(script_path: str, lines: list[str]) -> None:
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not write place-and-route script '{script_path}': {exc}"
-        ) from exc
 
 
 def _design_rule_constraint_lines(
@@ -180,7 +171,7 @@ def _violation_count_lines() -> list[str]:
     re-time).
 
     Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine._timing_violation_report_lines`
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
     (issue #2741): the setup side counts data setup + recovery + clock-gating
     setup and the hold side data hold + removal + clock-gating hold -- the
     same populations ``report_worst_slack_metric``/``report_tns_metric``
@@ -189,7 +180,7 @@ def _violation_count_lines() -> list[str]:
     ``-format end`` row per endpoint per path group), not enumerated paths.
     """
 
-    return _timing_violation_report_lines(
+    return timing_violation_report_lines(
         setup_begin=_SETUP_VIOLATIONS_BEGIN,
         setup_end=_SETUP_VIOLATIONS_END,
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
@@ -215,7 +206,7 @@ def _design_rule_check_lines(
     tool three steps later.
 
     Two separately-delimited ``report_check_types ... -violators`` blocks
-    (rather than one combined call) so :func:`_count_violations` can attribute
+    (rather than one combined call) so :func:`count_violations` can attribute
     a violation to the limit it actually broke -- the same marker convention
     :func:`_violation_count_lines` already uses to split its own
     ``-max_delay`` block from its ``-min_delay`` one, and counted by the same
@@ -894,11 +885,11 @@ def _stage_script_lines(
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    timing_margins: TimingRepairMargins | None = None,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
-
     # Issue #2635: `request.macros[].lib`, resolved to this run's own
     # corner. Read immediately after the standard-cell `read_liberty` in
     # *every* stage (the floorplan stage's own load, and every later stage's
@@ -958,7 +949,6 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
         return lines
-
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
@@ -976,16 +966,13 @@ def _stage_script_lines(
     lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
     unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
-
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
-        lines += pin_constraint_lines(io_spec.get("pin_constraints", []))
+        lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
-            f"place_pins -hor_layers {io_spec['layer_h']} "
-            f"-ver_layers {io_spec['layer_v']}",
             *_wire_rc_lines(io_spec, library),
             _global_placement_call(
                 placement_density,
@@ -994,19 +981,24 @@ def _stage_script_lines(
                 unconstrained=unconstrained,
             ),
             "estimate_parasitics -placement",
+            *resizer_pass_lines(unconstrained, timing_margins),
+            "detailed_placement",
         ]
-        lines += resizer_pass_lines(unconstrained)
-        lines += ["detailed_placement"]
     elif stage == "cts":
         assert io_spec is not None
-        wire_rc = _wire_rc_lines(io_spec, library)
         buf_cell = (
             library["cts_buffer"]
             if library is not None and "cts_buffer" in library
             else _CTS_BUFFER_CELLS[cell_library]
         )
         lines += cts_stage_lines(
-            unconstrained, buf_cell, clocks.ports, wire_rc, output_dir, hdl_toplevel
+            unconstrained,
+            buf_cell,
+            clocks.ports,
+            _wire_rc_lines(io_spec, library),
+            output_dir,
+            hdl_toplevel,
+            timing_margins,
         )
     else:  # stage == "route"
         routing_range = (
@@ -1131,9 +1123,7 @@ def _stage_script_lines(
             filler_masters = " ".join(_filler_masters(cell_library, library))
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
         lines += ["estimate_parasitics -global_routing"]
-
     lines += check_fixed
-
     # Apply any requested switching activity before reporting power (#4914).
     lines += power_activity_lines(power_activity)
     lines += _metrics_report_lines(
@@ -1147,7 +1137,6 @@ def _stage_script_lines(
     )
     lines += clocks.inventory_lines()
     lines += _violation_count_lines()
-
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
@@ -1235,6 +1224,5 @@ def _stage_script_lines(
         # Expose the placed DEF as unrouted_def_path for pre-route STA (#1826).
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
         lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
-
     lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
     return lines

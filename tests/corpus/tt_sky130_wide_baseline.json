@@ -1,0 +1,738 @@
+{
+  "schema_version": 1,
+  "shuttles": [
+    "tt06",
+    "tt07"
+  ],
+  "total": 40,
+  "measured": 18,
+  "excluded": 22,
+  "distribution": {
+    "instance_count": {
+      "n": 18,
+      "min": 23,
+      "q1": 87.25,
+      "median": 1114.5,
+      "q3": 2516.25,
+      "max": 18686
+    },
+    "area_um2": {
+      "n": 18,
+      "min": 90.0864,
+      "q1": 914.94,
+      "median": 9713.6912,
+      "q3": 18912.5136,
+      "max": 126712.7776
+    }
+  },
+  "exclusions_by_reason": {
+    "analog pins declared": 8,
+    "no top module in project metadata": 5,
+    "synthesis failed": 5,
+    "pinned archive unavailable": 2,
+    "declared source missing from archive": 1,
+    "mapped cell without Liberty area": 1
+  },
+  "pins": {
+    "yosys": "Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)",
+    "abc": "UC Berkeley, ABC 1.01",
+    "klt_version": "0.9.3.dev6160+ga0428f37cc05",
+    "klt_git_commit": "a0428f37cc0572faa118b5403ed977a85a1d9bfe",
+    "pdk": {
+      "name": "sky130A",
+      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    },
+    "deck": {
+      "name": "sky130_fd_sc_hd__tt_025C_1v80",
+      "content_hash": "sha256:8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
+    }
+  },
+  "designs": [
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_bit_ctrl",
+      "repo": "https://github.com/kdotom/bit_ctrl",
+      "commit": "d58e2a8754b9dd4af211d38ee3eb788c1476c85e",
+      "title": "Bit Control",
+      "author": "K Opong-Mensah",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "808a05474d9d204263fe1131b9984ebf672a9ff9af995ef8b0d4373a598d327f",
+      "instance_count": 33,
+      "area_um2": 212.704
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_haeuslermarkus_fir_filter",
+      "repo": "https://github.com/MrMisterial/tt06-FIR_FILTER_ADAPT",
+      "commit": "247885227caf155d3a5144f5f97697fad07d52ed",
+      "title": "FIR Filter with adaptable coefficients",
+      "author": "Markus H\u00e4usler",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "5c369be4ae1cb636b73f182d3d6ed8752f423678d14ee64eb69f26b355b890e7",
+      "instance_count": 745,
+      "area_um2": 5935.6928
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_rejunity_fp4_mul_i8",
+      "repo": "https://github.com/rejunity/tiny-asic-4bit-matrix-mul",
+      "commit": "93309d34987ca0c131b35ac5ef3655d6ed03ac7e",
+      "title": "FP4 x 8-bit matrix multiplier",
+      "author": "ReJ aka Renaldas Zioma",
+      "tiles": "1x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "5e1c5618857f3b4722acf3bd3454b13a7c2e4218e4ea88ff1788ea1b081004d6",
+      "instance_count": 1284,
+      "area_um2": 12000.2592
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_dsatizabal_opamp",
+      "repo": "https://github.com/dsatizabal/tt06-fet-opamp",
+      "commit": "137d7bee5b41e795a7d80a588f7d210ccc6bcaeb",
+      "title": "Simple FET OpAmp with Sky130.",
+      "author": "Diego Satizabal",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [4, 1, 3, 2]"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_zhwa_rgb_mixer",
+      "repo": "https://github.com/zhwa/zeroasic",
+      "commit": "cfe3cd5628735c544dd4fcfa4e3b1902c85de30d",
+      "title": "RGB Mixer",
+      "author": "Zhe Wang",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": null,
+        "spdx": null
+      },
+      "exclusion_reason": "source fetch failed: https://github.com/zhwa/zeroasic/archive/cfe3cd5628735c544dd4fcfa4e3b1902c85de30d.tar.gz: HTTP Error 404: Not Found"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_cejmu_riscv",
+      "repo": "https://github.com/CEJMU/tt06_tinyrv1",
+      "commit": "defe915e0b6acd64ab23a3e52857420947b1b0ae",
+      "title": "TinyRV1 CPU",
+      "author": "Prof. Dr. Matthias Jung, Jonathan Hager, Philipp Wetzstein",
+      "tiles": "3x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "aad8ea226f8be60f4903f4e4ea2229b258ad6a7ff7e8905656377b6890560213",
+      "instance_count": 7063,
+      "area_um2": 75247.168
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_CKPope_top",
+      "repo": "https://github.com/CKPope/tt06-verilog-template",
+      "commit": "c93539faf09c864f1e4ed1ac31a8b16fcb5d7b73",
+      "title": "X/Y Controller",
+      "author": "Charles Pope",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "46d56fbeecad7dc5abc6550a688cde112e8ac64b89c997b4a51620c0d06013fa",
+      "instance_count": 169,
+      "area_um2": 1493.9328
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395134712676183041",
+      "repo": "https://github.com/JamesTimothyMeech/TT06-beta",
+      "commit": "52f9da938c72d4fa6970acac83839390bc689288",
+      "title": "Inverters",
+      "author": "James Meech",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "b49d0bb7cd4b1ccaa1d6feba2457f91b26152f4a52581c9ef35fd9766c8b6039",
+      "instance_count": 23,
+      "area_um2": 102.5984
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_JamesTimothyMeech_inverter",
+      "repo": "https://github.com/JamesTimothyMeech/tt06-programmable-thing",
+      "commit": "0f6eaea4cc37f3142418e4cbd9a57fdda0808455",
+      "title": "Programmable Thing",
+      "author": "James Meech",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0,
+        4,
+        1,
+        3,
+        2
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [5, 0, 4, 1, 3, 2]"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395355133883896833",
+      "repo": "https://github.com/felipe-SD/tt06-wokwi-template-BIT_TEST",
+      "commit": "99be8383548cbc58a266b0452e8c4537eaaab764",
+      "title": "BIT COMPARATOR",
+      "author": "FELIPE SD",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "0b11d86cba6bc567c993882056535fc4f4c199be7e75162f615c01679f3f5c2b",
+      "exclusion_reason": "info.yaml must declare top_module"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_toivoh_retro_console",
+      "repo": "https://github.com/toivoh/tt06-retro-console",
+      "commit": "0ba2cb6a3082c664f4839961a3639472d2e525c6",
+      "title": "Retro Console",
+      "author": "Toivo Henningsson",
+      "tiles": "3x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "0038bf9c0675fbd1dee1e123ffd3b483022e420e29405c412561df58e1253fbc",
+      "exclusion_reason": "klt synthesize exit 1: yosys synthesis failed: ERROR: Can't open include file `synth_common.vh'!"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_hpretl_tt06_tdc",
+      "repo": "https://github.com/iic-jku/jku-tt06-tdc-v1",
+      "commit": "beeb8db07992302216fbea7e0da7845b8ada2a2c",
+      "title": "Synthesized Time-to-Digital Converter (TDC)",
+      "author": "Harald Pretl",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "8e159ed6ad3442290545b51862138af080450a3b68b78878a11c4c16800bb36b",
+      "instance_count": 1166,
+      "area_um2": 8115.2832
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_MNSLab_BLDC",
+      "repo": "https://github.com/BatuCem/tt06-mnslab-bldc-0",
+      "commit": "0d6ce2c0a5b0b1780600dd711800506df73fdf3e",
+      "title": "Universal Motor and Actuator Controller",
+      "author": "Assoc. Prof. Din\u00e7er G\u00f6kcen, Ethem Bu\u011fra Arslan, Batu Cem \u00d6zyurt",
+      "tiles": "4x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "47ca83b9be007bc79b94249a211a611355601d6df7159cc82235a98f3773e389",
+      "instance_count": 7392,
+      "area_um2": 64351.7184
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395055035944909825",
+      "repo": "https://github.com/marsPRE/tinytapeout_workshop",
+      "commit": "50693c5b26485f320d264639f947fc45f10b2a3e",
+      "title": "Some_LEDs",
+      "author": "marsPRE",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "09b28d9648401de76198f800b22fa4f8e752e26166e1208fdf018ae5930eb8d3",
+      "exclusion_reason": "info.yaml must declare top_module"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_exai_izhikevich_neuron",
+      "repo": "https://github.com/existential-ai/izhekevich_neuron",
+      "commit": "3c96176dd22af711373543317ab76e14c3fbb72f",
+      "title": "Izhikevich Neuron",
+      "author": "ExAI Dmitri Lyalikov",
+      "tiles": "2x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "83f72e0d37f5094f41edc80ac980b864d20dd1b0e95788658ebabbf1f9437dc4",
+      "instance_count": 2735,
+      "area_um2": 20065.4944
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_vaf_555_timer",
+      "repo": "https://github.com/vincentfusco/tt06_555",
+      "commit": "d6d15863d6a5ec6e1ea4f2659cf53d1356629780",
+      "title": "A 555-Timer Clone for Tiny Tapeout 6",
+      "author": "Vincent Fusco",
+      "tiles": "1x2",
+      "analog_pins": [
+        7,
+        9,
+        8
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [7, 9, 8]"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_bomba1",
+      "repo": "https://github.com/arizaga1/Latin_bomba",
+      "commit": "62d773d6f0c1fd22684e322ba0ab0db1bfea99cb",
+      "title": "Latin_bomba",
+      "author": "Arizaga Silva",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "5bd52bf990f24052be0e90739ee4701284617ea73e31e977aca11527331fa1fc",
+      "exclusion_reason": "incomplete area_um2: cells_without_area=['$_DLATCH_N_']"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_394640918790880257",
+      "repo": "https://github.com/luisdavikp/tt06-IFSC_Keyboard_Locker",
+      "commit": "ff85216fd88ed0878ab6b29ee4f6ee181771502e",
+      "title": "IFSC Keypad Locker",
+      "author": "Roddy Romero; Gabriel Mota; Luis Davi Paganella; Vinicius Westphal De Paula;",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "943d0a837e7aaafb40e5cb211fbd5d259762f0d796af7bd5f0e68bb19df4dd5a",
+      "exclusion_reason": "info.yaml must declare top_module"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_mattvenn_inverter",
+      "repo": "https://github.com/mattvenn/tt06-inverter",
+      "commit": "4efe453fc1028e0a57fe4273216b5590e355f0eb",
+      "title": "Double Inverter",
+      "author": "Matt Venn",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [5, 0]"
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395615790979120129",
+      "repo": "https://github.com/JuanSebastianMoya7/tt06-32b_fibonacci",
+      "commit": "1394b391e6f6f270a4edee11542b3d3960bd51b6",
+      "title": "Cambio de giro de motor CD",
+      "author": "Equipo6TESVG",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "1b030aab1d6c9ee00264d143760222444aafe5ed0e4ea9d2ceea0ff372b7eede",
+      "exclusion_reason": "info.yaml must declare top_module"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_eater_8bit",
+      "repo": "https://github.com/jasonkaufmann/tt07-beneater8bit",
+      "commit": "2220e3ec09fef4cbbfbde8cc4b850d104e2dca27",
+      "title": "Tiny Eater 8 Bit",
+      "author": "Jason Kaufmann",
+      "tiles": "1x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "02a2b3ae67e83033b1ea24295df410e9d65e0b5605cef2e20706af09fb337a17",
+      "exclusion_reason": "klt synthesize exit 1: yosys synthesis failed: ERROR: Cell $ternary$src/eight_bit.sv:60$67 Y port signal \\data already driven by $ternary$src/eight_bit.sv:66$68"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_jleightcap",
+      "repo": "https://github.com/jleightcap/tt07",
+      "commit": "8ed48304f74f94360a5ea46cd2ba23a3c9e08ae6",
+      "title": "fractran-tt",
+      "author": "Jack Leightcap",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": null,
+        "spdx": null
+      },
+      "exclusion_reason": "source fetch failed: https://github.com/jleightcap/tt07/archive/8ed48304f74f94360a5ea46cd2ba23a3c9e08ae6.tar.gz: HTTP Error 404: Not Found"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_agurrier_mastermind",
+      "repo": "https://github.com/agurrier/tt07-makerchip-template",
+      "commit": "591c0b59ece1fd958dd4210c6790343ee867eedc",
+      "title": "Mastermind",
+      "author": "Tom Gurrieri and Anthony Gurrieri",
+      "tiles": "3x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "526191596499dd6c2a4245cb83324ad945841d9b0cb7bc253906fa90e8189b70",
+      "exclusion_reason": "declared source missing from archive: src/project.sv"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_lisa",
+      "repo": "https://github.com/kdp1965/tt07-um-lisa-ttlc",
+      "commit": "c29f97c305a64d5b5d472fc577e3f693cc4ea89e",
+      "title": "LISA Microcontroller with TTLC",
+      "author": "Ken Pettit",
+      "tiles": "8x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "98b2739dcca0b34362e73ddbd913c04298176d875cc0936128f8a5454a19bcb9",
+      "exclusion_reason": "klt synthesize exit 1: yosys synthesis failed: src/lisa_core.v:1216: ERROR: Static cast is only supported in SystemVerilog mode."
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_twin_tee_opamp_osc",
+      "repo": "https://github.com/mattvenn/tt07-twin-tee-opamp-osc",
+      "commit": "e4c9827ad839dde549cc23cc8d163ac26353b3a9",
+      "title": "Twin Tee Sine Wave Generator",
+      "author": "Matt Venn",
+      "tiles": "1x2",
+      "analog_pins": [
+        11
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [11]"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_adonairc_dda",
+      "repo": "https://github.com/adonairc/tt07-dda-van-der-pol",
+      "commit": "3432bfa2a219c475e3e8a918b96ca25cba5a656c",
+      "title": "DDA solver for van der Pol oscillator",
+      "author": "Adonai Cruz",
+      "tiles": "3x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "3d7ff16b193004702a4718016efa07c4fe12b90c275490e92aa552116e31beef",
+      "instance_count": 14438,
+      "area_um2": 114477.2928
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_template",
+      "repo": "https://github.com/JHsu01/tt07-clock",
+      "commit": "0b8b9f4e4c177f0cad0b9ddb828c5dc099f49535",
+      "title": "TT7 Simple Clock",
+      "author": "Joseph Hsu",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "b7801a32832337116ab9d7d51fe160286f2957d06e646429f91bfd5db9fcafe6",
+      "exclusion_reason": "klt synthesize exit 1: yosys synthesis failed: src/project.v:16: ERROR: syntax error, unexpected TOK_ID, expecting ')' or ',' or '='"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_ender_clock",
+      "repo": "https://github.com/ender110/tt07-clock",
+      "commit": "06e62234b91c5e0854619810968ef71996dbc96b",
+      "title": "clock",
+      "author": "ender",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "b5553a407602cfd98b7375814d0759309abf504c83f817d579ceef6d58f5cf24",
+      "instance_count": 735,
+      "area_um2": 7687.3728
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_KolosKoblasz_mixer",
+      "repo": "https://github.com/KolosKoblasz/tt07-mixer",
+      "commit": "79ce878d2f4c3760930e311514db15b78f7d6d6f",
+      "title": "Gilbert Mixer",
+      "author": "Kolos Koblasz",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [4, 1, 3, 2]"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_lcasimon_tdc",
+      "repo": "https://github.com/luis-asimon/tt07_AnalogTdc",
+      "commit": "adaef01bec3ffdf4cc12a1a05adc1829443c23a0",
+      "title": "Analog TDC",
+      "author": "Luis Carlos Alvarez Simon",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [4, 1, 3, 2]"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_router",
+      "repo": "https://github.com/leeja-j/router_tinytapeout",
+      "commit": "203cfc74c587d9687d7527de39c482ef231acada",
+      "title": "router",
+      "author": "Leeja & Saranya",
+      "tiles": "1x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "fd4198a2d63d1d1e91d04298a52db6acd5e55e89b95c23019caea4489a7c0974",
+      "instance_count": 1063,
+      "area_um2": 11312.0992
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_adia_psu_seq_test",
+      "repo": "https://github.com/cpacejo/adia_psu_seq_test",
+      "commit": "d81cf5b5eb6badef35777dafab87332be83bab1d",
+      "title": "Adiabatic PSU sequencer test",
+      "author": "Chris Pacejo",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "d1eb34762ab0e42d9b5159b43230bf02d212c576d519746bcdee21bb663f3cfd",
+      "instance_count": 60,
+      "area_um2": 721.9424
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_analog_rf_readout_circuit",
+      "repo": "https://github.com/ShilpaPavithranManju/AnalogRF_peripheral_circuit",
+      "commit": "aa4607bc61bbc7c0052cd93f0c754775dbcbbdf5",
+      "title": "RF_peripheral_circuits",
+      "author": "Shilpa Pavithran, Vineeta V Nair, Sruthi P, Aravind S, Vyshnav P Dinesh, Aswani A R",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0,
+        4,
+        1,
+        3,
+        2
+      ],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "exclusion_reason": "analog pins declared: [5, 0, 4, 1, 3, 2]"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_wokwi_397268065185737729",
+      "repo": "https://github.com/Dyrand/Tiny-Tapeout-Mini-Light-Up-Game",
+      "commit": "b74223654d9883bc65514ae0537d44690bbc16a1",
+      "title": "Mini Light Up Game",
+      "author": "Dyrick Williams",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "538a31fc81e037c4575246afd7e306d186f108312912b22dbec73824893b0e9f",
+      "exclusion_reason": "info.yaml must declare top_module"
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_vga_clock",
+      "repo": "https://github.com/mattvenn/tt07-vga-clock",
+      "commit": "7a30cdd04f9efdb74a65fac3441d585483587cce",
+      "title": "VGA clock",
+      "author": "Matt Venn",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "9153b8d4c205535d9b837e1cee279dc7fff25f509557253737d09ce33362d0b4",
+      "exclusion_reason": "klt synthesize exit 1: yosys synthesis failed: src/digit.v:30: ERROR: Can not open file `digit_index.hex` for \\$readmemh."
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_vzayakov_top",
+      "repo": "https://github.com/vzayakov/tt07-pong-vga",
+      "commit": "991830edb2b3f3a98edc5bfef38a7bb6240bed73",
+      "title": "Pong-VGA",
+      "author": "Victor Zayakov",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "ee797e39c764f68529d4d3b3dd3460e730803235c0dab6e590e7d69f11bf68aa",
+      "instance_count": 18686,
+      "area_um2": 126712.7776
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_6bitaddr",
+      "repo": "https://github.com/njcoburn/tt07-verilog-template",
+      "commit": "4d331efc20d33be2a606883539cc3571cfa95ce5",
+      "title": "6 bit addr",
+      "author": "Nigel Coburn, Jason Murray",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "2eff3bb2d041a6d680cd064381c5d0a0ab81bd2a090826f1de56b21dfe95541c",
+      "instance_count": 36,
+      "area_um2": 240.2304
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_neural_network",
+      "repo": "https://github.com/Kevomlml/tt07_chipusm_neural_network",
+      "commit": "bffdd5672e393de450e66fd86f7f2300ee9ccb31",
+      "title": "Neural Network dinamic",
+      "author": "Kevin Gajardo, David Tapia",
+      "tiles": "1x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "709da63b00f248c2d0e22249ad0232699300a04406d9e2f9a269b678ef334838",
+      "instance_count": 1860,
+      "area_um2": 15453.5712
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_chip_rom",
+      "repo": "https://github.com/TinyTapeout/tt-chip-rom",
+      "commit": "7b1d3638536711cabd8fd4d131e10a37cdd208df",
+      "title": "Chip ROM",
+      "author": "Uri Shaked",
+      "tiles": "1x1",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "b1f42b1e88c4ef4a295eacaf39260d2f392cd26c4c7be8be93a22b8aedf4c09b",
+      "instance_count": 24,
+      "area_um2": 90.0864
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_mitssdd",
+      "repo": "https://github.com/mitsece/tt07-verilog-mitssdd",
+      "commit": "29a4fa2926c7d9ecdd780c3448515357b9d92569",
+      "title": "co processor for precision farming",
+      "author": "MITS ECE",
+      "tiles": "1x2",
+      "analog_pins": [],
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "source_sha256": "dc89acf9fe8018315017974bfec061adb1ce46b358702ecdf6809e5d4af2c6fc",
+      "instance_count": 1463,
+      "area_um2": 12227.9776
+    }
+  ]
+}

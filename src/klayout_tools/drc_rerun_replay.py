@@ -2,9 +2,10 @@
 ``klt drc --check --rerun``.
 
 The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
-#2768), abutment ``tile`` context (issue #4226), and PDK variant the
-report resolved into ``provenance.pdk`` are all choices the *committed
-report itself* carries, replayed by
+#2768), abutment ``tile`` context (issue #4226), ``--max-violations`` cap
+(issue #8226), negative control (issue #8217), waivers file (issue #3483)
+and PDK variant the report resolved into ``provenance.pdk`` are all choices
+the *committed report itself* carries, replayed by
 :func:`klayout_tools.drc.rerun_drc_report` so the fresh run reproduces the
 original invocation instead of re-deriving a different one. Split out of
 :mod:`klayout_tools.drc` (joining :mod:`.drc_report_check`) so that module
@@ -17,8 +18,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._report_verify import get_path
+from ._report_verify import get_path, resolve_committed_path
 from .drc import DrcError, parse_rule_selectors
+from .drc_portable import PORTABLE_PATHS_KEY, portable_report
+from .drc_report_check import drc_rerun_result, recorded_negative_control_kwargs
 
 
 def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | None:
@@ -86,6 +89,112 @@ def _recorded_top(committed: dict[str, Any]) -> str | None:
             "to replay the recorded scope"
         )
     return top
+
+
+def _recorded_max_violations(committed: dict[str, Any]) -> int | None:
+    """Recover the ``--max-violations`` cap a truncated report was run with.
+
+    Both engines record the cap only when it bit (issues #4464/#8215):
+    ``violations_truncated: true`` plus ``violations_serialized == N``, so
+    the serialized count *is* the requested cap, ``0`` included (issue
+    #8226). A report without either field -- uncapped, or capped at or above
+    its own count, which is byte-identical to uncapped -- replays uncapped.
+    A half-present or mistyped pair raises :class:`DrcError` rather than
+    silently replaying uncapped.
+    """
+    if (
+        "violations_truncated" not in committed
+        and "violations_serialized" not in committed
+    ):
+        return None
+    truncated = committed.get("violations_truncated")
+    if truncated is not True:
+        raise DrcError(
+            "committed report's 'violations_truncated' must be true whenever "
+            "it or 'violations_serialized' is present, to replay the recorded "
+            f"--max-violations cap, got {truncated!r}"
+        )
+    cap = committed.get("violations_serialized")
+    if type(cap) is not int or cap < 0:
+        raise DrcError(
+            "committed report's 'violations_serialized' must be a non-negative "
+            f"integer to replay the recorded --max-violations cap, got {cap!r}"
+        )
+    return cap
+
+
+def shared_rerun_kwargs(
+    committed: dict[str, Any], report_path: str | None = None
+) -> dict[str, Any]:
+    """The recorded replay options common to both engines' rerun branches:
+    the ``--top`` scope (issue #7000), the ``--max-violations`` cap (issue
+    #8226) and the negative control (issue #8217), unpacked once into
+    ``run_drc`` and ``run_drc_klayout_engine`` alike.
+
+    ``report_path`` (the committed report's own location) is where a
+    ``portable_paths`` report's ``negative_control.file`` envelope resolves
+    (issue #8986)."""
+    return {
+        "top": _recorded_top(committed),
+        "max_violations": _recorded_max_violations(committed),
+        **recorded_negative_control_kwargs(committed, report_path),
+    }
+
+
+def recorded_waivers_file(
+    committed: dict[str, Any], report_path: str | None = None
+) -> str | None:
+    """The waivers file a committed curated report applied, placed on this
+    host (issue #3483), or ``None`` when it applied none.
+
+    ``provenance.waivers.file`` is read in both shapes a report carries
+    (issue #8986): a path string, as every default report writes it; or the
+    ``{path, scope}`` envelope of a ``portable_paths`` report, which
+    ``report_path`` (the committed report's own location) resolves against
+    that report's repository exactly as ``file`` is. An envelope naming no
+    path raises :class:`klayout_tools.drc.DrcError` rather than replaying the
+    run *without* its waivers, which would surface as drift on violations
+    that never moved.
+    """
+    recorded = get_path(committed, ("provenance", "waivers", "file"))
+    if recorded is None:
+        return None
+    path = resolve_committed_path(recorded, report_path=report_path)
+    if not path:
+        raise DrcError(
+            "recorded provenance.waivers.file names no path on this host: the "
+            f"report records {recorded}, and a waivers file outside every "
+            "repository is not locatable from a committed report"
+        )
+    return path
+
+
+def rerun_result(
+    report_path: str,
+    committed: dict[str, Any],
+    fresh: dict[str, Any],
+    input_path: str,
+    pdk_root: str | None = None,
+) -> dict[str, Any]:
+    """``klt drc --check --rerun``'s payload (:func:`drc_rerun_result`), with
+    the fresh report first brought into the committed report's own path
+    convention (issue #8986).
+
+    A committed report written with ``portable_paths`` carries
+    ``portable_paths: true`` and portable forms where a default one has host
+    paths: ``deck`` as a packaged-deck reference, a repo-relative path or a
+    basename, and a ``{path, scope}`` ``negative_control.file`` or
+    ``provenance.waivers.file``. Diffing the raw fresh report against it would
+    report every one of those as drift for differing in *form*, so the fresh
+    report gets the same rewrite
+    (:func:`klayout_tools.drc_portable.portable_report`, anchored on the
+    resolved input and the ``--pdk-root`` this invocation passes). A
+    default-mode committed report is compared raw, as before. ``input_path``
+    is the resolved layout a rerun already derives from the committed report.
+    """
+    if committed.get(PORTABLE_PATHS_KEY) is True:
+        fresh = portable_report(fresh, input_path=input_path, pdk_root=pdk_root)
+    return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
 
 
 def _rerun_pdk_selection(

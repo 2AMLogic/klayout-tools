@@ -2,9 +2,9 @@
 
 Validates the ``measurements[]`` / ``options.fail_on_diagnostic`` request fields
 and raises :class:`~klayout_tools.sim_errors.SimError`; nothing depends on
-``run_sim`` or the corner runner. ``sim.py`` re-exports every name (self-aliased)
-and ``sim_steps`` imports from here directly (issue #3689; precedent
-``sim_remote.py``, #1764)."""
+``run_sim`` or the corner runner. ``sim.py`` re-exports the still-referenced
+names (self-aliased) and ``sim_steps`` imports from here directly (issue #3689;
+precedent ``sim_remote.py``, #1764)."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from . import (
 from ._meas_lint import check_meas_signal_position
 from .sim_case_names import validate_case_variant_names, validate_measurement_shapes
 from .sim_errors import SimError
+from .sim_fail_on_diagnostic import require_selectable_code
 
 #: A `.meas` card's declared analysis type (the token right after
 #: ``.meas``/``.measure``), e.g. ``tran`` in ``.meas tran vout find v(out)``.
@@ -503,9 +504,11 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     exists to remove. Listing a *valid* code that simply never occurs in
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
-    """
-    from .sim import DIAGNOSTIC_CODES  # defined in sim.py, which imports this module
 
+    An emitted code outside the selectable vocabulary (``_GRADING_MARKER_CODES``,
+    issue #8552) is an application error too: see
+    :func:`~klayout_tools.sim_fail_on_diagnostic.require_selectable_code`.
+    """
     if value is None:
         return ()
     if isinstance(value, str) or not isinstance(value, (list, tuple)):
@@ -521,11 +524,7 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
                 "diagnostic code strings"
             )
         code = entry.strip()
-        if code not in DIAGNOSTIC_CODES:
-            raise SimError(
-                f"options.fail_on_diagnostic names an unknown diagnostic code "
-                f"{code!r} (known codes: {', '.join(sorted(DIAGNOSTIC_CODES))})"
-            )
+        require_selectable_code(code)
         if code not in codes:
             codes.append(code)
     return tuple(codes)

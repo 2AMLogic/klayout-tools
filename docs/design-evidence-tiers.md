@@ -247,7 +247,11 @@ written to every block.
    nothing about the internals of those cells. `klt signoff` grades this from
    a `foundry_cell_exceptions` list on the item 3 evidence entry
    (`docs/cli/signoff.md` → "Foundry-cell DRC exceptions") and lists each
-   applied exception in item 3's citation.
+   applied exception in item 3's citation. A report capped by
+   `--max-violations` (`violations_truncated: true`) cannot carry the
+   exception: only its first N violations are serialized, so the dropped
+   ones cannot be checked against the excepted cells, and the item stays
+   `unmet` (`violations_truncated`) until an uncapped report is cited.
 4. **LVS clean** — latest LVS report (or, per cell, a list of reports — all must
    pass) `status: match`, fresh, engine named,
    checked against the netlist from item 1 (schematic netlist for analog,
@@ -263,10 +267,13 @@ written to every block.
    than the tool that grades it. What the check verifies is
    per-standard-cell-instance *pin-to-net* correctness: on every abstracted
    instance, each pin the PDK library declares power/ground must reach the
-   net the caller declared (`options.power_connectivity.expected_nets`) or,
-   absent a declaration, the same net every other instance's same-named pin
-   reaches; a disagreement renders `power.inconsistent_pin_net` /
-   `power.unexpected_pin_net`, and a pin on no net at all renders
+   net the caller declared (`options.power_connectivity.expected_nets`), or
+   the net of the power domain an `options.power_connectivity.domains`
+   entry claims it for (issue #8996), or, absent a declaration, the same net
+   every other instance's same-named pin reaches; a disagreement renders
+   `power.inconsistent_pin_net` / `power.unexpected_pin_net`, a declared
+   domain sharing its net with the instances outside it renders
+   `power.merged_domains`, and a pin on no net at all renders
    `power.unconnected_pin`. **The check's reach is narrower than "the power
    grid is verified", and a claim must not say otherwise.** A
    `power_connectivity.status` of `"unchecked"` — every `reference.form`
@@ -722,9 +729,11 @@ written to every block.
       provenance, not a weaker bar: a met citation's
       `power_delivery.ties_checked_by_well_assertion` names which ties
       rested on the caller's word about the well side, beside
-      `ties_checked_by_assertion` for the tap side — two distinct claims,
-      reported distinctly, so "the well itself was the caller's word" never
-      hides inside "a tap box was asserted".
+      `ties_checked_by_assertion`, which names those whose tap region or
+      net did (`ties[].tap_boxes`, issue #2234, or `ties[].anchor`, issue
+      #9067) — two distinct claims, reported distinctly, so "the well
+      itself was the caller's word" never hides inside "a tap box or a net
+      was asserted".
       **A block whose one drawn tub layer carries two differently-biased
       well classes** — device-body wells on one rail beside a vertical
       bipolar's base tub on the other, ordinary for a bandgap/bias block on

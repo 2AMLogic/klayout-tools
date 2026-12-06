@@ -76,11 +76,11 @@ from helpers.place_and_route_merge import (
     _skipped_via_pad_trim,
 )
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
+from klayout_tools import _paths, place_and_route
 from klayout_tools import extract as extract_module
 from klayout_tools import pdk as pdk_module
-from klayout_tools import place_and_route
 from klayout_tools import place_and_route_power_audit as power_audit
-from klayout_tools._openroad_engine import _timing_status
+from klayout_tools._openroad_engine import timing_status
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
@@ -442,7 +442,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 27
+    assert len(_ALLOWED_REQUEST_KEYS) == 28
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -2604,7 +2604,7 @@ def _stub_openroad_success(
             # `openroad -version` prints a *bare* version token on its own
             # stdout line -- confirmed live for issue #425's own worked
             # example -- distinct from the `OpenROAD <version>` banner a
-            # script invocation prints; see `_openroad_version`'s own
+            # script invocation prints; see `openroad_version`'s own
             # docstring.
             return fake_completed(stdout=f"{version} \n")
         assert cmd[0] == "openroad"
@@ -3614,7 +3614,7 @@ def test_count_antenna_violations_defensive_when_markers_missing():
     """`_count_antenna_violations` returns `None` (never `0`) when the
     markers are absent from stdout -- keeps a genuinely missing signal
     distinguishable from a confirmed-zero violation count, mirroring
-    `_count_violations`'s own defensive-`0` fallback shape but for a `None`
+    `count_violations`'s own defensive-`0` fallback shape but for a `None`
     sentinel (this field is nullable, unlike the setup/hold counts)."""
     assert place_and_route._count_antenna_violations("no markers here") is None
 
@@ -4421,7 +4421,7 @@ def test_def_pin_net_names_none_when_file_missing(tmp_path):
 
 
 def test_tcl_net_list_brace_quotes_each_name():
-    assert place_and_route._tcl_net_list(["A", "B|C", "clk"]) == "{A} {B|C} {clk}"
+    assert _paths.tcl_net_list(["A", "B|C", "clk"]) == "{A} {B|C} {clk}"
 
 
 def test_spef_sta_script_embeds_net_names_unescaped_in_the_generated_tcl():
@@ -4429,7 +4429,7 @@ def test_spef_sta_script_embeds_net_names_unescaped_in_the_generated_tcl():
     the check is only honest if `get_nets` sees the real net's own name, not
     a backslash-mangled one that matches nothing. A prior version of this
     code backslash-escaped `get_nets`'s glob metacharacters; because
-    `_tcl_net_list` brace-quotes each name and Tcl brace-quoting performs no
+    `tcl_net_list` brace-quotes each name and Tcl brace-quoting performs no
     backslash substitution, that escaping reached `get_nets` as literal
     backslash characters and matched nothing -- invisible while #948's
     baseline correlation was 0%, and a live-reproduced bug the moment real
@@ -4521,8 +4521,8 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
 def _count_spef_nets_annotated(stdout: str):
     """Call the shared, `_paths.py`-hosted implementation (issue #1703) with
     `place_and_route.py`'s own marker constants bound, mirroring how
-    `place_and_route.py` itself calls it."""
-    return place_and_route._count_spef_nets_annotated(
+    `place_and_route_sta.py` itself calls it."""
+    return _paths.count_spef_nets_annotated(
         stdout,
         begin=place_and_route._SPEF_NET_CHECK_BEGIN,
         end=place_and_route._SPEF_NET_CHECK_END,
@@ -5969,15 +5969,15 @@ def test_timing_status_helper_classification():
     """Unit coverage of the shared classifier: absence is not a claim
     either way, and *any* sentinel in scope is enough to withhold the
     "constrained" verdict (issue #1865)."""
-    assert _timing_status(()) is None
-    assert _timing_status((None, None)) is None
-    assert _timing_status((-1.5, 0.3)) == "constrained"
-    assert _timing_status((0.0,)) == "constrained"
-    assert _timing_status((_UNCONSTRAINED,)) == "unconstrained"
-    assert _timing_status((-_UNCONSTRAINED,)) == "unconstrained"
+    assert timing_status(()) is None
+    assert timing_status((None, None)) is None
+    assert timing_status((-1.5, 0.3)) == "constrained"
+    assert timing_status((0.0,)) == "constrained"
+    assert timing_status((_UNCONSTRAINED,)) == "unconstrained"
+    assert timing_status((-_UNCONSTRAINED,)) == "unconstrained"
     # Mixed: one real number is not enough to call the whole scope timed.
-    assert _timing_status((-1.5, _UNCONSTRAINED)) == "unconstrained"
-    assert _timing_status((None, _UNCONSTRAINED)) == "unconstrained"
+    assert timing_status((-1.5, _UNCONSTRAINED)) == "unconstrained"
+    assert timing_status((None, _UNCONSTRAINED)) == "unconstrained"
 
 
 # --------------------------------------------------------------------------- #
@@ -6910,13 +6910,13 @@ def test_preflight_leaves_the_real_corpus_netlist_alone(tmp_path):
 
 
 def test_blank_verilog_comments_preserves_line_numbering(tmp_path):
-    """`_blank_verilog_comments` replaces comment characters with spaces
+    """`blank_verilog_comments` replaces comment characters with spaces
     rather than deleting them, so a multi-line `/* ... */` does not collapse
     the line structure the caller reports line numbers against (which is
     exactly why `_strip_verilog_comments` cannot be reused here)."""
     text = "wire a;\n/* two\n   lines */ wire b;\nwire c; // trailing\n"
 
-    lines = place_and_route._blank_verilog_comments(text)
+    lines = place_and_route.blank_verilog_comments(text)
 
     assert len(lines) == 4
     assert lines[0] == "wire a;"
@@ -9811,14 +9811,14 @@ def _tie_cell_merge_inputs(tmp_path: Path, *, layer_map: bool = True) -> dict:
 def _stamped_def_net_names(gds_path: Path) -> dict[str, tuple[int, int, int, int]]:
     """`{<DEF net name>: <bbox as a dbu 4-tuple>}` for every top-cell shape in
     `gds_path` carrying the DEF net-name shape property `--def-net-names`
-    reads (`extract_abstract._DEF_NET_NAME_PROPERTY_ID`, i.e. `1`)."""
+    reads (`extract_abstract.DEF_NET_NAME_PROPERTY_ID`, i.e. `1`)."""
     layout = kdb.Layout()
     layout.read(str(gds_path))
     top = layout.top_cell()
     stamped: dict[str, tuple[int, int, int, int]] = {}
     for layer_index in layout.layer_indexes():
         for shape in top.shapes(layer_index).each():
-            name = shape.property(extract_module._DEF_NET_NAME_PROPERTY_ID)
+            name = shape.property(extract_module.DEF_NET_NAME_PROPERTY_ID)
             if isinstance(name, str) and name:
                 box = shape.bbox()
                 stamped[name] = (box.left, box.bottom, box.right, box.top)

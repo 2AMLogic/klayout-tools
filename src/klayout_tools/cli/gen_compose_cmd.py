@@ -56,6 +56,56 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_layer_suggestions(report: dict) -> None:
+    """routing.suggest_layers (#1962): the per-net layer-assignment search's
+    verdict -- what to copy into connectivity[].layer_role, or the closest
+    trial's partial mapping (#9071) and the nets it left open. Nothing prints
+    when the request did not opt in, keeping the text format unchanged for
+    every other request."""
+    suggestions = report.get("layer_suggestions")
+    if not suggestions:
+        return
+    print()
+    print("layer_suggestions:")
+    print(f"  status: {suggestions['status']}")
+    for net, role in (suggestions.get("assignments") or {}).items():
+        print(f"  suggested: {net} -> {role}")
+    closest = (suggestions.get("closest_trial") or {}).get("assignments") or {}
+    for net, role in closest.items():
+        print(f"  closest trial (partial): {net} -> {role}")
+    for net in suggestions.get("unresolved_nets") or []:
+        print(f"  unresolved in closest trial: {net}")
+    note = suggestions.get("note")
+    if note:
+        print(f"  note: {note}")
+
+
+def _print_well_taps(report: dict) -> None:
+    """connectivity[].well_taps (#8879): the well ties this run drew, the
+    ones it suggests for a net left open at a bare well pin, and the
+    requested ones with no legal site. Nothing prints when no routed
+    endpoint sat on the PDK's well layer."""
+    taps = report.get("well_taps")
+    if not taps:
+        return
+    print()
+    print("well_taps:")
+    for net, pins in (taps.get("applied") or {}).items():
+        for pin in pins:
+            print(f"  applied: {net} -> well tap at {pin['block']}.{pin['port']}")
+    for net, pins in (taps.get("suggested") or {}).items():
+        for pin in pins:
+            print(
+                f'  suggested: add {{"block": "{pin["block"]}", "port": '
+                f'"{pin["port"]}"}} to connectivity[].well_taps for net {net}'
+            )
+    for failed in taps.get("failed") or []:
+        print(
+            f"  not drawn: {failed['net']} -> {failed['block']}.{failed['port']}: "
+            f"{failed['reason']}"
+        )
+
+
 def _print_text(report: dict) -> None:
     print(f"cell_name: {report['cell_name']}")
     print(f"gds_path: {report['gds_path']}")
@@ -101,6 +151,9 @@ def _print_text(report: dict) -> None:
                 )
             else:
                 print(f"  {net['net']}  UNROUTED{leg_note}")
+
+    _print_layer_suggestions(report)
+    _print_well_taps(report)
 
     pins = report.get("pins") or []
     if pins:

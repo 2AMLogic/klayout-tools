@@ -50,13 +50,21 @@ def _print_coverage_gaps(coverage: dict) -> None:
             f"warning: {len(unmodeled)} foundry rule(s) not enforced by this "
             f"deck: {_abbreviate(unmodeled)} (see coverage.unmodeled_rules)"
         )
+    # Issue #8663: the abbreviated list above can elide a whole family of
+    # checks, so each deck-declared note states that family in words.
+    for note in coverage.get("unmodeled_notes") or []:
+        print(
+            f"warning: {note['description']} "
+            f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
+        )
 
 
 def _print_coverage_assertion(assertion: dict | None) -> None:
     """One line summarizing a caller-vouched rule-category assertion
     (issues #2697/#2806), plus the missing/unexpected names of an
     unsatisfied set assertion (only reachable via --allow-deck-errors; a
-    strict mismatch is an error, not a report)."""
+    strict mismatch is an error, not a report) and the names a passed
+    negative control proved (issue #8979)."""
     if not assertion:
         return
     verdict = "satisfied" if assertion.get("satisfied") else "not satisfied"
@@ -69,12 +77,19 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
         for label in ("missing", "unexpected"):
             for name in assertion.get(f"{label}_names") or []:
                 print(f"  {label}: {name}")
+        for name in assertion.get("proven_by_negative_control") or []:
+            print(f"  proven by negative control: {name}")
     else:
         print(
             f"rule-category count assertion: {verdict} "
             f"({assertion.get('expected')} expected, "
             f"{assertion.get('observed')} declared)"
         )
+    if "omitted_decks" in assertion:  # issue #8338
+        omitted = assertion["omitted_decks"]
+        print("  omitted decks: " + (", ".join(omitted) if omitted else "unknown"))
+    if assertion.get("unsatisfied_reason"):
+        print(f"  reason: {assertion['unsatisfied_reason']}")
 
 
 def _print_rule_selection(selection: dict | None) -> None:

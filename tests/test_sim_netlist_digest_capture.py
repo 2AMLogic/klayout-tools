@@ -23,7 +23,7 @@ from unittest.mock import Mock
 import pytest
 
 from helpers.subprocess_fakes import _STUB_VERSION_BANNER, fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_checkpoint
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
@@ -46,7 +46,8 @@ pytestmark = pytest.mark.usefixtures(
 @pytest.fixture
 def fingerprint_calls(monkeypatch):
     probe = Mock(wraps=sim._checkpoint_fingerprint)
-    monkeypatch.setattr(sim, "_checkpoint_fingerprint", probe)
+    # The lazy resume fingerprint resolves it in sim_checkpoint (#8395).
+    monkeypatch.setattr(sim_checkpoint, "_checkpoint_fingerprint", probe)
     return probe
 
 
@@ -116,6 +117,7 @@ def test_netlist_digests_captured_before_dispatch_survive_midrun_edit(
     env = report["environment"]
     assert env["netlist_sha256"] == pre_edit["body.spice"]
     assert env["netlist_sha256_scope"] == "staged"
+    assert "netlist_closure_scope" not in env
     # Resolution order: the netlist first, then each include (issue #2799).
     assert [entry["sha256"] for entry in env["netlist_closure"]] == [
         pre_edit["body.spice"],
@@ -218,7 +220,7 @@ def test_run_sim_resume_reports_scope_from_batch_dispatch(
             if "_explicit_points" in request:
                 points = sim._corner_points_from_wire(request["_explicit_points"])
             else:
-                points = sim._expand_corners(request["corners"], [])
+                points = sim.expand_corners(request["corners"], [])
             runner.outputs_by_job[job_id] = {
                 "report.json": _sim_report([point.corner_id for point in points])
             }

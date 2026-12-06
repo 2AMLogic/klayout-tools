@@ -22,6 +22,9 @@ the corner run, from a small per-measurement ASCII rawfile the generated
 
 Only the reduced scalar leaves the corner, so ``remote``/``batch`` workers
 work with ``options.keep_artifacts: false`` and no waveform artifact.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Averaging method
 ----------------
@@ -93,18 +96,13 @@ def cycle_mean_measurements(
 def validate_cycle_mean_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].cycle_mean`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'cycle_mean' must be an object, e.g. "
-            '{"signal": "v(out)", "align": "v(clk)", "level": 0.9, '
-            '"cycles": 8}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown cycle_mean key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="cycle_mean",
+        allowed_keys=_ALLOWED_KEYS,
+        example=('{"signal": "v(out)", "align": "v(clk)", "level": 0.9, "cycles": 8}'),
+    )
     for key in ("signal", "align"):
         sim_crossings._validate_signal(name, body.get(key))
     sim_crossings._validate_level(name, body.get("level"))
@@ -272,13 +270,14 @@ def extract_corner_cycle_means(
     """``{position in measurements_spec: outcome}`` for every cycle_mean entry
     of one finished corner, read from the rawfiles :func:`control_lines` asked
     ngspice to write. Never raises: an unreadable or missing rawfile becomes
-    that measurement's own ``error``."""
+    that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_cycle_mean,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

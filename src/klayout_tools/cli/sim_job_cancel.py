@@ -4,7 +4,10 @@ per-file size ceiling.
 
 Exit ``0`` when the fleet accepted the cancel. A job with nothing live to
 terminate fails with ``error.code: "batch_cancel_nothing_to_cancel"``;
-any other script failure surfaces its bucket-redacted stderr.
+any other script failure surfaces its bucket-redacted stderr. When one status
+read sees that job ``pending`` (queued, never launched), the envelope
+additionally carries ``error.hint`` (issue #8359) -- JSON only, as with
+``code``; the exit code is unchanged.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ from __future__ import annotations
 import argparse
 
 from ..sim import SimError, load_request
-from ..sim_batch_cancel import cancel_job
+from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_PASS = 0
@@ -54,6 +57,14 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
     try:
         request = load_request(args.request) if args.request is not None else {}
         result = cancel_job(request, args.cancel)
+    except BatchCancelNothingToCancel as exc:
+        return emit_error(
+            "sim",
+            str(exc),
+            args.format,
+            code=exc.code,
+            details={"hint": exc.hint} if exc.hint else None,
+        )
     except SimError as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)
     emit_success(result, args.format, _print_job_cancel_text)

@@ -1,49 +1,31 @@
-"""``klt pex --dry-run`` (issue #5464): validate a committed post-layout
-invocation and print its expansion, without extracting or simulating.
+"""``klt pex --dry-run`` (issues #5464, #5511): validate a committed
+post-layout invocation and print its expansion, without extracting or
+simulating.
 
-``klt sim --dry-run`` (issue #3064) gives a committed ``klt sim`` request a
-cheap cold-start check. ``klt pex`` had no equivalent, so a committed
-post-layout invocation could only be checked by paying for a full extraction
-plus both simulation legs -- and the obvious workaround (``klt sim <pex
-testbench> --dry-run``) checks the measurement request alone, skipping
-everything ``klt pex`` itself adds.
-
-This module runs, in :func:`klayout_tools.pex.run_pex`'s own order,
-every check that needs no extraction engine:
-
-1. the pre-extraction flag refusals (async flags, capacity wait, measure
-   mode, ``--resistance-graph`` with ``--distributed-rc``) -- minus the
-   output-directory lock, which a dry run must not take;
-2. the extraction preflight (PDK/model bindings, the parasitics deck,
-   ``validate_run_extract_args``, then
-   :func:`klayout_tools.extract_preflight.preflight_layout`'s file checks,
-   deck resolution, layout read, ``--top`` resolution and option refusals);
-3. the per-testbench DUT resolution that in a real run only happens *after*
-   extraction has already been paid for (request load, body netlist, the
-   single ``.include``, "does the target declare a circuit", one DUT for the
-   whole run) -- or, in ``--measure-command`` mode, the same check on
-   ``--reference-netlist``;
-4. one nested ``klt sim --dry-run`` per testbench.
-
-It reuses the helpers those steps already live in rather than copying them,
-so an error here is the error the real run gives for the same input. What it
-cannot see is named in the report's ``not_checked[]`` rather than implied to
-have passed.
-
-Nothing is written: no netlist at ``-o``, no ``.klt/pex/`` or ``--outdir``
-tree, no ``--envelope-out`` file from this module, and the output-directory
-lock is never taken.
+Runs, in :func:`klayout_tools.pex.run_pex`'s own order, every engine-free
+check: pre-extraction flag refusals (including multi-top's shared list, minus
+the output-directory lock), extraction preflight (once per ``--top`` in
+multi-top mode), per-testbench DUT resolution plus the multi-top per-top
+``.SUBCKT`` check, and one nested ``klt sim --dry-run`` per testbench. Reuses
+the real run's helpers so error messages match, names unverified stages in
+``not_checked[]``, and writes nothing (no ``-o``, ``--outdir`` or
+``--envelope-out``, and no output-directory lock).
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from . import env_provenance, pex_async
-from ._paths import _resolve_relative
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
+from .decks.parasitics import (
+    InvalidDeckOptionError,
+    device_deck_options,
+    resolve_parasitic_corner,
+)
 from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
@@ -52,20 +34,19 @@ from .pex import (
     SCHEMA_VERSION,
     PexError,
     _bound_testbenches,
-    _check_dut_declares_a_circuit,
-    _find_dut_include,
-    _load_testbench_request,
+    _load_testbench_requests,
     _require_single_dut,
-    _resolve_measured_reference,
     _resolve_reference_netlist_path,
+    _resolve_testbench_body,
     _validate_measure_mode,
 )
+from .pex_multi_top import _require_subckt_per_top
+from .pex_multi_top_flags import resolve_tops
 from .pex_resistance_graph import (
     _reject_resistance_graph_with_distributed_rc,
     _reject_resistance_network_without_graph,
 )
 from .pex_runset import PexExtractOptions
-from .pex_sim_evidence import schematic_probes
 from .sim import SimError, run_sim
 
 #: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
@@ -77,7 +58,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch -- all compare the extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried -- all compare the
+    # extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.
@@ -111,6 +93,7 @@ def _extraction_preflight(
     deck_name: str,
     *,
     options: PexExtractOptions,
+    for_top: str | None = None,
 ) -> str:
     """Every engine-free check ``run_extract`` makes, in its own order, for
     the ``parasitics=True`` call ``klt pex`` always issues. Returns the
@@ -121,17 +104,20 @@ def _extraction_preflight(
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
     so a dry run's message is the real run's message.
     """
+    device_options = device_deck_options(options.deck_options)
     try:
         pdk_info, _model_bindings = resolve_pdk_and_model_bindings(
             deck_name=deck_name,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             pdk_variant=options.pdk_variant,
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
         try:
-            get_parasitics_deck(deck_name)
-        except UnknownExtractionDeckError as exc:
+            resolve_parasitic_corner(
+                deck_name, get_parasitics_deck(deck_name), options.deck_options
+            )
+        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
             raise ExtractError(str(exc)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
@@ -172,7 +158,7 @@ def _extraction_preflight(
             layout_path,
             deck_name,
             top=options.top,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             label_layers=options.label_layers,
             refuse_options={
                 "--top-cell-pins": False,
@@ -207,37 +193,31 @@ def _extraction_preflight(
             flag="--tie-declared-pins",
         )
     except ExtractError as exc:
-        raise PexError(f"extraction failed: {exc}") from exc
+        prefix = (
+            f"extraction failed for --top {for_top}"
+            if for_top is not None
+            else "extraction failed"
+        )
+        raise PexError(f"{prefix}: {exc}") from exc
     return preflight.top_cell.name
 
 
-def _resolve_testbenches(
-    testbench_paths: Sequence[str],
-    timeout_s: float | None,
-) -> tuple[list[str], list[str]]:
-    """Validate schematic probes and resolve each testbench body and DUT."""
-    body_paths: list[str] = []
-    dut_paths: list[str] = []
-    for testbench_path in testbench_paths:
-        request = _load_testbench_request(testbench_path, timeout_s)
-        schematic_probes(request)
-        request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = _resolve_relative(request["netlist"], request_dir)
-        if not os.path.isfile(schematic_body_path):
-            raise PexError(
-                f"testbench '{testbench_path}': netlist not found: "
-                f"{schematic_body_path}"
-            )
-        with open(schematic_body_path, encoding="utf-8") as handle:
-            body_text = handle.read()
-        _include_line, dut_path = _find_dut_include(
-            body_text, os.path.dirname(schematic_body_path)
+def _preflight_tops(
+    layout_path: str,
+    deck_name: str,
+    tops: Sequence[str],
+    options: PexExtractOptions,
+) -> tuple[str, list[dict[str, str]] | None]:
+    """Resolve ``options.top`` once, or every ``--top`` in order (#5511)."""
+    if len(tops) < 2:
+        return _extraction_preflight(layout_path, deck_name, options=options), None
+    resolved = [
+        _extraction_preflight(
+            layout_path, deck_name, options=replace(options, top=t), for_top=t
         )
-        _check_dut_declares_a_circuit(testbench_path, dut_path)
-        body_paths.append(schematic_body_path)
-        dut_paths.append(dut_path)
-    _require_single_dut(dut_paths)
-    return body_paths, dut_paths
+        for t in tops
+    ]
+    return resolved[0], [{"top": name} for name in resolved]
 
 
 def _resolved_deck_options(
@@ -248,7 +228,9 @@ def _resolved_deck_options(
     from .decks import resolve_deck_option_values
 
     try:
-        return dict(resolve_deck_option_values(deck_name, deck_options))
+        return dict(
+            resolve_deck_option_values(deck_name, deck_options, parasitics=True)
+        )
     except Exception:  # pragma: no cover -- the deck resolved moments ago
         return dict(deck_options or {})
 
@@ -258,7 +240,7 @@ def run_pex_dry_run(
     testbench_paths: Sequence[str],
     deck_name: str,
     *,
-    top: str | None = None,
+    top: str | Sequence[str] | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     backend: str | None = None,
@@ -344,18 +326,34 @@ def run_pex_dry_run(
         device_only_leg=device_only_leg,
     )
     _reject_resistance_graph_with_distributed_rc(resistance_graph, distributed_rc)
+    # Issue #5494 / #5511: normalise `--top` and apply the shared multi-top
+    # flag refusals before reading the layout or testbenches.
+    tops = resolve_tops(
+        top,
+        flatten_schematic=flatten_schematic,
+        device_only_leg=device_only_leg,
+        tie_nets=tie_nets,
+        tie_declared_pins=tie_declared_pins,
+        mom_rlc_net=mom_rlc_net,
+        measure_command=measure_command,
+        extract_only=extract_only,
+        submit_only=submit_only,
+        attach=attach,
+        resume=resume,
+        schematic_top=schematic_top,
+    )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
 
     repo_root = env_provenance.find_repo_root(
         os.path.dirname(os.path.abspath(layout_path))
     )
 
-    body_paths, dut_paths = _resolve_testbenches(testbench_paths, timeout_s)
+    requests, _ = _load_testbench_requests(testbench_paths, timeout_s)
     # Issue #7818: the 24 extraction options `_extraction_preflight` reads,
     # bundled once -- the flat keyword signature above is the public
     # contract and stays unchanged.
     options = PexExtractOptions(
-        top=top,
+        top=tops[0] if tops else None,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         deck_options=deck_options,
@@ -380,22 +378,22 @@ def run_pex_dry_run(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
-    resolved_top = _extraction_preflight(
-        layout_path,
-        deck_name,
-        options=options,
-    )
+    resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
 
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if command is not None and reference_netlist is not None
-        else None
-    )
+    body_paths = []
+    dut_paths = []
+    for path, request in zip(testbench_paths, requests, strict=True):
+        body, dut = _resolve_testbench_body(path, request)
+        body_paths.append(body)
+        dut_paths.append(dut)
+    _require_single_dut(dut_paths)
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     _bound_testbenches(schematic_top, resolved_top, reference_netlist_path, body_paths)
+    if len(tops) >= 2:
+        _require_subckt_per_top(reference_netlist_path, tops)
 
     # Issue #4616/#4624/#5280: the shard flags the schematic leg would pass,
     # so the nested dry run expands exactly the unit list a real leg would.
@@ -445,6 +443,7 @@ def run_pex_dry_run(
         ),
         "deck": deck_name,
         "top": resolved_top,
+        "tops": tops_block,
         "deck_options": _resolved_deck_options(deck_name, deck_options),
         "declared_pins": sorted(declared_pins) if declared_pins else None,
         # `--extract-only` measures nothing at all, so it plans no leg.

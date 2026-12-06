@@ -7,7 +7,7 @@ import pytest
 
 from klayout_tools import place_and_route_sta as pnr_sta
 from klayout_tools import post_route_sta as sta
-from klayout_tools._paths import _count_spef_nets_annotated
+from klayout_tools._paths import count_spef_nets_annotated
 from klayout_tools._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
 from klayout_tools.place_and_route import (
     _SPEF_NET_CHECK_BEGIN,
@@ -121,7 +121,7 @@ def test_design_counts_and_missing_sample(tmp_path, nets, spef, counts, missing)
             _listed_stdout([], [], []),
         ]
     )
-    run = sta._OpenRoadResult(returncode=0, stdout=stdout, stderr="", engine_log=None)
+    run = sta.OpenRoadResult(returncode=0, stdout=stdout, stderr="", engine_log=None)
     block = sta._spef_annotation_block(run, spef)
     assert (block["design_nets_annotated"], block["design_nets_total"]) == counts
     assert block["design_nets_missing_sample"] == missing
@@ -212,7 +212,7 @@ def test_in_flow_design_counts_skip_driver_only(tmp_path, nets, spef, counts, co
     output = subprocess.run(
         [tclsh, str(script)], text=True, capture_output=True, check=True
     )
-    parsed = _count_spef_nets_annotated(
+    parsed = count_spef_nets_annotated(
         output.stdout,
         begin=_SPEF_NET_CHECK_BEGIN,
         end=_SPEF_NET_CHECK_END,
@@ -232,7 +232,7 @@ def test_discarded_net_count_uses_full_reader_output_and_excludes_instances():
         "[WARNING STA-1648] file.spef line 3, instance gate:A not found.\n"
         "[WARNING STA-1650] file.spef line 4, net mod|bus[2] not found."
     )
-    run = sta._OpenRoadResult(
+    run = sta.OpenRoadResult(
         returncode=0, stdout=stdout, stderr=stderr, engine_log=None
     )
     block = sta._spef_annotation_block(run, ["bus[1]"])

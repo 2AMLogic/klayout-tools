@@ -36,25 +36,27 @@ or runs CTS -- there is no
 ``target_stage``, no netlist, no ``link_design``; the DEF handed in is the
 one and only geometry analysed.
 
-Deliberately duplicates a couple of small helpers already defined in
-``place_and_route.py`` (``_clock_lines``, ``_read_metrics``) rather than
-importing them -- this repo's own stated convention (see
-``place_and_route.py``'s own helper docstrings) is that each verb
-module stays self-contained. Every existing cross-module import between verb
-modules in this repo is of a *public* name (``run_place_and_route``,
-``PlaceAndRouteError``, ``run_extract``, ...), never a private one.
-``_run_openroad``, ``_count_violations``, ``_openroad_version``, and (issue
-#1703) the SPEF net-name-correlation Tcl helpers ``_tcl_net_list``/
-``_count_spef_nets_annotated`` are the exceptions: those were byte-identical
-(modulo exception class/docstring length, or -- for
-``_count_spef_nets_annotated`` -- module-local marker constants) between this
-module and ``place_and_route.py`` with no caller-visible behavioral
-difference worth preserving per-copy, so they were consolidated into the
-shared ``_openroad_engine``/``_paths.py`` internal utility modules both
-import from (issues #1637/#1703) -- following the same precedent as
-``_paths.py`` (issue #642). ``_openroad_engine``/``_paths.py`` are shared
-utility modules, not verb modules, so importing their (underscore-prefixed)
-helpers by name does not violate the convention above. ``_resolve_liberty``
+Deliberately duplicates one small helper already defined in
+``place_and_route.py`` (``_clock_lines``) rather than importing it -- this
+repo's own stated convention (see ``place_and_route.py``'s own helper
+docstrings) is that each verb module stays self-contained. Every existing
+cross-module import between verb modules in this repo is of a *public* name
+(``run_place_and_route``, ``PlaceAndRouteError``, ``run_extract``, ...),
+never a private one. ``run_openroad``, ``count_violations``,
+``openroad_version``, ``write_script``, ``format_engine_error``,
+``read_metrics``, and (issue #1703) the SPEF net-name-correlation Tcl
+helpers ``tcl_net_list``/``count_spef_nets_annotated`` do not break that
+convention: they were byte-identical (modulo exception class / label /
+docstring length, or -- for ``count_spef_nets_annotated`` -- module-local
+marker constants) between this module and ``place_and_route.py`` with no
+caller-visible behavioral difference worth preserving per-copy, so they
+were consolidated into the shared ``_openroad_engine``/``_openroad_io``/
+``_paths.py`` utility modules both import from (issues #1637/#1703/#8051) --
+following the same precedent as ``_paths.py`` (issue #642). Those are
+shared utility modules, not verb modules, so calling their helpers -- public
+from ``_openroad_engine``/``_openroad_io`` since issue #8051 retired the
+last grandfathered private imports, and public from ``_paths.py`` since
+issue #8056 -- does not violate the convention above. ``_resolve_liberty``
 (this module's own thin wrapper, below) follows the same precedent one level
 further: its body is a one-line call into
 :func:`klayout_tools.pdk_cells.resolve_liberty_for_cell_library`, a *public* name
@@ -265,22 +267,24 @@ from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
+from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number, is_number
 from ._openroad_engine import (
-    _count_violations,
-    _openroad_version,
-    _OpenRoadResult,
-    _run_openroad,
-    _timing_status,
-    _timing_violation_report_lines,
+    OpenRoadResult,
     container_runtime_hint,
+    count_violations,
+    openroad_version,
+    run_openroad,
+    timing_status,
+    timing_violation_report_lines,
     write_sdf_line,
 )
+from ._openroad_io import format_engine_error, read_metrics, write_script
 from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import (
-    _count_spef_nets_annotated,
-    _load_request_json,
-    _tcl_net_list,
+    count_spef_nets_annotated,
+    load_request_json,
+    tcl_net_list,
     validate_request_shape,
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
@@ -289,8 +293,8 @@ from ._power_activity import validate_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
-    _deck_block,
     build_provenance,
+    deck_block,
     sha256_file,
 )
 from ._request_fields import check_known_fields
@@ -344,39 +348,29 @@ from ._sta_request_diag import SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END
 from ._sta_request_diag import extract_block as _extract_block
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
+from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
     _CLOCK_LATENCY_BEGIN,
     _CLOCK_LATENCY_END,
-    _CLOCK_SECTION_RE,
     _CLOCK_SINK_COUNT_BEGIN,
     _CLOCK_SINK_COUNT_END,
-    _CLOCK_SINK_COUNT_RE,
     _CLOCK_SINK_SAMPLE_LIMIT,
-    _NETWORK_LATENCY_RE,
     _clock_latency_lines,
-    _clock_latency_rows,
     _clock_sink_count_lines,
-    _max_network_latency,
     _parse_clock_latency,
-    _parse_clock_sink_count,
 )
-from .post_route_sta_electrical import (
-    _ELECTRICAL_NET_PREFIX,
-    _ELECTRICAL_OK,
+from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _ELECTRICAL_UNSUPPORTED,
     _MAX_CAP_BEGIN,
     _MAX_CAP_END,
     _MAX_SLEW_BEGIN,
     _MAX_SLEW_END,
-    _MIN_PERIOD_BEGIN,
-    _MIN_PERIOD_END,
-    _MIN_PULSE_BEGIN,
-    _MIN_PULSE_END,
+    _electrical_check_lines,
+    _electrical_checks_block,
     _parse_electrical_check,
-    _parse_electrical_slack_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
 from .post_route_sta_instance_paths import (
@@ -398,7 +392,6 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _WORST_PATHS_END,
     _empty_path_record,
     _port_paths,
-    _worst_path_record,
     _worst_paths,
     _worst_paths_by_group,
 )
@@ -589,7 +582,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     and rejects unknown fields, unreadable files and malformed JSON. After this
     check, :func:`run_sta` requires exactly one of ``def`` and ``verilog`` (#1825).
     """
-    request = _load_request_json(request_path, PostRouteStaError)
+    request = load_request_json(request_path, PostRouteStaError)
     request = validate_request_shape(
         request,
         "request file",
@@ -756,8 +749,8 @@ def run_sta(
         else:
             spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
         geometry_source = _validate_geometry_source(request.get("geometry_source"))
-    write_sdf = _validate_sdf(
-        request.get("sdf"),
+    write_sdf, sdf_unit = validate_sdf_request(
+        request,
         has_verilog=has_verilog,
         has_spef=spef_path is not None,
         has_spef_map=spef_map is not None,
@@ -812,6 +805,7 @@ def run_sta(
         input_path=input_path,
         basename=basename,
         write_sdf=write_sdf,
+        sdf_time_unit=sdf_unit,
     )
     with (
         report_paths.scrubbing_errors(),
@@ -1045,6 +1039,7 @@ class _StaRunConfig:
     input_path: str
     basename: str
     write_sdf: bool
+    sdf_time_unit: str | None
 
 
 def _response_header(
@@ -1149,7 +1144,7 @@ def _dispatch_sta(
         sdf_stem=run.basename if run.write_sdf else None,
     )
 
-    engine_version = _openroad_version()
+    engine_version = openroad_version()
     deck_name = f"{run.cell_library}__{resolution['corner']}"
     provenance = build_provenance(
         deck_name=deck_name,
@@ -1279,7 +1274,7 @@ def _run_corner_session(
     liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`).
     ``[]`` (the default for pre-#2635 requests) emits neither, script byte-identical.
     ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
-    request with a ``spef``; :func:`_validate_sdf` enforces both) -- makes this
+    request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
     session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
     and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
     (``report_paths`` supplies the ``{path, scope}`` resolution). Any previous file
@@ -1370,9 +1365,9 @@ def _run_corner_session(
         multicycle_lines=mcp_lines,
         timing_derate=run.timing_derate,
     )
-    _write_script(script_path, lines)
+    write_script(script_path, lines, label="sta", error_cls=PostRouteStaError)
 
-    completed = _run_openroad(
+    completed = run_openroad(
         script_path,
         metrics_path,
         error_cls=PostRouteStaError,
@@ -1394,11 +1389,11 @@ def _run_corner_session(
                 _engine_error_message(completed, pdk_info, verilog_mode=not has_def)
             )
 
-        metrics = _read_metrics(metrics_path)
-    setup_violation_count = _count_violations(
+        metrics = read_metrics(metrics_path, label="sta", error_cls=PostRouteStaError)
+    setup_violation_count = count_violations(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
-    hold_violation_count = _count_violations(
+    hold_violation_count = count_violations(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
 
@@ -1431,7 +1426,7 @@ def _run_corner_session(
             round(hold_tns, 5) if hold_tns is not None else None
         ),
         "fmax_mhz": round(fmax_hz / 1e6, 4) if fmax_hz is not None else None,
-        "timing_status": _timing_status((worst_slack, worst_hold_slack)),
+        "timing_status": timing_status((worst_slack, worst_hold_slack)),
         # Additive field (issue #2780): whether every endpoint is constrained
         # and every register is clocked in this session -- independent of
         # `timing_status`, which only says whether the slack numbers are
@@ -1444,7 +1439,7 @@ def _run_corner_session(
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         # Additive fields (issue #2740): identity of the worst setup-side /
-        # hold-side path end this session found -- see `_worst_path_record`.
+        # hold-side path end found (`post_route_sta_path_groups._worst_path_record`).
         "worst_setup_path": worst_setup_path,
         "worst_hold_path": worst_hold_path,
         # Additive field (issue #5424): every per-path-group row behind
@@ -1507,7 +1502,7 @@ def _run_corner_session(
     else:
         corner_fields["clock_propagation"] = None
     corner_fields["sdf"] = (
-        _sdf_record(sdf_path, report_paths, completed=completed, scrub=scrub)
+        _sdf_record(sdf_path, run, completed=completed, scrub=scrub)
         if sdf_path is not None
         else None
     )
@@ -1578,7 +1573,7 @@ def _run_multi_corner(
     report_paths = run.report_paths
     input_hash_before = sha256_file(run.input_path)
 
-    engine_version = _openroad_version()
+    engine_version = openroad_version()
     shared_pdk_info: dict[str, Any] | None = None
     corner_entries: list[dict[str, Any]] = []
     spef_axis: list[tuple[str | None, str | None]] = (
@@ -1618,7 +1613,7 @@ def _run_multi_corner(
                 **axis_fields,
                 **corner_fields,
                 **corner_targets,
-                "deck": _deck_block(
+                "deck": deck_block(
                     deck_name,
                     resolution["liberty_path"],
                     path_envelope=report_paths.output_envelope(
@@ -1676,7 +1671,7 @@ def _run_multi_corner(
 
 
 def _spef_annotation_block(
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     spef_net_names: list[str] | None,
 ) -> dict[str, Any]:
     """Assemble the ``spef_annotation`` response block from one completed
@@ -1711,7 +1706,7 @@ def _spef_annotation_block(
     stdout = completed.stdout or ""
     stderr = completed.stderr or ""
 
-    nets_check = _count_spef_nets_annotated(
+    nets_check = count_spef_nets_annotated(
         stdout,
         begin=_SPEF_NET_CHECK_BEGIN,
         end=_SPEF_NET_CHECK_END,
@@ -2058,29 +2053,16 @@ def _validate_input_transitions(
     rules as the I/O delay maps (clock port rejected here; existence and
     direction are checked in the engine session by :func:`_port_check_lines`).
     """
-    scalar = _validate_transition_value(
+    scalar = _validate_non_negative_number(
         constraints.get("input_transition_ns"),
         "request.constraints.input_transition_ns",
     )
-    field = "request.constraints.input_transitions"
-    value = constraints.get("input_transitions")
-    if value is None:
-        return scalar, None
-    if not isinstance(value, dict):
-        raise PostRouteStaError(
-            f"{field} must be a JSON object mapping port names to numbers"
-        )
-    parsed: dict[str, float] = {}
-    for port, entry in value.items():
-        _check_port_delay_key(field, "input", port, clock_port)
-        if entry is None:
-            raise PostRouteStaError(
-                f"{field}[{port!r}] must be a finite non-negative number"
-            )
-        validated = _validate_transition_value(entry, f"{field}[{port!r}]")
-        assert validated is not None  # entry is not None, checked above
-        parsed[port] = validated
-    return scalar, parsed or None
+    return scalar, _validate_port_number_map(
+        constraints.get("input_transitions"),
+        "request.constraints.input_transitions",
+        "input",
+        clock_port,
+    )
 
 
 def _validate_driving_cell(value: Any, field: str) -> dict[str, str]:
@@ -2195,35 +2177,23 @@ def _validate_output_loads(
     """The ``output_load_pf`` / ``output_loads`` half of
     :func:`_validate_boundary` (only the supplied, non-empty keys)."""
     boundary: dict[str, Any] = {}
-    scalar = _validate_load_value(
+    scalar = _validate_non_negative_number(
         constraints.get("output_load_pf"), f"{prefix}output_load_pf"
     )
     if scalar is not None:
         boundary["output_load_pf"] = scalar
-    field = f"{prefix}output_loads"
-    loads = constraints.get("output_loads")
+    loads = _validate_port_number_map(
+        constraints.get("output_loads"), f"{prefix}output_loads", "output", clock_port
+    )
     if loads is not None:
-        if not isinstance(loads, dict):
-            raise PostRouteStaError(
-                f"{field} must be a JSON object mapping port names to numbers"
-            )
-        parsed_loads: dict[str, float] = {}
-        for port, entry in loads.items():
-            _check_port_delay_key(field, "output", port, clock_port)
-            validated = _validate_load_value(entry, f"{field}[{port!r}]")
-            if validated is None:
-                raise PostRouteStaError(
-                    f"{field}[{port!r}] must be a finite non-negative number"
-                )
-            parsed_loads[port] = validated
-        if parsed_loads:
-            boundary["output_loads"] = parsed_loads
+        boundary["output_loads"] = loads
     return boundary
 
 
-def _validate_load_value(value: Any, field: str) -> float | None:
-    """One output load (pF): ``None`` when omitted, else a finite,
-    non-boolean number ``>= 0``."""
+def _validate_non_negative_number(value: Any, field: str) -> float | None:
+    """One output load (pF) or input-transition value (ns): ``None`` when
+    omitted, else a finite, non-boolean number ``>= 0`` (``0`` is a valid
+    load, and an ideal edge)."""
     if value is None:
         return None
     if not is_finite_number(value) or value < 0:
@@ -2231,14 +2201,31 @@ def _validate_load_value(value: Any, field: str) -> float | None:
     return float(value)
 
 
-def _validate_transition_value(value: Any, field: str) -> float | None:
-    """One input-transition value: ``None`` when omitted, else a finite,
-    non-boolean number ``>= 0`` (``0`` is an ideal edge)."""
+def _validate_port_number_map(
+    value: Any, field: str, which: str, clock_port: str
+) -> dict[str, float] | None:
+    """One ``{"<port>": <number>}`` map -- ``input_transitions`` or
+    ``output_loads``: ``None`` when omitted or empty, else every entry through
+    :func:`_validate_non_negative_number`. Keys take the I/O delay maps'
+    literal-port checks (:func:`_check_port_delay_key`) for direction
+    ``which``, which rejects the clock port for ``"input"`` only; existence
+    and direction are checked in the engine session."""
     if value is None:
         return None
-    if not is_finite_number(value) or value < 0:
-        raise PostRouteStaError(f"{field} must be a finite non-negative number")
-    return float(value)
+    if not isinstance(value, dict):
+        raise PostRouteStaError(
+            f"{field} must be a JSON object mapping port names to numbers"
+        )
+    parsed: dict[str, float] = {}
+    for port, entry in value.items():
+        _check_port_delay_key(field, which, port, clock_port)
+        number = _validate_non_negative_number(entry, f"{field}[{port!r}]")
+        if number is None:
+            raise PostRouteStaError(
+                f"{field}[{port!r}] must be a finite non-negative number"
+            )
+        parsed[port] = number
+    return parsed or None
 
 
 def _validate_port_delay_maps(
@@ -2393,65 +2380,18 @@ def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, float] | 
     return validate_power_activity(constraints, PostRouteStaError)
 
 
-def _validate_sdf(
-    value: Any, *, has_verilog: bool, has_spef: bool, has_spef_map: bool = False
-) -> bool:
-    """Validate the optional top-level ``request.sdf`` boolean (issue
-    #2886), returning ``False`` when omitted or ``null``.
-
-    ``true`` writes one post-route SDF per analyzed corner. Rejected (exit
-    1) rather than silently ignored when:
-
-    - the value is not a JSON boolean;
-    - the request is ``verilog`` mode -- a linked netlist has no routed
-      geometry for the SDF's interconnect delays to reflect;
-    - the request has no ``spef`` -- mirroring ``klt place-and-route``'s
-      ``post_route_sdf`` requiring ``post_route_spef``: an SDF written
-      without real parasitics would carry no routed interconnect delay
-      while looking exactly like a post-route measurement to every
-      simulation that annotates it;
-    - the ``spef`` is the map form (issue #3228) -- one SDF per liberty
-      corner would be ambiguous across the interconnect axis.
-    """
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise PostRouteStaError(
-            "request.sdf must be a boolean (true writes one post-route SDF "
-            "per corner; omit or false writes none)"
-        )
-    if not value:
-        return False
-    if has_verilog:
-        raise PostRouteStaError(
-            "request.sdf is only valid in def mode -- a verilog-mode request "
-            "links a netlist with no routed geometry for an SDF to reflect"
-        )
-    if has_spef_map:
-        raise PostRouteStaError(
-            "request.sdf is not supported together with the map form of "
-            "request.spef -- an SDF is written per liberty corner, which "
-            "is ambiguous across the min/nom/max interconnect axis; give "
-            "a single spef path"
-        )
-    if not has_spef:
-        raise PostRouteStaError(
-            "request.sdf requires request.spef -- an SDF written without the "
-            "routed parasitics would not be a post-route delay file"
-        )
-    return True
-
-
 def _sdf_record(
     sdf_path: str,
-    report_paths: _ReportPaths | None,
+    run: _StaRunConfig,
     *,
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     scrub: Callable[[str], str],
 ) -> dict[str, Any]:
     """The ``sdf`` response record (issue #2886) for one corner session's
     ``write_sdf`` output: ``{path, scope, content_hash}``, the ``content_hash``
-    being the ``sha256:``-prefixed digest of the exact bytes on disk.
+    being the ``sha256:``-prefixed digest of the delivered bytes. With
+    ``request.sdf_time_unit`` (issue #8332) the file is first rewritten into
+    that unit and ``time_unit``/``converted_from`` are added.
 
     A missing or empty file is a :class:`PostRouteStaError` -- a reported
     path a downstream simulator cannot open degrades there to a *silent*
@@ -2466,12 +2406,14 @@ def _sdf_record(
             f"write_sdf produced {'no' if size is None else 'an empty'} file "
             f"'{os.path.basename(sdf_path)}': {detail}"
         )
-    envelope = (
-        report_paths.output_envelope(sdf_path)
-        if report_paths is not None
-        else env_provenance.repo_relative_path(sdf_path)
+    unit = run.sdf_time_unit
+    units = (
+        {}
+        if unit is None
+        else _sdf_unit.deliver(sdf_path, unit, "request.sdf", PostRouteStaError)
     )
-    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}"}
+    envelope = run.report_paths.output_envelope(sdf_path)
+    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
 
 
 def _validate_wire_load_estimate(
@@ -2587,16 +2529,6 @@ def _resolve_lef(cell_library: str, pdk_info: dict[str, Any]) -> tuple[str, str]
 # --------------------------------------------------------------------------- #
 # Tcl script generation
 # --------------------------------------------------------------------------- #
-
-
-def _write_script(script_path: str, lines: list[str]) -> None:
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise PostRouteStaError(
-            f"could not write sta script '{script_path}': {exc}"
-        ) from exc
 
 
 # Pins the session's command units so every unit-less ``_ns`` / ``_pF``
@@ -3120,7 +3052,7 @@ def _spef_net_check_lines(net_names: list[str]) -> list[str]:
     The SPEF side counts every listed name found in the design. The design
     side skips empty or driver-only internal nets and samples missing names."""
     return [
-        f"set klt_spef_nets [list {_tcl_net_list(net_names)}]",
+        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
         "set klt_spef_annotated 0",
         "foreach klt_spef_net $klt_spef_nets {",
         "    set klt_spef_have($klt_spef_net) 1",
@@ -3247,7 +3179,7 @@ def _violation_count_lines() -> list[str]:
     ``corners[]`` entry -- every per-corner session calls this).
 
     Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine._timing_violation_report_lines`
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
     (issue #2741): the setup side counts data setup + recovery + clock-gating
     setup and the hold side data hold + removal + clock-gating hold -- the
     same populations ``report_worst_slack_metric``/``report_tns_metric``
@@ -3255,71 +3187,12 @@ def _violation_count_lines() -> list[str]:
     with the WNS/TNS fields next to them. Unit: violating endpoints (one
     ``-format end`` row per endpoint per path group), not enumerated paths.
     """
-    return _timing_violation_report_lines(
+    return timing_violation_report_lines(
         setup_begin=_SETUP_VIOLATIONS_BEGIN,
         setup_end=_SETUP_VIOLATIONS_END,
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
         hold_end=_HOLD_VIOLATIONS_END,
     )
-
-
-def _electrical_check_lines() -> list[str]:
-    """Marker-delimited max-transition / max-capacitance / min-pulse-width /
-    min-period violator reports (issues #3005, #5241), run in the same
-    session that already did ``read_spef`` so the numbers are against the
-    extracted parasitics when a ``spef`` was given.
-
-    Units are pinned with ``set_cmd_units`` (``ns`` / ``pF``) so the report
-    is in the units the response states regardless of the Liberty's own.
-    Each report runs through ``sta::redirect_string_begin``/``_end`` inside a
-    ``catch``: a clean design prints nothing from ``report_check_types``, so
-    the explicit ``KLT_ELECTRICAL_OK`` sentinel is what distinguishes
-    "checked, zero violations" from a command that never ran
-    (``KLT_ELECTRICAL_UNSUPPORTED`` when the ``catch`` fired, after ending the
-    redirect so later output is not swallowed; a missing
-    block is ``not_run``). For every violating pin a ``KLT_ELECTRICAL_NET``
-    row maps it to its net (ports are their own net) so distinct nets can be
-    counted."""
-    lines = ["set_cmd_units -time ns -capacitance pF"]
-    for flag, begin, end in (
-        ("-max_slew", _MAX_SLEW_BEGIN, _MAX_SLEW_END),
-        ("-max_capacitance", _MAX_CAP_BEGIN, _MAX_CAP_END),
-        ("-min_pulse_width", _MIN_PULSE_BEGIN, _MIN_PULSE_END),
-        ("-min_period", _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
-    ):
-        lines += [
-            f'puts "{begin}"',
-            "set klt_elec_rep {}",
-            "if {[catch {",
-            "  sta::redirect_string_begin",
-            f"  report_check_types {flag} -violators -digits 5",
-            "  set klt_elec_rep [sta::redirect_string_end]",
-            "} klt_elec_msg]} {",
-            # A throw after redirect_string_begin leaves the redirect active
-            # (verified on OpenROAD 26Q3), swallowing every later puts.
-            "  catch {sta::redirect_string_end}",
-            f'  puts "{_ELECTRICAL_UNSUPPORTED}"',
-            "} else {",
-            "  puts $klt_elec_rep",
-            '  foreach klt_elec_line [split $klt_elec_rep "\\n"] {',
-            '    if {[string match "*(VIOLATED)*" $klt_elec_line]} {',
-            "      set klt_elec_pin [lindex $klt_elec_line 0]",
-            "      set klt_elec_obj [get_pins -quiet $klt_elec_pin]",
-            "      if {[llength $klt_elec_obj]} {",
-            "        set klt_elec_net [get_nets -quiet -of_objects $klt_elec_obj]",
-            "        set klt_elec_net_name [expr {[llength $klt_elec_net] ? "
-            "[get_full_name $klt_elec_net] : $klt_elec_pin}]",
-            "      } else {",
-            "        set klt_elec_net_name $klt_elec_pin",
-            "      }",
-            f'      puts "{_ELECTRICAL_NET_PREFIX} $klt_elec_pin $klt_elec_net_name"',
-            "    }",
-            "  }",
-            f'  puts "{_ELECTRICAL_OK}"',
-            "}",
-            f'puts "{end}"',
-        ]
-    return lines
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3609,78 +3482,37 @@ def _spef_name_map(text: str) -> dict[str, str]:
 
 
 def _engine_error_message(
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     pdk_info: dict[str, Any] | None = None,
     *,
     verilog_mode: bool = False,
 ) -> str:
     """Build an actionable error message from a failed OpenROAD run.
 
-    Prefer a bracketed OpenROAD error over a bare Tcl error, as place-and-route
-    does. Append a container runtime or mount hint when the output supports it.
-    The mount hint uses the resolved PDK root when the unreadable path is a
-    PDK asset. The raw diagnostic remains available in either case."""
-    bracket_lines: list[str] = []
-    bare_error_lines: list[str] = []
-    for stream in (completed.stdout or "", completed.stderr or ""):
-        for line in stream.splitlines():
-            stripped = line.strip()
-            if "[ERROR" in stripped:
-                bracket_lines.append(stripped)
-            elif stripped.startswith("Error:"):
-                bare_error_lines.append(stripped)
-
-    if bracket_lines:
-        message = f"openroad sta run failed: {bracket_lines[0]}"
-    elif bare_error_lines:
-        message = f"openroad sta run failed: {bare_error_lines[-1]}"
-    else:
-        tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
-        snippet = " ".join(tail_source[-3:]) if tail_source else "no output captured"
-        message = f"openroad sta run exited with code {completed.returncode}: {snippet}"
-
-    hint = container_runtime_hint(completed)
-    if hint is not None:
-        message = f"{message} -- {hint}"
-    mount_hint = mount_namespace_hint(completed, pdk_info)
-    if mount_hint is not None:
-        message = f"{message} -- {mount_hint}"
-    # Issue #2635: `ORD-2013` names the instance and the LEF master but
-    # nothing about which request field would have supplied it -- the one
-    # failure mode a caller with a hard macro and no `request.macros` entry
-    # hits first. Appended as a further `--` clause, the same
-    # recognized-hint structure `container_runtime_hint` above uses.
-    macro_hint = macro_spec.missing_lef_master_hint(
-        (completed.stdout or "") + "\n" + (completed.stderr or ""),
-        blackbox_form=verilog_mode,
+    This verb's hint list wrapped around the shared diagnostic scraper
+    :func:`~klayout_tools._openroad_io.format_engine_error`: a bracketed
+    OpenROAD error is preferred over a bare Tcl error, as place-and-route
+    does, and a container runtime or mount hint is appended when the output
+    supports it. The mount hint uses the resolved PDK root when the unreadable
+    path is a PDK asset. The raw diagnostic remains available in either
+    case."""
+    return format_engine_error(
+        completed,
+        context="sta run",
+        hints=(
+            container_runtime_hint(completed),
+            mount_namespace_hint(completed, pdk_info),
+            # Issue #2635: `ORD-2013` names the instance and the LEF master
+            # but nothing about which request field would have supplied it --
+            # the one failure mode a caller with a hard macro and no
+            # `request.macros` entry hits first. Appended as a further `--`
+            # clause, the same recognized-hint structure the hints above use.
+            macro_spec.missing_lef_master_hint(
+                (completed.stdout or "") + "\n" + (completed.stderr or ""),
+                blackbox_form=verilog_mode,
+            ),
+        ),
     )
-    if macro_hint is not None:
-        message = f"{message} -- {macro_hint}"
-    return message
-
-
-def _read_metrics(metrics_path: str) -> dict[str, Any]:
-    if not os.path.isfile(metrics_path):
-        raise PostRouteStaError(
-            "openroad exited successfully but did not produce the expected "
-            f"sta metrics file '{metrics_path}'"
-        )
-    try:
-        with open(metrics_path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise PostRouteStaError(
-            f"could not read sta metrics '{metrics_path}': {exc}"
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise PostRouteStaError(
-            f"sta metrics '{metrics_path}' is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(data, dict):
-        raise PostRouteStaError(
-            f"sta metrics '{metrics_path}' must contain a JSON object"
-        )
-    return data
 
 
 def _spef_reader_warnings(stdout: str, stderr: str) -> list[str]:
@@ -3863,27 +3695,6 @@ def _driver_detail(
             }
         )
     return detail
-
-
-def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
-    """The per-corner ``electrical_checks`` response block (issue #3005).
-    ``parasitics_source`` says whether the numbers are against the
-    caller-supplied extracted SPEF or LEF/DEF-only wire models."""
-    return {
-        "parasitics_source": "spef" if has_spef else "none",
-        "max_transition": _parse_electrical_check(
-            stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"
-        ),
-        "max_capacitance": _parse_electrical_check(
-            stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"
-        ),
-        "min_pulse_width": _parse_electrical_slack_check(
-            stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END
-        ),
-        "min_period": _parse_electrical_slack_check(
-            stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END
-        ),
-    }
 
 
 # --------------------------------------------------------------------------- #

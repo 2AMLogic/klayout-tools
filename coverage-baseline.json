@@ -360,10 +360,6 @@
       "line": 100.0,
       "branch": null
     },
-    "src/klayout_tools/cli/parser_sim.py": {
-      "line": 100.0,
-      "branch": null
-    },
     "src/klayout_tools/cli/parsers/__init__.py": {
       "line": 100.0,
       "branch": null
@@ -377,6 +373,10 @@
       "branch": null
     },
     "src/klayout_tools/cli/parsers/extract_args_part3.py": {
+      "line": 100.0,
+      "branch": null
+    },
+    "src/klayout_tools/cli/parsers/sim.py": {
       "line": 100.0,
       "branch": null
     },
@@ -1040,15 +1040,15 @@
       "line": 93.4,
       "branch": 88.8
     },
-    "src/klayout_tools/liberty_render_pin.py": {
-      "line": 95.6,
-      "branch": 90.0
-    },
     "src/klayout_tools/liberty_units.py": {
       "line": 95.1,
       "branch": 80.0
     },
     "src/klayout_tools/liberty_writer.py": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "src/klayout_tools/liberty_writer_model.py": {
       "line": 100.0,
       "branch": 100.0
     },

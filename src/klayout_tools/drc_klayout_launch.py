@@ -1,4 +1,5 @@
-"""Launching a PDK-native KLayout DRC deck script (issue #5444).
+"""Launching and judging a finished ``klayout -b -r`` run on a PDK-native
+KLayout DRC deck script (issue #5444).
 
 Split out of :mod:`klayout_tools.drc_klayout_engine` so the verdict run
 (:func:`~klayout_tools.drc_klayout_engine.run_drc_klayout_engine`) and the
@@ -7,13 +8,28 @@ Split out of :mod:`klayout_tools.drc_klayout_engine` so the verdict run
 share **one** ``klayout -b -r`` invocation shape rather than two copies that
 can drift -- the deck-var ordering, the ``input``/``report`` pair and the
 three launch failure modes are a contract, not an implementation detail.
+:func:`launch_klayout_deck` starts the process; :func:`_check_klayout_run`
+judges the result and :func:`_klayout_deck_output` keeps its scrubbed stdout
+(issue #8696, the completion half split out of the engine).
 """
 
 from __future__ import annotations
 
+import os
+import re
+import signal
 import subprocess
+from pathlib import Path
+from typing import Any
 
 from .drc import CODE_KLAYOUT_UNAVAILABLE, DrcError
+from .drc_klayout_abort import (
+    _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
+    _klayout_deck_error_detail,
+    _klayout_deck_error_lines,
+    deck_aborted_error,
+)
+from .drc_klayout_artifacts import run_with_raw_logs
 from .pdk_native_drc import gf180_main_path
 
 
@@ -26,6 +42,7 @@ def launch_klayout_deck(
     deck_vars: dict[str, str] | None = None,
     timeout_s: float,
     prelude_files: tuple[str, ...] = (),
+    raw_log_dir: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``klayout -b -r <deck_file> -rd input=... -rd report=...`` and
     return the finished process. Each prelude loads via ``-rm`` before ``-r``.
@@ -37,9 +54,8 @@ def launch_klayout_deck(
     Raises :class:`DrcError` for the three ways the launch itself fails --
     a missing binary (``code="klayout_unavailable"``), any other ``OSError``
     starting it (same code), and a wall-clock overrun. Judging the *result*
-    is the caller's job (see
-    :func:`~klayout_tools.drc_klayout_engine._check_klayout_run`): this
-    helper never inspects the exit status or the report file.
+    is :func:`_check_klayout_run`'s job (below): this helper never inspects
+    the exit status or the report file.
     """
     cmd = [klayout_exe, "-b"]
     for prelude in prelude_files:
@@ -58,6 +74,8 @@ def launch_klayout_deck(
     for name, value in (deck_vars or {}).items():
         cmd.extend(["-rd", f"{name}={value}"])
     try:
+        if raw_log_dir is not None:
+            return run_with_raw_logs(cmd, raw_log_dir, timeout_s)
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
     except FileNotFoundError as exc:
         raise DrcError(
@@ -80,3 +98,96 @@ def launch_klayout_deck(
             f"klayout did not complete within {timeout_s}s (raise "
             "--timeout-s to allow more time)"
         ) from exc
+
+
+_SIGNAL_NUMBER_RE = re.compile(r"Signal number:\s*(\d+)")
+
+
+def _klayout_crash_signal(returncode: int, output: str) -> str | None:
+    """Name the signal that killed klayout, or None when it did not crash.
+
+    POSIX reports death by signal as a negative return code; klayout's own
+    crash handler instead prints ``Signal number: N`` and exits normally.
+    """
+    number = -returncode if returncode < 0 else None
+    if number is None:
+        match = _SIGNAL_NUMBER_RE.search(output)
+        number = int(match.group(1)) if match else None
+    if number is None:
+        return None
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return f"signal {number}"
+
+
+_DECK_OUTPUT_WORKDIR_PLACEHOLDER = "<klt-drc-klayout-workdir>"
+
+
+def _klayout_deck_output(stdout: str | None, work_dir: str) -> dict[str, Any]:
+    """Keep the deck's stdout as evidence, replacing the temporary work path.
+
+    Preserve short logs verbatim after scrubbing. For longer logs, retain the
+    tail (including any final summary) and report the original line count.
+    """
+    text = (stdout or "").replace(work_dir, _DECK_OUTPUT_WORKDIR_PLACEHOLDER)
+    lines = text.splitlines()
+    if len(lines) <= _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES:
+        return {"stdout": text, "truncated": False, "line_count": len(lines)}
+    return {
+        "stdout": "\n".join(lines[-_KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES:]),
+        "truncated": True,
+        "line_count": len(lines),
+    }
+
+
+def _check_klayout_run(
+    completed: subprocess.CompletedProcess[str],
+    report_path: str,
+    *,
+    allow_deck_errors: bool,
+) -> tuple[list[str], bool]:
+    """Judge a finished ``klayout -b -r`` run; raise :class:`DrcError` when its
+    report cannot be trusted, else return ``(error_lines, deck_errored)``.
+
+    ``deck_errored`` is true only when the run failed but ``allow_deck_errors``
+    let the partial report through.
+    """
+    if not os.path.isfile(report_path):
+        # klayout -b -r can exit 0 even when the deck script errored out
+        # before reaching report(...) -- never trust the exit code alone
+        # (see :func:`run_drc_klayout_engine`'s docstring). No report file at
+        # all means no trustworthy verdict is possible; surface klayout's own
+        # stdout/stderr rather than a bare "no report" message. Not
+        # tolerable via allow_deck_errors: there is no partial report to
+        # accept here, only nothing at all.
+        output = "\n".join(filter(None, (completed.stdout, completed.stderr))).strip()
+        crash = _klayout_crash_signal(completed.returncode, output)
+        if crash is not None:
+            # A crash (#3811) is a klayout/deck bug, not a deck script
+            # error: name it so it is not mistaken for a mistyped deck.
+            raise DrcError(
+                f"klayout crashed ({crash}) before producing a report "
+                f"file. klayout's own output:\n{output}"
+            )
+        raise DrcError(
+            "klayout did not produce a report file -- the deck script "
+            "likely failed before completing. klayout's own output:\n" + output
+        )
+
+    # ...and the report file's presence is not a completion signal either
+    # (issue #1941): a deck that called report(...) early and then aborted
+    # leaves a partial report behind. Either of klayout's own failure
+    # signals -- a non-zero exit status, or an ERROR-prefixed line in its
+    # output -- means the rules after the abort never ran, so the partial
+    # report's zero violations must not be reported as "clean".
+    error_lines = _klayout_deck_error_lines(completed.stdout, completed.stderr)
+    deck_errored = completed.returncode != 0 or bool(error_lines)
+    if deck_errored and not allow_deck_errors:
+        # Issue #2333: the *whole* captured output, not `error_lines`
+        # alone -- the causal line is routinely not ERROR-prefixed.
+        detail = _klayout_deck_error_detail(
+            completed.stdout, completed.stderr, error_lines
+        )
+        raise deck_aborted_error(completed, error_lines, detail)
+    return error_lines, deck_errored

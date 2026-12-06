@@ -266,6 +266,29 @@ def test_monte_carlo_statistics_pool_the_reduction(tmp_path, monkeypatch):
     assert entry["monte_carlo"]["max"] == pytest.approx(2e-9)
 
 
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (sim_crossings.CrossingsOutcome(total=6, truncated=True), 6),
+        (
+            sim_crossings.CrossingsOutcome(times=[1.7, 2.9], total=2, sweep_axis=True),
+            1.7,
+        ),
+        (sim_crossings.CrossingsOutcome(total=6, selected_value=2e-9), 2e-9),
+        (sim_crossings.CrossingsOutcome(total=6, selected_value=0.0), 0.0),
+    ],
+    ids=["tran-count-before-cap", "dc-first-abscissa", "value-from", "zero-valued"],
+)
+def test_value_is_graded_value_as_a_read_only_attribute(outcome, expected):
+    assert outcome.value == expected
+    assert outcome.value == outcome.graded_value()
+
+
+def test_value_cannot_be_assigned():
+    with pytest.raises(AttributeError):
+        sim_crossings.CrossingsOutcome().value = 1.0
+
+
 # --------------------------------------------------------------------------- #
 # Too few edges: an error entry, never a small value
 # --------------------------------------------------------------------------- #

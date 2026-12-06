@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
@@ -76,7 +77,7 @@ def _reference_source_census(
 
     netlist = kdb.Netlist()
     try:
-        netlist.read(reference_path, reference_spice_reader(deck_file))
+        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
     except Exception:
         return None
     device_list = _deck_device_list(deck_file)

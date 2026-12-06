@@ -32,13 +32,36 @@ EXIT_MATCH = 0
 EXIT_DRIFTED = 3
 
 
-def run_check(args: argparse.Namespace) -> int:
+def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
+    """Reject fresh-run options that conflict with verifying a saved report."""
+    if args.keep_deck_artifacts is not None:
+        return emit_error(
+            "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
+        )
+    if args.max_violations is not None:
+        return emit_error(
+            "drc",
+            "--max-violations cannot be combined with --check: --check --rerun "
+            "replays the committed report's own recorded violation cap",
+            args.format,
+        )
     if args.output is not None:
         # Issue #4393: --check emits a verification result, not a run report.
         return emit_error(
             "drc",
             "-o/--output cannot be combined with --check: --check emits no "
             "run report to write",
+            args.format,
+        )
+    if args.portable_paths:
+        # Issue #8986: the same reasoning as -o/--output -- there is no run
+        # report whose paths to rewrite. --check verifies a committed report
+        # as recorded, portable or not, without the flag.
+        return emit_error(
+            "drc",
+            "--portable-paths cannot be combined with --check: --check emits "
+            "no run report to rewrite, and verifies a committed report as "
+            "recorded",
             args.format,
         )
     if args.waivers is not None:
@@ -78,14 +101,22 @@ def run_check(args: argparse.Namespace) -> int:
             "the committed report's own recorded rule selection",
             args.format,
         )
+    return None
+
+
+def run_check(args: argparse.Namespace) -> int:
+    error = _reject_conflicting_args(args)
+    if error is not None:
+        return error
     try:
         if args.rerun:
             # Issue #6986: forward the rerun invocation's own PDK selection
             # so the fresh run resolves `provenance.pdk` the way a fresh run
             # would, instead of always drifting `fresh: null` against a
             # PDK-resolved committed report. Cheap mode below stays
-            # hash-only: it resolves no PDK at all, so the flags have no
-            # meaning there and are neither consumed nor rejected.
+            # hash-only: it resolves no PDK, so `--pdk` is neither consumed
+            # nor rejected there; `--pdk-root` only places a `$PDK_ROOT/`
+            # deck token (issue #8493).
             result = rerun_drc_report(
                 args.check,
                 input_path=args.file,
@@ -95,10 +126,13 @@ def run_check(args: argparse.Namespace) -> int:
             )
         else:
             result = check_drc_report(
-                args.check, input_path=args.file, deck_path=args.deck_file
+                args.check,
+                input_path=args.file,
+                deck_path=args.deck_file,
+                pdk_root=args.pdk_root,
             )
     except DrcError as exc:
-        return emit_error("drc", str(exc), args.format)
+        return emit_error("drc", str(exc), args.format, **vars(exc))
     except pdk_module.PdkNotFoundError as exc:
         return emit_error("drc", str(exc), args.format)
 

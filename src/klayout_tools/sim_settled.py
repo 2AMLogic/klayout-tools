@@ -44,6 +44,9 @@ small ASCII rawfile the ``.control`` block writes after the analysis::
     write <corner_dir>/settled_<k>.raw <the three vectors>
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Response shape (additive, no ``schema_version`` bump)
 -----------------------------------------------------
@@ -145,19 +148,17 @@ def _validate_tracked(name: Any, key: str, body: Any) -> None:
 def validate_settled_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].settled`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'settled' must be an object, e.g. "
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="settled",
+        allowed_keys=_ALLOWED_KEYS,
+        example=(
             '{"clock": "v(clk)", "level": 0.9, "cycles": 8, '
             '"mean": {"signal": "v(vout)", "tol_pct": 1.0}, '
             '"peak": {"signal": "i(l1)", "tol_pct": 5.0}}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown settled key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+        ),
+    )
     sim_crossings._validate_signal(name, body.get("clock"))
     sim_crossings._validate_level(name, body.get("level"))
     edge = body.get("edge", "rise")
@@ -387,13 +388,14 @@ def extract_corner_settleds(
 ) -> dict[int, SettledOutcome]:
     """``{position in measurements_spec: outcome}`` for every settled entry of
     one finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_settled,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

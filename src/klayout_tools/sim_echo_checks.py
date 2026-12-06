@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 #: :class:`CornerPoint`-keyed dispatch loop here to gate on a checkpoint, a
 #: deadline, or a calibration probe of *this* host's hardware. Both
 #: ``options.resume`` and the fail-fast probe are refused/skipped for these.
-_OFFHOST_BACKENDS = ("remote", "batch")
+OFFHOST_BACKENDS = ("remote", "batch")
 
 
 def _first_corner_echo_mismatch(
@@ -77,7 +77,7 @@ def _require_dict_axis_echo(
             )
         return None
 
-    if backend not in _OFFHOST_BACKENDS or not any(getattr(p, attr) for p in points):
+    if backend not in OFFHOST_BACKENDS or not any(getattr(p, attr) for p in points):
         return
     problem = _first_corner_echo_mismatch(points, corners, mismatch)
     if problem is not None:
@@ -166,7 +166,7 @@ def _require_supply_echo(
     image and an updated one spell identical IDs, and a gate would refuse
     every older worker for no observable difference.
     """
-    if backend not in _OFFHOST_BACKENDS or not any(
+    if backend not in OFFHOST_BACKENDS or not any(
         _supply_value_needs_full_precision(value)
         for point in points
         for value in point.supply_v.values()
@@ -210,7 +210,7 @@ def _require_nodeset_echo(
     dispatched. Independent of any version check, so it also catches a
     same-release runner image built before the feature landed.
     """
-    if backend not in _OFFHOST_BACKENDS or not any(getattr(p, attr) for p in points):
+    if backend not in OFFHOST_BACKENDS or not any(getattr(p, attr) for p in points):
         return
 
     def mismatch(point: CornerPoint, corner: dict[str, Any]) -> str | None:
@@ -262,7 +262,42 @@ def check_ngspice_options_echo(request: dict[str, Any], report: dict[str, Any]) 
         )
 
 
+WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE = "waveform_vectors_unsupported_worker"
+
+
+def flag_waveform_vectors_echo(request: dict[str, Any], report: dict[str, Any]) -> None:
+    """Warn on each off-host corner that did not echo
+    ``options.waveform_vectors`` (issue #8317).
+
+    A supporting worker echoes the applied selection as the corner's
+    ``waveform_vectors`` field. A runner that predates the option ignores it:
+    its rawfile and waveform carry every vector, and its
+    ``waveform_too_large`` verdict was judged on all of them. Measurements are
+    unaffected either way, so this is a per-corner warning, not a refusal.
+    """
+    declared = (request.get("options") or {}).get("waveform_vectors")
+    if not declared:
+        return
+    for corner in report.get("corners") or []:
+        if not isinstance(corner, dict) or "waveform_vectors" in corner:
+            continue
+        corner.setdefault("diagnostics", []).append(
+            {
+                "severity": "warning",
+                "code": WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
+                "message": (
+                    "the off-host worker did not echo options.waveform_vectors, "
+                    "so it likely predates the option: this corner's waveform "
+                    "(if any) carries every vector of the analysis plot, and "
+                    "waveform_max_bytes was judged on all of them. Update the "
+                    "runner image to this klt release, or use a local backend"
+                ),
+            }
+        )
+
+
 def check_runner_option_echoes(request: dict[str, Any], report: dict[str, Any]) -> None:
     """Verify declared simulator options against the collected worker report."""
     check_ngspice_options_echo(request, report)
     check_transient_noise_seed_echo(request, report)
+    flag_waveform_vectors_echo(request, report)

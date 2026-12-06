@@ -8,14 +8,18 @@ Portable conversion inputs are resolved on the verifying host.
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
 from .pdk import PdkNotFoundError, find_pdk
-from .place_and_route_portable import PDK_ROOT_TOKEN, portable_response
+from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -111,18 +115,11 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
-def _pdk_token(path: Any) -> bool:
-    return isinstance(path, str) and (
-        path == PDK_ROOT_TOKEN or path.startswith(f"{PDK_ROOT_TOKEN}/")
-    )
-
-
 def _resolve_conversion_path(
     path: Any, field: str, report_path: str, pdk_root: str | None
 ) -> Any:
-    if _pdk_token(path) and pdk_root is not None:
-        suffix = path.removeprefix(PDK_ROOT_TOKEN).removeprefix("/")
-        return os.path.join(pdk_root, suffix) if suffix else pdk_root
+    if is_pdk_root_token(path) and pdk_root is not None:
+        return expand_pdk_root_token(path, pdk_root)
     if isinstance(path, dict):
         resolved = resolve_committed_path(path, report_path=report_path)
         if resolved is None:
@@ -147,12 +144,12 @@ def rerun_with_conversion_paths(
     files = ref.get("pin_order_files", [])
     paths = [root, *files]
     if ref.get("form") != "gate-level-verilog" or not any(
-        isinstance(path, dict) or _pdk_token(path) for path in paths
+        isinstance(path, dict) or is_pdk_root_token(path) for path in paths
     ):
         return run(request)
     pdk_root = None
     variant = ref.get("pdk")
-    if any(_pdk_token(path) for path in paths):
+    if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
             install = find_pdk(variant=resolved_variant)
@@ -183,13 +180,46 @@ def rerun_with_conversion_paths(
     )
 
 
-def _constant_nets_replay_hints(committed: dict[str, Any]) -> dict[str, Any]:
-    """``{"hints": {"constant_nets": {...}}}`` when the committed report
-    echoed applied bindings, else ``{}`` (issue #3014)."""
+def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
+    """``{"hints": {...}}`` rebuilding every echoed ``request.hints`` entry
+    from the committed report -- ``constant_nets`` from
+    ``constant_nets_applied`` (issue #3014) and ``same_nets`` from
+    ``same_nets_applied`` (issue #8670) -- as one ``hints`` dict, so neither
+    replay overwrites the other; ``{}`` when the report echoed neither.
+
+    A recorded pair list is passed through as given (shallow-copied), so a
+    malformed committed entry is rejected by the hint parser on replay rather
+    than silently becoming a valid one. The other ``request.hints`` entries
+    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
+    echoed and stay best-effort.
+    """
+    hints: dict[str, Any] = {}
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
-        return {"hints": {"constant_nets": dict(applied)}}
-    return {}
+        hints["constant_nets"] = dict(applied)
+    pairs = committed.get("same_nets_applied")
+    if isinstance(pairs, list) and pairs:
+        hints["same_nets"] = list(pairs)
+    return {"hints": hints} if hints else {}
+
+
+def _same_nets_echo(pairs) -> dict[str, Any]:
+    """``{"same_nets_applied": [[layout_net, reference_net], ...]}`` for the
+    ``hints.same_nets`` pairs a run declared (issue #8670), else ``{}``.
+
+    Records what was *declared*, in declaration order, whether the comparer
+    confirmed each pair or refused it -- so the echo rides every non-error
+    status and ``--rerun`` can rebuild the compare the report describes.
+    Absent for no pairs, keeping every other report byte-identical. The
+    values are JSON lists, never the tuples ``_apply_hints`` returns.
+    """
+    if not pairs:
+        return {}
+    return {
+        "same_nets_applied": [
+            [layout_net, reference_net] for layout_net, reference_net in pairs
+        ]
+    }
 
 
 def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
@@ -230,3 +260,101 @@ def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, A
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
     names = echoed.get("supply_nets")
     return {"supply_nets": list(names)} if isinstance(names, list) else {}
+
+
+def _layout_conversion_echo(layout_spec: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"layout_conversion": {...}}`` for ``layout.form: "subckt-call"``
+    (issue #8306), else ``{}`` -- the layout twin of
+    :func:`_reference_conversion_echo`, so ``--check --rerun`` can replay the
+    conversion. Absent otherwise, keeping every other report byte-identical."""
+    if layout_spec.get("form") != "subckt-call":
+        return {}
+    return {
+        "layout_conversion": {
+            "form": "subckt-call",
+            "deck": layout_spec.get("deck"),
+            "device_map": layout_spec.get("device_map"),
+            "deck_options": layout_spec.get("deck_options"),
+        }
+    }
+
+
+def _layout_conversion_replay(
+    committed: dict[str, Any], layout_spec: dict[str, Any], layout: Any
+) -> dict[str, Any]:
+    """``layout_spec`` extended to replay a committed report's
+    ``layout_conversion`` echo (issue #8306): the recorded layout is then the
+    pre-extracted netlist, not a GDS. Unchanged for a report without one."""
+    echoed = committed.get("layout_conversion")
+    if not isinstance(echoed, dict) or echoed.get("form") != "subckt-call":
+        return layout_spec
+    spec = {k: v for k, v in layout_spec.items() if k != "file"}
+    spec.update({"netlist": layout, "form": "subckt-call"})
+    if echoed.get("deck") is not None:
+        spec["deck"] = echoed["deck"]
+    for key in ("device_map", "deck_options"):
+        if isinstance(echoed.get(key), dict):
+            spec[key] = dict(echoed[key])
+    return spec
+
+
+#: The two categories whose ``device.layout`` may carry KLayout's anonymous
+#: per-run device counter (issue #8736). Every other mismatch category keeps
+#: its existing comparison rule.
+_ANONYMOUS_HANDLE_CATEGORIES = (
+    "device.parameter_tolerated",
+    "device.parameter_excluded",
+)
+#: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
+#: through ``spice_safe_net_name`` (the spelling LVS reports carry).
+_ANONYMOUS_HANDLE = re.compile(r"\\?\$[1-9][0-9]*")
+
+
+def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
+    """The ``--rerun`` / ``klt evidence canonicalize --kind lvs`` view of an LVS
+    report (issue #8736): for an extracted layout, ``device.layout`` of every
+    ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
+    that holds an anonymous handle (``\\$70``) reads as
+    a JSON object distinct from every named string. KLayout allocates handles
+    per run, so an unchanged replay could renumber them and report ``drifted``.
+
+    Within each affected category, order disclosures by reference device
+    and remaining content. The raw report keeps the writer's handle-based order
+    and its diagnostic names. Reapplying the view gives the same result.
+    """
+    # A SPICE instance such as R$17 has the same reported name as an extraction counter.
+    if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
+        return report
+    mismatches = report.get("mismatches")
+    if not isinstance(mismatches, list):
+        return report
+    normalized = mismatches.copy()
+    for category in _ANONYMOUS_HANDLE_CATEGORIES:
+        positions = []
+        has_anonymous = False
+        for index, entry in enumerate(mismatches):
+            if not isinstance(entry, dict) or entry.get("category") != category:
+                continue
+            device = entry.get("device")
+            if not isinstance(device, dict):
+                continue
+            positions.append(index)
+            layout = device.get("layout")
+            if isinstance(layout, str) and _ANONYMOUS_HANDLE.fullmatch(layout):
+                normalized[index] = {
+                    **entry,
+                    "device": {**device, "layout": {"anonymous": True}},
+                }
+                has_anonymous = True
+        if has_anonymous:
+            # Match by reference first so an explicit layout rename stays on its
+            # own row. The full disclosure breaks ties across parameters and values.
+            ordered = sorted(
+                (normalized[i] for i in positions),
+                key=lambda row: json.dumps(
+                    [row["device"].get("reference"), row], sort_keys=True
+                ),
+            )
+            for index, entry in zip(positions, ordered, strict=True):
+                normalized[index] = entry
+    return {**report, "mismatches": normalized}

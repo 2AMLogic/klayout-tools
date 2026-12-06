@@ -11,7 +11,7 @@ import pytest
 
 import lvs_tmp_repo
 import test_lvs_klayout_runset as base
-from klayout_tools import lvs_runset
+from klayout_tools import runset_launch
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name
@@ -36,17 +36,17 @@ def _mim_request(tmp_path, **reference):
 def test_subckt_call_converts_mim_for_the_runset(tmp_path, fake_klayout):
     request = _mim_request(tmp_path, form="subckt-call", deck="sky130")
     seen = {}
-    real = lvs_runset._run_runset
+    real = runset_launch.run_runset
 
     def spy(**kw):
         seen["text"] = open(kw["reference"]).read()
         return real(**kw)
 
-    lvs_runset._run_runset = spy
+    runset_launch.run_runset = spy
     try:
         report = run_lvs(json.dumps(request))
     finally:
-        lvs_runset._run_runset = real
+        runset_launch.run_runset = real
     # W=10u L=5u -> A=50 um^2 = 50P, P=2*(10+5)=30 um = 30U (numeric, not assumed).
     assert "C1 a b sky130_fd_pr__model__cap_mim A=50P P=30U" in seen["text"]
     assert "XC1" not in seen["text"]
@@ -57,6 +57,8 @@ def test_subckt_call_converts_mim_for_the_runset(tmp_path, fake_klayout):
         "form": "subckt-call",
         "deck": "sky130",
         "device_map": None,
+        "passthrough_callees": [],
+        "passthrough_cards": 0,
     }
     # The caller's file is untouched and still the echoed reference.
     assert "XC1" in (tmp_path / "ref.sp").read_text()
@@ -110,18 +112,18 @@ RF_SPICE = (
 
 def _capture_reference(request):
     seen = {}
-    real = lvs_runset._run_runset
+    real = runset_launch.run_runset
 
     def spy(**kw):
         seen["text"] = open(kw["reference"]).read()
         seen["path"] = kw["reference"]
         return real(**kw)
 
-    lvs_runset._run_runset = spy
+    runset_launch.run_runset = spy
     try:
         report = run_lvs(json.dumps(request))
     finally:
-        lvs_runset._run_runset = real
+        runset_launch.run_runset = real
     return report, seen
 
 
@@ -244,6 +246,7 @@ def _schem(call: str) -> str:
     return f".subckt SCHEM\n{call}\n.ends SCHEM\n"
 
 
+@pytest.mark.parametrize("deck", [None, "sg13g2"])
 @pytest.mark.parametrize(
     ("call", "card"),
     [
@@ -263,20 +266,24 @@ def _schem(call: str) -> str:
         ),
     ],
 )
-def test_sg13g2_bipolar_call_becomes_the_native_q_card(tmp_path, call, card):
+def test_sg13g2_bipolar_call_becomes_the_native_q_card(tmp_path, call, card, deck):
     # The pinned xschem symbols' ``lvs_format``: C/B/E/S pins, ``m=Nx`` and
     # ``le=El*1e-6`` (written as the ``u`` suffix), a fixed per-model ``we``.
-    converted = _sg13g2_text(tmp_path, _schem(call))
+    # ``reference.deck`` set or not makes no difference (issue #8981).
+    converted = _sg13g2_text(tmp_path, _schem(call), deck=deck)
     assert card in converted.splitlines()
     assert not [x for x in converted.splitlines() if x[:1] in "Xx" and "npn" in x]
 
 
+@pytest.mark.parametrize("deck", [None, "sg13g2"])
 @pytest.mark.parametrize(
     "model", ["sg13_hv_nmos", "sg13_hv_pmos", "sg13_lv_nmos", "sg13_lv_pmos"]
 )
-def test_sg13g2_mos_call_keeps_its_runset_class(tmp_path, model):
+def test_sg13g2_mos_call_keeps_its_runset_class(tmp_path, model, deck):
+    # With ``reference.deck`` set, the curated MOS binding used to rename the
+    # card the native pass had just written to ``nfet``/``pfet`` (issue #8981).
     call = f"XM1 d g s b {model} W=1u L=0.45u ng=2 m=3"
-    converted = _sg13g2_text(tmp_path, _schem(call))
+    converted = _sg13g2_text(tmp_path, _schem(call), deck=deck)
     assert f"MXM1 d g s b {model} W=1u L=0.45u ng=2 m=3" in converted.splitlines()
     assert "nfet" not in converted and "pfet" not in converted
 
@@ -415,6 +422,8 @@ def test_sg13g2_report_replays_with_its_conversion_inputs(tmp_path, fake_klayout
         "form": "subckt-call",
         "deck": None,
         "device_map": {"unused_dev": "nfet"},
+        "passthrough_callees": [],
+        "passthrough_cards": 0,
     }
     assert report["status"] == "mismatch"
     assert [m["instance"]["reference"].upper() for m in _unresolved(report)] == ["LOST"]
@@ -473,8 +482,10 @@ def test_xschem_wrapper_supplies_top_pins_and_relative_include(tmp_path, ref_top
 
 
 def test_implicit_top_isolates_instances_with_zero_pins_and_subckt_call(tmp_path):
+    # A consistent sky130 netlist: bare micrometres under its own
+    # `.option scale=1u`, which the converter honours (issue #9069).
     raw = (
-        ".option scale=1u\nXM1 d g s b sky130_fd_pr__nfet_01v8 W=1u L=0.15u\n"
+        ".option scale=1u\nXM1 d g s b sky130_fd_pr__nfet_01v8 W=1 L=0.15\n"
         "X0 a y my_leaf\n.subckt my_leaf a y\nR1 a y 1k\n.ends\n.end\n"
     )
     out, source, nl = _read_converted(

@@ -34,11 +34,16 @@ as written, never defaulted.
 
 A call this module cannot convert faithfully is *not* guessed at: it returns
 ``None`` and the call stays an ``X`` card for the unresolved-call scan to
-report."""
+report. A card that is already native in the source never goes through the
+pass: :func:`native_source_cards` names those lines, so the caller keeps them
+from the generic conversion as well (issue #8983)."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+
+from .lvs_base import LvsError
 
 #: Bipolar callee (upper-cased) -> ``(we, le)``; a ``None`` ``le`` is the
 #: call's own ``El`` (micrometres), which the model has no safe default for.
@@ -95,6 +100,29 @@ def native_primitive_names() -> frozenset[str]:
     return frozenset(_BIPOLAR) | _MOS | frozenset(_PASSIVES)
 
 
+def native_source_cards(lines: Sequence[str], explicit: frozenset[str]) -> set[int]:
+    """Indices of the ``M``/``C``/``R`` lines already in the native model-last
+    form (issue #8983), to keep as written like a card written from a call.
+
+    With ``reference.deck`` set, the generic conversion otherwise rewrote such
+    a card for KLayout's stock reader: the model to ``nfet``/``pfet``,
+    ``w=``/``l=`` to ``A=``/``P=``, a resistor with a positional ``0`` and no
+    ``m``/``b``/``ps``. A model an ``explicit`` ``device_map`` entry names is
+    left to that conversion, as a call's is."""
+    from .netlist_normalize import split_params, tokenize
+
+    kept: set[int] = set()
+    for i, line in enumerate(lines):
+        head = line.split(None, 1)
+        if not head or head[0][:1].lower() not in "mcr":
+            continue
+        positional, _ = split_params(tokenize(line)[1:])
+        name = positional[-1] if positional else ""
+        if name.upper() in native_primitive_names() and name not in explicit:
+            kept.add(i)
+    return kept
+
+
 def _passive_card(
     tokens: list[str], nodes: list[str], callee: str, params: dict[str, str]
 ) -> str | None:
@@ -124,7 +152,7 @@ def native_card(
     cannot be written faithfully.
 
     ``positional`` is the call's nodes plus the callee, and ``params`` its
-    ``key=value`` map with lower-cased keys (``_split_params``)."""
+    ``key=value`` map with lower-cased keys (``split_params``)."""
     nodes, callee = positional[:-1], positional[-1]
     key = callee.upper()
     if key in _PASSIVES:
@@ -153,3 +181,18 @@ def native_card(
         rest = [t for t in tokens[1:] if t.lower() != "params:"]
         return " ".join([f"M{tokens[0]}", *rest])
     return None
+
+
+def rf_card(tokens: list[str], positional: list[str]) -> str:
+    """The native ``L``/``C`` card for an ``X`` call to an RF primitive
+    (``inductor``, ``inductor3`` or ``sg13_hv_svaricap``): the shape's card
+    letter ahead of the call's tokens, the ``PARAMS:`` separator left out.
+    Raises ``LvsError`` when the call does not carry the shape's terminals."""
+    name = positional[-1]
+    prefix, count = PASSIVE_CARD_SHAPES[name.upper()]
+    terminals = len(positional) - 1
+    if terminals != count:
+        raise LvsError(f"SG13G2 {name} requires {count} terminals, got {terminals}")
+    return " ".join(
+        [prefix + tokens[0][1:], *(t for t in tokens[1:] if t.lower() != "params:")]
+    )

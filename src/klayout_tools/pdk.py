@@ -86,19 +86,19 @@ frozen ``klt pdk env`` export-line shape.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import subprocess
 from typing import Any
 
 from ._text import read_text as _read_text
-from .lef_header import parse_lef_header
 
 #: Re-exported (self-aliased so linters recognise the re-export as
 #: intentional) from the module they were split into for the file-size
-#: ratchet (issue #5449): `pdk.ambiguity_warning` / `pdk.AMBIGUITY_REMEDY`
-#: are the spellings `klt sim`, `klt netlist` and the docs use.
+#: ratchet: `pdk.ambiguity_warning` / `pdk.AMBIGUITY_REMEDY` (issue #5449)
+#: are the spellings `klt sim`, `klt netlist` and the docs use;
+#: `pdk.em_limits` / `pdk.resolve_pdk_dbu` (issue #8093) are the spellings
+#: `klt gen`, `pdk_output_dbu`, `pdk_pcell` and `gen_ring_layout` use.
 from .pdk_ambiguity import AMBIGUITY_REMEDY as AMBIGUITY_REMEDY
 from .pdk_ambiguity import ambiguity_warning as ambiguity_warning
 from .pdk_compat import (
@@ -114,13 +114,15 @@ from .pdk_corner_skew import (
     _param_lines,
 )
 from .pdk_descriptor import DescriptorError, has_descriptor, load_descriptor
+from .pdk_em import em_limits as em_limits
+from .pdk_em import resolve_pdk_dbu as resolve_pdk_dbu
 from .pdk_families import (
     KNOWN_PDK_FAMILIES,
     family_subset,
     pdk_variant_family,
     pdk_variant_install_names,
 )
-from .pdk_store import read_store_stamp
+from .pdk_store import read_store_install, read_store_stamp, store_layout_of
 
 #: The ciel/volare stores, in resolution order (step 3). ``~`` is expanded at
 #: call time against ``$HOME``. Exposed at module scope so tests can override
@@ -213,23 +215,21 @@ def find_pdk(
     Every ``assets`` key is always present; a value is the absolute directory
     when it exists on disk, or ``None`` when the install does not ship it.
 
-    ``has_pcell_library`` (issue #1535) is ``True`` when the resolved variant
-    ships at least one importable KLayout PyCell library package under
-    ``assets["klayout"]/python/`` (see :func:`pdk_pcell_libraries`), so a
-    caller can discover PyCell availability without invoking ``klt gen
-    --list-pdk-pcells``. It reports only that a *package* is present, never
-    that it is loadable in this environment -- a PDK's PyCell package
-    routinely imports third-party modules klt does not depend on (verified:
-    sky130A's ``cells`` needs ``gdsfactory``; ihp-sg13g2's needs ``cni``).
-    Additive field; see ``docs/json-contract.md``.
+    ``has_pcell_library`` (issue #1535) is ``True`` when the resolved variant ships at
+    least one importable KLayout PyCell library package under
+    ``assets["klayout"]/python/`` (see :func:`pdk_pcell_libraries`), so a caller can
+    discover PyCell availability without invoking ``klt gen --list-pdk-pcells``. It
+    reports only that a *package* is present, never that it is loadable in this
+    environment -- a PDK's PyCell package routinely imports third-party modules klt does
+    not depend on (verified: sky130A's ``cells`` needs ``gdsfactory``; ihp-sg13g2's
+    needs ``cni``). Additive field; see ``docs/json-contract.md``.
 
-    ``pcell_shim`` (issue #4236) says whether the vendored compat shim a
-    shipped PyCell package imports (ihp-sg13g2's ``pycell4klayout-api``, a git
-    submodule the release tarball omits) is on disk: ``"present"``,
-    ``"missing"`` (absent or empty -- the package exists but cannot load), or
-    ``"not_required"`` (no shipped package needs one, e.g. sky130A). A cheap
-    filesystem check, so a repo can state PCell usability from ``pdk find``
-    alone. Additive field.
+    ``pcell_shim`` (issue #4236) says whether the vendored compat shim a shipped PyCell
+    package imports (ihp-sg13g2's ``pycell4klayout-api``, a git submodule the release
+    tarball omits) is on disk: ``"present"``, ``"missing"`` (absent or empty -- the
+    package exists but cannot load), or ``"not_required"`` (no shipped package needs
+    one, e.g. sky130A). A cheap filesystem check, so a repo can state PCell usability
+    from ``pdk find`` alone. Additive field.
 
     ``broken_symlinks`` (issue #1406) reports every **dangling** symlink
     (:func:`_find_broken_symlinks`) found under any resolved ``assets``
@@ -241,31 +241,31 @@ def find_pdk(
     caller can gate on ``bool(report["broken_symlinks"])`` without special-
     casing the empty result. Additive field; see ``docs/json-contract.md``.
 
-    ``ambiguous_roots`` (issue #2564) reports every **later** candidate root
-    in the search order that also holds a variant of the resolved name --
-    the ordinary state of a host carrying both a ``volare``-managed and a
-    ``ciel``-managed install of the same variant. Resolution itself is
-    unchanged (strict first-match-wins), but the fact that the choice was
-    ambiguous is no longer discarded: without it, a run can name a pinned
-    ``open_pdks`` commit that the tool never actually read, and the only
-    trace is a ``resolved_via`` nobody had reason to suspect. Each entry is
-    ``{"root": <abs path>, "resolved_via": <search-order label>}``, in search
-    order; duplicate candidate paths (``$PDK_ROOT`` pointing at a store dir,
-    say) are reported once, and never as ambiguity against themselves. ``[]``
-    -- the common, single-install case -- so a caller can gate on
-    ``bool(report["ambiguous_roots"])``, or render
-    :func:`ambiguity_warning`, without special-casing the empty result. An
-    explicit ``root=`` disables the search entirely, so it is always ``[]``.
-    Additive field; see ``docs/json-contract.md``.
+    ``ambiguous_roots`` (issue #2564) reports every **later** candidate root in the
+    search order that also holds a variant of the resolved name -- the ordinary state of
+    a host carrying both a ``volare``-managed and a ``ciel``-managed install of the same
+    variant. Resolution itself is unchanged (strict first-match-wins), but the fact that
+    the choice was ambiguous is no longer discarded: without it, a run can name a pinned
+    ``open_pdks`` commit that the tool never actually read, and the only trace is a
+    ``resolved_via`` nobody had reason to suspect. Each entry is ``{"root": <abs path>,
+    "resolved_via": <search-order label>}``, in search order; duplicate candidate paths
+    (``$PDK_ROOT`` pointing at a store dir, say) are reported once, and never as
+    ambiguity against themselves. ``[]`` -- the common, single-install case -- so a
+    caller can gate on ``bool(report["ambiguous_roots"])``, or render
+    :func:`ambiguity_warning`, without special-casing the empty result. An explicit
+    ``root=`` disables the search entirely, so it is always ``[]``. Additive field; see
+    ``docs/json-contract.md``.
 
-    ``alternative_variants`` (issue #3814) lists the sorted names of the
-    *other* variants in the chosen root when the variant was **not**
-    explicitly selected (no ``variant=`` and no ``$PDK``) -- the "silent
-    default" case, where ``variants[0]`` was picked and e.g.
-    ``gf180mcuB``-``D`` sat unmentioned beside ``gf180mcuA``. ``[]`` when the
-    variant was pinned or the root holds a single variant. Resolution is
-    unchanged; render :func:`alternative_variants_warning` to surface it.
-    Additive field; see ``docs/json-contract.md``.
+    ``alternative_variants`` (issue #3814) lists the sorted names of the *other*
+    variants in the chosen root when the variant was **not** explicitly selected (no
+    ``variant=`` and no ``$PDK``) -- the "silent default" case, where ``variants[0]``
+    was picked and e.g. ``gf180mcuB``-``D`` sat unmentioned beside ``gf180mcuA``. ``[]``
+    when the variant was pinned or the root holds a single variant. Resolution is
+    unchanged; render :func:`alternative_variants_warning` to surface it. Additive
+    field; see ``docs/json-contract.md``.
+
+    ``install`` and ``store_layout`` (issue #8007) record what placed the
+    tree and where it sits; :mod:`klayout_tools.pdk_store` defines both.
 
     ``compatibility`` (issue #2759) compares the install's version identity
     with the one a klt technology package declares it was built for
@@ -313,6 +313,8 @@ def find_pdk(
             "layout": chosen["_layout"],
             "commit": chosen["_commit"],
             "resolved_via": resolved_via,
+            "install": read_store_install(variant_dir),
+            "store_layout": store_layout_of(root_path, variant_dir),
             "assets": assets,
             "broken_symlinks": _broken_symlinks_in_assets(assets),
             "has_pcell_library": bool(_pcell_packages_for_assets(assets)),
@@ -1487,327 +1489,6 @@ def load_gds_to_lef_layer_map(map_path: str) -> dict[tuple[int, int], str]:
     return mapping
 
 
-# --------------------------------------------------------------------------- #
-# `klt pdk em-limits` -- electromigration current-density limits declared
-# across every tech LEF an install ships (issue #1215).
-# --------------------------------------------------------------------------- #
-
-#: Layer ``TYPE``s a current-carrying design actually sizes an EM budget
-#: against -- routing metal and cut/via (including the diffusion/poly
-#: contact, ``CON``). Excludes non-current-carrying declarative layers a
-#: tech LEF also declares (``MASTERSLICE`` wells/poly, ``OVERLAP``,
-#: ``PR_bndry``, ...), keeping the report scoped to what issue #1215 asks
-#: for -- "the layers a current-carrying design must size" -- rather than
-#: echoing every ``LAYER`` block a tech LEF happens to declare.
-_CURRENT_CARRYING_LAYER_TYPES = frozenset({"ROUTING", "CUT"})
-
-#: Tolerance for deciding two tech LEFs' EM-adjacent values "agree" --
-#: generous enough to absorb float round-trip noise, tight enough that the
-#: issue's own 1.19 vs. 0.99 µm / 1.5 vs. 1.21 mA/µm disagreements are never
-#: mistaken for agreement.
-_EM_VALUE_ABS_TOL = 1e-6
-
-
-def _em_values_agree(values: list[float]) -> bool:
-    """``True`` when every value in non-empty ``values`` matches the first,
-    within :data:`_EM_VALUE_ABS_TOL`."""
-    first = values[0]
-    return all(
-        math.isclose(value, first, abs_tol=_EM_VALUE_ABS_TOL) for value in values
-    )
-
-
-def _summarize_em_field(
-    entries: list[dict[str, Any]], field: str, *, conservative: bool
-) -> dict[str, Any]:
-    """Summarize one EM-adjacent field (``dc_current_density``,
-    ``ac_current_density``, ``thickness_um``, ``resistance_rpersq``) across
-    every source ``entries`` that parsed a value for it.
-
-    Returns::
-
-        {
-            "shipped": bool,               # any source declared this field?
-            "agrees": bool | None,         # None when "shipped" is False
-            "values": [
-                {"cell_library", "corner", "tech_lef", "value"}, ...
-            ],
-            "conservative": float | None,  # only present when conservative=True
-        }
-
-    ``shipped: False`` (with ``values: []``) is itself the answer for a
-    layer/field with nothing declared anywhere -- e.g. ``CON``'s DC/AC
-    current density -- an explicit "no limit shipped" result rather than a
-    silently omitted field (issue #1215's own suggested handling).
-
-    ``conservative`` is the minimum (more restrictive) value across sources
-    when they disagree, per issue #1215's "returns the conservative value by
-    default" -- only meaningful for a current-density budget (lower is
-    always safer), so it is only computed when the caller asks for it.
-    """
-    present = [entry for entry in entries if entry[field] is not None]
-    result: dict[str, Any] = {
-        "shipped": bool(present),
-        "agrees": _em_values_agree([e[field] for e in present]) if present else None,
-        "values": [
-            {
-                "cell_library": e["cell_library"],
-                "corner": e["corner"],
-                "tech_lef": e["tech_lef"],
-                "value": e[field],
-            }
-            for e in present
-        ],
-    }
-    if conservative:
-        result["conservative"] = min((e[field] for e in present), default=None)
-    return result
-
-
-def _discover_tech_lefs(libs_ref: str) -> list[dict[str, str]]:
-    """Enumerate every tech LEF under ``libs_ref``, naming-convention-
-    independently: every ``<libs_ref>/<lib>/techlef/<lib>__<corner>.tlef``
-    file, for every immediate ``libs_ref`` entry that ships a ``techlef/``
-    subdirectory at all.
-
-    Deliberately does **not** reuse
-    :func:`klayout_tools.pdk_cells._scan_cell_libraries`'s
-    name filter (:data:`klayout_tools.pdk_cells._STD_CELL_LIB_MARKERS`):
-    issue #1215's own
-    reported disagreement is precisely *between* an `_fd_sc_`-named family
-    (`gf180mcu_fd_sc_mcu9t5v0`/`mcu7t5v0`) and an `_osu_sc_`-named one
-    (`gf180mcu_osu_sc_gp9t3v3`/`gp12t3v3`) -- a name filter tuned for `klt
-    pdk cells`'s different purpose (only digital timing-view libraries)
-    would silently drop half of exactly the disagreement this query exists
-    to surface. A `libs_ref` entry with no `techlef/` subdirectory
-    (primitive-device, I/O-pad, hard-macro IP libraries -- verified against
-    real sky130/gf180mcu installs) is naturally excluded without a name
-    filter at all: it ships no tech LEF to parse.
-
-    Returns ``[{"cell_library", "corner", "tech_lef"}, ...]``, sorted by
-    ``(cell_library, corner)``. ``corner`` is derived from the filename
-    (stripping the ``<cell_library>__`` prefix and ``.tlef`` suffix) rather
-    than assumed to be one of `min`/`nom`/`max` -- an install shipping only
-    `nom` (issue #1215's own `osu_sc_gp*t3v3` example), or a corner name
-    this reader does not otherwise recognise, is still reported verbatim.
-    """
-    sources: list[dict[str, str]] = []
-    if not os.path.isdir(libs_ref):
-        return sources
-    for name in sorted(os.listdir(libs_ref)):
-        techlef_dir = os.path.join(libs_ref, name, "techlef")
-        if not os.path.isdir(techlef_dir):
-            continue
-        prefix = f"{name}__"
-        for filename in sorted(os.listdir(techlef_dir)):
-            if not filename.endswith(".tlef"):
-                continue
-            if filename.startswith(prefix):
-                corner = filename[len(prefix) : -len(".tlef")]
-            else:
-                corner = filename[: -len(".tlef")]
-            sources.append(
-                {
-                    "cell_library": name,
-                    "corner": corner,
-                    "tech_lef": os.path.join(techlef_dir, filename),
-                }
-            )
-    return sources
-
-
-def resolve_pdk_dbu(pdk_info: dict[str, Any]) -> float | None:
-    """Resolve a resolved PDK's own database unit (dbu, in micrometres) from
-    its tech LEF's declared ``DATABASE MICRONS`` value -- e.g. ``0.0005`` for
-    a tech LEF declaring ``DATABASE MICRONS 2000`` (gf180mcu), ``0.001`` for
-    one declaring ``DATABASE MICRONS 1000`` (sky130).
-
-    Mirrors :func:`~klayout_tools.place_and_route._merge_def_to_gds`'s own
-    ``database_microns is not None: lefdef_config.dbu = 1.0 / database_microns``
-    pattern (issue #1032) so a caller with no single ``cell_library`` in hand
-    (unlike ``place_and_route``, which always resolves one) can still agree
-    with it by construction (issue #1496) -- built on
-    :func:`_discover_tech_lefs`'s existing family-wide tech LEF enumeration
-    (already used by :func:`em_limits`) rather than :func:`lef_files`, which
-    requires a ``cell_library`` argument this call site does not have.
-
-    Enumerates every tech LEF under ``pdk_info["assets"]["libs_ref"]`` (the
-    same family-wide set :func:`em_limits` reports) and returns the **finest**
-    dbu any of them declares -- ``1.0 / max(database_microns)``. Every real
-    open PDK's tech LEFs agree on one ``DATABASE MICRONS`` value across the
-    whole family, so "the finest" is normally just "the one value"; picking
-    the finest rather than whichever library happens to sort first makes the
-    answer independent of library naming, and keeps every library's own grid
-    exactly representable whenever the declared values divide each other (as
-    LEF's own permitted 100/200/1000/2000/10000/20000 set does).
-
-    Returns ``None`` -- never raises -- when ``libs_ref`` is unset, no tech
-    LEF is found, or no discovered tech LEF declares (or can have parsed) a
-    ``DATABASE MICRONS`` value; the caller is expected to fall back to its
-    own existing default in that case, exactly as
-    :func:`~klayout_tools.place_and_route._merge_def_to_gds` already does
-    when ``read_lef_header``'s own ``database_microns`` comes back ``None``.
-    """
-    libs_ref = (pdk_info.get("assets") or {}).get("libs_ref")
-    if not libs_ref:
-        return None
-    declared: list[int] = []
-    for source in _discover_tech_lefs(libs_ref):
-        text = _read_text(source["tech_lef"])
-        if text is None:
-            continue
-        database_microns = parse_lef_header(text)["database_microns"]
-        if database_microns:
-            declared.append(database_microns)
-    if not declared:
-        return None
-    return 1.0 / max(declared)
-
-
-def em_limits(variant: str | None = None, root: str | None = None) -> dict[str, Any]:
-    """Report electromigration current-density limits declared across every
-    tech LEF a resolved PDK variant ships (issue #1215).
-
-    Resolves one PDK install/variant exactly as :func:`find_pdk` does (same
-    ``variant``/``root`` args, same :class:`PdkNotFoundError` on no match),
-    then discovers every tech LEF under its ``libs_ref`` asset via
-    :func:`_discover_tech_lefs` -- every `libs_ref/<lib>/techlef/*.tlef`
-    file, independent of the library's naming convention (**not** filtered
-    to `_fd_sc_`-named standard-cell libraries the way
-    :func:`klayout_tools.pdk_cells.list_cell_libraries` is -- see
-    :func:`_discover_tech_lefs`'s own docstring for why). Each resolved tech
-    LEF is parsed with
-    :func:`klayout_tools.lef_header.parse_lef_header`.
-
-    For every ``ROUTING``/``CUT`` layer (:data:`_CURRENT_CARRYING_LAYER_TYPES`
-    -- the layers a current-carrying design actually sizes against, per the
-    issue's own framing) seen in **any** parsed tech LEF, reports the
-    per-source ``dc_current_density``/``ac_current_density`` values plus
-    ``thickness_um``/``resistance_rpersq`` for context, and whether they
-    agree across every source that declared them. A layer present in one
-    tech LEF but not another (e.g. an osu library shipping only ``nom``) is
-    still reported using whichever sources did declare it -- a smaller
-    source set is not itself a disagreement.
-
-    Design choice -- **live-parses** the shipped tech LEFs at call time
-    rather than owning a curated table, matching
-    :func:`klayout_tools.pdk_cells.list_cell_libraries`'s own rationale
-    (docs/cli/pdk.md): the install's own files are the only
-    place this data is stated, and a curated copy would silently drift on a
-    PDK upgrade instead of reflecting what is actually installed.
-
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/pdk.md``)::
-
-        {
-            "schema_version": 1,
-            "pdk": <variant name>,
-            "root": <absolute install root>,
-            "sources": [
-                {"cell_library": str, "corner": str, "tech_lef": <abs path>},
-                ...
-            ],
-            "layers": [
-                {
-                    "name": str,
-                    "type": "ROUTING" | "CUT",
-                    "dc_current_density": {
-                        "shipped": bool, "agrees": bool | None,
-                        "conservative": float | None,
-                        "values": [
-                            {"cell_library", "corner", "tech_lef", "value"}, ...
-                        ],
-                    },
-                    "ac_current_density": {... same shape ...},
-                    "thickness_um": {
-                        "shipped": bool, "agrees": bool | None,
-                        "values": [...],
-                    },
-                    "resistance_rpersq": {... same shape as thickness_um ...},
-                },
-                ...
-            ],
-            "disagreements": [<layer name>, ...],  # dc/ac current density only
-        }
-
-    ``layers`` is name-sorted; a variant shipping no `libs_ref` asset (or one
-    whose libraries ship no `techlef/` directory at all) reports
-    ``"sources": []``, ``"layers": []`` -- a successful, empty result, not an
-    error. ``disagreements`` lists every layer name where
-    ``dc_current_density`` or ``ac_current_density`` is ``shipped`` but not
-    ``agrees`` (``thickness_um``/``resistance_rpersq`` disagreement is
-    visible per-layer but does not, by itself, add a layer to this list -- it
-    is context for *why* a current-density disagreement might exist, per the
-    issue's own "same resistance, different thickness" observation, not a
-    second disagreement axis this query adjudicates).
-
-    Raises :class:`PdkNotFoundError` when no PDK install resolves at all.
-    """
-    info = find_pdk(variant=variant, root=root)
-    libs_ref = info["assets"]["libs_ref"]
-    sources = _discover_tech_lefs(libs_ref) if libs_ref is not None else []
-
-    layer_entries: dict[str, list[dict[str, Any]]] = {}
-    layer_types: dict[str, str | None] = {}
-
-    for source in sources:
-        text = _read_text(source["tech_lef"])
-        if text is None:
-            continue
-        header = parse_lef_header(text)
-        for layer in header["layers"]:
-            if layer["type"] not in _CURRENT_CARRYING_LAYER_TYPES:
-                continue
-            layer_entries.setdefault(layer["name"], []).append(
-                {
-                    "cell_library": source["cell_library"],
-                    "corner": source["corner"],
-                    "tech_lef": source["tech_lef"],
-                    "thickness_um": layer["thickness_um"],
-                    "resistance_rpersq": layer["resistance_rpersq"],
-                    "dc_current_density": layer["dc_current_density"],
-                    "ac_current_density": layer["ac_current_density"],
-                }
-            )
-            layer_types.setdefault(layer["name"], layer["type"])
-
-    layers: list[dict[str, Any]] = []
-    disagreements: list[str] = []
-    for name in sorted(layer_entries):
-        entries = layer_entries[name]
-        dc = _summarize_em_field(entries, "dc_current_density", conservative=True)
-        ac = _summarize_em_field(entries, "ac_current_density", conservative=True)
-        thickness = _summarize_em_field(entries, "thickness_um", conservative=False)
-        resistance = _summarize_em_field(
-            entries, "resistance_rpersq", conservative=False
-        )
-
-        if dc["shipped"] and not dc["agrees"]:
-            disagreements.append(name)
-        elif ac["shipped"] and not ac["agrees"]:
-            disagreements.append(name)
-
-        layers.append(
-            {
-                "name": name,
-                "type": layer_types[name],
-                "dc_current_density": dc,
-                "ac_current_density": ac,
-                "thickness_um": thickness,
-                "resistance_rpersq": resistance,
-            }
-        )
-
-    return {
-        "schema_version": 1,
-        "pdk": info["variant"],
-        "root": info["root"],
-        "sources": sources,
-        "layers": layers,
-        "disagreements": disagreements,
-    }
-
-
 def _not_found_message(candidates: list[tuple[str, str]], variant: str | None) -> str:
     """Build the actionable ``PdkNotFoundError`` message."""
     tried = ", ".join(f"{via} ({path})" for path, via in candidates)
@@ -1982,7 +1663,7 @@ def _scan_hard_macro_libraries(libs_ref: str) -> list[dict[str, Any]]:
 #: (``"sky130A"`` -> ``"sky130"``, ``"ihp-sg13g2"`` -> ``"sg13g2"``) is not
 #: performed here at all -- :func:`_corner_pdk_family` delegates it to
 #: :func:`~klayout_tools.pdk_families.pdk_variant_family` and then checks
-#: membership in this set, the ``gen_layer_params._pdk_family`` pattern.
+#: membership in this set, the ``gen_layer_params.pdk_family`` pattern.
 #:
 #: A variant whose family is not in this set is simply unsupported --
 #: :func:`list_corners` returns an explanatory empty result (see its

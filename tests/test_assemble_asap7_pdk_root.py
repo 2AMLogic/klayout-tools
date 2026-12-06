@@ -176,6 +176,18 @@ def test_verilog_models_are_mapped_in_group_order_and_hashed(source, tmp_path):
     assert not any("TBUF" in name for name in provenance["outputs"])
 
 
+def test_assembled_verilog_view_is_the_pinned_acquisition_layout(source, tmp_path):
+    """The root ``klt pdk asap7-models`` publishes is this assembler's
+    ``views.asap7sc7p5t_rvt.verilog`` list, path for path (issue #8772)."""
+    from klayout_tools import pdk_asap7_models as models
+
+    root = tmp_path / "assembled"
+    result = _run(source, root)
+    assert result.returncode == 0, result.stderr
+    views = json.loads((root / "klt-pdk.json").read_text())["views"]["asap7sc7p5t_rvt"]
+    assert views["verilog"] == [models.model_relpath(m) for m in models.PINNED_MODELS]
+
+
 def test_missing_or_ambiguous_verilog_fails_without_partial_root(source, tmp_path):
     folder = source / CELL_DIR / "Verilog"
     seq = next(folder.glob("*_SEQ_RVT_TT_*"))

@@ -6,10 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch
+from . import _batch_common, sim_batch, sim_batch_shard_map
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -200,6 +201,27 @@ def mismatch_error(
     return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
 
 
+def check_shard_map_filename(manifest_path: str) -> None:
+    """Refuse a shard map whose basename is not the fixed
+    :data:`sim_batch.BATCH_SHARDS_FILENAME` (issue #8503). The one definition
+    of the check and its message for both ``--attach`` handlers (the corner
+    grid's :func:`attach_batch_shards` and the deck list's
+    ``_load_shard_map``); it runs before the file is opened, so a caller who
+    archived a map under another name is told about the filename rather than
+    sent to look at the request digest."""
+    basename = os.path.basename(manifest_path)
+    if basename != sim_batch.BATCH_SHARDS_FILENAME:
+        directory = os.path.dirname(os.path.abspath(manifest_path))
+        raise SimError(
+            f"--attach {manifest_path}: a shard map must be named exactly "
+            f"{sim_batch.BATCH_SHARDS_FILENAME} (got {basename!r}); copy or "
+            f"rename it to "
+            f"{os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME)}, or "
+            "pass a job id",
+            code=sim_batch.BATCH_SHARD_FILENAME_CODE,
+        )
+
+
 def load_resume_shard_map(
     path: str, fingerprint: str, request: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
@@ -214,8 +236,8 @@ def load_resume_shard_map(
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        entries = [dict(entry) for entry in document["shards"]]
         hosts = int(document["hosts"])
+        entries = sim_batch_shard_map.active_entries(document, hosts)
         map_fingerprint = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
@@ -223,7 +245,7 @@ def load_resume_shard_map(
             "or drop --resume",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
-    if not entries:
+    if not document["shards"]:
         return None
     if map_fingerprint != fingerprint:
         raise mismatch_error(path, document, fingerprint, False)
@@ -235,6 +257,7 @@ def load_resume_shard_map(
             "shards were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    document["shards"] = entries
     return document, entries, hosts
 
 
@@ -289,6 +312,50 @@ def with_unfinished(
     }
 
 
+def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
+    """One shard of ``--attach <shard map>`` (issue #4620): re-attach the job
+    the map records for it, never submit one. A shard the map has no matching
+    job for is lost (``--collect-partial`` first reads its status once)."""
+    manifest = fleet.manifest
+    # Uncovered units form a trailing group with no corresponding job.
+    prior = (
+        manifest.prior.get(str(index))
+        if manifest is not None and index < manifest.hosts
+        else None
+    )
+    if prior is None or prior["units_sha256"] != sim_batch._units_digest(shard_points):
+        raise sim_batch.BatchError(
+            f"--attach: the shard map has no job for shard {index} "
+            f"({len(shard_points)} unit(s); they differ from the submitted ones)",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    if fleet.collect_partial:
+        gate_partial_shard(fleet, index, prior)
+    attached = fleet._run_job(
+        shard_points,
+        str(prior["job_id"]),
+        attach=True,
+        index=index,
+        launch_if_unlaunched=prior.get("state") == "submitted",
+        launching=prior.get("state") == "launching",
+    )
+    sim_batch._mark_collected(manifest, index, attached)
+    return sim_batch._mark_resumed(attached, True)
+
+
+def warn_unlaunched(manifest: Any, hosts: int) -> None:
+    """Tell the caller about shards left submitted but never launched, and how
+    to launch them (issue #3896)."""
+    if manifest is None or not manifest.unlaunched():
+        return
+    print(
+        f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
+        f"submitted but never launched; rerun with --resume and the "
+        f"same outdir to launch them (shard map: {manifest.path})",
+        file=sys.stderr,
+    )
+
+
 def attach_batch_shards(
     *,
     manifest_path: str,
@@ -309,12 +376,7 @@ def attach_batch_shards(
     sharded run does. The map must belong to this request (digest and
     fingerprint); a shard whose job is gone is reported lost, never
     resubmitted."""
-    if os.path.basename(manifest_path) != sim_batch.BATCH_SHARDS_FILENAME:
-        raise SimError(
-            f"--attach {manifest_path}: expected a job id or a "
-            f"{sim_batch.BATCH_SHARDS_FILENAME} shard map",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
