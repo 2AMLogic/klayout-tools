@@ -11,6 +11,15 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **Issue #9112** (closed): Daily canary inventory check failed
+- **Issue #5730** (closed): klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift
+- **PR #9123**: fix(sim): stop submitting deck shards after a runner version refusal
+- **PR #5987**: test(signoff): preserve drift reporting for legacy item-1 attestations
+- **PR #9118**: fix(ci): register four public GF180 canaries missing from the manifest
+- **Issue #8748** (closed): klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section
+- **Issue #8481** (closed): klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
+- **PR #8542**: feat(signoff): serve attested commands from a job-scoped run ledger
+- **Issue #8727** (closed): klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run'
 - **Issue #6902** (closed): signoff: a matching sky130 klayout-runset LVS report can never grade item 4 or 11 met (zero-instance declared classes, case-different census, sky130.lvs not pinned)
 - **Issue #8327** (closed): Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
 - **PR #8401**: refactor(drc): route implant-extension conversions through _foundry_dbu, drop dead far branch
