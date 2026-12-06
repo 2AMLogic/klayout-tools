@@ -11,9 +11,13 @@ the CLI adds them to the *live* ``--format json`` result only, after any
 
 - a failing command's bounded output tail (``output_tail``, issue #4698);
 - the observed wall time of every command that launched, passing, failing or
-  timed-out alike (``duration_s``, issue #5817).
+  timed-out alike (``duration_s``, issue #5817);
+- which ledger entry served a command that was not launched at all
+  (``reused``, issue #8481), plus the report of the ledger write for one
+  that was -- the wrapper ``klt signoff --record-run`` reads that report,
+  an attestation never does.
 
-Neither is ever written to an ``-o`` file, appears in a ``--check`` diff, or
+None is ever written to an ``-o`` file, appears in a ``--check`` diff, or
 is produced by an attestation builder: a wall-clock value never repeats, so
 either inside the envelope would rewrite the committed bytes on every run and
 read as permanent drift.
@@ -25,10 +29,22 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from . import signoff_attest_ledger as ledger
 from .signoff_attest_env import command_env
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
+
+
+@dataclass(frozen=True)
+class CommandEvidence:
+    """Host-specific live evidence for one command check occurrence."""
+
+    duration_s: float | None = None
+    output_tail: str = ""
+    reused: dict[str, Any] | None = None
+
 
 # Bounded tail of a failing command's captured output (issue #4698). Held out
 # of band (never in a check dict built by an attestation builder) because it
@@ -39,6 +55,41 @@ from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 _OUTPUT_TAIL_MAX_LINES = 20
 _OUTPUT_TAIL_MAX_BYTES = 2048
 _failed_output: dict[tuple[tuple[str, ...], str], str] = {}
+_last_evidence: CommandEvidence | None = None
+_check_evidence: dict[int, tuple[Mapping[str, Any], CommandEvidence]] = {}
+
+
+def _bound_evidence(check: Mapping[str, Any]) -> CommandEvidence | None:
+    bound = _check_evidence.get(id(check))
+    return bound[1] if bound is not None else None
+
+
+def bind_check_evidence(check: dict[str, Any]) -> dict[str, Any]:
+    """Bind the evidence of the command run that just produced ``check`` to
+    this specific check occurrence, and mark ledger-sourced results in the
+    envelope itself (``"ledger_sourced": True``).
+
+    Preserving evidence per check occurrence avoids collisions when two
+    checks share ``argv`` and ``cwd`` (different timeouts or nonadjacent
+    runs after a checkout change)."""
+    evidence = _last_evidence
+    if evidence is not None:
+        _check_evidence[id(check)] = (check, evidence)
+        if evidence.reused is not None:
+            check["ledger_sourced"] = True
+    return check
+
+
+def copy_check_evidence(
+    source: Mapping[str, Any], target: dict[str, Any]
+) -> dict[str, Any]:
+    """Carry bound per-check evidence from ``source`` to ``target`` (used
+    when :mod:`.signoff_candidate` re-emits a flagged check as
+    ``candidate_mismatch``)."""
+    bound = _check_evidence.get(id(source))
+    if bound is not None:
+        _check_evidence[id(target)] = (target, bound[1])
+    return target
 
 
 def _bounded_tail(text: str) -> str:
@@ -54,6 +105,11 @@ def failed_output_tail(check: Mapping[str, Any]) -> str:
     """Bounded tail of the captured stdout+stderr of the failing command
     ``check`` in the most recent attestation run, or ``""`` (a passing,
     skipped or unlaunchable check has none)."""
+    bound = _bound_evidence(check)
+    if bound is not None:
+        return bound.output_tail
+    if check.get("check") == "command" and _check_evidence:
+        return ""
     return _failed_output.get(
         (tuple(check.get("argv") or ()), check.get("cwd", "")), ""
     )
@@ -102,18 +158,25 @@ def reset_durations() -> None:
     _durations.clear()
 
 
-def record_duration(key: tuple[tuple[str, ...], str], started: float) -> None:
+def record_duration(key: tuple[tuple[str, ...], str], started: float) -> float:
     """Record the wall time since ``started`` (a ``time.monotonic()`` reading)
     for the command run identified by ``key``. The timeout path records too:
     the observed time is the interesting number precisely when the budget was
     hit. Only a command that never launched (``OSError``) records nothing."""
-    _durations[key] = round(time.monotonic() - started, 1)
+    elapsed = round(time.monotonic() - started, 1)
+    _durations[key] = elapsed
+    return elapsed
 
 
 def command_duration(check: Mapping[str, Any]) -> float | None:
     """Observed wall time in seconds of the command ``check`` in the most
-    recent attestation run, or ``None`` (never launched, skipped, or carried
-    from the committed envelope)."""
+    recent attestation run, or ``None`` (never launched, skipped, reused from
+    the ledger, or carried from the committed envelope)."""
+    bound = _bound_evidence(check)
+    if bound is not None:
+        return bound.duration_s
+    if check.get("check") == "command" and _check_evidence:
+        return None
     return _durations.get((tuple(check.get("argv") or ()), check.get("cwd", "")))
 
 
@@ -129,28 +192,125 @@ def attach_durations(envelope: Mapping[str, Any]) -> None:
                 check["duration_s"] = duration
 
 
+# The cross-process ledger (issue #8481, :mod:`.signoff_attest_ledger`). A
+# command served from it launches nothing, so it records neither a tail nor
+# a wall time above: the record's own outcome is replayed, and the fact that
+# it was replayed -- which entry, the HEAD it is bound to, when it was
+# written -- is held here and attached to the live ``--format json`` result
+# only, like the two channels above. ``_recorded`` holds the report of the
+# ledger write for a command this run launched; only the ``--record-run``
+# wrapper reads it, and an attestation never does.
+_reused: dict[tuple[tuple[str, ...], str], dict[str, Any]] = {}
+_recorded: dict[tuple[tuple[str, ...], str], dict[str, Any]] = {}
+
+
+def _key(check: Mapping[str, Any]) -> tuple[tuple[str, ...], str]:
+    return (tuple(check.get("argv") or ()), check.get("cwd", ""))
+
+
+def reset_reuse() -> None:
+    """Forget every reuse and every ledger-write report. Called at the start
+    of each attestation build, like the resets above (issues #5817, #6804):
+    a later build in the same process must never serve an earlier build's
+    evidence to a check that did not run."""
+    _reused.clear()
+    _recorded.clear()
+
+
+def command_reuse(check: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Ledger-reuse evidence for ``check`` in the most recent attestation
+    run, or ``None`` when the command was launched, skipped or carried."""
+    bound = _bound_evidence(check)
+    if bound is not None:
+        return dict(bound.reused) if bound.reused is not None else None
+    if check.get("check") == "command" and _check_evidence:
+        return None
+    evidence = _reused.get(_key(check))
+    return dict(evidence) if evidence is not None else None
+
+
+def attach_reuse(envelope: Mapping[str, Any]) -> None:
+    """Add the additive ``reused`` object to each command check of
+    ``envelope`` that this run served from the ledger instead of launching
+    (in place). Live-result only: call after the envelope has been written or
+    diffed, never before."""
+    for check in (envelope.get("attestation") or {}).get("checks") or []:
+        if check.get("check") == "command":
+            evidence = command_reuse(check)
+            if evidence is not None:
+                check["reused"] = evidence
+
+
+def recorded_run(check: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The ledger write for the command ``check`` in the most recent run --
+    the evidence :func:`attach_reuse` describes, or ``{"error": <reason>}``
+    when nothing could be written -- or ``None`` when the ledger is inert."""
+    return _recorded.get(_key(check))
+
+
 def reset_command_side_channels() -> None:
-    """Start-of-build reset for both live side channels: forget every
-    recorded output tail and wall time, so a later build in the same process
-    cannot serve an earlier build's values to a check it did not run
-    (issues #5817, #6804). Each attestation builder calls this once from its
-    single reset line -- :mod:`.signoff_attest` sits at its file-size
-    ceiling, so the two per-channel resets compose here rather than growing
-    every call site."""
+    """Start-of-build reset for every live side channel: forget every
+    recorded output tail, wall time and ledger reuse, so a later build in
+    the same process cannot serve an earlier build's values to a check it
+    did not run (issues #5817, #6804, #8481). Each attestation builder
+    calls this once from its single reset line -- :mod:`.signoff_attest` sits
+    at its file-size ceiling, so the per-channel resets compose here rather
+    than growing every call site."""
+    global _last_evidence
     reset_failed_output()
     reset_durations()
+    reset_reuse()
+    _check_evidence.clear()
+    _last_evidence = None
 
 
-def _run_command(root: str, spec: Mapping[str, Any]) -> tuple[int | None, str | None]:
+def _run_command(
+    root: str, spec: Mapping[str, Any], *, reuse: bool = True
+) -> CommandOutcome:
     """Run one declared command; return ``(exit_status, error)``. ``error``
     is ``"launch_failed"``/``"timeout"`` (stable tokens, not host-specific
     messages, so the envelope stays reproducible) or ``None``. A failing
     command's output tail is kept for :func:`failed_output_tail`; every
-    launched command's wall time is kept for :func:`command_duration`."""
-    cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
+    launched command's wall time is kept for :func:`command_duration`.
+
+    With ``$KLT_SIGNOFF_ATTEST_LEDGER`` set and ``reuse`` (issue #8481), a
+    result klt recorded earlier in this job for the same command on a
+    provably unchanged tree is served instead of launching, and every launch
+    is recorded. ``reuse=False`` is the ``--record-run`` wrapper's form: it
+    always launches."""
+    global _last_evidence
     key = (tuple(spec["argv"]), spec["cwd"])
-    _failed_output.pop(key, None)
-    _durations.pop(key, None)
+    for channel in (_failed_output, _durations, _reused, _recorded):
+        channel.pop(key, None)
+    _last_evidence = CommandEvidence()
+    if spec.get("takes_candidate"):
+        # The staged envelope is an input outside the ledger's tree fingerprint.
+        return _launch(root, spec, key)
+    if not reuse:
+        return _launch_and_record(root, spec, key)
+    recorded = ledger.consult(root, spec)
+    if recorded is not None:
+        return _from_ledger(key, recorded)
+    return _launch_and_record(root, spec, key)
+
+
+def _launch_and_record(
+    root: str, spec: Mapping[str, Any], key: tuple[tuple[str, ...], str]
+) -> CommandOutcome:
+    outcome = _launch(root, spec, key)
+    if ledger.ledger_directory() is not None:
+        _recorded[key] = ledger.record(root, spec, outcome, _failed_output.get(key, ""))
+    return outcome
+
+
+def _launch(
+    root: str, spec: Mapping[str, Any], key: tuple[tuple[str, ...], str]
+) -> CommandOutcome:
+    """The launch itself: the same one for a declared check and for the
+    ``--record-run`` wrapper, so a record describes exactly what an
+    attestation would have run."""
+    global _last_evidence
+    cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
     started = time.monotonic()
     try:
         completed = subprocess.run(
@@ -164,16 +324,38 @@ def _run_command(root: str, spec: Mapping[str, Any]) -> tuple[int | None, str | 
             env=command_env(bool(spec.get("takes_candidate"))),
         )
     except subprocess.TimeoutExpired:
-        record_duration(key, started)
+        _last_evidence = CommandEvidence(duration_s=record_duration(key, started))
         return None, "timeout"
     except OSError:
+        _last_evidence = CommandEvidence()
         return None, "launch_failed"
-    record_duration(key, started)
+    duration = record_duration(key, started)
+    tail = ""
     if completed.returncode != 0:
         tail = _bounded_tail(completed.stdout.decode("utf-8", errors="replace"))
         if tail:
             _failed_output[key] = tail
+    _last_evidence = CommandEvidence(duration_s=duration, output_tail=tail)
     return completed.returncode, None
+
+
+def _from_ledger(
+    key: tuple[tuple[str, ...], str], recorded: ledger.Recorded
+) -> CommandOutcome:
+    """Serve a ledger hit exactly as the launch that produced it reported
+    it: same exit status and error token, and for a failing command the same
+    bounded tail. No wall time is recorded -- nothing launched."""
+    global _last_evidence
+    tail = (
+        recorded.output_tail
+        if recorded.exit_status != 0 and recorded.output_tail
+        else ""
+    )
+    if tail:
+        _failed_output[key] = tail
+    _reused[key] = recorded.evidence
+    _last_evidence = CommandEvidence(output_tail=tail, reused=dict(recorded.evidence))
+    return recorded.exit_status, recorded.error
 
 
 CommandOutcome = tuple[int | None, str | None]
@@ -189,9 +371,11 @@ def new_command_runner() -> Callable[[str, Mapping[str, Any]], CommandOutcome]:
     reset_command_side_channels()
     previous: tuple[str, str, tuple[str, ...], float, bool] | None = None
     outcome: CommandOutcome = (None, None)
+    cached_evidence: CommandEvidence | None = None
 
     def run(root: str, spec: Mapping[str, Any]) -> CommandOutcome:
-        nonlocal previous, outcome
+        global _last_evidence
+        nonlocal previous, outcome, cached_evidence
         key = (
             root,
             spec["cwd"],
@@ -201,7 +385,10 @@ def new_command_runner() -> Callable[[str, Mapping[str, Any]], CommandOutcome]:
         )
         if key != previous:
             outcome = _run_command(root, spec)
+            cached_evidence = _last_evidence
             previous = key
+        else:
+            _last_evidence = cached_evidence
         return outcome
 
     return run
