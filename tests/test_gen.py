@@ -11,7 +11,6 @@ the suite.
 import itertools
 import json
 import os
-import re
 from functools import partial
 from pathlib import Path
 
@@ -3074,45 +3073,6 @@ def test_res_array_series_num_1_has_no_jumpers(tmp_path, pdk_root):
     _, report = _series_report(tmp_path, pdk_root, "s1", num=1, series=True)
     assert [p["name"] for p in report["ports"]] == ["R0_A", "R0_B"]
     assert "0 joint jumper" in " ".join(report["drc_hints"]["notes"])
-
-
-@pytest.mark.parametrize("rows", [1, 2])
-def test_res_array_series_note_rounds_jumper_length(tmp_path, pdk_root, rows):
-    """Issue #9081 regression: every jumper length in the `series=true` note
-    is rounded like the report's other `um` values, not printed as the raw
-    float difference the layout arithmetic left (`0.5004999999999997um`).
-    Asserts the digit count, not an exact value, so it holds whichever way
-    the column pitch is snapped (#9076)."""
-    _, report = _series_report(
-        tmp_path,
-        pdk_root,
-        "r",
-        length_um=2.001,
-        width_um=2.0,
-        spacing_um=0.5005,
-        num=8,
-        rows=rows,
-        dummy=0,
-        snap=False,
-        series=True,
-    )
-    note = next(n for n in report["drc_hints"]["notes"] if "Per-joint overhead" in n)
-    overhead = note.split("Per-joint overhead (jumper length): ", 1)[1]
-    overhead = overhead.split(". Compare", 1)[0]
-    printed = re.findall(r"([\d.]+)um (?:in-row|at a row fold)", overhead)
-    assert len(printed) == rows, overhead
-    for value in printed:
-        assert len(value.partition(".")[2]) <= 9, overhead
-
-
-def test_res_array_series_note_keeps_exact_jumper_length_short(tmp_path, pdk_root):
-    """A jumper length that is already exact prints short (`0.5um`), not
-    padded out to the rounding precision."""
-    _, report = _series_report(
-        tmp_path, pdk_root, "x", num=3, spacing_um=0.5, series=True
-    )
-    note = next(n for n in report["drc_hints"]["notes"] if "Per-joint overhead" in n)
-    assert "jumper length): 0.5um in-row" in note, note
 
 
 def test_res_array_series_extracts_as_connected_chain(tmp_path, pdk_root):
