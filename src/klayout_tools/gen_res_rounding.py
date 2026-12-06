@@ -1,0 +1,147 @@
+"""What ``res_array`` reports about grid rounding (issue #9066).
+
+``gen._insert_boxes`` rounds each of a box's edges to the layout dbu
+independently, after the unit's placement offset is added, so a ``length_um``
+that is not a whole number of dbu is rounded per unit: a series chain then
+misses an off-grid total, and units placed in different columns need not draw
+the same length. The geometry is unchanged (distributing the remainder over
+the units was rejected as a separate matter); the report states what was
+drawn instead -- ``drc_hints.length_drawn`` and a ``warnings[]`` entry naming
+the numbers.
+
+:func:`_res_array_rounding` gathers it for
+:func:`~klayout_tools.gen_describe._res_array_describe`: ``snapped_to_grid``,
+the ``length_drawn`` record, and the rounded-to-grid warnings. Split out of
+:mod:`klayout_tools.gen_describe` while landing the issue so the new report
+fits the per-file size ratchet (the ``gen_res_serpentine`` pattern). This
+module imports nothing from ``gen`` or ``gen_describe`` at import time.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .gen_snap import _grid_snapped
+
+
+def _res_array_drawn_lengths_dbu(info: dict[str, Any], dbu: float) -> list[int]:
+    """Body-segment length (integer dbu) each matched unit of a laid-out
+    ``res_array`` draws, one entry per ``info["cells"]`` entry in ``R<i>``
+    order.
+
+    :func:`klayout_tools.gen._insert_boxes` rounds each of a box's four edges
+    to the dbu grid independently, *after* the unit's placement offset is
+    added (``int(round((x + ox_um) / dbu))``); the same expression is applied
+    here to the body-segment marker box, so the result is what the stream
+    holds. A ``length_um`` that is not a whole number of dbu is rounded per
+    unit that way, and since a unit's two body edges land on the grid where
+    its own column offset puts them, units in different columns can draw
+    different lengths (``length_um=35.7125`` on a 0.001um grid draws 35.712um
+    in one column and 35.713um in the next at a 0.5um spacing). Dummy units
+    are not listed: they are outside ``num``."""
+    mx0, _, mx1, _ = info["unit"]["boxes_um"]["marker"][0]
+
+    def _edge(value_um: float) -> int:
+        return int(round(value_um / dbu))
+
+    return [_edge(mx1 + c["x0_um"]) - _edge(mx0 + c["x0_um"]) for c in info["cells"]]
+
+
+def _res_array_length_drawn(
+    params: dict[str, Any], info: dict[str, Any], dbu: float
+) -> dict[str, Any] | None:
+    """The ``drc_hints.length_drawn`` record of a ``res_array`` whose
+    ``length_um`` is not a whole multiple of the layout dbu, or ``None`` when
+    it is: nothing is rounded, so nothing is reported.
+
+    ``requested_um`` is the length the drawer was given -- after the #4666
+    snap, which has already rewritten ``params["length_um"]``. ``drawn_um`` is
+    the body length every matched unit draws; when the units do not all draw
+    the same length (:func:`_res_array_drawn_lengths_dbu`) it is replaced by
+    ``drawn_units_um``, one entry per unit in ``R<i>`` order. For a series
+    chain the requested and drawn totals are added, the drawn total being the
+    exact sum of the units' drawn lengths."""
+    requested_um = params["length_um"]
+    if not _grid_snapped(dbu, requested_um):
+        return None
+    lengths_dbu = _res_array_drawn_lengths_dbu(info, dbu)
+    drawn_um = [round(length * dbu, 9) for length in lengths_dbu]
+    record: dict[str, Any] = {"requested_um": requested_um}
+    if len(set(drawn_um)) == 1:
+        record["drawn_um"] = drawn_um[0]
+    else:
+        record["drawn_units_um"] = drawn_um
+    record["grid_um"] = dbu
+    if params.get("series", False):
+        record["requested_total_um"] = round(params["num"] * requested_um, 9)
+        record["drawn_total_um"] = round(sum(lengths_dbu) * dbu, 9)
+    return record
+
+
+def _res_array_length_drawn_warning(record: dict[str, Any], num: int) -> str:
+    """The ``warnings[]`` entry naming what :func:`_res_array_length_drawn`
+    recorded. It takes the place of ``res_array``'s generic rounded-to-grid
+    warning, which said neither by how much the length was rounded nor what
+    a series chain totals."""
+    from .gen_describe import _fmt_um
+
+    requested = _fmt_um(record["requested_um"])
+    if "drawn_um" in record:
+        drawn = (
+            f"each of the {num} unit bodies is drawn "
+            if num > 1
+            else "the unit body is drawn "
+        ) + f"{_fmt_um(record['drawn_um'])} long"
+    else:
+        units = record["drawn_units_um"]
+        drawn = (
+            f"the {num} unit bodies are drawn {_fmt_um(min(units))} to "
+            f"{_fmt_um(max(units))} long, depending on where each unit's column "
+            "placement rounds (drc_hints.length_drawn.drawn_units_um lists them "
+            "per unit)"
+        )
+    message = (
+        f"generator 'res_array': params.length_um={requested} is not a multiple "
+        f"of the {_fmt_um(record['grid_um'])} layout grid (dbu) -- {drawn}"
+    )
+    if "drawn_total_um" in record:
+        message += (
+            f", so the series chain of {num} totals "
+            f"{_fmt_um(record['drawn_total_um'])} against the requested "
+            f"{_fmt_um(record['requested_total_um'])} ({num} x {requested})"
+        )
+    return message + (
+        "; compare the schematic against drc_hints.length_drawn or request a "
+        "length_um that is a multiple of the layout grid"
+    )
+
+
+def _res_array_rounding(
+    params: dict[str, Any],
+    info: dict[str, Any],
+    dbu: float,
+    spacing_snapped: bool,
+    effective_spacing_um: float,
+) -> tuple[bool, dict[str, Any] | None, list[str]]:
+    """``(snapped_to_grid, length_drawn, warnings)`` of a laid-out
+    ``res_array``: whether any requested dimension was rounded to the dbu
+    grid, the ``drc_hints.length_drawn`` record (``None`` when the length is
+    on it), and the ``warnings[]`` entries stating the rounding.
+
+    ``effective_spacing_um`` is the intra-array spacing as drawn and
+    ``spacing_snapped`` whether it was widened past the request. The generic
+    rounded-to-grid entry is emitted for a widened spacing or an off-grid
+    width or spacing; an off-grid length gets the entry naming what
+    ``length_drawn`` recorded instead."""
+    length_drawn = _res_array_length_drawn(params, info, dbu)
+    other_snapped = spacing_snapped or _grid_snapped(
+        dbu, params["width_um"], effective_spacing_um
+    )
+    warnings = (
+        ["one or more dimensions were rounded to the technology grid"]
+        if other_snapped
+        else []
+    )
+    if length_drawn is not None:
+        warnings.append(_res_array_length_drawn_warning(length_drawn, params["num"]))
+    return other_snapped or length_drawn is not None, length_drawn, warnings
