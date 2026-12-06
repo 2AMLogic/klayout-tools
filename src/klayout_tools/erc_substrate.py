@@ -222,6 +222,7 @@ def substrate_supply_shorts(
         degenerate_ties,
         islands,
         tie_names_by_cluster,
+        declared_ties,
         box_region,
         wells,
         layout,
