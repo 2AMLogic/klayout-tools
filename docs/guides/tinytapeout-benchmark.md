@@ -7,10 +7,10 @@ number, and the status of the upstream offers. It is Phase 3 of
 [#520](https://github.com/2AMLogic/klayout-tools/issues/520) (issue #8119).
 Phase 1 built the fetch cache, the `drc`/`lvs`/`extract` runner and the
 triage tool, and ran `drc` and `extract` over the GF180 shuttles. Phase 2
-measured synthesis baselines, ran one optimization configuration against
-them, gated every result on formal equivalence, timed each mapped netlist
-under the clock its design was submitted for (#8182), and joined each
-baseline to the figures the authors' own flow published.
+measured synthesis baselines, ran one optimization configuration and then a
+recorded set of ABC mapping recipes against them, and gated every result on
+formal equivalence. It also timed the mapped netlists at the submitted clocks.
+It compared each baseline with the synthesis figures the authors' own flow published.
 
 The designs are third-party Tiny Tapeout projects used under their own
 licenses. Every outcome below is a measurement of klayout-tools on a pinned
@@ -44,6 +44,8 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, worst setup slack or its timing exclusion, source digest and license, and the tool pins | `b9ffab70ebc3aea73efc8398bc882b42dbd3e58347c56d77ba15ce6e0da8e64d` |
 | `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas, counts and setup slack, signed changes and formal verdict, or the exclusion reason | `377c2ea73431dd34a2ea16ea914fc21d84242b7e4a2b7c01c8a38718b8f3f195` |
 | `tests/corpus/tt_sky130_authors.json` | The authors' submitted synthesis figures beside klt's default result: per design the artifact and its digest, the flow pins, both per-type histograms, the comparability filter and the signed differences, or the exclusion reason | `d9a9f61cb71d72ba16db879f0cf16f70e184e5b8ad6994a3a9b5558b4301784e` |
+| `tests/corpus/synth_recipes/manifest.json` | The recorded recipe set: per recipe its name, its ABC script file beside the manifest and that file's SHA-256; the default flow has no script | `79e6abd6bac04af4fc47a8b83020f8b9a8c1caf2610658a97064d9b74e538ae9` |
+| `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `e2792e7adcead98d1ae2997d73b8a9d747d8fa16d9fbeda02f6779398eb351ab` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 | `tests/corpus/tt_sky130_wide_sample.json` | Wide sample: shuttle, repository, pinned commit, title, author, tiles and analog pins of the 40 designs drawn from the `tt06` and `tt07` indexes, with the draw rule, seed and index hashes | `785acfcd1a33b8da588e73c20c98a3bab0953e7aa5a584eca841709ac8ee7481` |
@@ -57,7 +59,7 @@ report, so it carries no hash here.
 The tools are `scripts/tt_corpus_fetch.py`, `tt_corpus_run.py`,
 `tt_corpus_triage.py`, `tt_corpus_sample.py`, `tt_corpus_batch.py`,
 `tt_corpus_draw.py`, `tt_corpus_baseline.py`, `tt_corpus_authors.py`,
-`tt_corpus_optimize.py` and
+`tt_corpus_optimize.py`, `tt_corpus_recipes.py` and
 `tt_corpus_equiv.py`.
 Each one's module docstring is its usage line.
 `tests/test_tt_benchmark_attribution.py` fails when this page's tables,
@@ -84,7 +86,7 @@ from each design's own repository at the pinned commit.
 The published Phase 2 files record each design's repository, commit, source
 archive digest and license, and the baseline and optimized files also record
 the indexed `clock_hz`, so every row of `tt_sky130_baseline.json`,
-`tt_sky130_optimized.json` and `tt_sky130_authors.json` joins to this table
+`tt_sky130_optimized.json`, `tt_sky130_recipes.json` and `tt_sky130_authors.json` joins to this table
 by macro, repository and commit.
 
 The authors' own figures come from the shuttle repository
@@ -239,14 +241,87 @@ authors' flow as `OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3` on
 "Pins" below. These are descriptive synthesis-stage measurements on four
 designs. The functional equivalence of the two flows was not established.
 
+### The recipe sweep
+
+Comparing one configuration with the default says nothing about where the
+best configuration for a design lies
+([#8184](https://github.com/2AMLogic/klayout-tools/issues/8184)), so the
+harness sweeps the recipe set recorded in
+`tests/corpus/synth_recipes/manifest.json`. A recipe is an ABC script passed
+through the request's existing `synthesis.abc_script` field, with one command
+per line; the default leaves that field out, so klt runs its own script. The
+table lists the commands in file order. The three scripts are the ones the
+operator's trial of 2026-11-29 measured, at the same SHA-256. Recipe one is
+the configuration of the table above, so `tt_sky130_optimized.json` did not
+move.
+
+| Recipe | Script | ABC commands | SHA-256 |
+| --- | --- | --- | --- |
+| `abc-area-map` | `area.abc` | `strash; dch -f; map -a` | `f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191` |
+| `default` | – | – | – |
+| `rewrite-area` | `rewrite-area.abc` | `strash; balance; rewrite; refactor; balance; rewrite -z; balance; dch -f; map -a` | `c11740c484f80ae5186d8d0a7bbe739e5387bc3a1595d17fcd5f9357915e8735` |
+| `delay-recovery` | `delay-recovery.abc` | `strash; dch -f; map` | `3f3be024567dd9290d5ab8a7feae083331338ba99c81219034be4327928cbac5` |
+
+`abc-area-map` is the bare area-only map. `rewrite-area` balances, rewrites
+and refactors the AIG before the same map. `delay-recovery` maps for delay
+and leaves area recovery on, which this ABC build enables by default.
+
+Every recipe mapped all four designs under the pins below, and all 16 pairs
+went through `tt_corpus_equiv.py` with the register-transition checker from
+`f4fef5b5ceba`. The mapping pins remain as recorded below; they name the
+mapping build, not the checker. The gate used
+the `yosys` engine for `tt_um_ALU` and
+`yosys-sequential` for the three sequential designs. The default is mapped
+against itself as a control, and that control proved all four pairs. A
+recipe's area is reported only for a proven pair; an unproven pair reports
+its verdict and reason.
+
+| Recipe | Proven | Excluded | Sole winner | Winner incl. ties |
+| --- | ---: | ---: | ---: | ---: |
+| `abc-area-map` | 4 | 0 | 1 | 2 |
+| `default` | 4 | 0 | 0 | 0 |
+| `rewrite-area` | 4 | 0 | 2 | 3 |
+| `delay-recovery` | 4 | 0 | 0 | 0 |
+
+| Design | Default area (µm²) | `abc-area-map` | `default` | `rewrite-area` | `delay-recovery` | Winning recipe(s) | Winning area (µm²) | Change (µm²) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| `tt_um_8bitALU` | 760.7296 | 683.1552 | 760.7296 | 691.9136 | 745.7152 | `abc-area-map` | 683.1552 | -77.5744 |
+| `tt_um_ALU` | 639.3632 | 606.8320 | 639.3632 | 594.3200 | 650.6240 | `rewrite-area` | 594.3200 | -45.0432 |
+| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | 1493.9328 | 1435.1264 | 1605.2896 | `rewrite-area` | 1435.1264 | -58.8064 |
+| `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | 352.8384 | 337.8240 | 352.8384 | `abc-area-map`, `rewrite-area` | 337.8240 | -15.0144 |
+
+A recipe column gives the proven mapped area, or the verdict where the pair
+was not proven. The winner is the smallest area among the default and the
+proven recipes; every recipe tied at that area is named, and a design with
+no proven smaller mapping keeps the default. A design whose baseline was not
+measured has no winner.
+
+```text
+4 designs decided, 1 tied, 4 with a proven mapping smaller than the default
+```
+
+The two ALUs disagree on the recipe: `abc-area-map` is the smaller mapping
+for the 8-bit ALU, `rewrite-area` for the 3-bit ALU, and each loses to the
+other on the remaining design. The LFSR is an exact tie at 337.8240 µm².
+`delay-recovery` wins nothing on this sample and maps the 3-bit ALU larger
+than the default. All three CKPope alternatives proved equivalent. Rewrite-area produced the smallest
+mapping at 1435.1264 µm², 58.8064 µm² below the default.
+[#8183](https://github.com/2AMLogic/klayout-tools/issues/8183) widened the corpus — see
+[The wide sample](#the-wide-sample) — and
+[#8185](https://github.com/2AMLogic/klayout-tools/issues/8185) raised the CKPope equivalence-proof coverage.
+
 ## Reproducing a Phase 2 number
 
 For `tt_um_LFSR_shivam`, mapped area falls from 352.8384 to 337.8240 µm²,
 instance count rises from 38 to 46, and worst setup slack at the submitted
 50 MHz clock moves from 19.3867 to 19.3410 ns. The formal verdict is
-`equivalent`. The same commands
-regenerate both published Phase 2 files byte for byte when every pin below
-matches.
+`equivalent`.
+Two klt builds take part, and they are not the same one. The mapping runs on
+the klt build pinned below. The proof step needs the register-transition
+checker, which that build lacks, so it runs on a checkout at or after
+`f4fef5b5ceba` ("Toolchain"). "Off the pinned build" records which files the
+commands were measured to reproduce and which they were not. The recipe sweep
+has its own commands further down.
 
 ### Pins
 
@@ -265,7 +340,12 @@ runners refuse to mix a row measured under any other identity into a report.
 
 klt at that commit requires Python 3.10 or later. The published files do not
 record the Python interpreter or the `klayout` wheel of the measuring host;
-the pins above are the identities the runners check. The Yosys banner
+the pins above are the identities the runners check. The ABC script pin is
+recipe one's script, the one `tt_sky130_optimized.json` records under
+`optimization`; every recipe's script and hash is in the recipe table and in
+the `recipes` array of `tt_sky130_recipes.json`, which carries these same
+pins.
+The Yosys banner
 carries the compiler that built it, and `write_verilog` writes that banner
 into line 1 of every netlist, so a build of the same source with another
 compiler changes the eight netlist digests; a different OpenROAD changes
@@ -274,14 +354,12 @@ only the slack, which the runners then exclude by name.
 ### Toolchain
 
 Yosys must be on `PATH` as the `0.67+post` build at git sha1 `b8e7da6f`, with
-its `yosys-abc` beside it, which is how the runners locate ABC. A build of
-that source with the compiler named in the banner reproduces both files
-byte for byte. `yosys-abc` compiles its
-build time into its version banner, so every rebuild carries a new
-`(compiled ...)` stamp and a new binary hash; the runners pin the version
+its `yosys-abc` beside it, which is how the runners locate ABC. `yosys-abc`
+compiles its build time into its version banner, so every rebuild carries a
+new `(compiled ...)` stamp and a new binary hash; the runners pin the version
 alone, and two independently built binaries have produced the same mapped
-netlists and byte-identical files on this sample. "Off the pinned build"
-below says what does not reproduce.
+netlists on this sample. "Off the pinned build" below says what was measured
+and what was not.
 
 OpenROAD must be on `PATH` for the setup-slack columns. `klt sta` runs it
 on a digest-checked copy of each mapped netlist in a directory of its own
@@ -305,11 +383,22 @@ build it beside the checkout and put it first on `PATH`:
 ```sh
 git clone https://github.com/2AMLogic/klayout-tools.git
 cd klayout-tools
+uv sync --frozen --extra dev    # the checkout's own environment, for the proof step
 git worktree add ../klt-66333db1 66333db112d3d24abbf4cbb4db5886f661e80709
 (cd ../klt-66333db1 && uv sync --frozen --extra dev)
 export PATH="$PWD/../klt-66333db1/.venv/bin:$PATH"
 klt version    # klt 0.9.3.dev5792+g66333db112d3
 ```
+
+The two builds do different jobs. `tt_corpus_baseline.py` and
+`tt_corpus_optimize.py prepare` run `klt synthesize` from `PATH`, so the pinned
+build does the mapping. `tt_corpus_equiv.py` instead imports
+`klayout_tools.equiv` from the Python environment that runs it, and the pinned
+build has no register-transition check: proving with it leaves
+`tt_um_CKPope_top` `unestablished`, as in the first published result. Run the
+proof step with `uv run --frozen`, which uses the checkout's own environment
+rather than the pinned build on `PATH`, and clone a revision at or after
+`f4fef5b5ceba`; its checker is the one the published verdicts came from.
 
 ### Commands
 
@@ -359,8 +448,8 @@ libs_ref=$(klt pdk find --pdk sky130A --format json \
     | python -c 'import json, sys; print(json.load(sys.stdin)["assets"]["libs_ref"])')
 lib="$libs_ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
 sha256sum "$lib"    # 8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135
-python scripts/tt_corpus_equiv.py --pairs run/pairs.json --output run/verdicts.json \
-    --liberty "$lib"
+uv run --frozen python scripts/tt_corpus_equiv.py --pairs run/pairs.json \
+    --output run/verdicts.json --liberty "$lib"
 python scripts/tt_corpus_optimize.py report --pairs run/pairs.json \
     --verdicts run/verdicts.json --output run/results.json
 cmp run/results.json tests/corpus/tt_sky130_optimized.json
@@ -394,25 +483,104 @@ EOF
 352.8384 337.8240 38 46 equivalent 19.3867 19.341
 ```
 
+### Reproducing the recipe sweep
+
+The sweep maps every recorded recipe into its own directory under one root,
+then runs the same gate and the same single-recipe report on each, with
+`$lib` from the commands above:
+
+```sh
+python scripts/tt_corpus_optimize.py prepare --all-recipes --work-dir sweep
+for recipe in sweep/*; do
+    uv run --frozen python scripts/tt_corpus_equiv.py --pairs "$recipe/pairs.json" \
+        --output "$recipe/verdicts.json" --liberty "$lib"
+    python scripts/tt_corpus_optimize.py report --pairs "$recipe/pairs.json" \
+        --verdicts "$recipe/verdicts.json" --output "$recipe/results.json"
+done
+cmp sweep/abc-area-map/results.json tests/corpus/tt_sky130_optimized.json
+python scripts/tt_corpus_optimize.py report --recipe-results sweep/*/results.json \
+    --output sweep/recipes.json
+cmp sweep/recipes.json tests/corpus/tt_sky130_recipes.json
+```
+
+`--recipe <name>` maps that one recipe into `--work-dir` instead; without
+either option `prepare` maps recipe one, which is what the single-recipe
+commands rely on. The first `cmp` is silent when the run reproduced, because
+recipe one is the single configuration: its `results.json` is the published
+single-recipe file. The multi-recipe `report`, backed by
+`tt_corpus_recipes.py`, reads one results file per recorded recipe, refuses
+files measured under different pins or listing different designs, and writes
+`tt_sky130_recipes.json` from the baseline areas and the proven areas only.
+The second `cmp` is silent when it reproduced. A dated replay of these
+commands against the files this page ships is recorded under "Off the pinned
+build"; it also says which files each earlier run covered.
+
 ### Off the pinned build
 
 A rebuilt `yosys-abc` is on the pinned build: the runners pin the ABC
-version, not the binary, so the commands above reproduce both files on any
-build of the pinned Yosys source and compiler. On 2026-11-28 a host with the
-pinned Yosys,
+version, not the binary, so a rebuild of the pinned Yosys source maps the
+sample to the same netlists. On 2026-11-28 a host with the pinned Yosys,
 PDK and Liberty, a rebuilt `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled
 Nov 22 2026 07:08:28)`, SHA-256
 `339f646104bb8238308cdffbb472aec78088851c2bf593e0f6cd8aef12519eae`)
 and KLayout 0.30.13 produced the four mapped baseline netlists with the
 `baseline_sha256` digests published in `tt_sky130_optimized.json`, and with
 klt `0.9.3.dev6021+gbfcb6cee90ee` it reproduced the four counts. On
-2026-11-29 both `cmp` calls above were silent on a host with that binary and
-the pinned klt. On 2026-11-30 both were silent again on a host with the
-pinned klt, a Yosys built from the `v0.67` release source with
-`GNU /usr/bin/c++ 13.3.0` by `scripts/install-yosys.sh`, OpenROAD
-`26Q3-1510-g6cb3f2b704` through the Docker wrapper, and the pinned PDK: the
-eight netlist digests, counts, areas and verdicts were unchanged, and the
-timing rows above were measured on that host.
+2026-11-29 the baseline and single-recipe `cmp` calls were silent on a host
+with that binary and the pinned klt, against the single-recipe file published
+then, in which `tt_um_CKPope_top` was `unestablished`. On 2026-11-30 a host
+with a from-source GNU build of the pinned Yosys, so with the pinned banner,
+and its `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled Nov 30 2026 12:14:42)`,
+SHA-256 `e00c42d2fb7c46f2b5d538029c6e45835e287154f2ee1a0222c90cd54eaf105f`)
+made all four `cmp` calls on this page silent with the pinned klt, against an
+earlier head of the pull request that added the sweep. Its files were
+`tt_sky130_optimized.json` with SHA-256
+`9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` and
+`tt_sky130_recipes.json` with
+`d6054963d4920ed1c19468d13a49e766a3f2b78707ddac4b83ee37c87af3f9b2`, which
+predate the register-transition check. Those are not the files shipped here.
+
+The pre-timing area-only files, SHA-256
+`183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` and
+`1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8`, differ
+from those only in the `tt_um_CKPope_top` verdicts and areas, now proven by
+the checker of `f4fef5b5ceba`, and in the summary counts that follow from
+them. Every mapped `candidate_sha256` and every `pins` value is unchanged, so
+the mapping still reproduces on the pinned klt. They were regenerated on a
+tree that carries the checker, and no committed file records which klt build
+ran the proofs: `pins` names the mapping build, not the checker.
+
+On 2026-11-30 the commands above were replayed from source against those
+area-only files, at the pull request head `6017c7e5274b` (a pull request head,
+not a commit on `main`, since a merge changes the hash). The mapping build was
+klt cleanly built from `66333db112d3` (wheel
+`0.9.3.dev5792+g66333db112d3`), the pinned build. The benchmark scripts and
+the equivalence checker ran from that head, which descends from
+`f4fef5b5ceba`, so the proofs came from the register-transition checker and
+not from the pinned build. The inputs were the pinned GNU Yosys `b8e7da6f`,
+`yosys-abc` SHA-256
+`339f646104bb8238308cdffbb472aec78088851c2bf593e0f6cd8aef12519eae` (the
+rebuilt binary above), the pinned Liberty (`8e78e144…`) and a fresh fetch
+cache for the four source archives. The run remapped the designs and made
+fresh proofs, once for the standalone recipe and once for all four recipes of
+the sweep. All four byte comparisons passed, and all 16 sweep pairs were
+admitted:
+
+| Rebuilt file | SHA-256, identical to the recorded area-only file |
+| --- | --- |
+| Four-design baseline (`tt_sky130_baseline.json`) | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
+| Standalone area-map and sweep area-map, generated independently (`tt_sky130_optimized.json`) | `183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` |
+| Full four-recipe report (`tt_sky130_recipes.json`) | `1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8` |
+
+The evidence is the operator's comment on pull request
+[#8266](https://github.com/2AMLogic/klayout-tools/pull/8266#issuecomment-7293395707).
+It covers these files at that head; the earlier runs above keep their own
+recorded results.
+
+The timing control used OpenROAD `26Q3-1510-g6cb3f2b704`. The four
+recipe reports admit 16 equivalence proofs and 12 design timings, with each
+of the four zero-clock cases explicitly excluded. The two sides of the
+clocked pairs account for 24 timing reports on 11 distinct netlists.
 
 Any other difference is off the pinned build. The runners compare the whole
 pin set and exclude any row measured under a different one, so a different
@@ -685,15 +853,14 @@ license.
 ## Limits of the published data
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
-  one optimization configuration. All four carry a proven result; the
-  `tt_um_CKPope_top` proof is a register-transition proof, which depends on
-  every register being identifiable by an RTL name on both sides.
+  four recorded ABC recipes. All four area-map pairs are proven after the
+  register-transition check. All 16 recipe pairs proved equivalent.
 - The wide sample measures 18 of 40 drawn designs on one library and corner,
   with no optimization applied. Its 22 exclusions are limits of this flow on
   the pinned inputs, kept in the file so the denominator can be audited; they
   are not verdicts on the designs. Recipe sweeps and equivalence on the wide
   sample are not measured.
-- The measured areas and counts compare two klt mappings on that library. The
+- The `abc-area-map` results compare two klt mappings on that library. The
   authors' side of "klt versus the authors" is read from the synthesis
   statistics the shuttle published, at the authors' own tool and PDK pins;
   the harness ran no external tool, measured no other library and
@@ -705,10 +872,14 @@ license.
   the same RTL, not a routed design's timing, and it is not the authors'
   own timing. One of the four designs has no indexed clock rate, so three
   of four carry both baseline and candidate slack.
-- Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
-  Yosys source and compiler, on two independently built `yosys-abc`
-  binaries, and for OpenROAD `26Q3-1510-g6cb3f2b704`; no other Yosys, ABC
-  or OpenROAD version has been measured against it.
+- The mapped netlists regenerate identically for the pinned Yosys source
+  only, on two independently built `yosys-abc` binaries; no other Yosys or
+  ABC version has been measured against it. The verdicts in the area-only
+  Phase 2 files depend on the register-transition checker of `f4fef5b5ceba`,
+  which the pinned klt lacks. The area-only files were regenerated byte for
+  byte on 2026-11-30 from source, with the pinned klt mapping and the checker
+  proving, in one replay at the pull request head; no other Yosys or ABC
+  version was part of it ("Off the pinned build").
 - The Phase 1 campaign ran `klt 0.9.0` on KLayout 0.30.13 with a
   300-second limit per stage. 19 DRC and 43 extraction timeouts are limits
   of that run, not verdicts on the designs. All eight designs with DRC

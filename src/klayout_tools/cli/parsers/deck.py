@@ -25,7 +25,7 @@ def add_deck_parser(
     """Register the ``deck`` verb with nested ``resolve`` (issue #623),
     ``hash`` (issue #1202), ``info`` (issue #1209), and ``rules`` (issue
     #2308) subcommands, mirroring ``pdk``/``kb``'s grouped-verb pattern (see
-    ``_add_pdk_parser``) so future deck-identity/deck-history operations
+    ``cli/parsers/pdk.py``) so future deck-identity/deck-history operations
     (e.g. listing the full table) have a natural home alongside them.
     """
     deck_parser = subparsers.add_parser(

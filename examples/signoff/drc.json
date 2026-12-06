@@ -193,6 +193,7 @@
       "rpm.ongrid.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
@@ -305,7 +306,6 @@
       "depmos.8",
       "depmos.9a",
       "depmos.9b",
-      "difftap.10",
       "difftap.11",
       "difftap.1_a",
       "difftap.1_b",
@@ -600,6 +600,21 @@
       "vpp.5c",
       "vpp.8",
       "vpp.9"
+    ],
+    "unmodeled_notes": [
+      {
+        "topic": "implant_enclosure_overlap",
+        "rules": [
+          "n/psdm.10a",
+          "n/psdm.10b",
+          "n/psdm.5a",
+          "n/psdm.5b",
+          "n/psdm.6",
+          "n/psdm.7",
+          "n/psdm.8"
+        ],
+        "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      }
     ],
     "schema_version": 1,
     "known": true,
@@ -1047,6 +1062,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "tap.enclosed.nwell.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "tap.enclosing.licon.1",
         "reason": "no_applicable_geometry"
       },
@@ -1175,7 +1194,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b",
+      "content_hash": "sha256:cd1b585b69182eb6f9c540b988208779842f9431589af6598e9f3cb8391e4135",
       "released": null
     },
     "input": {

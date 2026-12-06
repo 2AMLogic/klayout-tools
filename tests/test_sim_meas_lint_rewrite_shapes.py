@@ -386,7 +386,7 @@ def test_engine_agrees_with_file_and_control_suggestions(tmp_path, expr, expecte
     suggestion = _file_scope_rewrite(card)
     sim._validate_meas_card("t", suggestion)
     (let,) = sim_steps._flatten_step_measurement(
-        _control_suggestion(card), {"name": "probe"}, {}
+        _control_suggestion(card), {"name": "probe"}, index=0, known={}
     )["deck_lines"]
     deck = tmp_path / "probe.cir"
     deck.write_text(

@@ -10,45 +10,32 @@ from typing import Any
 
 from . import _warn, build_identity
 from ._digest import sha256_file
-from ._jsonnum import is_finite_number
-from ._paths import resolve_tool_binary
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
+from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
+from .klayout_app import (
+    KLAYOUT_EXECUTABLE,
+    KLAYOUT_PROBE_TIMEOUT_ENV_VAR,
+    KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S,
+    KLAYOUT_VERSION_PROBE_TIMEOUT_S,
+    REPORTED_VERSION_RE,
+    klayout_app_version,
+    klayout_probe_timeout_s,
+    resolve_klayout_executable,
+    soft_probe_timeout_s,
+)
 
-_KLAYOUT_EXECUTABLE = "klayout"
-
-KLAYOUT_BINARY_ENV_VAR = "KLT_KLAYOUT_BINARY"
-"""Environment override for the standalone KLayout application (issue #4950),
-the same variable ``klt lvs --engine klayout-runset`` honors."""
+_KLAYOUT_EXECUTABLE = KLAYOUT_EXECUTABLE
 
 
 def _resolve_klayout_executable(
     klayout_binary: str | None,
 ) -> tuple[str, str | None]:
-    """Return ``(executable, override_path)`` for the standalone KLayout app.
-
-    Issue #4950: ``klayout_binary`` (CLI ``--klayout-binary``), then
-    ``$KLT_KLAYOUT_BINARY``, then ``klayout`` on PATH -- via the shared
-    :func:`resolve_tool_binary`, so a named-but-unrunnable override raises
-    :class:`DrcError` naming its source and never falls back to PATH.
-    ``override_path`` is the resolved absolute path when an override was in
-    force, else ``None`` (the executable is then the bare ``klayout``, so a
-    no-override run is unchanged).
+    """Return ``(executable, override_path)`` for the standalone KLayout app:
+    the shared-core :func:`klayout_tools.klayout_app.resolve_klayout_executable`
+    (issues #4950/#8726) bound to :class:`DrcError`, so a named-but-unrunnable
+    override is a DRC error naming its source and never falls back to PATH.
     """
-    if not klayout_binary and not os.environ.get(KLAYOUT_BINARY_ENV_VAR):
-        return _KLAYOUT_EXECUTABLE, None
-    resolved = resolve_tool_binary(
-        "klayout",
-        {"klayout_binary": klayout_binary},
-        option_key="klayout_binary",
-        option_label="--klayout-binary",
-        env_var=KLAYOUT_BINARY_ENV_VAR,
-        request_dir=os.getcwd(),
-        fallback_names=(_KLAYOUT_EXECUTABLE,),
-        error_cls=DrcError,
-        install_hint="Install the standalone KLayout application.",
-    )
-    assert resolved is not None
-    return resolved, resolved
+    return resolve_klayout_executable(klayout_binary, error_cls=DrcError)
 
 
 def _recorded_klayout_binary(exe: str, override: str | None) -> str:
@@ -118,24 +105,8 @@ def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
     )
 
 
-KLAYOUT_VERSION_PROBE_TIMEOUT_S = 15.0
-"""Default wall-clock budget for the ``klayout -v`` version probe (issue
-#2689); :func:`_klayout_probe_timeout_s` resolves the budget actually used."""
-
-KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S = 600.0
-"""Upper bound on the probe budget (issue #8383): ten minutes is already far
-beyond any healthy ``klayout -v``, so a larger value only hides a hang."""
-
-KLAYOUT_PROBE_TIMEOUT_ENV_VAR = "KLT_KLAYOUT_PROBE_TIMEOUT_S"
-"""Host-level override of the probe budget (issue #8383): unset or blank
-keeps :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_S`; otherwise a finite number
-``> 0`` and ``<=`` :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S` (seconds). A
-property of the *host*, not of the deck -- the budget is wall clock, so on
-a loaded shared box it is a scheduling stall, not the binary, that trips it
--- hence an environment variable, the same shape as ``KLT_YOSYS_TIMEOUT_S``."""
-
 _REQUESTED_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
-_REPORTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+_REPORTED_VERSION_RE = REPORTED_VERSION_RE
 
 
 def _parse_requested_klayout_version(value: str) -> tuple[int, ...]:
@@ -161,51 +132,13 @@ def _klayout_version_at_least(
 
 
 def _klayout_probe_timeout_s() -> float:
-    """The wall-clock budget for one ``klayout -v`` probe, resolved afresh on
-    every call from ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` (issue #8383): unset or
-    blank -> :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_S`; else a finite number
-    ``> 0`` and ``<=`` :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S`. An
-    invalid value raises :class:`DrcError` naming the variable, the accepted
-    range and the value -- never silently ignored.
-    """
-    raw = os.environ.get(KLAYOUT_PROBE_TIMEOUT_ENV_VAR, "").strip()
-    if not raw:
-        return KLAYOUT_VERSION_PROBE_TIMEOUT_S
-    value: Any = raw
-    try:
-        value = float(raw)
-    except ValueError:
-        pass
-    if (
-        not is_finite_number(value)
-        or value <= 0
-        or value > KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S
-    ):
-        raise DrcError(
-            f"{KLAYOUT_PROBE_TIMEOUT_ENV_VAR} must be a finite number > 0 and "
-            f"<= {KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S:g} (seconds), the "
-            "wall-clock budget for the 'klayout -v' version probe (default "
-            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}); got {raw!r}"
-        )
-    return value
+    """:func:`klayout_tools.klayout_app.klayout_probe_timeout_s` bound to
+    :class:`DrcError` (issue #8383): an invalid
+    ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` is a DRC error naming the variable."""
+    return klayout_probe_timeout_s(error_cls=DrcError)
 
 
-def _soft_probe_timeout_s() -> float:
-    """:func:`_klayout_probe_timeout_s` for the soft probe (no declared
-    minimum): an invalid ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` falls back to the
-    default budget with a warning instead of failing a run that would
-    otherwise succeed. Emitted through :func:`klayout_tools._warn.warn`, so
-    a ``--format json`` invocation defers the line (issue #6935).
-    """
-    try:
-        return _klayout_probe_timeout_s()
-    except DrcError as exc:
-        _warn.warn(
-            f"klt: warning: {exc} -- ignored because this run declares no "
-            "--min-klayout-version; the 'klayout -v' probe uses the default "
-            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}s budget."
-        )
-        return KLAYOUT_VERSION_PROBE_TIMEOUT_S
+_soft_probe_timeout_s = soft_probe_timeout_s
 
 
 def _host_load_clause() -> str:
@@ -313,32 +246,11 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
 
 
 def _klayout_app_version(binary: str) -> str | None:
-    """The standalone KLayout application's own reported version token
-    (``<binary> -v``, parsed with :data:`_REPORTED_VERSION_RE`), or ``None``
-    if unresolvable -- never raises. The issue #5660 counterpart of
-    ``_provenance.yosys_version`` (issue #2423): ``--engine klayout``
-    records this value as ``provenance.klayout_version`` so the envelope
-    names the binary that ran the deck, never klt's own pip ``klayout``
-    wheel. Fails soft on every failure mode (missing, failed, timed-out,
-    unparseable) because it runs even when no ``--min-klayout-version``
-    floor was declared. Sits here rather than beside ``yosys_version`` so
-    it shares this module's regex and budget instead of importing them
-    across the ``drc`` -> ``_provenance`` edge. The budget is the same
-    ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` the strict probe honours (issue #8383),
-    resolved by :func:`_soft_probe_timeout_s`.
-    """
-    budget = _soft_probe_timeout_s()
-    try:
-        probe = subprocess.run(
-            [binary, "-v"],
-            capture_output=True,
-            text=True,
-            timeout=budget,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if probe.returncode != 0:
-        return None
-    output = ((probe.stdout or "") + "\n" + (probe.stderr or "")).strip()
-    match = _REPORTED_VERSION_RE.search(output)
-    return match.group(0) if match else None
+    """The standalone KLayout application's own reported version token, or
+    ``None`` if unresolvable -- never raises. The issue #5660 counterpart of
+    ``_provenance.yosys_version``: ``--engine klayout`` records this value as
+    ``provenance.klayout_version``. Delegates to the shared-core
+    :func:`klayout_tools.klayout_app.klayout_app_version` (issue #8726), the
+    same probe ``klt env-provenance check-engine`` and the runset launcher
+    use, so all three honour ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` alike."""
+    return klayout_app_version(binary)

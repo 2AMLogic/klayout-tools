@@ -41,21 +41,15 @@ from .sim_batch_contract import (
 class BatchJobInput:
     """One file uploaded to ``s3://<bucket>/<jobs>/<id>/inputs/<name>``.
 
-    Exactly one of ``local_path`` (an existing file) or ``content`` (a
-    string written to a temp file first) must be given. ``label`` is a short
-    human-readable name used only in an upload failure's message.
-
-    ``name`` must be a relative name that stays inside ``inputs/`` -- the
-    same rule (and the same validator)
-    ``remote_transport.JobInput.remote_name`` applies, since the same
-    netlist-declared ``.include``/``.inc`` closure feeds both transports
-    (issue #2485).
+    Supply either a local path or captured content (UTF-8 text or raw bytes).
+    The relative name must stay inside ``inputs/``, as for an SSH job input.
+    The label identifies the file in upload errors.
     """
 
     name: str
     label: str
     local_path: str | None = None
-    content: str | None = None
+    content: str | bytes | None = None
 
     def __post_init__(self) -> None:
         if (self.local_path is None) == (self.content is None):
@@ -83,11 +77,17 @@ class BatchJobInput:
         # Never empty: `dest` is always at least one segment under
         # `inputs_root`, and a `name` may carry subdirectories of its own.
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if self.local_path is None:
-            with open(dest, "w", encoding="utf-8") as handle:
-                handle.write(self.content or "")
-        else:
+        if self.local_path is not None:
             shutil.copyfile(self.local_path, dest)
+        else:
+            assert self.content is not None
+            data = (
+                self.content.encode("utf-8")
+                if isinstance(self.content, str)
+                else self.content
+            )
+            with open(dest, "wb") as handle:
+                handle.write(data)
 
 
 @dataclass(frozen=True)
@@ -412,6 +412,10 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
         "temperature_param" in (request.get("corners") or {})
     ),
     "options.ngspice_init": _uses_option("ngspice_init"),
+    # Deck-list-scoped (issue #9024): a use only when the request is a deck list too.
+    "decks[] options.ngspice_init": lambda request: (
+        bool(request.get("decks")) and _uses_option("ngspice_init")(request)
+    ),
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),
@@ -490,10 +494,3 @@ def _missing_runner_features(
         elif step_probe != "supported" and not missing:
             return None
     return missing
-
-
-#: Filename the worker capture writes under ``$EDA_OUTPUT_DIR`` (issue #2834):
-#: what the *job instance* actually resolved -- simulator binary and banner,
-#: PDK variant revision stamp, CPU model, ``OMP_NUM_THREADS``, a worker-local
-#: image manifest when present. Written by the same runner preflight that
-#: writes :data:`BATCH_RUNNER_IDENTITY_FILENAME`; absent on older workers.

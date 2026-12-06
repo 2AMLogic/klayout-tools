@@ -47,16 +47,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .equiv import (
+from ._yosys_error_messages import yosys_error_message
+from .equiv_transition_map import plan
+from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
+from .equiv_yosys import (
     _classify_sat_result,
     _parse_signal_table,
     _run_yosys_subprocess,
     _side_prep_lines,
     _write_yosys_log,
-    yosys_error_message,
 )
-from .equiv_transition_map import plan
-from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory.
 ANALYSIS_SCRIPT = "equiv_seq_transition_analysis.ys"
@@ -71,9 +71,9 @@ PROOF_LOG = "equiv_seq_transition.log"
 class TransitionOutcome:
     """What the transition stage established. ``status`` is ``proven``,
     ``not_proven``, ``unsupported`` or ``inconclusive``; ``block`` is the
-    report's ``transition_check`` object; ``diagnostic`` is the one
-    ``diagnostics`` entry the stage contributes; a path is ``None`` for
-    whatever the stage never wrote."""
+    report's ``transition_check`` object, carrying ``elapsed_s`` as well
+    (#8204); ``diagnostic`` is the one ``diagnostics`` entry the stage
+    contributes; a path is ``None`` for whatever the stage never wrote."""
 
     status: str
     elapsed_s: float
@@ -82,6 +82,17 @@ class TransitionOutcome:
     miter_path: str | None = None
     script_path: str | None = None
     log_path: str | None = None
+
+    def terminal_diagnostic(self) -> dict[str, str]:
+        """Explain a fallback when the stage-1 timeout rules out stage 2; a
+        proven outcome has nothing to explain and keeps its own diagnostic."""
+        if self.status == "proven":
+            return dict(self.diagnostic)
+        summary = _fallback_summary(self.status, self.block["reason"])
+        return {
+            **self.diagnostic,
+            "message": f"{summary}. Stage 2 was skipped after the stage 1 timeout.",
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -194,6 +205,9 @@ def _outcome(
     diagnostic: dict[str, str],
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
+    # The stage's own elapsed time rides on every block (#8204), so a report
+    # can be split between its stages: the envelope's `elapsed_s` is the sum.
+    block["elapsed_s"] = elapsed_s
     return TransitionOutcome(
         status,
         elapsed_s,
@@ -202,6 +216,13 @@ def _outcome(
         paths["miter_path"],
         paths["script_path"],
         paths["log_path"],
+    )
+
+
+def _fallback_summary(status: str, reason: str) -> str:
+    return (
+        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
+        "not a mismatch verdict by itself"
     )
 
 
@@ -217,11 +238,8 @@ def _fallback(
         "not_proven": ("info", "equiv_transition_not_proven"),
         "unsupported": ("info", "equiv_transition_unsupported"),
     }.get(status, ("warning", "equiv_transition_inconclusive"))
-    message = (
-        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
-        "not a mismatch verdict by itself; the bounded counterexample "
-        "search (stage 2) decides"
-    )
+    summary = _fallback_summary(status, reason)
+    message = f"{summary}; the bounded counterexample search (stage 2) decides"
     return _outcome(
         status,
         elapsed_s,

@@ -68,18 +68,15 @@ blocked eleven otherwise-approved PRs. This script therefore reads each job's
 the `" (cache miss only)"` rebuild steps that actually *ran* -- plus that job's
 own `actions/cache` restore/save steps, whose retry time the same outage
 inflates -- from the job's compute figure, and reports the miss explicitly.
-Nothing else is subtracted: a slower pytest step still breaches, exactly as
-before. `scripts/fetch_ci_wall_clock_history.py` applies the same subtraction
-(this module's `measure_cache_miss`) to every history run, so the rolling
-baseline and the judged run are the same kind of number.
+The history fetcher uses the same step measurements for its rolling baseline.
 
 **Checkout is fixed setup, not compute** (issue #5964). A job's wall time also
 includes its `actions/checkout` step(s), and on 2026-11-16 one stalled at 313 s
 on a single runner while the five sibling jobs of the same run took 4-6 s -- a
 job with ~29 s of normal cargo work, reported as a "compute breach". That time
 (`measure_checkout`, shared with the history fetcher) is excluded from every
-job's compute figure *always*, with anything above 60 s named as a stall; as
-with the cache miss, nothing else is excluded.
+job's compute figure. The gap between the final `Complete job` step and the
+job's completion also counts only toward elapsed wall time (#8853).
 
 Exit codes (mirroring `scripts/check-release-lag.sh`'s tiering):
 
@@ -134,6 +131,7 @@ from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
     measure_checkout,
+    measure_terminal_gap,
 )
 
 # The budget file's own schema (`.github/ci-wall-clock-budget.json`). Still 1:
@@ -227,10 +225,8 @@ class HistoryRun:
 class JobTiming:
     """One job's timing, with non-compute time held separately.
 
-    `seconds` is the **compute** figure -- the number compared against the
-    budget -- and deliberately excludes `cache_miss_seconds` (#2617) and
-    `checkout_seconds` (#5964). `total_seconds` is what the GitHub UI shows
-    for the job.
+    `seconds` is compared against the compute budget. `total_seconds`
+    includes checkout, cache-miss recovery and the gap after the final step.
     """
 
     name: str
@@ -242,6 +238,7 @@ class JobTiming:
     cache_miss_seconds: int = 0
     cache_miss_steps: tuple[str, ...] = ()
     checkout_seconds: int = 0
+    terminal_gap_seconds: int = 0
 
     @property
     def over_budget(self) -> bool:
@@ -249,7 +246,12 @@ class JobTiming:
 
     @property
     def total_seconds(self) -> int:
-        return self.seconds + self.cache_miss_seconds + self.checkout_seconds
+        return (
+            self.seconds
+            + self.cache_miss_seconds
+            + self.checkout_seconds
+            + self.terminal_gap_seconds
+        )
 
     @property
     def cache_missed(self) -> bool:
@@ -709,11 +711,8 @@ def measure_jobs(
     job itself, since it measures the run it belongs to) and jobs whose
     conclusion carries no duration are dropped.
 
-    Each job's `steps[]`, when the payload carries them, are used to split its
-    duration into compute and the non-compute slices (#2617 cache-miss
-    recovery, #5964 `actions/checkout`); only the compute half is compared
-    against the budget. The exclusions are clamped to the job's own seconds,
-    so the compute figure can never go negative.
+    Charge time up through the final recorded step, less checkout and
+    cache-miss recovery. Keep the full job envelope for wall-clock reporting.
     """
     per_job_budgets = budget.get("jobs", {})
     default_budget = budget["default_job_budget_seconds"]
@@ -745,10 +744,11 @@ def measure_jobs(
             raise CannotRun(f"budget for job {name!r} is not a positive integer")
         cache_seconds, cache_steps = measure_cache_miss(job)
         checkout_seconds, _ = measure_checkout(job)
-        # Steps can overlap the job's own bounds by a second of rounding;
-        # never let the excluded slice exceed the job itself.
+        terminal_gap = measure_terminal_gap(job, start, end)
+        seconds -= terminal_gap
+        # Rounded or overlapping steps can exceed the remaining job duration.
         cache_seconds = min(cache_seconds, seconds)
-        checkout_seconds = min(checkout_seconds, max(0, seconds - cache_seconds))
+        checkout_seconds = min(checkout_seconds, seconds - cache_seconds)
         timings.append(
             JobTiming(
                 name,
@@ -757,6 +757,7 @@ def measure_jobs(
                 cache_miss_seconds=cache_seconds,
                 cache_miss_steps=cache_steps,
                 checkout_seconds=checkout_seconds,
+                terminal_gap_seconds=terminal_gap,
             )
         )
         starts.append(start)
@@ -1163,10 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
     # can say so rather than presenting a job-span number as the real thing.
     wall_start = started_at if includes_queue else first_start
     wall_clock_seconds = max(0, int((last_end - wall_start).total_seconds()))
-    # Compute only: per JobTiming, `seconds` already has each job's
-    # cache-miss recovery time (#2617) split off into `cache_miss_seconds`.
-    # Wall clock is deliberately NOT adjusted -- it measures the run as it
-    # really elapsed, and its breach is report-only anyway.
+    # The run window above includes all the time excluded from job compute.
     total_seconds = sum(t.seconds for t in timings)
     total_cache_miss_seconds = sum(t.cache_miss_seconds for t in timings)
     total_checkout_seconds = sum(t.checkout_seconds for t in timings)
@@ -1200,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             "total_job_budget_basis": total_basis,
             "total_cache_miss_seconds": total_cache_miss_seconds,
             "total_checkout_seconds": total_checkout_seconds,
+            "total_terminal_gap_seconds": sum(t.terminal_gap_seconds for t in timings),
             "run_wall_clock_seconds": wall_clock_seconds,
             "run_wall_clock_budget_seconds": budget["run_wall_clock_budget_seconds"],
             "run_wall_clock_includes_queue": includes_queue,
@@ -1222,6 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
                     "cache_miss_seconds": t.cache_miss_seconds,
                     "cache_miss_steps": list(t.cache_miss_steps),
                     "checkout_seconds": t.checkout_seconds,
+                    "terminal_gap_seconds": t.terminal_gap_seconds,
                 }
                 for t in sorted(timings, key=lambda t: -t.seconds)
             ],

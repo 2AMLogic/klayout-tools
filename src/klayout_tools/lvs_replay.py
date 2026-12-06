@@ -8,10 +8,13 @@ Portable conversion inputs are resolved on the verifying host.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
 from .pdk import PdkNotFoundError, find_pdk
@@ -177,13 +180,46 @@ def rerun_with_conversion_paths(
     )
 
 
-def _constant_nets_replay_hints(committed: dict[str, Any]) -> dict[str, Any]:
-    """``{"hints": {"constant_nets": {...}}}`` when the committed report
-    echoed applied bindings, else ``{}`` (issue #3014)."""
+def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
+    """``{"hints": {...}}`` rebuilding every echoed ``request.hints`` entry
+    from the committed report -- ``constant_nets`` from
+    ``constant_nets_applied`` (issue #3014) and ``same_nets`` from
+    ``same_nets_applied`` (issue #8670) -- as one ``hints`` dict, so neither
+    replay overwrites the other; ``{}`` when the report echoed neither.
+
+    A recorded pair list is passed through as given (shallow-copied), so a
+    malformed committed entry is rejected by the hint parser on replay rather
+    than silently becoming a valid one. The other ``request.hints`` entries
+    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
+    echoed and stay best-effort.
+    """
+    hints: dict[str, Any] = {}
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
-        return {"hints": {"constant_nets": dict(applied)}}
-    return {}
+        hints["constant_nets"] = dict(applied)
+    pairs = committed.get("same_nets_applied")
+    if isinstance(pairs, list) and pairs:
+        hints["same_nets"] = list(pairs)
+    return {"hints": hints} if hints else {}
+
+
+def _same_nets_echo(pairs) -> dict[str, Any]:
+    """``{"same_nets_applied": [[layout_net, reference_net], ...]}`` for the
+    ``hints.same_nets`` pairs a run declared (issue #8670), else ``{}``.
+
+    Records what was *declared*, in declaration order, whether the comparer
+    confirmed each pair or refused it -- so the echo rides every non-error
+    status and ``--rerun`` can rebuild the compare the report describes.
+    Absent for no pairs, keeping every other report byte-identical. The
+    values are JSON lists, never the tuples ``_apply_hints`` returns.
+    """
+    if not pairs:
+        return {}
+    return {
+        "same_nets_applied": [
+            [layout_net, reference_net] for layout_net, reference_net in pairs
+        ]
+    }
 
 
 def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
@@ -260,3 +296,65 @@ def _layout_conversion_replay(
         if isinstance(echoed.get(key), dict):
             spec[key] = dict(echoed[key])
     return spec
+
+
+#: The two categories whose ``device.layout`` may carry KLayout's anonymous
+#: per-run device counter (issue #8736). Every other mismatch category keeps
+#: its existing comparison rule.
+_ANONYMOUS_HANDLE_CATEGORIES = (
+    "device.parameter_tolerated",
+    "device.parameter_excluded",
+)
+#: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
+#: through ``spice_safe_net_name`` (the spelling LVS reports carry).
+_ANONYMOUS_HANDLE = re.compile(r"\\?\$[1-9][0-9]*")
+
+
+def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
+    """The ``--rerun`` / ``klt evidence canonicalize --kind lvs`` view of an LVS
+    report (issue #8736): for an extracted layout, ``device.layout`` of every
+    ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
+    that holds an anonymous handle (``\\$70``) reads as
+    a JSON object distinct from every named string. KLayout allocates handles
+    per run, so an unchanged replay could renumber them and report ``drifted``.
+
+    Within each affected category, order disclosures by reference device
+    and remaining content. The raw report keeps the writer's handle-based order
+    and its diagnostic names. Reapplying the view gives the same result.
+    """
+    # A SPICE instance such as R$17 has the same reported name as an extraction counter.
+    if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
+        return report
+    mismatches = report.get("mismatches")
+    if not isinstance(mismatches, list):
+        return report
+    normalized = mismatches.copy()
+    for category in _ANONYMOUS_HANDLE_CATEGORIES:
+        positions = []
+        has_anonymous = False
+        for index, entry in enumerate(mismatches):
+            if not isinstance(entry, dict) or entry.get("category") != category:
+                continue
+            device = entry.get("device")
+            if not isinstance(device, dict):
+                continue
+            positions.append(index)
+            layout = device.get("layout")
+            if isinstance(layout, str) and _ANONYMOUS_HANDLE.fullmatch(layout):
+                normalized[index] = {
+                    **entry,
+                    "device": {**device, "layout": {"anonymous": True}},
+                }
+                has_anonymous = True
+        if has_anonymous:
+            # Match by reference first so an explicit layout rename stays on its
+            # own row. The full disclosure breaks ties across parameters and values.
+            ordered = sorted(
+                (normalized[i] for i in positions),
+                key=lambda row: json.dumps(
+                    [row["device"].get("reference"), row], sort_keys=True
+                ),
+            )
+            for index, entry in zip(positions, ordered, strict=True):
+                normalized[index] = entry
+    return {**report, "mismatches": normalized}

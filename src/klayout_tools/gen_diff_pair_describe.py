@@ -12,10 +12,13 @@ the same reason in reverse.
 The strap additions (issue #5557) live here because this is where a
 ``diff_pair`` request is validated and its report built: ``strap_splits``
 requires ``gate_contact`` (the gate strap lands on the gate pads' local
-metal -- bare-poly gates have nothing to strap onto) and a device width the
-four S/D strap tracks can fit; with the strap active the report carries
-exactly one ``Q1_S``-style port triple per device, positioned on the drawn
-strap rails, instead of one triple per sub-instance.
+metal -- bare-poly gates have nothing to strap onto) and a device width at
+least :data:`~klayout_tools.gen_diff_pair_strap.STRAP_CHANNEL_MIN_W_UM`
+(the narrow-device floor, issue #8610 -- at or above the older
+``STRAP_MIN_W_UM`` the S/D tracks sit inside the pads, below it they ride a
+channel under them); with the strap active the report carries exactly one
+``Q1_S``-style port triple per device, positioned on the drawn strap rails,
+instead of one triple per sub-instance.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from typing import Any
 
 def _validate_strap_params(params: dict[str, Any]) -> None:
     from .gen_base import GenError
-    from .gen_diff_pair_strap import STRAP_MIN_W_UM
+    from .gen_diff_pair_strap import STRAP_CHANNEL_MIN_W_UM
 
     if params["strap_splits"]:
         # Family coverage is rejected in `_diff_pair_layer_params` (it is the
@@ -37,13 +40,76 @@ def _validate_strap_params(params: dict[str, Any]) -> None:
                 "pads' local metal, and a bare-poly gate has no metal pad "
                 "to land the strap's mcon on (issue #5557)"
             )
-        if params["w_um"] < STRAP_MIN_W_UM:
+        if params["w_um"] < STRAP_CHANNEL_MIN_W_UM:
             raise GenError(
                 f"generator 'diff_pair': params.strap_splits requires "
-                f"params.w_um >= {STRAP_MIN_W_UM} -- the four S/D strap "
-                "tracks must fit centred inside the S/D pads' height, and "
-                f"the pads are only {params['w_um']}um tall (issue #5557)"
+                f"params.w_um >= {STRAP_CHANNEL_MIN_W_UM} -- every S/D strap "
+                "mcon lands on a local-metal stub below its S/D pad, so the "
+                "pad itself must fit its enclosed contact, and w_um is "
+                f"{params['w_um']}um (issue #8610)"
             )
+
+
+def _mos_terminal_ports(
+    unit: dict[str, Any],
+    prefix: str,
+    metal_layer: dict[str, Any],
+    gate_layer: dict[str, Any],
+    origin_um: tuple[float, float] = (0.0, 0.0),
+    *,
+    copy_layers: bool = False,
+) -> list[dict[str, Any]]:
+    """``<prefix>_S``/``<prefix>_D``/``<prefix>_G`` for one MOS unit device
+    whose cell origin is ``origin_um`` -- the S, D, G order, unit-coordinate
+    keys, reported widths and 180/0/90 directions the unstrapped ``diff_pair``
+    cells, their flanking dummies and ``esd_device``'s ``M1`` all share
+    (issue #8815). Each caller keeps its own cells and their order; this
+    builds one triple. Ports share ``metal_layer``/``gate_layer`` by
+    reference unless ``copy_layers`` gives each its own layer dict."""
+    ox, oy = origin_um
+    ports: list[dict[str, Any]] = []
+    for suffix, xy_key, layer, width_key, direction in (
+        ("S", "s_xy", metal_layer, "height_um", 180),
+        ("D", "d_xy", metal_layer, "height_um", 0),
+        ("G", "g_xy", gate_layer, "g_width_um", 90),
+    ):
+        px, py = unit[xy_key]
+        ports.append(
+            {
+                "name": f"{prefix}_{suffix}",
+                "net": None,
+                "layer": dict(layer) if copy_layers else layer,
+                "x_um": ox + px,
+                "y_um": oy + py,
+                "width_um": unit[width_key],
+                "direction_deg": direction,
+            }
+        )
+    return ports
+
+
+def _dummy_ports(
+    info: dict[str, Any], metal_layer: dict[str, Any], gate_layer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """``D<k>_S``/``D<k>_D``/``D<k>_G`` for each flanking dummy (issue
+    #8609), ``k`` from 0 in row-major, left-to-right order -- the
+    ``mos_array`` ``dummy_ports`` convention (#2904). Each port sits on the
+    dummy's own drawn pad (never a strap rail), so a tie-off can land on it
+    independently of the active devices' nets."""
+    ordered = sorted(info["dummy_cells"], key=lambda c: (c["row"], c["col"]))
+    ports: list[dict[str, Any]] = []
+    for k, c in enumerate(ordered):
+        ports.extend(
+            _mos_terminal_ports(
+                info["unit"],
+                f"D{k}",
+                metal_layer,
+                gate_layer,
+                (c["x0_um"], c["y0_um"]),
+                copy_layers=True,
+            )
+        )
+    return ports
 
 
 def _diff_pair_validate(params: dict[str, Any]) -> None:
@@ -62,6 +128,8 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
         raise GenError("generator 'diff_pair': params.l_um must be > 0")
     if params["splits"] < 1:
         raise GenError("generator 'diff_pair': params.splits must be >= 1")
+    if params["dummy"] < 0:
+        raise GenError("generator 'diff_pair': params.dummy must be >= 0")
     if params["flavor"] not in ("nfet", "pfet"):
         raise GenError("generator 'diff_pair': params.flavor must be 'nfet' or 'pfet'")
     if params["ring_padding_um"] < 0:
@@ -91,6 +159,7 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
             row_spacing_um=params["row_spacing_um"],
             gate_contact=params["gate_contact"],
             pitch_x_um=params["pitch_x_um"],
+            dummy=params["dummy"],
         )
     )
     _validate_ring_gap(
@@ -103,19 +172,34 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
     )
 
 
+def _strap_notes(info: dict[str, Any]) -> list[str]:
+    """Describe the active strap rails and their optional S/D channel."""
+    from .gen_diff_pair_strap import STRAP_MIN_W_UM
+
+    if info["strap"] is None:
+        return []
+    notes = [
+        "params.strap_splits is on -- each device's splits are strapped "
+        "in-cell on met1 and ports[] carries one S/D/G triple per device "
+        "on the strap rails (metal2 role), not one triple per sub-instance"
+    ]
+    if info["strap_sd_channel_um"] > 0.0:
+        notes.append(
+            f"params.w_um is below the centred S/D track floor ({STRAP_MIN_W_UM} "
+            "um), so the S/D strap rails ride a channel under each row's "
+            "pads, every S/D pad reaching its rail through a local-metal "
+            "stub; the cell is taller by the two channels (issue #8610)"
+        )
+    return notes
+
+
 def _diff_pair_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    from .gen import (
-        GUARD_RING_DEFAULT_WIDTH_UM,
-        MIN_SAME_LAYER_SPACING_UM,
-        _grid_snapped,
-    )
+    from .gen import MIN_SAME_LAYER_SPACING_UM, _grid_snapped
     from .gen_describe import (
         _mfg_grid_warnings,
         _pitch_hints_and_warnings,
-        _ring_gap_notes,
-        _ring_ports,
         _sd_implant_hints,
         _tap_pad_ports,
         _tap_reach_um,
@@ -124,22 +208,23 @@ def _diff_pair_describe(
     from .gen_diff_pair import _diff_pair_layout
     from .gen_diff_pair_strap import _STRAP_RAIL_H_UM
     from .gen_layer_params import (
-        _PDK_ROLE_LAYERS,
+        PDK_ROLE_LAYERS,
         _contact_gate_extra_offset_um,
         _gate_bottom_endcap_um,
         _gate_pad_clearance_um,
         _gate_top_endcap_um,
-        _pdk_family,
         mfg_grid_um,
+        pdk_family,
     )
+    from .gen_ring_ports import _optional_guard_ring_report
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     # The strap geometry is drawn on the grid `_device_layer_params` threads
     # to the PCell (`pcell.mfg_grid_um`, resolved from the *contact* role),
     # and the ports reported here must sit on that drawn metal -- so this must
     # be the same source, not the metal2 role's own grid, which differs on
     # some families (sg13g2: contact 0.005, metal2 none).
-    strap_grid_um = mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact"))
+    strap_grid_um = mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact"))
     info = _diff_pair_layout(
         params["w_um"],
         params["l_um"],
@@ -161,10 +246,11 @@ def _diff_pair_describe(
         strap_splits=params["strap_splits"],
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
+        dummy=params["dummy"],
     )
     unit = info["unit"]
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
-    poly_pair = _PDK_ROLE_LAYERS[family]["poly"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
+    poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     # `metal`/`poly` are the roles every supported family draws the device
     # on -- the table's `| None` values cover genuinely optional roles
     # (`well`, `metal2`, ...), not these two.
@@ -186,7 +272,7 @@ def _diff_pair_describe(
         # `metal2` role is only read here, under the strap guard -- an
         # unstrapped request never touches it -- and the strap cannot be
         # present unless the family's deck defines the layer it was drawn on.
-        strap_metal_pair = _PDK_ROLE_LAYERS[family]["metal2"]
+        strap_metal_pair = PDK_ROLE_LAYERS[family]["metal2"]
         assert strap_metal_pair is not None
         strap_metal_layer = {
             "layer": strap_metal_pair[0],
@@ -207,82 +293,52 @@ def _diff_pair_describe(
                 }
             )
     else:
-        sx, sy = unit["s_xy"]
-        dx, dy = unit["d_xy"]
-        gx, gy = unit["g_xy"]
         for c in info["cells"]:
             device_num = 1 if c["label"] == "A" else 2
             base = f"{prefix}{device_num}_{c['n']}"
-            ports.append(
-                {
-                    "name": f"{base}_S",
-                    "net": None,
-                    "layer": metal_layer,
-                    "x_um": c["x0_um"] + sx,
-                    "y_um": c["y0_um"] + sy,
-                    "width_um": unit["height_um"],
-                    "direction_deg": 180,
-                }
-            )
-            ports.append(
-                {
-                    "name": f"{base}_D",
-                    "net": None,
-                    "layer": metal_layer,
-                    "x_um": c["x0_um"] + dx,
-                    "y_um": c["y0_um"] + dy,
-                    "width_um": unit["height_um"],
-                    "direction_deg": 0,
-                }
-            )
-            ports.append(
-                {
-                    "name": f"{base}_G",
-                    "net": None,
-                    "layer": gate_layer,
-                    "x_um": c["x0_um"] + gx,
-                    "y_um": c["y0_um"] + gy,
-                    "width_um": unit["g_width_um"],
-                    "direction_deg": 90,
-                }
+            ports.extend(
+                _mos_terminal_ports(
+                    unit,
+                    base,
+                    metal_layer,
+                    gate_layer,
+                    (c["x0_um"], c["y0_um"]),
+                )
             )
 
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
+    if params["dummy_ports"]:
+        ports.extend(_dummy_ports(info, metal_layer, gate_layer))
+
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
+    )
+    ports.extend(ring_ports)
 
     # Contacted well/substrate tie pads a ring-less gf180mcu array draws (#4143).
     ports.extend(_tap_pad_ports(info["tap_pads"], metal_layer))
 
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
-    )
     if not params["add_guard_ring"]:
         notes.append(
             "no guard ring drawn (params.add_guard_ring is false) -- isolation from "
             "adjacent structures is the caller's responsibility"
         )
-    if params["flavor"] == "pfet" and _PDK_ROLE_LAYERS[family]["well"] is None:
+    if params["flavor"] == "pfet" and PDK_ROLE_LAYERS[family]["well"] is None:
         notes.append(
             f"params.flavor is 'pfet' but the resolved PDK family ('{family}') has "
             "no well layer checked by its curated DRC deck -- no well shape was drawn"
         )
-    if strap is not None:
+    if info["dummy_cells"]:
         notes.append(
-            "params.strap_splits is on -- each device's splits are strapped "
-            "in-cell on met1 and ports[] carries one S/D/G triple per device "
-            "on the strap rails (metal2 role), not one triple per sub-instance"
+            f"params.dummy is {params['dummy']} -- "
+            f"{len(info['dummy_cells'])} flanking dummy unit devices are drawn "
+            "(not counted in device_count); tie their terminals off "
+            + (
+                "via the D<k>_* ports"
+                if params["dummy_ports"]
+                else "after setting params.dummy_ports to report them"
+            )
         )
+    notes.extend(_strap_notes(info))
 
     voltage_flavor_hints = _voltage_flavor_hints(family, params, notes)
     sd_implant_hints = _sd_implant_hints(family, params, notes)
@@ -348,13 +404,13 @@ def _diff_pair_layer_params(
     from .gen_layer_mv_ring import apply_hv_mark_margins
     from .gen_layer_params import (
         _device_layer_params,
-        _pdk_family,
         _reject_deferred_family,
         _ring_layer_params,
         _role_layer_info,
+        pdk_family,
     )
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _reject_deferred_family("diff_pair", family)
     strap_wanted = bool(params.get("strap_splits"))
     strap_metal = _role_layer_info(family, "metal2")
@@ -383,4 +439,4 @@ def _diff_pair_layer_params(
     layer_params["strap_via_layer"] = (
         strap_via if strap_via is not None else kdb.LayerInfo(0, 0)
     )
-    return apply_hv_mark_margins(layer_params, _pdk_family(pdk_info["variant"]), params)
+    return apply_hv_mark_margins(layer_params, pdk_family(pdk_info["variant"]), params)

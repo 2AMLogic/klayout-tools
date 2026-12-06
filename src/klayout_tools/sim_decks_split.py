@@ -104,13 +104,16 @@ def merge_reports(
 ) -> dict[str, Any]:
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
-    shards and keeping the first slice's pool diagnostic, when any slice
-    reported one."""
+    shards and keeping the first slice's pool diagnostic and report-level
+    ``diagnostics[]``, when any slice reported one."""
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
     base = reports[0]
+    diagnostics: list[dict[str, Any]] = next(
+        (r["diagnostics"] for r in reports if r.get("diagnostics")), []
+    )
     environment = dict(base.get("environment") or {})
     engine_version = next(
         (
@@ -141,6 +144,7 @@ def merge_reports(
         "outdir": os.path.abspath(outdir),
         "backend": "batch",
         "environment": environment,
+        **({"diagnostics": diagnostics} if diagnostics else {}),
     }
 
 
@@ -217,7 +221,11 @@ def run_split(
             sim_batch.launch_job(config, job_id, on_phase=partial(manifest.mark, index))
             manifest.mark(index, "launched")
             report = sim_decks._collect_decks_batch(
-                config, job_id, worker, outdir=outdir
+                config,
+                job_id,
+                worker,
+                outdir=outdir,
+                prelaunch=config.feature_diagnostic,
             )
             manifest.mark(index, "collected")
             state = "collected" if report.get("status") == "pass" else "failed"

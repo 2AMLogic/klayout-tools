@@ -1,1 +1,0 @@
-- `klt drc --engine klayout --keep-deck-artifacts DIR` keeps the raw report database and both full deck logs from the same run. The JSON report records each file’s SHA-256 and byte count (#8137).

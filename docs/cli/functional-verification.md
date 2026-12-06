@@ -660,9 +660,17 @@ user entry *named* `klt_init_seed` is a request error (see
   first cycle is lost on release; write stimulus after it. The testbench must
   drive a clock, and — for flops with a reset pin — keep that pin driven
   (an undriven `RESET_B` is `x`, and the real UDPs then capture `x`).
-- Hard macros (SRAM, IP), scan cells, and sequential cells whose model has no
+- Hard macros (SRAM, IP), scan cells, flops with a synchronous data-enable
+  pin (`DE`, sky130's `edfxtp`), and sequential cells whose model has no
   `D` or clock/enable pin are exit 1 naming the instance — never silently
-  skipped. Memory-macro arrays are not initialised.
+  skipped. Memory-macro arrays are not initialised. An enable flop is
+  refused (reason `enable_cell`, issue #8857) rather than driven: it
+  captures `D` only while `DE` is 1 at the clock edge, and a `DE` that is
+  itself derived from state being seeded on that same edge (the
+  hold-or-update register synthesis maps to an enable flop) is still `x`
+  at the capture edge — the flop would come out unknown while the report
+  counted it as driven. `DE` is not forced alongside `D` because the enable
+  net often carries another flop's `Q`, which a force would overwrite.
 - `engine: "verilator"` (no hierarchical `force` of cell-model pins) is exit 1,
   as is the combination with `--mutations` (not designed: the isolated
   per-mutant builds do not carry the shim).
@@ -1922,6 +1930,35 @@ The assembled ASAP7 root maps the five `AO`, `INVBUF`, `OA`, `SEQ` and
 "asap7sc7p5t_rvt"}` serves `klt synthesize`, `klt place-and-route`,
 `klt sta` and gate-level `klt functional-verification` from one root. The
 `pdk_cell_library_mismatch` check below applies on this route too.
+
+**ASAP7 gate-level models without a checkout (issue #8772).** When only the
+simulation models are needed, `klt pdk asap7-models` fetches the five pinned
+RVT/TT models into the klt cache, checks every file against the SHA-256
+values klt ships, and prints a root with the same
+`views.asap7sc7p5t_rvt.verilog` list the assembler writes — no ASAP7 clone,
+no 7-Zip, and no model path in the request:
+
+```sh
+ROOT="$(klt pdk asap7-models --format json | jq -r .root)"
+```
+
+```json
+{
+  "engine": "icarus",
+  "sources": ["nand2_gate.v", "tb_nand2.v"],
+  "hdl_toplevel": "nand2_gate",
+  "testbench": {"verilog_top": "tb_nand2", "pass_marker": "PASS", "fail_marker": "FAIL"},
+  "pdk": {"variant": "asap7", "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292", "cell_library": "asap7sc7p5t_rvt"}
+}
+```
+
+Run from any project directory, that request compiles the five models from
+the shared root ahead of `sources`, without copying them into the project;
+they appear in `environment.sources` as five `external` entries carrying the
+model digests. A cached root is re-checked on every run, and a missing or
+changed model is fetched again — see
+[`klt pdk asap7-models`](pdk.md#klt-pdk-asap7-models) for the payload, the
+`--from`/`--cache-dir` flags and the acquisition error codes.
 
 The CLI's `--pdk`/`--pdk-root` override `pdk.variant`/`pdk.root`
 respectively (the sibling-verb precedence); `cell_library` comes from the

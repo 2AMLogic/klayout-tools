@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .extract_base import ExtractError
@@ -124,6 +125,42 @@ def layout_nwell_body_bindings(
 #: conductor under it.
 WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR = "abstract-well-conductor"
 
+#: ``power_connectivity.substrate_pin_method.method`` (issue #8325): a flat
+#: transistor-level extraction of the same GDS answered the substrate-layer
+#: pin from every NMOS device's bulk net -- the abstract extraction binds it
+#: to the deck's synthesized substrate global, which cannot tell a tied
+#: substrate from an untied one.
+SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK = "flat-device-bulk"
+
+
+def _observed_substrate_pin_cells(
+    expected_nets: dict[str, str] | None,
+    substrate_layer_pins: frozenset[tuple[str, str]],
+    excluded_pins: list[dict[str, Any]],
+) -> dict[str, frozenset[str]]:
+    """``{pin: {MASTER, ...}}`` (masters upper-cased) for every
+    ``expected_nets`` key that names a substrate-layer LEF pin **a placed
+    instance carries** (issue #8325): the pins the flat bulk-net analysis is
+    run for, and for each the cells whose own devices may answer it.
+
+    Read off ``excluded_pins`` -- built from the instances the layout netlist
+    actually holds -- and narrowed to the ``(master, pin)`` pairs the LEF
+    draws on a substrate layer, so a pin only an unplaced macro declares, or
+    a master that merely shares the name, is never selected. Empty when
+    ``expected_nets`` is ``None`` or names no such pin -- which is what keeps
+    the flat extraction from running on every other ``klt lvs``."""
+    found: dict[str, frozenset[str]] = {}
+    for entry in excluded_pins:
+        pin = entry["pin"]
+        cells = frozenset(
+            cell.upper()
+            for cell in entry["cells"]
+            if (cell.upper(), pin) in substrate_layer_pins
+        )
+        if pin in (expected_nets or {}) and cells:
+            found[pin] = cells
+    return found
+
 
 def _power_pin_connections(
     layout_netlist: Any,
@@ -176,6 +213,39 @@ def _power_pin_connections(
     return rows
 
 
+#: Issue #9056: how many instance names the refusal of a ``same_as`` anchor
+#: that resolved to no row lists before truncating (``... and N more``). A
+#: real rail carries hundreds of instances and the caller needs only to
+#: recognise the spelling they meant; the remainder is counted, never dropped.
+_SAME_AS_CARRIER_SAMPLE_LIMIT = 10
+
+
+def _describe_pin_carriers(rows: Sequence[dict[str, Any]], pin: str) -> str:
+    """The clause of that refusal naming what this run did check (issue
+    #9056): the instances whose ``pin`` rows exist -- the rows' own spelling,
+    sorted without regard to case and named once each -- or the statement
+    that no checked layout-side instance carries the pin at all.
+
+    The remedy it replaces sent the caller to ``klt extract``'s ``X`` cards,
+    which carry the ``klayout`` engine's instance names and not the
+    ``klayout-runset`` engine's own extracted netlist. The rows are the ones
+    the active engine graded, so the list is right for both."""
+    carrying = sorted(
+        {row["instance"] for row in rows if row["pin"] == pin},
+        key=lambda name: (name.upper(), name),
+    )
+    if not carrying:
+        return f"no checked layout-side instance in this run carries pin {pin!r}"
+    limit = _SAME_AS_CARRIER_SAMPLE_LIMIT
+    shown = ", ".join(repr(name) for name in carrying[:limit])
+    hidden = len(carrying) - limit
+    if hidden > 0:
+        shown += f", ... and {hidden} more"
+    return (
+        f"the checked layout-side instances in this run that carry pin {pin!r}: {shown}"
+    )
+
+
 _EXCLUDED_WELL_PIN_REASON = (
     "well/substrate-layer LEF pin; its per-instance net comes from "
     "probing whatever conductor crosses the well, and substrate "
@@ -204,6 +274,40 @@ _EXCLUDED_UNRECORDED_NWELL_PIN_REASON = (
     "extracted it and bound none of its n-well pins, and a re-extract gives "
     "the same result (see the extraction warnings); the two cannot be told "
     "apart from the netlist"
+)
+
+#: Issue #8325: a substrate-layer pin ``expected_nets`` named, in a run that
+#: compares a pre-extracted ``layout.netlist`` -- no GDS to analyse.
+_EXCLUDED_SUBSTRATE_NO_GDS_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but this run compares a pre-extracted layout.netlist, which carries no GDS "
+    "to analyse: abstract-cell extraction binds the pin to the synthesized "
+    "substrate global, so the tie cannot be established (issue #8325) -- run "
+    "klt lvs on the layout GDS (layout.file) to check it"
+)
+
+#: Issue #8325: the flat extraction that reads the NMOS bulk nets failed.
+_EXCLUDED_SUBSTRATE_EXTRACTION_FAILED_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but the flat extraction that reads the NMOS bulk nets failed (issue "
+    "#8325): {error}"
+)
+
+#: Issue #8325: the flat extraction recognized no NMOS device.
+_EXCLUDED_SUBSTRATE_NO_NMOS_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but the flat extraction found no NMOS device with a body terminal, so no "
+    "bulk net evidences whether the substrate is tied (issue #8325)"
+)
+
+#: Issue #8325: the flat extraction found NMOS devices, but none inside a
+#: placed instance of the cell(s) that declare the pin -- another region's
+#: bodies are not evidence about this pin.
+_EXCLUDED_SUBSTRATE_UNATTRIBUTED_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but no NMOS device of the flat extraction lies inside a placed instance of "
+    "the cell(s) that declare it ({cells}), so no bulk net can be attributed to "
+    "the pin (issue #8325)"
 )
 
 

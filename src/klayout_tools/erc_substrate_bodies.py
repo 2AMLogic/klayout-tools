@@ -209,7 +209,7 @@ def _attribute_net(
     net_taps: Any,
     tie_bodies: list[tuple[tuple[str, str], Any]],
     box_regions: list[Any] | None,
-    names_by_cluster: dict[int, set[str]],
+    tie_names_by_cluster: dict[int, set[str]],
 ) -> None:
     """Weld one tie net to every body its tap polygons touch, recording the
     joining-tap evidence under the net that owns it."""
@@ -226,12 +226,13 @@ def _attribute_net(
                 "joins": [],
             },
         )
-        # Attribute the tie only where its declared net is the one
-        # reaching this body (a tie's tap geometry is net-agnostic),
-        # and record the joining tap evidence under that same net --
-        # this tie's layer contains every tap in its region, so an
-        # ungated record would name another net's tie (issue #5745).
-        if tie["net"] in names_by_cluster.get(net.cluster_id, ()):
+        # Attribute the tie only where its own net (declared in
+        # `nets[]` or not, issue #9068) is the one reaching this body
+        # (a tie's tap geometry is net-agnostic), and record the
+        # joining tap evidence under that same net -- this tie's layer
+        # contains every tap in its region, so an ungated record would
+        # name another net's tie (issue #5745).
+        if tie["net"] in tie_names_by_cluster.get(net.cluster_id, ()):
             info["ties"].add(tie["name"])
             info["joins"].extend(_join_records(tie, hit, box_regions))
         info["clusters"].add(net.cluster_id)
@@ -257,12 +258,15 @@ def _assign_bodies(
     tie_layers: list[dict[str, Any]],
     degenerate_ties: dict[str, str],
     islands: list[Any],
-    names_by_cluster: dict[int, set[str]],
+    tie_names_by_cluster: dict[int, set[str]],
     box_region: Any,
     wells: Any,
     layout: Any,
 ) -> tuple[UnionFind, dict[tuple[str, str], dict[str, Any]]]:
     """Union-find tie-graph clusters over the bodies their tap sites touch.
+
+    ``tie_names_by_cluster`` gates attribution (issue #9068): a tie is named
+    on a body only where a cluster labelled with ``tie["net"]`` reaches it.
 
     Returns ``(union_find, bodies)``; ``bodies[key]`` carries the attributed
     ``ties``, the merged tap ``sites``, the touching ``clusters`` and the
@@ -289,7 +293,7 @@ def _assign_bodies(
                 net_taps,
                 tie_bodies,
                 box_regions,
-                names_by_cluster,
+                tie_names_by_cluster,
             )
         _merge_tie_sites(bodies, tie_bodies)
     return uf, bodies

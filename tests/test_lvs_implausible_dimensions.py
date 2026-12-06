@@ -47,9 +47,16 @@ def test_reports_both_oversized_dimensions_on_the_reference_capacitor(tmp_path):
 
 
 @pytest.mark.parametrize("flatten", [False, True])
-@pytest.mark.parametrize("length, expected", [("1", True), ("999999U", False)])
+@pytest.mark.parametrize(
+    "length, expected, measured",
+    [
+        ("1", True, 1_000_000),
+        ("100000U", True, 100_000),
+        ("99999U", False, None),
+    ],
+)
 def test_shared_mos_at_threshold_preserves_match_and_error_counts(
-    tmp_path, length, expected, flatten
+    tmp_path, length, expected, measured, flatten
 ):
     text = (
         f".subckt child d g s b\nM1 d g s b nch W=10U L={length}\n.ends child\n"
@@ -70,7 +77,7 @@ def test_shared_mos_at_threshold_preserves_match_and_error_counts(
     for finding in warnings:
         assert finding["details"] == {
             "circuit": "CHILD",
-            "dimensions_um": {"L": 1_000_000},
+            "dimensions_um": {"L": measured},
         }
 
 
@@ -86,10 +93,26 @@ def test_plausible_dimensions_and_megohm_resistance_are_quiet(tmp_path):
     [{"combine_devices": True}, {"combine_devices_per_circuit": {"TOP": True}}],
 )
 def test_combined_parallel_width_does_not_flag_the_source_devices(tmp_path, options):
+    # Each source finger sits under the threshold; only their combined
+    # 120000 um width crosses it, which must stay unreported.
     text = (
         ".subckt top d g s b\n"
-        "M1 d g s b nch W=600000U L=1U\nM2 d g s b nch W=600000U L=1U\n.ends top\n"
+        "M1 d g s b nch W=60000U L=1U\nM2 d g s b nch W=60000U L=1U\n.ends top\n"
     )
     report, warnings = compare(tmp_path, text, text, options=options)
     assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 1}
     assert not warnings
+
+
+def test_reference_hint_names_the_option_scale_directive(tmp_path):
+    # Issue #9069: the reference-side hint says a suffixed literal is read
+    # as absolute SI and where an ambient scale has to be declared.
+    text = ".subckt top d g s b\nM1 d g s b nch W=420000U L=150000U\n.ends top\n"
+    report, warnings = compare(tmp_path, text, text)
+    assert report["status"] == "match"
+    by_side = {finding["side"]: finding["description"] for finding in warnings}
+    assert set(by_side) == {"layout", "reference"}
+    assert "W=420000 µm" in by_side["reference"]
+    assert ".option scale" in by_side["reference"]
+    assert ".option scale" not in by_side["layout"]
+    assert all("Check SPICE length suffixes" in d for d in by_side.values())

@@ -26,6 +26,7 @@ from klayout_tools.reset_coverage import (
 from klayout_tools.verilog_cell_models import (
     CAPTURE_PINS,
     CONST_NETS,
+    DATA_ENABLE_PIN,
     POWER_PINS,
     SCAN_PIN_PAIRS,
     CellModel,
@@ -73,6 +74,13 @@ module scan_ff (Q, CLK, D, SCD, SCE);
   sky130_fd_sc_hd__udp_dff$P dff0 (Q, D, CLK);
 endmodule
 
+module de_ff (Q, CLK, D, DE);
+  output Q; input CLK, D, DE;
+  wire d_int;
+  assign d_int = DE ? D : Q;
+  custom_dff u0 (Q, d_int, CLK);
+endmodule
+
 module clk_gate (GCLK, CLK, SE);
   output GCLK; input CLK, SE;
   sky130_fd_sc_hd__udp_dlatch$P lat0 (GCLK, SE, CLK);
@@ -105,6 +113,7 @@ def test_public_vocabularies_and_read_text(tmp_path: Path) -> None:
     assert CONST_NETS == {"__CONST0__": 0, "__CONST1__": 1}
     assert CAPTURE_PINS == ("CLK", "GATE", "CLK_N", "GATE_N")
     assert SCAN_PIN_PAIRS == (("SCD", "SCE"), ("SI", "SE"))
+    assert DATA_ENABLE_PIN == "DE"
 
     sample = tmp_path / "sample.txt"
     sample.write_text("hello", encoding="utf-8")
@@ -193,9 +202,10 @@ def test_sequential_elements_reasons_and_error_factory(tmp_path: Path) -> None:
     models_file.write_text(CELL_MODELS, encoding="utf-8")
     netlist = tmp_path / "net.v"
     netlist.write_text(
-        "module top (clk, rst_n, d, se, q0, q1, q2, q3, y);\n"
-        "  input clk, rst_n, d, se; output q0, q1, q2, q3, y;\n"
+        "module top (clk, rst_n, d, se, q0, q1, q2, q3, q4, y);\n"
+        "  input clk, rst_n, d, se; output q0, q1, q2, q3, q4, y;\n"
         "  dff_r f_ok (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(q0));\n"
+        "  de_ff f_de (.CLK(clk), .D(d), .DE(q0), .Q(q4));\n"
         "  scan_ff f_scan (.CLK(clk), .D(d), .SCD(d), .SCE(se), .Q(q1));\n"
         "  clk_gate u_cg (.CLK(clk), .SE(se), .GCLK(q2));\n"
         "  no_clk_ff f_noclk (.D(d), .Q(q3));\n"
@@ -212,6 +222,7 @@ def test_sequential_elements_reasons_and_error_factory(tmp_path: Path) -> None:
     )
     assert [e["instance"] for e in drivable] == ["f_ok"]
     assert unsupported == [
+        {"instance": "f_de", "cell": "de_ff", "reason": "enable_cell"},
         {"instance": "f_scan", "cell": "scan_ff", "reason": "scan_cell"},
         {"instance": "u_cg", "cell": "clk_gate", "reason": "no_d_or_clock_pin"},
         {"instance": "f_noclk", "cell": "no_clk_ff", "reason": "no_d_or_clock_pin"},
@@ -228,6 +239,41 @@ def test_sequential_elements_reasons_and_error_factory(tmp_path: Path) -> None:
             "nope",
             error_cls=lambda msg: _CustomError(f"prefixed: {msg}"),
         )
+
+
+def test_enable_cell_ranks_after_scan_and_missing_pin_reasons(tmp_path: Path) -> None:
+    """``enable_cell`` is for a flop the drive could otherwise reach: a DE
+    flop that is also a scan cell, or that lacks a capture pin, keeps the
+    reason it already had."""
+    models_file = tmp_path / "models.v"
+    models_file.write_text(
+        CELL_MODELS + "module scan_de_ff (Q, CLK, D, DE, SCD, SCE);\n"
+        "  output Q; input CLK, D, DE, SCD, SCE;\n"
+        "  custom_dff u0 (Q, D, CLK);\n"
+        "endmodule\n"
+        "module de_ff_noclk (Q, D, DE);\n"
+        "  output Q; input D, DE;\n"
+        "  custom_dff u0 (Q, D, D);\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    netlist = tmp_path / "net.v"
+    netlist.write_text(
+        "module top (clk, d, de, scd, se, q0, q1);\n"
+        "  input clk, d, de, scd, se; output q0, q1;\n"
+        "  scan_de_ff f0 (.CLK(clk), .D(d), .DE(de), .SCD(scd), .SCE(se), .Q(q0));\n"
+        "  de_ff_noclk f1 (.D(d), .DE(de), .Q(q1));\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    drivable, unsupported = sequential_elements(
+        str(netlist), [str(models_file)], "top", error_cls=_CustomError
+    )
+    assert drivable == []
+    assert unsupported == [
+        {"instance": "f0", "cell": "scan_de_ff", "reason": "scan_cell"},
+        {"instance": "f1", "cell": "de_ff_noclk", "reason": "no_d_or_clock_pin"},
+    ]
 
 
 def test_consumer_error_classes_and_precedence_preserved(

@@ -2,6 +2,64 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-04
+
+- **PR #2742**: design-agent: add unscored sky130 device-level relaxation VCO (device-vco)
+- **PR #2683**: fix(tests): make sky130 op-sanity integration test resilient to host contention
+- **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
+- **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
+- **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
+
+### 2026-10-03
+
+- **PR #2737**: feat(mom): oriented segment paths for mixed-axis conductors
+- **PR #2731**: klt sim --backend batch: batch_no_capacity error.code + opt-in batch.capacity_wait_s
+- **PR #2717**: refactor(characterize): remove dead single-cell wrappers
+- **PR #2715**: feat(lvs): per-library power-pin universe for macro-backed designs
+- **PR #2714**: feat(release): publish klt-yield-native wheels and add the [yield] extra
+- **PR #2696**: fix(extract): probe a LEF-resolved abstract pin on its own PORT layer first
+- **PR #2694**: feat(lvs): accept vector-macro port connections (concat / range slice / wide constant) in gate-level-verilog
+- **PR #2687**: feat(extract): `--label-layer`, a per-request override of a deck's net/pin label purpose
+- **Issue #2728** (closed): Define oriented segment paths for mixed-axis MoM conductors
+- **Issue #2721** (closed): klt sim --backend batch: a Spot capacity refusal is terminal, with no wait-for-capacity option and no machine-readable error code
+- **Issue #2707** (closed): lvs gate-level-verilog: derive the power-pin universe per library, so a macro-backed design still gets a power-connectivity check
+- **Issue #2665** (closed): Remove dead single-cell wrappers in characterize.py: _resolve_cell, roundtrip_check, _probe_netlist
+- **Issue #2658** (closed): extract --abstract-cells: LEF-resolved hard-macro pins can collapse almost every declared pin onto one parent net
+- **Issue #2657** (closed): lvs gate-level-verilog converter rejects the concatenation / range-slice / wide-constant port connections write_verilog emits for vector-ported black-box macros
+- **Issue #2656** (closed): sg13cmos5l extraction deck reads net-name labels from the .pin purpose only; a layout whose names are on .text extracts with zero promoted top-level pins
+- **Issue #2531** (closed): Friction: klt_yield_native still has no prebuilt wheel after two closed friction reports asking for one
+
+### 2026-10-02
+
+- **PR #2713**: feat(sim): multi-wave batching for single-host remote path (#2084)
+- **PR #2712**: fix(functional-verification): normalize OpenSTA SDF header triples so corner typ works
+- **PR #2710**: feat(netlist): --block for an includable .subckt export
+- **PR #2709**: feat(extract): escalate a majority-share many-pins-one-net abstract collapse
+- **PR #2708**: feat(lvs): resolve gate-level pin orders from more than one library
+- **PR #2705**: feat(lvs): anchor top-level pin names so a permuted macro bus is caught
+- **PR #2685**: feat(netlist): --pdk/--pdk-root with xschemrc PDK-root consistency check
+- **PR #2684**: feat(sg13cmos5l): poly-resistor end-term/width-offset correction
+- **PR #2678**: feat(netlist): add `klt netlist`, a headless xschem -> SPICE wrapper
+- **PR #2661**: fix(extract): sg13g2 rsil/rppd/rhigh resistors gain end-term and width-correction
+- **PR #2651**: feat(deck): transcribe sg13g2's 6.11 MIM group (MIM.c/MIM.d)
+- **Issue #2700** (closed): extract's netlist_path stays a plain string: record the decision #2659 deferred, or retype it with a root the envelope can carry
+- **Issue #2695** (closed): extract --abstract-cells: escalate the many-pins-one-net condition above a tied-pin ratio
+- **Issue #2693** (closed): lvs gate-level-verilog: resolve pin orders from more than one library (std cells + per-macro .spice/.cdl files)
+- **Issue #2692** (closed): lvs: a topologically-symmetric bit swap on a black-box macro bus compares clean (top-level pin names not anchored)
+- **Issue #2680** (closed): klt netlist: track #55's two deferred sharp edges (block .subckt emission, PDK-root unification)
+- **Issue #2666** (closed): klt sim: no request field for an engine preload command (OSDI/Verilog-A compact models)
+- **Issue #2660** (closed): sg13cmos5l's rsil/rppd/rhigh poly resistors need the same end-term/width-offset correction as sg13g2 (#2652)
+- **Issue #2652** (closed): Friction: the curated sg13g2 poly-resistor classes (rsil/rppd/rhigh) omit the PDK model's per-instance end term and its width correction — the sky130 gap #518 fixed, unapplied here
+- **Issue #2581** (closed): klt drc --deck sg13g2: transcribe the PDK's MIM rule group (MIM.a-MIM.f), the only rules governing cap_array's MiM plate pair
+- **Issue #2556** (closed): merge-pr.sh hardcodes squash merge; repo now has allow_squash_merge=false, blocking all merges
+- **Issue #2553** (closed): merge-pr.sh's #8248/#8919 freshness guard blocks all 6 open loom:pr PRs: fleet token lacks branch-protection read + every PR predates the post-#2548 base tip
+- **Issue #2476** (closed): Fleet host openroad wrapper lacks the $TMPDIR mount (and still runs :latest), failing test_integration_real_openroad_*
+- **Issue #2284** (closed): Extract duplicated LayoutToNetlist connectivity setup shared by klt erc and klt power
+- **Issue #2092** (closed): Operator decision: residual public exposure of a pre-fix value in PR #2087's branch history
+- **Issue #2084** (closed): Fleet validation (#378) blocked: loom-fleet-ops missing servicequotas:GetServiceQuota + N>=24/hosts:1 sizing conflict
+- **Issue #1880** (closed): functional-verification: options.sdf default corner "typ" rejects OpenSTA's own write_sdf header (VOLTAGE/TEMPERATURE min::max)
+- **Issue #55** (closed): Friction: no schematic-to-netlist export helper, so every block repo hand-rolls one (with a staleness check)
+
 ### 2026-10-01
 
 - **PR #2676**: fix(ci): bring sibling workflows' apt budget up to the post-#2662 numbers

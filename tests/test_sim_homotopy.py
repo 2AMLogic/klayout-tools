@@ -141,5 +141,5 @@ def test_later_abort_keeps_the_dc_recovery(tmp_path, monkeypatch):
 
 
 def test_recovery_is_not_a_selectable_failure(tmp_path):
-    with pytest.raises(sim.SimError, match="unknown diagnostic code"):
+    with pytest.raises(sim.SimError, match="emitted, never selectable"):
         sim.run_sim(_request(tmp_path, [_CODE]))

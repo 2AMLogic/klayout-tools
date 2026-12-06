@@ -66,7 +66,7 @@ anything. Conclusion: sky130's official DRC deck has no analogue to
 gf180mcu's ``BJT.3`` bipolar device-mark separation rule; sky130's vertical
 PNP device relies on ``pnp.drawing`` for LVS/device-recognition purposes
 only, not DRC-level mark/separation checking. No rule was added here, and
-``_PDK_ROLE_LAYERS["sky130"]["bjt_mark"]`` in ``klayout_tools.gen`` remains
+``PDK_ROLE_LAYERS["sky130"]["bjt_mark"]`` in ``klayout_tools.gen`` remains
 ``None`` accordingly.
 
 Follow-up (issue #223): ``pnp.drawing`` (82/44) is now consumed for exactly
@@ -309,24 +309,22 @@ transcribed from ``sky130.lydrc``'s ``nwell.1a``/``nwell.2a`` (see
 ``nwell.space.1``'s own docstring for ``nwell.2a``'s ``"isolated"`` check
 kind, issue #1654).
 
-Two more ``sky130.lydrc`` well rules are deliberately **not** transcribed
-here: ``difftap.8`` (``nwell.enclosing(diff.and(psdm), 0.18)``) and
-``difftap.10`` (``nwell.enclosing(tap.and(nsdm), 0.18)``). Both are scoped to
-a *compound* layer expression this engine's single-layer/two-layer ``Region``
-check primitives cannot evaluate, and a well-containment stand-in ("nwell
-encloses whatever diff/tap overlaps it") would risk false positives against
-the ``sky130_fd_sc_hd`` corpus. Since issue #2934 ``klt gen`` draws
-``nsdm``/``psdm``/``npc``, and this deck checks their plain-layer rules
-(``npc.1``/``npc.2``, ``nsdm.1``/``psdm.1``, ``n/psdm.1`` spacing). The
-implant area rules (``n/psdm.10a``/``10b``) and the compound implant rules
-(``difftap.8``-``difftap.11``, ``n/psdm.5a``/``5b``/``6``/``7``/``8``,
-``npc.4``) are listed in
+``difftap.10`` (``nwell.enclosing(tap.and(nsdm), 0.18)``) is transcribed as
+``tap.enclosed.nwell.1`` (:mod:`.sky130_tap`, issue #9037): the tap polygons
+over ``nsdm``, which Nwell must enclose -- not a well-containment stand-in
+("nwell encloses whatever diff/tap overlaps it"), which would risk false
+positives against the ``sky130_fd_sc_hd`` corpus. Its p+ counterpart
+``difftap.8`` (``nwell.enclosing(diff.and(psdm), 0.18)``) is still **not**
+transcribed. Since issue #2934 ``klt gen`` draws ``nsdm``/``psdm``/``npc``,
+and this deck checks their plain-layer rules (``npc.1``/``npc.2``,
+``nsdm.1``/``psdm.1``, ``n/psdm.1`` spacing). The implant area rules
+(``n/psdm.10a``/``10b``) and the remaining compound implant rules
+(``difftap.8``/``.9``/``.11``, ``n/psdm.5a``-``.8``, ``npc.4``) are listed in
 ``UNMODELED_RULES`` so ``coverage.unmodeled_rules`` discloses them instead of
-``clean`` implying they were checked. ``EXTRACTION_DECK`` still has no
-``psdm``/``nsdm`` fields.
+``clean`` implying they were checked. ``EXTRACTION_DECK`` has no implant fields.
 
 tap (tie-layer) rule coverage (issue #2321, closing the gap the
-``difftap``-family notes above and ``_PDK_ROLE_LAYERS["sky130"]["tap"]``'s
+``difftap``-family notes above and ``PDK_ROLE_LAYERS["sky130"]["tap"]``'s
 own comment in ``gen_layer_params.py`` both recorded): before this, both of
 the deck's ``difftap``-family rules were scoped to ``diff.drawing`` (65/20)
 alone -- ``tap.drawing`` (65/44), the *other* half of the official
@@ -374,9 +372,10 @@ from .sky130_offgrid import (  # noqa: F401
     OFFGRID_UNCHECKED_LAYERS,
     offgrid_rules,
 )
+from .sky130_tap import apply as apply_well_tap_rule
 from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
-DRC_RULE_SOURCES = ("sky130_cuts", "sky130_offgrid", "sky130_unmodeled")
+DRC_RULE_SOURCES = ("sky130_cuts", "sky130_offgrid", "sky130_unmodeled", "sky130_tap")
 
 # The open-pdks revision used to install the SKY130 PDK and verify these rules.
 _OPEN_PDKS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
@@ -1719,6 +1718,7 @@ DECK: list[DrcRule] = [
 # Manufacturing-grid / corner-angle rules live in `sky130_offgrid` (pure move,
 # file-size ceiling; issue #2642).
 DECK += offgrid_rules(_sky130_provenance)
+apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
 
 
 # (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map,

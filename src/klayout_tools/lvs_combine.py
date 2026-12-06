@@ -14,6 +14,14 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_int
+
+# The empty-net purge shared with extraction (issue #8841), under the LVS
+# stage's own name so `run_lvs`, `lvs_reference_stage` and
+# `lvs_gate_level_prune` keep resolving it from here; each call site carries
+# the reason this stage purges.
+from ._netlist_purge import (  # noqa: F401 -- re-exported under the LVS stage's name
+    purge_unconnected_nets as _purge_emptied_nets,
+)
 from .lvs_base import (
     CATEGORY_COMBINE_DEVICES_PER_CIRCUIT_UNMATCHED,
     CATEGORY_DEVICE_COMBINE_INCOMPLETE,
@@ -22,6 +30,7 @@ from .lvs_base import (
     CATEGORY_TOPOLOGY_FLATTENED,
     LvsError,
 )
+from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
 from .lvs_mismatch import _mismatch
 
 if TYPE_CHECKING:
@@ -86,17 +95,16 @@ _COMBINE_DEVICES_ERROR_FIELDS_RE = re.compile(
 #: independent ``Netlist.dup()`` copy, so it samples a fresh instance of
 #: KLayout's address-dependent ordering rather than reusing whatever ordering
 #: the first attempt happened to get. Retrying trades a bounded amount of
-#: extra work (at most this many ``combine_devices()`` calls, each on its own
-#: full netlist copy) for a large cut in the *observed* flake rate: at the
-#: issue's own reported ~1-in-5 (20%) single-attempt failure rate, 5
-#: independent attempts fail together only ~0.2**5 = 0.0032% of the time.
-#: This does not make the outcome *provably* deterministic -- it cannot, per
-#: the paragraph above -- but it converts a caller-visible ~20% flake rate
-#: into one small enough that a stable `klt lvs` "match" is once again a
-#: practical automation gate. See ``docs/cli/lvs.md``'s
-#: `options.combine_devices` and `device.combine_incomplete` sections for the
-#: caller-facing disclosure.
-_COMBINE_DEVICES_MAX_ATTEMPTS = 5
+#: extra work for a large cut in the *observed* flake rate, and the budget is
+#: spent only when an attempt raises. The value is not a derived rate: the
+#: exhaustion rate depends on netlist size and shape (issue #1412). 25 is the
+#: budget that combined on 6 of 6 runs of one reported ~3,600-device block on
+#: which 5 exhausted on 6 of 9 (issue #8977) -- the value that worked on one
+#: input, not a threshold. This does not make the outcome *provably*
+#: deterministic -- it cannot, per the paragraph above. See
+#: ``docs/cli/lvs.md``'s `options.combine_devices` and `device.combine_incomplete`
+#: sections for the caller-facing disclosure.
+_COMBINE_DEVICES_MAX_ATTEMPTS = 25
 
 
 def _parse_combine_devices(options: Mapping[str, Any]) -> bool | list[str]:
@@ -148,15 +156,14 @@ def _parse_combine_devices_max_attempts(options: Mapping[str, Any]) -> int:
 
     Exposes :func:`_combine_devices_safely`'s retry budget -- previously a
     private module constant -- as a caller-configurable knob. That constant's
-    own derivation (see its docstring) was tuned against one small fixture (a
-    single multi-finger NMOS device, ~200 gate fingers, one device class);
-    a caller re-measuring against a much larger, multi-class netlist has
-    reported the retry-exhaustion fallback (``device.combine_incomplete``)
-    firing far more often than that derivation would predict (see
-    ``docs/cli/lvs.md``'s ``options.combine_devices`` section for the
-    reported observation) -- this option lets such a caller raise the budget
-    without a fork, trading runtime for a lower observed exhaustion rate, and
-    lets a caller iterating on a small netlist lower it for faster feedback.
+    former value was tuned against one small fixture (a single multi-finger
+    NMOS device, ~200 gate fingers, one device class); a caller re-measuring
+    against a much larger, multi-class netlist reported the retry-exhaustion
+    fallback (``device.combine_incomplete``) firing far more often than that
+    derivation would predict, so the default is now the value that worked on
+    one reported ~3,600-device block (issue #8977; see ``docs/cli/lvs.md``'s
+    ``options.combine_devices`` section) -- this option lets a caller whose
+    design still exhausts the default raise it, or a small-netlist one lower it.
 
     Malformed input raises :class:`LvsError` rather than silently falling
     back to the default, matching this module's other request-side options
@@ -383,25 +390,21 @@ def _combine_circuit_devices_safely(
             except RuntimeError as exc:
                 if not is_last_attempt:
                     continue
-                attempts_disclosure = (
-                    f" after {max_attempts} attempts against independent "
-                    "netlist copies (issue #1185)"
-                    if max_attempts > 1
-                    else ""
-                )
                 warnings.append(
                     _mismatch(
                         CATEGORY_DEVICE_COMBINE_INCOMPLETE,
                         "warning",
                         "options.combine_devices_per_circuit could not fully "
                         f"combine devices in circuit {name!r} on the {side} "
-                        f"netlist{attempts_disclosure}: KLayout's "
+                        f"netlist{_combine_attempts_disclosure(max_attempts)}: "
+                        "KLayout's "
                         "Circuit.combine_devices() hit an internal-"
                         "consistency error on a partial-match device group "
                         "(instances sharing only some, not all, of their "
                         "matching terminals) and stopped -- devices already "
                         "combined in this circuit before the error remain "
-                        f"combined, the rest were left uncombined ({exc})",
+                        f"combined, the rest were left uncombined ({exc})"
+                        f"{_combine_attempts_remedy(max_attempts)}",
                         side,
                         circuit={side: name, other_side: None},
                         details={"klayout_error": str(exc)},
@@ -915,12 +918,7 @@ def _combine_devices_safely(
     # carries attempt 0's own in-place partial merge (issue #466's shape);
     # the identifiers below are therefore resolved against `netlist`, the
     # state the caller is actually left holding.
-    attempts_disclosure = (
-        f" after {max_attempts} attempts against independent netlist "
-        "copies (issue #1185)"
-        if max_attempts > 1
-        else ""
-    )
+    attempts_disclosure = _combine_attempts_disclosure(max_attempts)
     restriction_disclosure = (
         f" (restricted to device class(es) {', '.join(device_classes)})"
         if device_classes is not None
@@ -944,7 +942,8 @@ def _combine_devices_safely(
         "warning",
         "options.combine_devices could not fully combine devices on "
         f"the {side} netlist{restriction_disclosure}"
-        f"{attempts_disclosure}: {failure_description}",
+        f"{attempts_disclosure}: {failure_description}"
+        f"{_combine_attempts_remedy(max_attempts)}",
         side,
         # Issue #1370: machine-readable identifiers for the failure, resolved
         # against the netlist the caller keeps rather than left `None`.
@@ -1515,43 +1514,3 @@ def _flatten_netlist_safely(
         f'this side{kept_note} (see docs/cli/lvs.md, "topology.flattened")',
         side,
     )
-
-
-def _purge_emptied_nets(netlist: kdb.Netlist) -> None:
-    """Remove nets that ``combine_devices()`` emptied -- nets left with no
-    terminals, no pins, and no subcircuit pins after matched device arrays
-    were folded (issue #500).
-
-    ``Netlist.combine_devices()`` folds combinable device groups (e.g. a
-    series string of N identical devices into one device) but leaves the
-    N-1 interior nodes it disconnected behind in the circuit, each now with
-    zero connections. Those nets are not part of the netlist's topology by
-    any definition, yet they still inflate ``counts.nets.*`` (computed off
-    ``each_net()``) and surface as spurious ``net.unmatched`` findings in
-    ``mismatches[]`` that no caller can act on -- there is nothing to fix
-    about a net with nothing attached to it. Dropping them makes both counts
-    and mismatches honest, symmetric with the combine step itself: a caller
-    reading ``counts.nets.layout`` to judge how far apart two netlists are
-    sees the post-combine topology, not ``combine_devices()``'s internal
-    bookkeeping.
-
-    Deliberately narrower than KLayout's own ``Circuit.purge_nets()``: it
-    only removes nets that are simultaneously terminal-less, pin-less, and
-    subcircuit-pin-less, so a genuinely-unused *top-level pin*'s net (a net
-    with zero terminals but a real pin attached) is never dropped -- that
-    would silently change ``counts.pins.*`` and remove a pin the comparer
-    must still see, which is outside this fix's scope. Applied per circuit
-    across the whole netlist, mirroring ``combine_devices()``'s own
-    netlist-wide scope so interior nodes emptied in subcircuits below the
-    selected top are cleaned up too.
-    """
-    for circuit in netlist.each_circuit():
-        emptied = [
-            net
-            for net in circuit.each_net()
-            if net.terminal_count() == 0
-            and net.pin_count() == 0
-            and net.subcircuit_pin_count() == 0
-        ]
-        for net in emptied:
-            circuit.remove_net(net)

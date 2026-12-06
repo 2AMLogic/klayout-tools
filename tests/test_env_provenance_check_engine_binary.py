@@ -3,15 +3,17 @@
 ``klt drc --engine klayout`` does (``drc_klayout_app.py``, issues #4950 and
 #5660), and never needing an application for a wheel-backed batch.
 
-The probe and the resolution order are mirrored in
-``env_provenance_check_engine.py`` rather than imported across the
-``env_provenance`` -> ``drc`` verb-group edge that ``import-boundaries.json``
-forbids; the parity tests here keep the mirror honest.
+The probe and the resolution order live once, in the ``shared-core`` module
+``klayout_app.py`` (issue #8726), imported by ``drc_klayout_app.py``,
+``env_provenance_check_engine.py`` and ``runset_launch.py`` without any
+cross-verb edge; the tests here pin that all three answer identically,
+``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` included.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -26,7 +28,7 @@ from helpers.env_provenance_check_engine import (
     set_wheel,
     wheel_report,
 )
-from klayout_tools import drc_klayout_app
+from klayout_tools import drc_klayout_app, runset_launch
 from klayout_tools import env_provenance_check_engine as ce
 from klayout_tools.cli import main
 
@@ -146,24 +148,91 @@ def test_unrunnable_override_is_an_error_even_for_a_wheel_only_batch(
     assert main(["env-provenance", "check-engine", path, "--format", "json"]) == 1
 
 
-def test_probe_matches_the_engine_klayout_probe(tmp_path):
-    """The mirrored probe must answer what ``--engine klayout`` records, on
-    the same banner, with the same regex and timeout."""
-    exe = fake_klayout(tmp_path / "klayout", "x")
-    for banner, expected in [
-        ("KLayout 0.30.14, some build info", "0.30.14"),
-        ("0.30", "0.30"),
-        ("no version here", None),
-    ]:
-        fake_klayout(tmp_path / "klayout", banner)
-        assert ce._klayout_app_version(exe) == expected
-        assert ce._klayout_app_version(exe) == drc_klayout_app._klayout_app_version(exe)
-    assert ce._klayout_app_version(str(tmp_path / "missing")) is None
-    assert ce._PROBE_TIMEOUT_S == drc_klayout_app.KLAYOUT_VERSION_PROBE_TIMEOUT_S
-    assert (
-        ce._REPORTED_VERSION_RE.pattern == drc_klayout_app._REPORTED_VERSION_RE.pattern
-    )
-    assert ce.KLAYOUT_BINARY_ENV_VAR == drc_klayout_app.KLAYOUT_BINARY_ENV_VAR
+def _probes():
+    """Every ``klayout -v`` probe entry point, keyed by its verb."""
+    return {
+        "drc": drc_klayout_app._klayout_app_version,
+        "check-engine": ce._klayout_app_version,
+        "runset": runset_launch.application_version,
+    }
+
+
+def _script(path, body):
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("echo 'KLayout 0.30.14, some build info'", "0.30.14"),
+        ("echo 'KLayout 0.30.14.1'", "0.30.14.1"),  # no 4th-component truncation
+        ("echo '0.30'", "0.30"),
+        ("echo 'KLayout 0.30.14' >&2", "0.30.14"),  # stderr is scanned too
+        ("echo 'KLayout 0.30.14'; exit 2", None),  # non-zero exit is rejected
+        ("echo 'no version here'", None),
+        (r"printf '\377' >&2; exit 2", None),
+        (r"echo 'KLayout 0.30.12'; printf '\377' >&2", "0.30.12"),
+        (r"printf '\377' >&2", None),
+    ],
+)
+def test_every_probe_answers_what_engine_klayout_records(
+    tmp_path, monkeypatch, body, expected
+):
+    """``--engine klayout``, ``check-engine`` and the runset launcher share
+    one probe (issue #8726): same streams, exit handling and regex."""
+    monkeypatch.delenv("KLT_KLAYOUT_PROBE_TIMEOUT_S", raising=False)
+    exe = _script(tmp_path / "klayout", body)
+    assert {verb: probe(exe) for verb, probe in _probes().items()} == {
+        verb: expected for verb in _probes()
+    }
+
+
+def _record_probe_budgets(monkeypatch):
+    budgets: list[float | None] = []
+    real_run = subprocess.run
+
+    def recording_run(cmd, *args, **kwargs):
+        if list(cmd)[1:] == ["-v"]:
+            budgets.append(kwargs.get("timeout"))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    return budgets
+
+
+@pytest.mark.parametrize("raw, budget", [(None, 15.0), ("60", 60.0), ("abc", 15.0)])
+def test_every_probe_honours_the_probe_timeout_budget(
+    tmp_path, monkeypatch, raw, budget
+):
+    """``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` (issue #8383) budgets every probe,
+    not only ``--engine klayout``'s; an invalid value falls back to the
+    default on the soft path."""
+    if raw is None:
+        monkeypatch.delenv("KLT_KLAYOUT_PROBE_TIMEOUT_S", raising=False)
+    else:
+        monkeypatch.setenv("KLT_KLAYOUT_PROBE_TIMEOUT_S", raw)
+    exe = fake_klayout(tmp_path / "klayout", "KLayout 0.30.14")
+    budgets = _record_probe_budgets(monkeypatch)
+    for probe in _probes().values():
+        assert probe(exe) == "0.30.14"
+    assert budgets == [budget] * len(_probes())
+
+
+def test_check_engine_probe_honours_the_probe_timeout_budget(
+    tmp_path, capsys, wheel, monkeypatch, reinstallable
+):
+    """End to end: a loaded host's raised budget reaches ``check-engine``."""
+    wheel(RECORDED_WHEEL)
+    monkeypatch.setenv("KLT_KLAYOUT_PROBE_TIMEOUT_S", "120")
+    exe = fake_klayout(tmp_path / "klayout", f"KLayout {RECORDED_APP}")
+    path = binary_report(tmp_path / "drc.json")
+    budgets = _record_probe_budgets(monkeypatch)
+    code, payload = run_json(capsys, path, "--klayout-binary", exe)
+    assert budgets == [120.0]
+    assert payload["environment"]["klayout_binary_version"] == RECORDED_APP
+    assert code == 0
 
 
 def test_probe_failure_never_raises(tmp_path):

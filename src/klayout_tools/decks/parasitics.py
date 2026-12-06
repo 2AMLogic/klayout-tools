@@ -201,7 +201,7 @@ class ParasiticsDeck:
     high/low metal sheet-resistance corners live on :class:`LayerRC`.
     ``klt power --deck`` defaults a spec via's ``resistance_ohm`` from ``cuts``
     (issue #3400); ``klt extract --resistance-graph`` resolves each landing's
-    per-cut resistance from ``cuts`` and ``poly_contact`` (issue #6917).
+    per-cut resistance from the inter-metal and device contact rows.
 
     ``poly_contact`` (issue #6917) curates the per-cut resistance of the poly
     contact -- the cut joining ``poly`` to ``metals[0]`` (sky130's licon,
@@ -210,9 +210,10 @@ class ParasiticsDeck:
     *metals* of the stack, and poly is not one, so its ``lower_metal_index``
     is unused here. ``None`` (the default, and every deck that has not
     curated one) keeps a poly landing on the ``via_resistance_unknown``
-    diagnostic rather than an assumed value. The diffusion contacts stay
-    uncurated everywhere: diffusion is a terminal, not a landing, in the
-    shipped decks.
+    diagnostic rather than an assumed value. ``diffusion_contacts`` pairs each
+    characterized MOS source/drain role (``nfet_sd`` or ``pfet_sd``) with its
+    contact to ``metals[0]``. These rows are independent of diffusion sheet
+    resistance and junction capacitance.
     """
 
     diffusion: LayerRC | None = None
@@ -223,6 +224,7 @@ class ParasiticsDeck:
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
+    diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
 
 def describe_cut_resistance_gaps(

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_metal_label_present,
     declare_ring_gap_contact_enclosure,
@@ -50,7 +51,7 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     )
     from klayout_tools.gen_ring_layout import standalone_ring_layout
 
-    class _WellIslandPCell(kdb.PCellDeclarationHelper):
+    class _WellIslandPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Named-net, isolated well/tap island (issue #1421).
 
         ``guard_ring``'s geometry -- the same tap ring + local-metal ring +
@@ -83,9 +84,22 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_well_island_isolation`.
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        metal_label_layer: kdb.LayerInfo
+        metal_label_present: bool
+        metal_layer: kdb.LayerInfo
+        net: str
+        tap_layer: kdb.LayerInfo
+        well_layer: kdb.LayerInfo
+        well_margin_resolved_um: float
+        well_present: bool
+        well_tap_implant_layer: kdb.LayerInfo
+        well_tap_implant_present: bool
 
         def __init__(self) -> None:
             super().__init__()

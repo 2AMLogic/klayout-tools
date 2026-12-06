@@ -34,9 +34,18 @@ def _bbox_contains(outer: dict[str, float], inner: dict[str, float]) -> bool:
 
 def _move_box(box: dict[str, float], x: Fraction, y: Fraction) -> dict[str, float]:
     return {
-        edge: float(Fraction(str(value)) + (x if edge.startswith("x") else y))
-        for edge, value in box.items()
+        edge: float(Fraction(str(box[edge])) + shift)
+        for edge, shift in (("x0", x), ("y0", y), ("x1", x), ("y1", y))
     }
+
+
+def translate_bbox(
+    bbox_um: dict[str, float], offset_um: dict[str, float]
+) -> dict[str, float]:
+    """Report placed edges using the same decimal translation as the strict gate."""
+    return _move_box(
+        bbox_um, Fraction(str(offset_um["x"])), Fraction(str(offset_um["y"]))
+    )
 
 
 def _placed_gate_footprints(

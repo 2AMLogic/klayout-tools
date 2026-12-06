@@ -40,7 +40,7 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
-  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def).
+  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -695,6 +695,79 @@ Success is running the current repair passes on the same routing and
 reporting what they did (`min_area_repair`, `via_pad_trim.tip_check`,
 `power_stack_repair`, `m4_grid_repair` in the response above) — an arbitrary
 consumer design can still have violations afterwards.
+
+### Back-annotating an analog GDS hierarchy from Python
+
+Use `backannotate_def` when a placed GDS already contains the device masters and
+subcircuits that need standalone LVS. It writes a separate GDS. Each child
+receives the wires, cuts and via enclosures needed to connect its own terminals
+and formal ports. Two children can own the same supply trunk. The parent retains
+the remaining routing. The source GDS supplies the hierarchy and placements.
+
+This call uses the series-resistor fixture from
+[the back-annotation tests](../../tests/test_def_backannotation.py). Coordinates
+are integer **source GDS database units**. Here one unit is 1 nm, `pair` is
+placed at (20000, 10000), and its local OUT lies on a wire to the parent load.
+
+```python
+from klayout_tools.def_backannotation import backannotate_def
+
+m1 = (34, 0)
+paths = {"u1": ("pair", "one"), "u2": ("pair", "two"), "load": ("load",)}
+backannotate_def(
+    source_gds="placed.gds",
+    routed_def="routed.def",
+    lefs=["res.lef"],
+    layer_map="layers.map",
+    output_gds="result.gds",
+    deck="gf180mcu",
+    instances=paths,
+    pin_points={
+        (inst, pin): (m1, x, 2000)
+        for inst in paths
+        for pin, x in (("A", 1000), ("B", 11000))
+    },
+    ports={
+        (("pair",), "IN"): ("IN", m1, -5000, 2000),
+        (("pair",), "OUT"): ("OUT", m1, 34000, 2000),
+        ((), "IN"): ("IN", m1, 15000, 12000),
+        ((), "OUT"): ("OUT", m1, 54000, 12000),
+        ((), "ENDPIN"): ("ENDPIN", m1, 74000, 12000),
+    },
+)
+```
+
+- Supply the technology LEF first, followed by the macro LEFs, and the PDK's
+  KLayout LEF/DEF layer map. The extraction deck supplies the ordered metal,
+  cut and label layers. The source must have one top cell. Pass `def_top` if
+  the DEF design name differs from that cell's name.
+- A path starts at the source top (`()`). Each step uses GDS instance property
+  1 if present, otherwise the master name. For repeated sibling names, use
+  the zero-based position among **all** siblings in KLayout's `each_inst()`
+  order, expanding arrays in `each_cplx_trans()` order. An unambiguous final
+  step matching a DEF instance name can be inferred.
+- `pin_points[(instance, pin)]` identifies a point on the device's native
+  conductor in master coordinates. A unique local metal label of the same
+  name can supply the point. A route may reach a different part of that
+  conductor through native metal and vias. Ordinary and special nets use the
+  terminals declared in the DEF. A wildcard such as `( * VDD )` binds every
+  component whose LEF master declares that pin. The importer uses the same
+  explicit and sibling LEFs (plain or gzip) for pin declarations and routing.
+  A missing master declaration raises an error before replacing the output.
+- `ports[(owner_path, formal_name)]` gives the flat DEF net, GDS metal layer
+  and a point in the owner's local coordinates. Bind each DEF top pin and
+  each child formal port that needs a label. Omit internal nodes such as
+  the series midpoint. The label must land on a physical conductor.
+- The importer partitions Manhattan wires at taps and preserves oblique
+  primitives whole. Routed owners support translation, reflection and
+  quarter-turn rotation. An off-grid route, a physical open, a short, or
+  incompatible local routing for occurrences of one master raises an error
+  before the output is replaced. Native PCells and library cells can supply
+  device geometry. Assign new routing and port labels to ordinary GDS cells,
+  since KLayout regenerates library-managed cells when reopening the stream.
+
+Run `pytest tests/test_def_backannotation.py` to generate the fixtures and
+compare child and parent schematics against the same streamed layout.
 
 ## Floorplan methods
 
@@ -1741,8 +1814,10 @@ the engine's raw values:
   peers. Intentionally unused single-terminal outputs are excluded.
   Instance names come from the routed DEF identifiers preserved in the GDS.
   The DEF reader collects each multiline `NETS` record through the semicolon.
-  It reads terminals before the first `+` clause because routed coordinates use
-  the same parentheses. A `( PIN name )` entry identifies a top-level port
+  It reads terminals before the first net-level `+` clause because routed
+  coordinates use the same parentheses. A `+ SYNTHESIZED` annotation inside a
+  terminal's parentheses stays part of that terminal in `NETS` and
+  `SPECIALNETS`. A `( PIN name )` entry identifies a top-level port
   and stays separate from instance terminals in the SPEF connection list.
   The check follows each labeled pin to alternate metal pads through the
   master's own conductors.
@@ -2202,8 +2277,8 @@ violation with no passing candidate is reported in
 **Known limits.** The pass reasons about area, width and spacing only: a
 patch narrower than the side it attaches to leaves a concave step, a *notch*
 geometry no rule modelled here scores — the same scoping trade-off PR
-#2075's `_landing_pad_side_um_for_layer` already documents for
-`gen-compose`. And because `status: "skipped"` is never reported as clean, a
+#2075's `_landing_pad_floor_um` already makes for `gen-compose`'s landing
+pads. And because `status: "skipped"` is never reported as clean, a
 run with no resolvable layer map or no curated deck says so explicitly
 rather than implying geometry it did not measure. Run `klt drc` on
 `gds_path` for the authoritative verdict either way — note that the

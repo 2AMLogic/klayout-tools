@@ -32,6 +32,7 @@ from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_power import _parse_power_connectivity
+from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
@@ -66,6 +67,7 @@ class _LvsRunOptions:
     compare_parameters: Any
     power_connectivity_enabled: Any
     power_connectivity_expected_nets: Any
+    power_connectivity_domains: Any
     power_connectivity_echo: Any
     anchor_top_level_pins_requested: Any
     anchor_top_level_pins_echo: Any
@@ -229,6 +231,7 @@ def _parse_lvs_run_options(
         power_connectivity_expected_nets,
         power_connectivity_echo,
     ) = _parse_power_connectivity(options)
+    power_connectivity_domains = parse_power_domains(options.get("power_connectivity"))
     # Issue #2692: top-level pin anchoring -- parsed unconditionally here (the
     # same discipline `power_connectivity` above follows) so a malformed value
     # is a clean request error for every reference form, with the
@@ -292,6 +295,7 @@ def _parse_lvs_run_options(
         compare_parameters=compare_parameters,
         power_connectivity_enabled=power_connectivity_enabled,
         power_connectivity_expected_nets=power_connectivity_expected_nets,
+        power_connectivity_domains=power_connectivity_domains,
         power_connectivity_echo=power_connectivity_echo,
         anchor_top_level_pins_requested=anchor_top_level_pins_requested,
         anchor_top_level_pins_echo=anchor_top_level_pins_echo,

@@ -180,7 +180,6 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "depmos.8",
         "depmos.9a",
         "depmos.9b",
-        "difftap.10",
         "difftap.11",
         "difftap.1_a",
         "difftap.1_b",

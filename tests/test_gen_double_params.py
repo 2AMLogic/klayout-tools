@@ -1,7 +1,7 @@
 """``klt gen``'s ``double`` parameters refuse non-finite and overflowing values
 (issue #8104).
 
-``gen._coerce_param``'s ``TypeDouble`` row is the one coercion point klt's
+``gen.coerce_param``'s ``TypeDouble`` row is the one coercion point klt's
 own generators (``klt gen <generator>``) and the vendor PCell path
 (``klt gen --pdk-pcell``) share. Guarding it with ``is_number`` only excluded
 ``bool``: an integer too large for a ``float`` escaped as a raw
@@ -26,7 +26,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space, make_install
 from klayout_tools.cli import main
-from klayout_tools.gen import GenError, _coerce_param
+from klayout_tools.gen import GenError, coerce_param
 
 _TYPE_DOUBLE = kdb.PCellParameterDeclaration.TypeDouble
 
@@ -53,7 +53,7 @@ def pdk_root(tmp_path):
     ],
 )
 def test_finite_numbers_coerce_to_float(value):
-    result = _coerce_param("mos_array", "w_um", value, _TYPE_DOUBLE)
+    result = coerce_param("mos_array", "w_um", value, _TYPE_DOUBLE)
 
     assert isinstance(result, float)
     assert result == float(value)
@@ -70,7 +70,7 @@ def test_finite_numbers_coerce_to_float(value):
 )
 def test_non_finite_double_is_gen_error(value):
     with pytest.raises(GenError) as excinfo:
-        _coerce_param("mos_array", "w_um", value, _TYPE_DOUBLE)
+        coerce_param("mos_array", "w_um", value, _TYPE_DOUBLE)
 
     assert str(excinfo.value) == "generator 'mos_array': params.w_um must be a number"
 
@@ -86,7 +86,7 @@ def test_non_finite_double_is_gen_error(value):
 )
 def test_non_numbers_are_still_refused(value):
     with pytest.raises(GenError) as excinfo:
-        _coerce_param("mos_array", "l_um", value, _TYPE_DOUBLE)
+        coerce_param("mos_array", "l_um", value, _TYPE_DOUBLE)
 
     assert str(excinfo.value) == "generator 'mos_array': params.l_um must be a number"
 

@@ -277,6 +277,12 @@ def test_batch_digest_is_kept_when_there_is_no_name_to_contradict_it(
 def test_staged_object_checks_local_abi_after_host_default_yields(
     tmp_path, monkeypatch, resume
 ):
+    """A staged `.osdi` the local ngspice cannot load is refused up front
+    on the host a `$KLT_SIM_BACKEND=batch` run yields to -- after the
+    single-unit yield, or after the resume yield for a checkpoint to
+    recover. With nothing to resume the flag alone is a fresh `batch`
+    dispatch (issue #8949), so the resumed case seeds a local checkpoint in
+    `run_sim`'s default output directory."""
     root = tmp_path / "pdk"
     _install(root)
     request = _osdi_request(
@@ -287,6 +293,9 @@ def test_staged_object_checks_local_abi_after_host_default_yields(
     if resume:
         spec["options"]["resume"] = True
         spec["corners"] = {"temperature_c": [25, 70]}
+        outdir = tmp_path / ".klt" / "sim"
+        outdir.mkdir(parents=True)
+        (outdir / "checkpoint.json").write_text('{"fingerprint": "another-request"}')
     request.write_text(json.dumps(spec))
     monkeypatch.setenv(sim.BACKEND_ENV, "batch")
     attempts = _abi_probe(monkeypatch, abi=(0, 4), banner="** ngspice-42 : x\n")

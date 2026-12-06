@@ -2,32 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
-from .pdk_root_token import tokenise_pdk_path
+from .lvs_netgen_sources import (
+    tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
+)
+from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
-
-
-def _tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
-    """Issue #5812: ``pin_order_sources[].path`` for a file under the resolved
-    PDK root is recorded as ``"$PDK_ROOT/<relative>"`` (the token
-    ``portable_paths`` already produces) rather than an absolute host path, so
-    a committed report does not leak the PDK's install location. Paths outside
-    the PDK root (caller-supplied ``reference.pin_order_files``) are left
-    absolute -- ``portable_paths: true`` still handles those. Same type, no new
-    fields; the compare itself already ran on the real paths."""
-    if not pdk_root or not isinstance(sources, list):
-        return sources
-    out: list[Any] = []
-    for entry in sources:
-        path = entry.get("path") if isinstance(entry, dict) else None
-        if isinstance(path, str) and os.path.isabs(path):
-            entry = {**entry, "path": tokenise_pdk_path(path, pdk_root)}
-        out.append(entry)
-    return out
 
 
 def _implicit_connect_disclosure(
@@ -77,6 +60,7 @@ def assemble_lvs_report(
     extracted_netlist_path: Any,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
+    same_nets_hints: Any = (),
     power_connectivity: Any,
     body_verification: Any,
     anchor_top_level_pins: Any,
@@ -360,10 +344,11 @@ def assemble_lvs_report(
         # always-present-but-nullable convention for an optional dict-shaped
         # echo -- never a spuriously present empty `{}`.
         "hints_applied": (equivalent_pins_applied if equivalent_pins_applied else None),
-        # Issue #3014: the `hints.constant_nets` bindings applied
-        # (`{constant: layout net}`), `null` when none -- the echo `--rerun`
-        # replays, like `hints_applied` above.
+        # Issues #3014/#8670: the applied `hints.constant_nets` bindings
+        # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
+        # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
+        **_same_nets_echo(same_nets_hints),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside

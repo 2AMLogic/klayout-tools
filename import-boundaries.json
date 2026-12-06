@@ -8,14 +8,17 @@
       "description": "`klt arith_gen` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.arith_gen",
+        "klayout_tools.arith_gen_graph",
+        "klayout_tools.arith_gen_verilog",
         "klayout_tools.cli.arith_gen_cmd"
       ]
     },
     "artifact": {
       "kind": "verb",
-      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it.",
+      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
       "modules": [
         "klayout_tools.artifact_objects",
+        "klayout_tools.artifact_restore",
         "klayout_tools.artifact_verify",
         "klayout_tools.artifact_verify_local",
         "klayout_tools.cli.artifact_cmd",
@@ -62,9 +65,9 @@
         "klayout_tools.liberty_cells",
         "klayout_tools.liberty_compare",
         "klayout_tools.liberty_leakage",
-        "klayout_tools.liberty_render_pin",
         "klayout_tools.liberty_units",
-        "klayout_tools.liberty_writer"
+        "klayout_tools.liberty_writer",
+        "klayout_tools.liberty_writer_model"
       ]
     },
     "cli-infra": {
@@ -105,6 +108,7 @@
         "klayout_tools.cli.parsers.components",
         "klayout_tools.components",
         "klayout_tools.components_errors",
+        "klayout_tools.components_graph",
         "klayout_tools.components_probe",
         "klayout_tools.components_specs"
       ]
@@ -165,8 +169,10 @@
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
         "klayout_tools.cli._drc_parser_args",
+        "klayout_tools.cli._drc_portable",
         "klayout_tools.cli._drc_request_fields",
         "klayout_tools.cli.drc_cmd",
+        "klayout_tools.cli.parsers.drc",
         "klayout_tools.cli.drc_text",
         "klayout_tools._drc_edge_pair_hull",
         "klayout_tools._drc_gf180_3lm",
@@ -186,13 +192,17 @@
         "klayout_tools.drc_klayout_assertion",
         "klayout_tools.drc_klayout_attribution",
         "klayout_tools.drc_layer_selection",
+        "klayout_tools.drc_klayout_coverage",
         "klayout_tools.drc_klayout_engine",
         "klayout_tools.drc_klayout_launch",
         "klayout_tools.drc_klayout_selection",
         "klayout_tools.drc_klayout_list",
+        "klayout_tools.drc_klayout_preflight",
         "klayout_tools.drc_klayout_repeat",
+        "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_rule_progress",
@@ -209,9 +219,11 @@
         "klayout_tools.cli.parser_economy",
         "klayout_tools.economy",
         "klayout_tools.economy_bands",
+        "klayout_tools.economy_device_classes",
         "klayout_tools.economy_footprint",
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
+        "klayout_tools.economy_leases",
         "klayout_tools.economy_pnr",
         "klayout_tools.economy_rows",
         "klayout_tools.economy_whatif",
@@ -236,9 +248,11 @@
       "description": "`klt env_provenance` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.env_provenance_cmd",
+        "klayout_tools.cli.parsers.env_provenance",
         "klayout_tools.env_provenance",
         "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
+        "klayout_tools.env_provenance_render",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
       ]
@@ -252,12 +266,17 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_replay",
+        "klayout_tools.equiv_replay_backends",
+        "klayout_tools.equiv_report",
+        "klayout_tools.equiv_seq_stage1",
+        "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
         "klayout_tools.equiv_transition_map",
         "klayout_tools.equiv_transition_miter",
-        "klayout_tools.equiv_verdict"
+        "klayout_tools.equiv_verdict",
+        "klayout_tools.equiv_yosys"
       ]
     },
     "erc": {
@@ -269,13 +288,17 @@
         "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
+        "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
         "klayout_tools.erc_keepouts",
         "klayout_tools.erc_pnr",
+        "klayout_tools.erc_provenance",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
         "klayout_tools.erc_substrate_bodies",
+        "klayout_tools.erc_supply_domain",
+        "klayout_tools.erc_tie_anchor",
         "klayout_tools.erc_ties",
         "klayout_tools.erc_well_regions"
       ]
@@ -322,7 +345,9 @@
         "klayout_tools.extract_finfet",
         "klayout_tools.extract_flavour",
         "klayout_tools.extract_fragment_resistance",
+        "klayout_tools.extract_graph_mos",
         "klayout_tools.extract_graph_ports",
+        "klayout_tools.extract_mom_crosscheck",
         "klayout_tools.extract_mos_capacitor",
         "klayout_tools.extract_hierarchy",
         "klayout_tools.extract_inductors",
@@ -337,6 +362,7 @@
         "klayout_tools.extract_detect_diode_near_miss",
         "klayout_tools.extract_detect_markers",
         "klayout_tools.extract_detect_substrate_label",
+        "klayout_tools.extract_device_corrections",
         "klayout_tools.extract_runset",
         "klayout_tools.extract_runset_flags",
         "klayout_tools.extract_runset_labels",
@@ -345,10 +371,13 @@
         "klayout_tools.extract_pdk_resolve",
         "klayout_tools.extract_pin_clusters",
         "klayout_tools.extract_pin_order",
+        "klayout_tools.extract_pin_source",
         "klayout_tools.extract_netselect",
         "klayout_tools.extract_orient",
         "klayout_tools.extract_cap_top_plate",
         "klayout_tools.extract_cut_resistance",
+        "klayout_tools.extract_mom_capacitor",
+        "klayout_tools.extract_mom_capacitor_class",
         "klayout_tools.extract_passive_regions",
         "klayout_tools.extract_progress",
         "klayout_tools.extract_dead_metal",
@@ -358,6 +387,7 @@
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
         "klayout_tools.extract_resistance_network",
+        "klayout_tools.extract_resistor_well",
         "klayout_tools.extract_terminal_topology",
         "klayout_tools.extract_spef",
         "klayout_tools.extract_spef_block",
@@ -368,6 +398,8 @@
         "klayout_tools.extract_top_cell_pins",
         "klayout_tools.extract_warnings",
         "klayout_tools.parasitic_integrity",
+        "klayout_tools.parasitic_integrity_checks",
+        "klayout_tools.parasitic_integrity_record",
         "klayout_tools.resistance_path",
         "klayout_tools.substrate_resistance",
         "klayout_tools.extract_preflight"
@@ -433,9 +465,12 @@
         "klayout_tools.gen_asap7",
         "klayout_tools.gen_asap7_tap",
         "klayout_tools.gen_base",
+        "klayout_tools.gen_cap_bank",
+        "klayout_tools.gen_cap_describe",
         "klayout_tools.gen_cap_vpp",
         "klayout_tools.gen_pdk_cell",
         "klayout_tools.gen_cap_stack",
+        "klayout_tools.gen_cap_parallel",
         "klayout_tools.gen_describe",
         "klayout_tools.gen_diff_pair_describe",
         "klayout_tools.gen_diff_pair",
@@ -448,6 +483,10 @@
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
+        "klayout_tools.gen_res_metal_floors",
+        "klayout_tools.gen_res_rounding",
+        "klayout_tools.gen_res_sab",
+        "klayout_tools.gen_res_serpentine",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
         "klayout_tools.gen_pcells.asap7_tap",
@@ -461,14 +500,20 @@
         "klayout_tools.gen_pcells.guard_ring",
         "klayout_tools.gen_pcells.pdk_cell",
         "klayout_tools.gen_pcells._common_params",
+        "klayout_tools.gen_pcells._cap_bank",
+        "klayout_tools.gen_pcells._diff_pair_dummy",
+        "klayout_tools.gen_pcells._mos_array_attrs",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
         "klayout_tools.gen_pcells.resistor_strip",
         "klayout_tools.gen_pcells.well_island",
+        "klayout_tools.gen_plain_rules",
+        "klayout_tools.gen_ring_implant",
         "klayout_tools.gen_ring_layout",
         "klayout_tools.gen_ring_ports",
         "klayout_tools.gen_snap",
@@ -484,6 +529,7 @@
         "klayout_tools.gen_compose",
         "klayout_tools.gen_compose_base",
         "klayout_tools.gen_compose_boundary",
+        "klayout_tools.gen_compose_compact",
         "klayout_tools.gen_compose_dbu",
         "klayout_tools.gen_compose_derived_frame",
         "klayout_tools.gen_compose_draw",
@@ -492,17 +538,21 @@
         "klayout_tools.gen_compose_landing_pads",
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
+        "klayout_tools.gen_compose_layer_suggest",
+        "klayout_tools.gen_compose_layer_suggest_closest",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
+        "klayout_tools.gen_compose_pin_labels",
         "klayout_tools.gen_compose_plane_change",
         "klayout_tools.gen_compose_plane_climb",
         "klayout_tools.gen_compose_port_access",
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
         "klayout_tools.gen_compose_routing",
-        "klayout_tools.gen_compose_top_metal_floors",
-        "klayout_tools.gen_compose_via_cuts"
+        "klayout_tools.gen_compose_via_cuts",
+        "klayout_tools.gen_compose_well_tap",
+        "klayout_tools.gen_compose_well_tap_site"
       ]
     },
     "route": {
@@ -538,7 +588,10 @@
       "description": "`klt array_check` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.array_check",
-        "klayout_tools.cli.array_check_cmd"
+        "klayout_tools.array_check_request",
+        "klayout_tools.array_check_row",
+        "klayout_tools.cli.array_check_cmd",
+        "klayout_tools.cli.parsers.array_check"
       ]
     },
     "keepout_check": {
@@ -573,12 +626,14 @@
         "klayout_tools.layout_plan",
         "klayout_tools.layout_plan_check",
         "klayout_tools.layout_plan_body_nets",
+        "klayout_tools.layout_plan_clearance",
         "klayout_tools.layout_plan_diff_pair",
         "klayout_tools.layout_plan_execute",
         "klayout_tools.layout_plan_fields",
         "klayout_tools.layout_plan_flavors",
         "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
+        "klayout_tools.layout_plan_route_fallback",
         "klayout_tools.layout_plan_routing"
       ]
     },
@@ -603,10 +658,12 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
+        "klayout_tools.lvs_combine_attempts",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_finfet",
+        "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
         "klayout_tools.lvs_finfet_power",
         "klayout_tools.lvs_flatten",
@@ -616,6 +673,7 @@
         "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_include_closure",
+        "klayout_tools.lvs_klayout_compare",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
         "klayout_tools.lvs_layout_form",
@@ -627,16 +685,21 @@
         "klayout_tools.lvs_net_identity",
         "klayout_tools.lvs_netgen",
         "klayout_tools.lvs_netgen_branch",
+        "klayout_tools.lvs_netgen_includes",
+        "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
+        "klayout_tools.lvs_power_domains",
         "klayout_tools.lvs_power_pins",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
         "klayout_tools.lvs_run_options",
         "klayout_tools.lvs_runset",
+        "klayout_tools.lvs_runset_abstract",
+        "klayout_tools.lvs_runset_name_binding",
         "klayout_tools.lvs_runset_passthrough",
         "klayout_tools.lvs_runset_reference",
         "klayout_tools.lvs_runset_sg13g2_cards",
@@ -644,9 +707,11 @@
         "klayout_tools.lvs_runset_census",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_ports",
+        "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_short_nets",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
+        "klayout_tools.lvs_substrate",
         "klayout_tools.lvs_supply",
         "klayout_tools.lvs_supply_universe",
         "klayout_tools.lvs_timeout",
@@ -669,7 +734,8 @@
       "description": "`klt mom` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mom_cmd",
-        "klayout_tools.mom"
+        "klayout_tools.mom",
+        "klayout_tools.mom_spec"
       ]
     },
     "netlist": {
@@ -679,6 +745,7 @@
         "klayout_tools._capacitor_mf",
         "klayout_tools._device_map_fields",
         "klayout_tools._diode_card",
+        "klayout_tools._option_scale",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
         "klayout_tools.netlist",
@@ -700,13 +767,15 @@
         "klayout_tools.netlist_pdk",
         "klayout_tools.netlist_diff",
         "klayout_tools.netlist_port_order",
-        "klayout_tools.netlist_resistor_recovery"
+        "klayout_tools.netlist_resistor_recovery",
+        "klayout_tools.netlist_xschem"
       ]
     },
     "pdk": {
       "kind": "shared",
       "description": "PDK resolution and rule decks -- the documented exception to verb self-containment (docs/ARCHITECTURE.md).",
       "modules": [
+        "klayout_tools.cli.parsers.pdk",
         "klayout_tools.cli.pdk_cmd",
         "klayout_tools.cli.pdk_expect",
         "klayout_tools.cli.pdk_osdi_cmd",
@@ -719,11 +788,13 @@
         "klayout_tools.decks.asap7_v123_gaps",
         "klayout_tools.decks.extraction",
         "klayout_tools.decks.extraction_inductor",
+        "klayout_tools.decks.extraction_resistor_well",
         "klayout_tools.decks.finfet",
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_parasitics",
+        "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
         "klayout_tools.decks.gf180mcu_untranscribed",
         "klayout_tools.decks.parasitics",
@@ -740,13 +811,17 @@
         "klayout_tools.decks.sky130_cuts",
         "klayout_tools.decks.sky130_lvt",
         "klayout_tools.decks.sky130_offgrid",
+        "klayout_tools.decks.sky130_tap",
         "klayout_tools.decks.sky130_unmodeled",
+        "klayout_tools.decks.unmodeled_notes",
+        "klayout_tools.gf180mcu_ldmos",
         "klayout_tools.liberty_header_diff",
         "klayout_tools.liberty_merge",
         "klayout_tools.liberty_merge_syntax",
         "klayout_tools.liberty_merge_voltage",
         "klayout_tools.pdk",
         "klayout_tools.pdk_ambiguity",
+        "klayout_tools.pdk_asap7_models",
         "klayout_tools.pdk_capabilities",
         "klayout_tools.pdk_cell_models",
         "klayout_tools.pdk_cells",
@@ -764,12 +839,15 @@
         "klayout_tools.pdk_native_drc",
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
+        "klayout_tools._pdk_pcell_registration",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_pcell_variant",
         "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
-        "klayout_tools.pdk_store"
+        "klayout_tools.pdk_store",
+        "klayout_tools.pdk_top_metal_floors"
       ]
     },
     "pex": {
@@ -781,6 +859,7 @@
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_errors",
+        "klayout_tools.pex_measure_command",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
@@ -792,8 +871,8 @@
         "klayout_tools.pex_runset",
         "klayout_tools.pex_sim_evidence",
         "klayout_tools.spice_flatten",
-        "klayout_tools.cli.parser_pex",
-        "klayout_tools.cli.parser_pex_extract",
+        "klayout_tools.cli.parsers.pex",
+        "klayout_tools.cli.parsers.pex_extract",
         "klayout_tools.cli.pex_text",
         "klayout_tools.pex_dry_run",
         "klayout_tools.pex_multi_top",
@@ -819,6 +898,10 @@
         "klayout_tools.place_and_route_deck_warnings",
         "klayout_tools.place_and_route_def_drcfill",
         "klayout_tools.place_and_route_def_syntax",
+        "klayout_tools.def_backannotation",
+        "klayout_tools.def_backannotation_graph",
+        "klayout_tools.def_backannotation_pins",
+        "klayout_tools.def_backannotation_vias",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_merge_checks",
@@ -869,10 +952,14 @@
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools._ir_solver_pcg",
+        "klayout_tools._power_connectivity",
+        "klayout_tools._power_em",
         "klayout_tools._power_em_sections",
         "klayout_tools._power_ir_drop",
+        "klayout_tools._power_loads",
         "klayout_tools._power_mesh",
         "klayout_tools._power_network",
+        "klayout_tools._power_spec",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
         "klayout_tools.power"
@@ -891,7 +978,8 @@
       "description": "`klt render` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.render_cmd",
-        "klayout_tools.render"
+        "klayout_tools.render",
+        "klayout_tools.render_fit"
       ]
     },
     "report": {
@@ -949,6 +1037,7 @@
         "klayout_tools._engine_proc",
         "klayout_tools._engine_remedy",
         "klayout_tools._git_tracked",
+        "klayout_tools._home_path",
         "klayout_tools._json_pointer",
         "klayout_tools._jsongz",
         "klayout_tools._jsonnum",
@@ -956,6 +1045,7 @@
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",
         "klayout_tools._native",
+        "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
         "klayout_tools._openroad_io",
         "klayout_tools._openroad_logs",
@@ -982,6 +1072,9 @@
         "klayout_tools._vendor",
         "klayout_tools._vendor.mutation_variants",
         "klayout_tools._version_scheme",
+        "klayout_tools._verilog_netlist_assign",
+        "klayout_tools._verilog_netlist_expr",
+        "klayout_tools._verilog_netlist_parse",
         "klayout_tools._verilog_params",
         "klayout_tools._verilog_text",
         "klayout_tools._verilog_top",
@@ -1012,7 +1105,8 @@
         "klayout_tools.verilog_netlist",
         "klayout_tools.verilog_pin_bind",
         "klayout_tools.runset_deck_vars",
-        "klayout_tools.runset_launch"
+        "klayout_tools.runset_launch",
+        "klayout_tools.klayout_app"
       ]
     },
     "signoff": {
@@ -1109,7 +1203,8 @@
       "modules": [
         "klayout_tools.asap7_bsimcmg",
         "klayout_tools.device_multiplier_lint",
-        "klayout_tools.cli.parser_sim",
+        "klayout_tools.cli.parsers.sim",
+        "klayout_tools.cli.parsers.sim_check",
         "klayout_tools.cli.sim_check_cmd",
         "klayout_tools.cli.sim_cmd",
         "klayout_tools.cli.sim_job_cancel",
@@ -1132,6 +1227,7 @@
         "klayout_tools.remote_transport",
         "klayout_tools.sim",
         "klayout_tools.sim_adapt",
+        "klayout_tools.sim_alter_scan",
         "klayout_tools.sim_analysis_overrides",
         "klayout_tools.sim_attach",
         "klayout_tools.sim_batch",
@@ -1151,10 +1247,12 @@
         "klayout_tools.sim_batch_contract_worker",
         "klayout_tools.sim_batch_reattach",
         "klayout_tools.sim_ac_waveform",
+        "klayout_tools.sim_batch_complete",
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_status",
         "klayout_tools.sim_batch_shards",
+        "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
         "klayout_tools.sim_batch_fleet_status",
@@ -1168,8 +1266,10 @@
         "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
+        "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_version_remedy",
+        "klayout_tools.sim_batch_runner_version",
         "klayout_tools.sim_batch_warn",
         "klayout_tools.sim_batch_worker_engine_build",
         "klayout_tools.sim_commands",
@@ -1198,6 +1298,7 @@
         "klayout_tools.sim_decks_staging",
         "klayout_tools.sim_derive",
         "klayout_tools.sim_derive_rollup",
+        "klayout_tools.sim_diagnostic_patterns",
         "klayout_tools.sim_echo_checks",
         "klayout_tools.sim_echo_messages",
         "klayout_tools.sim_energy",
@@ -1207,10 +1308,12 @@
         "klayout_tools.sim_expr_hint",
         "klayout_tools.sim_expr_log",
         "klayout_tools.sim_eye",
+        "klayout_tools.sim_fail_on_diagnostic",
         "klayout_tools.sim_forms",
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
         "klayout_tools.sim_injected",
+        "klayout_tools.sim_local_closure",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_declarations",
@@ -1226,6 +1329,7 @@
         "klayout_tools.sim_netlist_identity",
         "klayout_tools.sim_netlist_source",
         "klayout_tools.sim_netlist_includes",
+        "klayout_tools.sim_netlist_scope",
         "klayout_tools.sim_noise",
         "klayout_tools.sim_noise_contributors",
         "klayout_tools.sim_noise_leaves",
@@ -1304,7 +1408,9 @@
         "klayout_tools.cli.size_cmd",
         "klayout_tools.size",
         "klayout_tools.size_sweep",
-        "klayout_tools.size_topology"
+        "klayout_tools.size_topology",
+        "klayout_tools.size_topology_report",
+        "klayout_tools.size_topology_solve"
       ]
     },
     "power_intent": {
@@ -1329,7 +1435,9 @@
       "modules": [
         "klayout_tools.cli.socket_check_cmd",
         "klayout_tools.socket_check",
-        "klayout_tools.socket_pin_match"
+        "klayout_tools.socket_descriptor",
+        "klayout_tools.socket_pin_match",
+        "klayout_tools.socket_power_ports"
       ]
     },
     "sta": {
@@ -1408,7 +1516,8 @@
       "description": "`klt trajectory` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.trajectory_cmd",
-        "klayout_tools.trajectory"
+        "klayout_tools.trajectory",
+        "klayout_tools.trajectory_render"
       ]
     },
     "version": {
@@ -1433,9 +1542,12 @@
       "modules": [
         "klayout_tools.cli.yield_cmd",
         "klayout_tools.yield_analysis",
+        "klayout_tools.yield_base",
         "klayout_tools.yield_csv_control",
         "klayout_tools.yield_csv_reader",
         "klayout_tools.yield_provenance",
+        "klayout_tools.yield_readers",
+        "klayout_tools.yield_samples",
         "klayout_tools.yield_sampling_fields"
       ]
     },
@@ -1609,6 +1721,11 @@
       "consumer": "drc",
       "exporter": "env_provenance",
       "reason": "`klt drc` echoes its input file as env_provenance's committable {path, scope} envelope (issue #2659)."
+    },
+    {
+      "consumer": "drc",
+      "exporter": "place_and_route",
+      "reason": "Issue #8986: klt drc reuses place_and_route_portable.portable_response for its opt-in portable_paths rewrite rather than a second path walker (the #3798 lvs precedent)."
     },
     {
       "consumer": "economy",
@@ -1789,6 +1906,11 @@
       "consumer": "layout_metrics",
       "exporter": "layers",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "layout_plan",
+      "exporter": "drc",
+      "reason": "A complete fallback route must pass the curated DRC deck before layout-plan can select it (#8633)."
     },
     {
       "consumer": "layout_plan",
@@ -2271,455 +2393,9 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": [
-    {
-      "consumer": "klayout_tools.sim_osdi_pin",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5227: resolve_osdi_preload moved verbatim out of sim.py, which already imports this helper; promote to public with the other _paths importers."
-    },
-    {
-      "consumer": "klayout_tools.corner_matrix",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #4045: loads the request JSON with the same error handling as sim/characterize; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.eval",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5485: the descriptor/candidate file branch must handle unreadable and non-UTF-8 files exactly as every other verb does; its hand-rolled copy dropped both and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.yield_sensitivity",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5485: reads the samples document with the shared error handling; its hand-rolled copy omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.cli._request_file",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: load_request_file delegates to the shared loader so the route/gen-compose/layout-plan request reads cannot drift from it again; all four hand-rolled copies omitted UnicodeDecodeError. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.socket_check",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_descriptor's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.tap_distance",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_net_spec's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.arith_gen",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_cell_map's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.gen_compose",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: load_generator_report_arg's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.erc_keepouts",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Keepout declarations use the same indexed key validation and _comment convention as the other ERC spec objects."
-    },
-    {
-      "consumer": "klayout_tools.erc_disclosure",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Issue #4820: floating_gate_allowed spec validation split out of erc.py, which already imports this helper; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Request-shape validation of the outputs object, mirroring klt synthesize (issue #4231); promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_merge_only",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #7721: the --from-def entry point loads the same request envelope (same error handling) as load_request; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_merge_only",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Issue #7721: the --from-def entry point rejects unknown request keys against the same allowed-key list as load_request; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.synthesize",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Request-shape validation helper shared with _devices (issue #3466); promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.synthesize_abc",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Validate the synthesis subobject with the same request-key rules as its parent (issue #6915)."
-    },
-    {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_pdk_family",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_request",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5205: `klt route` reuses the existing shared helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_request",
-      "exporter": "klayout_tools.gen_compose_port_access",
-      "symbol": "_parse_layer_pair",
-      "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.pex_dry_run",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5464: `klt pex --dry-run` resolves a testbench's `netlist` field against its request directory with the same helper `pex.py`'s own first pass uses, so the dry run cannot resolve it differently; promote to public with the other _paths importers."
-    },
-    {
-      "consumer": "klayout_tools.em",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5616: loads the em request with the same error handling as sim/corner_matrix; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.sim_regrade_run",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #6778: the derived regrade request rewrites its path-bearing refs absolute against the original request's directory, the same helper sim.py itself imports; promote to a public name with the other _paths importers."
-    }
-  ],
+  "shared_private_permissions": [],
   "legacy_exceptions": {
-    "private_symbols": [
-      {
-        "consumer": "klayout_tools.characterize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.characterize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.cli._request_document",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.design_centering",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.drc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.equiv",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc_spec",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc_spec",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_validate_via_entries",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.extract",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.functional_verification",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_via_cuts",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_cut_fixed_size_um",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_via_cuts",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_fixed_cut_side_um",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_layer_rules",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_PDK_ROLE_LAYERS",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767), relocated from the gen_compose_routing entry when issue #5426 moved the layer-rule resolvers that use it into this module verbatim; same debt, new file. Remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_layer_rules",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767), extended to this module when issue #5426 moved the layer-rule resolvers that use it out of gen_compose_routing verbatim; same debt, new file. Remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_routing",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_GENERATOR_SPECS",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_resolve_expected_device_class",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.lvs",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.lvs",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.lvs_netgen",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.mom",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.mom",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pdk_pcell",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_PARAM_TYPE_NAMES",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pdk_pcell",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_coerce_param",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pex",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_validate_via_entries",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim_staging",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.size",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.synthesize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.techmap",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.techmap",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.yield_campaign",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.yield_campaign",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      }
-    ],
+    "private_symbols": [],
     "module_edges": []
   }
 }

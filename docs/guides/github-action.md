@@ -41,6 +41,9 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
    invocation a local user would run. This action never reimplements verb
    logic; it only orchestrates the real CLI, so local and CI results can't
    diverge (the same design principle as Tiny Tapeout's `tt-gds-action`).
+   For the `drc` verb alone, the optional `drc-*` inputs pass a PDK-native
+   deck and its subprocess timeout through to `klt drc` — see "Large
+   layouts" below.
 4. **Renders a step summary.** The JSON outputs from any `drc`/`lvs`/
    `layout-metrics`-shaped verb are piped through
    `klt report --format github-summary` (issue #267) and appended to
@@ -54,6 +57,11 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
    `fail-on-findings: false`, the step's own exit code) reflects whether
    every requested verb ran clean — a DRC violation or a hard error is
    surfaced as a red step, not swallowed into a green one.
+7. **Optionally publishes the render to a rolling release**
+   (`publish-release-tag`, off by default) — the `render` verb's
+   `overview.png` becomes the asset of one fixed-tag release in the caller's
+   repo, replaced in place on every run, so a README can link a stable URL.
+   See "Rolling release: a README-stable layout image" below.
 
 ## Inputs
 
@@ -62,7 +70,13 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `layout` | *(required)* | Path to the GDSII/OASIS layout file to check. |
 | `block` | dirname of `layout` | Block directory the `layout-metrics` verb operates on. |
 | `verbs` | `drc,layout-metrics` | Comma-separated `klt` verbs to run: `drc`, `precheck`, `layers`, `cells`, `stats`, `render`, `layout-metrics`. |
-| `deck` | `sky130` | Rule deck passed to `drc`/`precheck`/`layout-metrics` (`sky130` or `gf180mcu`). |
+| `deck` | `sky130` | Curated deck for DRC, precheck, and layout metrics (`sky130` or `gf180mcu`). Native-only DRC uses its deck file or PDK variant. |
+| `drc-engine` | *(empty)* | `klt drc --engine` for the `drc` verb: `klayout` runs a PDK-native deck through the standalone KLayout application, `both` runs it beside the curated `deck`. Empty = the curated `deck`. See "Large layouts" below. |
+| `drc-deck-file` | *(empty)* | `klt drc --deck-file`: an explicit KLayout DRC-DSL deck, overriding `drc-pdk`/`drc-pdk-root`. Empty = the CLI's own deck discovery. |
+| `drc-pdk` | *(empty)* | `klt drc --pdk`: the PDK variant (e.g. `sky130A`) whose native deck the CLI resolves. |
+| `drc-pdk-root` | *(empty)* | `klt drc --pdk-root`: the installed PDK root `drc-pdk` is resolved from, overriding `$PDK_ROOT`. |
+| `drc-deck-vars` | *(empty)* | Extra deck globals for `drc`: one `NAME=VALUE` per nonempty line, each passed as its own `--deck-var`. |
+| `drc-timeout-s` | *(empty)* | `klt drc --timeout-s`: wall-clock budget in seconds for the native DRC subprocess (`drc-engine: klayout`/`both`; never the curated deck). Empty = the CLI default, 300 s. |
 | `fetch-pdk` | `false` | Fetch the pinned lambdapdk data set before running verbs. |
 | `klt-version` | *(empty)* | Install a released PyPI version instead of this action's pinned source. |
 | `python-version` | `3.12` | Python version to set up. |
@@ -70,6 +84,12 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `json-artifact-name` | `klt-json-outputs` | Uploaded-artifact name for JSON outputs + the rendered summary. |
 | `render-artifact-name` | `klt-render` | Uploaded-artifact name for `klt render` PNGs. |
 | `fail-on-findings` | `true` | Fail the step when any verb reports findings or an error. |
+| `render-labels` | `false` | Draw text labels in the `render` verb's images. Off by default: the action runs `klt render --no-labels --fit geometry`, so the overview shows the die rather than overprinted pad names, framed to the drawn geometry instead of the text anchors (#8729). `"true"` restores `klt render`'s own defaults (labels, whole-layout fit). A `klt-version` pin older than these flags renders with labels and a warning. |
+| `publish-release-tag` | *(empty)* | Opt in to publishing `overview.png` as the `overview.png` asset of a rolling release with this tag (e.g. `layout-latest`), replaced in place on every run. Empty = off. |
+
+Compare the GF180 eFuse die with
+[labels on and whole-layout fit](images/gf180-efuse-otp-before.png) and with
+[the action default of hidden labels and geometry fit](images/gf180-efuse-otp-after.png).
 
 ## Outputs
 
@@ -109,6 +129,166 @@ That's the whole workflow. Every push and PR now gets:
 - A red step (and therefore a red job/PR check) whenever a DRC violation is
   found or a verb errors — gate branch protection on this job the same way
   you would gate on a local `klt drc` invocation failing.
+
+## Rolling release: a README-stable layout image
+
+Artifacts expire, and a README cannot link to one. A chip that changes
+daily wants its *current* layout in the README, with a statement of which
+commit the image shows and what DRC said. Set `publish-release-tag` and the
+action publishes the `render` verb's `overview.png` as the `overview.png`
+asset of a single release with that tag in the calling repo, replacing the
+asset and rewriting the release notes on every run. For a release tagged
+`layout-latest`, copy this section into the repository's root README.
+Replace `<owner>`, `<repo>` and `layout/<chip>.gds` with your values.
+
+```markdown
+## Layout
+
+Work in progress. The [layout release](https://github.com/<owner>/<repo>/releases/tag/layout-latest)
+records the rendered commit, the layout digest and the DRC status.
+To include a DRC result in the release notes, set `verbs: drc,render` in the publishing workflow.
+
+![Latest layout overview](https://github.com/<owner>/<repo>/releases/download/layout-latest/overview.png)
+
+[GDSII layout](layout/<chip>.gds)
+```
+
+The release notes are rewritten from what *this run* produced:
+
+- the **commit** (`github.sha`, with the event name — on `pull_request` that
+  is the merge commit), the **layout path**, and the layout's **SHA-256**.
+  The verb step records the layout digest while producing the results. The
+  publisher compares it with the ordinary Git blob or the object ID in a
+  Git LFS pointer. It follows symlinks within the commit. The notes identify
+  a changed layout and say when the committed content could not be verified;
+- the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
+  raw `status` for anything else. It is *not* read from the action's
+  aggregate `status` output, which is `failure` whenever *any* verb failed,
+  DRC clean or not. Without `drc` in `verbs` the notes say `not run`; a DRC
+  run that produced no valid report says `failed to run` — never `clean`;
+- **LVS: not run.** The action has no LVS input, so the notes never claim an
+  LVS result.
+
+What the caller has to provide:
+
+- **`render` in `verbs`.** If setup fails and the verbs are skipped, the
+  publisher skips the release. Otherwise the image is taken from this run's
+  `render.json`, never from an `overview.png` that merely exists (a failed
+  `klt render` leaves the previous run's PNG on disk). Without a fresh,
+  valid render the step fails with a message rather than publishing
+  nothing silently.
+- **`permissions: contents: write`** on the job — `gh release` needs it.
+  A fork's `pull_request` gets a read-only token, so there the step skips
+  with a notice instead of failing; use this input on a `push`.
+- **A `concurrency:` group** if runs can overlap. Concurrent runs are
+  last-writer-wins; the group keeps the asset and the notes from one run
+  landing together.
+
+A violating run still publishes (the notes say `N violations`); the action
+then fails afterwards through its normal "evaluate" step, exactly as with
+the input off.
+
+Replace `PUBLISHER_RELEASE_SHA` in this example with the full commit SHA of a
+release that includes the `publish-release-tag` input.
+
+```yaml
+jobs:
+  klt:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # gh release create / upload / edit
+    concurrency:
+      group: layout-release    # one publisher at a time; last writer wins
+    steps:
+      - uses: actions/checkout@v7
+      - uses: 2AMLogic/klayout-tools@PUBLISHER_RELEASE_SHA
+        with:
+          layout: layout/my_block.gds
+          verbs: drc,render    # `render` is required for publishing
+          publish-release-tag: layout-latest
+```
+
+## Large layouts: the PDK-native deck and its timeout
+
+The curated deck checks every rule against the whole layout flattened, so
+above roughly 50 k top-level placements it does not finish inside a CI job
+([`docs/cli/drc.md` → "Large layouts"](../cli/drc.md#large-layouts)). `klt drc`
+can instead run the PDK's own deck through the standalone KLayout
+application (`--engine klayout`, hierarchical), bounded by a subprocess
+timeout. The action forwards exactly those options for the `drc` verb:
+
+| Input | Passed to `klt drc` as | Empty (default) |
+| ----- | ---------------------- | --------------- |
+| `drc-engine` | `--engine` (`klayout` or `both`) | the curated `deck` |
+| `drc-deck-file` | `--deck-file` | no explicit deck; the CLI's own discovery |
+| `drc-pdk` | `--pdk` | no PDK variant |
+| `drc-pdk-root` | `--pdk-root` | the CLI's search order |
+| `drc-deck-vars` | one `--deck-var` per nonempty `NAME=VALUE` line | no extra deck globals |
+| `drc-timeout-s` | `--timeout-s` | the CLI default, 300 s |
+
+An omitted input keeps its `klt` default, so with none set the `drc` verb
+runs the curated `deck` exactly as before. The options go to `drc` alone —
+`precheck` and `layout-metrics` always take `deck` — and the CLI does the
+work: it resolves the deck, validates the variables and enforces the
+timeout.
+
+What the caller has to provide (the action installs none of it):
+
+- **A standalone KLayout application** (`klayout`) on the runner's `PATH`.
+  `pip install klayout-tools` ships only the `klayout` Python module, not
+  the application. On `ubuntu-latest`, `sudo apt-get install -y klayout` is
+  the simplest source; see [`docs/cli/drc.md` → "Pinning the KLayout
+  application"](../cli/drc.md#pinning-the-klayout-application) for a pinned
+  version.
+- **A trusted deck or an installed PDK.** `drc-deck-file` runs the deck at
+  that path as-is, so check out only a deck you trust. `drc-pdk` (plus
+  `drc-pdk-root` when the install is not under `$PDK_ROOT`) resolves the
+  variant's own deck from an install the workflow has already put on the
+  runner. `fetch-pdk` is no substitute: it downloads lambdapdk data, which
+  is not on that resolution path.
+- **A job `timeout-minutes` with room after DRC** for the remaining verbs,
+  the artifact uploads and the publisher. If a native-only run exceeds
+  `drc-timeout-s`, the action continues with the later verbs and the
+  publisher reports `DRC: failed to run`. With `drc-engine: both`, the
+  cross-check report records the native failure and retains the curated
+  result. The publisher uses the status in that report.
+  A run that reaches the *job's* timeout instead cancels every remaining
+  step, and nothing publishes.
+
+Replace `NATIVE_DRC_RELEASE_SHA` with the full commit SHA of a release that
+includes the `drc-*` inputs.
+
+```yaml
+jobs:
+  klt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30       # drc-timeout-s below, plus the render and publish
+    permissions:
+      contents: write
+    concurrency:
+      group: layout-release
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the standalone KLayout application
+        run: sudo apt-get install -y klayout
+      - uses: 2AMLogic/klayout-tools@NATIVE_DRC_RELEASE_SHA
+        with:
+          layout: layout/my_block.gds
+          verbs: drc,render
+          deck: sky130
+          publish-release-tag: layout-latest
+          drc-engine: klayout
+          # A deck the workflow trusts, here one kept in the checkout. With
+          # the PDK installed on the runner, drc-pdk: sky130A (and
+          # drc-pdk-root: when it is not under $PDK_ROOT) resolves the
+          # PDK's own deck instead.
+          drc-deck-file: drc/sky130A_mr.drc
+          # sky130A_mr.drc defaults beol/feol/offgrid to false; beol=true
+          # turns its metal rules on.
+          drc-deck-vars: |
+            beol=true
+          drc-timeout-s: "900"
+```
 
 ## Dogfooding
 

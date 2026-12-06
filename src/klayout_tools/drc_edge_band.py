@@ -41,8 +41,9 @@ one side, deep inside on the others -- and selecting a class by clipping
 the tap polygon would leave an artificial edge at the cut for the enclosure
 check to measure. So the split is made on the *edges* of the unclipped
 checked region instead. The two well-depth classes use the foundry
-expressions on their selected edges. Everything else keeps the shielded
-pairs of the ``Region.enclosed_check`` the rule ran before it had a band.
+expressions on their selected edges. Inside DNWELL, NP.5c splits eligible
+NCOMP edges by proximity to LVPWELL. Remaining taps keep the shielded
+pairs of the original ``Region.enclosed_check``.
 
 The separation rule for GF180's PP.3 measures three areas independently.
 Inside a pure Nwell, PP.3ci measures deep NCOMP at 0.08 um and PP.3cii
@@ -81,8 +82,7 @@ class EdgeBandSpec:
     """Deck-owned inputs for a :class:`~klayout_tools.decks.DrcRule` whose
     ``check`` is ``"enclosed"`` or ``"separation"``.
 
-    The checked geometry is split three ways, each measured against
-    ``other_layer`` at its own threshold:
+    The base split measures three classes against ``other_layer``:
 
     - **band**: the part within ``band_width_um`` of the boundary of a
       context polygon that touches no ``exclude_layers`` polygon, at the
@@ -104,8 +104,8 @@ class EdgeBandSpec:
     measurement. GF180 uses it for PP.3a under LVPWELL. The band and
     interior measurements still apply where their areas overlap it.
 
-    An absent layer contributes an empty region. Without context every edge
-    keeps the flat threshold. Without exclusions all context polygons qualify.
+    An absent layer contributes an empty region. Without exclusions all
+    context polygons qualify.
     For enclosure, both well-depth classes measure to the edges of polygons left
     after subtracting the exclusion and selecting those overlapping context.
     Both selections are whole-polygon and err strict -- a context polygon that
@@ -123,6 +123,12 @@ class EdgeBandSpec:
     absent from the stream is an empty mask: nothing is dropped. The rest
     class is not touched -- it has its own ``butted_spec`` selection.
 
+    For GF180 NCOMP enclosure, ``lvpwell_layers`` enables the NP.5c check
+    inside DNWELL (``exclude_layers``). It selects diffusion and implant
+    polygons independently, keeping those wholly in DNWELL and not wholly
+    in LVPWELL. The near and far limits both use projection. Only LVPWELL
+    polygons interacting with DNWELL contribute to the near band.
+
     An invalid descriptor raises :class:`ValueError` at construction; how it
     combines with its rule is :func:`validate_edge_band`'s to check.
     """
@@ -135,6 +141,7 @@ class EdgeBandSpec:
     inner_metrics: str = "euclidian"
     strict_layers: tuple[tuple[int, int], ...] = ()
     mask_layers: tuple[tuple[int, int], ...] = ()
+    lvpwell_layers: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.context_layers:
@@ -156,6 +163,7 @@ class EdgeBandSpec:
             *self.exclude_layers,
             *self.strict_layers,
             *self.mask_layers,
+            *self.lvpwell_layers,
         )
 
 
@@ -196,6 +204,10 @@ def validate_edge_band(rule: Any) -> None:
             f"rule '{rule.id}': band_spec mask_layers is only meaningful on "
             "'enclosed' checks"
         )
+    if spec.lvpwell_layers and rule.check != "enclosed":
+        raise DrcError(
+            f"rule '{rule.id}': band_spec lvpwell_layers requires an 'enclosed' check"
+        )
 
 
 def edge_band_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
@@ -211,6 +223,10 @@ def edge_band_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
         optional["strict_layers"] = [_layer_str(layer) for layer in spec.strict_layers]
     if spec.mask_layers:
         optional["mask_layers"] = [_layer_str(layer) for layer in spec.mask_layers]
+    if spec.lvpwell_layers:
+        optional["lvpwell_layers"] = [
+            _layer_str(layer) for layer in spec.lvpwell_layers
+        ]
     return {
         "edge_band": {
             "context_layers": [_layer_str(layer) for layer in spec.context_layers],
@@ -277,19 +293,10 @@ def run_edge_band_check(
     # perimeter segments in pure wells. External contact alone selects no tap.
     outside_wells, overlapping = eligible.split_outside(context)
     at_well, away_from_pure = overlapping.split_interacting(pure)
-    well_edges = at_well.edges()
+    mask_edges = _joined_region(cell, layout, spec.mask_layers).edges()
+    well_edges = at_well.edges() - mask_edges
     well_implant_edges = (other_region - exclude).not_outside(context).edges()
-    interior_implant_edges = well_implant_edges
-    if spec.mask_layers:
-        # The foundry's `.not(pplus.edges)`: an edge coincident with a mask
-        # edge is not measured -- from the checked edges of both classes, and
-        # from the enclosing implant edges of the interior only. The band
-        # keeps its operand, so an NCOMP edge facing a masked implant edge
-        # is still short there. Before the split, so neither class keeps the
-        # masked stretch.
-        mask_edges = _joined_region(cell, layout, spec.mask_layers).edges()
-        well_edges = well_edges - mask_edges
-        interior_implant_edges = well_implant_edges - mask_edges
+    interior_implant_edges = well_implant_edges - mask_edges
     band_edges = well_edges & (pure - inner)
     interior_edges = well_edges & inner
 
@@ -307,6 +314,24 @@ def run_edge_band_check(
         )
 
     selection = butted_edge_selection(rule, cell, layout)
+    if spec.lvpwell_layers and not excluded.is_empty():
+        lvpwell = _joined_region(cell, layout, spec.lvpwell_layers)
+        taps = excluded.not_inside(lvpwell).inside(exclude)
+        excluded = excluded - taps
+        edge_pairs.insert(
+            _dnwell_pairs(
+                taps,
+                other_region,
+                context,
+                exclude,
+                lvpwell,
+                mask_edges,
+                selection,
+                _foundry_dbu(spec.band_width_um, layout.dbu),
+                distance,
+                inner_distance,
+            )
+        )
     strict = excluded + outside_wells + away_from_pure
     edge_pairs.insert(rest_pairs(strict, other_region, distance, selection))
     crossing = at_well.not_inside(pure)
@@ -316,6 +341,52 @@ def run_edge_band_check(
     if rule.report_escapes:
         outside_region = region.interacting(other_region) - other_region
     return edge_pairs, outside_region
+
+
+def _dnwell_pairs(
+    taps: Any,
+    implant: Any,
+    nwell: Any,
+    dnwell: Any,
+    lvpwell: Any,
+    mask_edges: Any,
+    selection: ButtedEdgeSelection | None,
+    band_width: int,
+    distance: int,
+    inner_distance: int,
+) -> Any:
+    """NP.5ci/ii and any overlapping NP.5b markers on NP.5c-eligible taps."""
+    import klayout.db as kdb
+
+    if taps.is_empty():
+        return kdb.EdgePairs()
+    tap_edges = taps.edges()
+    checked = tap_edges - mask_edges
+    enclosing = implant.not_inside(lvpwell).inside(dnwell).edges()
+    near = lvpwell.interacting(dnwell).sized(band_width)
+    pairs = enclosing.enclosing_check(
+        checked & near, distance, metrics=kdb.Edges.Projection
+    )
+    pairs.insert(
+        enclosing.enclosing_check(
+            checked - near, inner_distance, metrics=kdb.Edges.Projection
+        )
+    )
+
+    # NP.5b selects implant segments independently of the tap's well class.
+    # Keep its markers when the implant reaches LVPWELL or leaves both wells.
+    implant_edges = implant.edges()
+    if selection is not None:
+        butted = kdb.Edges(selection.index)
+        if selection.spec.side == "other":
+            implant_edges = implant_edges - butted
+        else:
+            tap_edges = tap_edges - butted
+    strict_implant = (implant_edges & lvpwell) + ((implant_edges - nwell) - dnwell)
+    pairs.insert(
+        tap_edges.enclosed_check(strict_implant, distance, metrics=kdb.Edges.Projection)
+    )
+    return pairs
 
 
 def _strict_parts(

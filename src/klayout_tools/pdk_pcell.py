@@ -12,9 +12,11 @@ declaration -- exactly the mechanism the PDK's own KLayout autoload macro uses
 (verified against sky130A's ``pymacros/sky130_pcells.lym``).
 
 **Wrap the proven engine, don't absorb it** (``docs/ARCHITECTURE.md``): klt
-never re-executes, re-implements, or transcribes vendor PCell semantics. It
-imports the vendor package as-is or reports, as a clean application error, why
-it could not.
+imports the vendor package as-is or reports, as a clean application error,
+why it could not -- it never re-implements vendor PCell semantics. The one
+operator-approved exception is a post-draw correction klt applies to a named
+vendor PCell whose stock geometry is broken upstream, only while the resolved
+PDK lacks the upstream fix (issue #8839, :mod:`klayout_tools.pdk_pcell_variant`).
 
 Phase 1 scope (issue #1535): only PyCell packages that import with no
 dependency beyond the Python standard library, ``pya``/``klayout``, and
@@ -61,14 +63,22 @@ contract-first rule (``docs/json-contract.md``).
 
 from __future__ import annotations
 
-import importlib
 import os
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from threading import RLock
+from typing import Any
 
 from ._layout import write_layout
-from .gen import _PARAM_TYPE_NAMES, GenError, _coerce_param
+from ._pdk_pcell_registration import (
+    VendorImportConflict,
+    libraries_for_technology,
+    live_libraries,
+    load_package,
+    observe_package_imports,
+    preloaded_libraries,
+)
+from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
 from .pdk import (
     _PCELL_SHIM_ROOTS,
     PdkNotFoundError,
@@ -76,21 +86,12 @@ from .pdk import (
     _pcell_packages_in,
     _pcell_search_dirs,
     find_pdk,
-    resolve_pdk_dbu,
 )
-from .pdk_pcell_checks import check_pcell_variant
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    import klayout.db as kdb
+from .pdk_pcell_variant import produce_pdk_pcell, with_post_draw
 
 #: Bumped only on a non-additive (breaking) change to this module's response
 #: JSON shapes -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
-
-#: Fallback database unit (um) when the resolved PDK's tech LEF does not
-#: declare one -- the same 0.001 every built-in generator's ``_GeneratorSpec``
-#: carries (see :func:`klayout_tools.gen._produce`).
-_FALLBACK_DBU_UM = 0.001
 
 #: PCell parameter types this module can accept a request value for. KLayout
 #: also declares ``TypeShape`` (5), ``TypeCallback`` (7) and ``TypeNone`` (8),
@@ -100,7 +101,7 @@ _FALLBACK_DBU_UM = 0.001
 _SETTABLE_PARAM_TYPES = frozenset({0, 1, 2, 3, 4, 6})
 
 #: ``TypeLayer``. Held as its own constant because it is the one settable type
-#: :func:`klayout_tools.gen._coerce_param` does not handle (no built-in
+#: :func:`klayout_tools.gen.coerce_param` does not handle (no built-in
 #: generator exposes a request-facing layer parameter -- all hidden, #6757).
 _TYPE_LAYER = 4
 
@@ -166,12 +167,11 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
     ),
 }
 
-#: Per-process memo of ``lib_dir -> (libraries, unavailable)``. Registering a
-#: ``pya.Library`` is process-global and permanent, and ``sys.modules`` caches
-#: the vendor package, so the "which library names appeared" diff below is only
-#: correct on the *first* load of a directory -- every later call must be
-#: answered from here. See :func:`_load_libraries`.
-_LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+#: Only a directory's first load reveals which package registered each library.
+_LOAD_MEMO: dict[str, tuple[list[tuple[str, Any]], list[dict[str, Any]]]] = {}
+
+# Directory scans share sys.path, Python modules and the KLayout registry.
+_LOAD_LOCK = RLock()
 
 
 class PdkPCellError(GenError):
@@ -273,7 +273,7 @@ def list_pdk_pcells(
     libraries: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     if lib_dir is not None:
-        loaded, unavailable = _load_libraries(lib_dir)
+        loaded, unavailable = _load_libraries(lib_dir, pdk_info["variant"])
         libraries = _describe_loaded(loaded, unavailable)
 
     return {
@@ -311,6 +311,13 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
             "generator": "<library>/<cell>",
             "pdk_pcell": {"library": str, "cell": str, "package": str},
         }
+
+    For a vendor PCell with a klt-owned post-draw correction (issue #8839:
+    ``gf180mcu_klayoutapi/{n,p}fet_10v0_asym``) ``pdk_pcell`` also carries
+    ``source`` (``"stock"`` or ``"klt-substitute"``) and ``substitute`` (the
+    correction's own record, naming the upstream fix it mirrors), and the
+    correction's sentence joins ``drc_hints.notes``. See
+    :mod:`klayout_tools.pdk_pcell_variant`.
 
     ``device_count`` is always 1 and ``ports`` always empty: a vendor PCell is
     an **opaque** cell -- klt never interprets its geometry to infer devices
@@ -357,7 +364,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         raise PdkPCellError(f"output directory does not exist: {output_dir}")
 
     entry = _resolve_library(pdk_info, library_name)
-    layout, top_cell = _produce_pdk_pcell(
+    layout, top_cell, post_draw = produce_pdk_pcell(
         entry, cell_name_ref, cell_name, raw_params, pdk_info
     )
 
@@ -366,7 +373,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
     dbu = layout.dbu
     bbox = top_cell.bbox()
 
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generator": f"{entry['library']}/{cell_name_ref}",
         "pdk_pcell": {
@@ -402,6 +409,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         },
         "warnings": [],
     }
+    return with_post_draw(report, post_draw)
 
 
 # --------------------------------------------------------------------------- #
@@ -434,19 +442,23 @@ def _resolve_library(pdk_info: dict[str, Any], library_name: str) -> dict[str, A
             "libs.tech/klayout/tech/pymacros/ directory)"
         )
 
-    loaded, unavailable = _load_libraries(lib_dir)
+    loaded, unavailable = _load_libraries(lib_dir, pdk_info["variant"])
     for entry in loaded:
         if entry["library"] == library_name:
-            return entry
+            return {**entry, "package_dir": os.path.join(lib_dir, entry["package"])}
 
     if not loaded and unavailable:
-        raise PdkPCellError(
+        message = (
             f"PDK '{pdk_info['variant']}' ships a KLayout PCell library, but "
-            f"none of its packages could be loaded here: {_render(unavailable)}. "
-            "klt does not vendor or reimplement a PDK's PCell compatibility "
-            "layer -- install the named module(s) into this environment (see "
-            "the PDK's own setup docs) and retry."
+            f"none of its packages could be loaded here: {_render(unavailable)}."
         )
+        if any(item["missing_dependency"] for item in unavailable):
+            message += (
+                " klt does not vendor or reimplement a PDK's PCell compatibility "
+                "layer -- install the named module(s) into this environment (see "
+                "the PDK's own setup docs) and retry."
+            )
+        raise PdkPCellError(message)
 
     available = sorted(entry["library"] for entry in loaded)
     message = (
@@ -465,6 +477,7 @@ def _render(unavailable: list[dict[str, Any]]) -> str:
 
 def _load_libraries(
     lib_dir: str,
+    technology: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Import every PyCell package under ``lib_dir`` and report what registered.
 
@@ -473,108 +486,66 @@ def _load_libraries(
     "handle": <pya.Library>}`` and ``unavailable`` is the JSON-facing
     ``{"package", "missing_dependency", "reason"}`` shape.
 
-    A library is discovered by diffing ``pya.Library.library_names()`` across
-    the import: a PDK's PyCell package normally registers itself as an import
-    side effect (verified: ihp-sg13g2's ``sg13g2_native_pcell_lib`` ends with a
-    bare ``SG13G2_ViaLib()`` call). A package that instead only *defines* its
-    library class (verified: sky130A's ``cells`` exports ``class
-    sky130(pya.Library)`` for its ``.lym`` autoload macro to instantiate) is
-    handled by instantiating the exported subclass -- the vendor's own
-    ``__init__``, which calls the vendor's own ``register()``. Either way klt
-    never names, renames, or synthesizes a library: the name is whatever the
-    vendor registered.
-
-    Memoized per ``lib_dir`` (see :data:`_LOAD_MEMO`) because both
-    ``sys.modules`` and KLayout's library registry are process-global, so the
-    diff only yields anything on the first pass.
+    Reuse an autoloaded library when its Python package is in this directory.
+    Attribute newly registered names to the directory that loaded them. Some
+    packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
+    only define a library class for their autoload macro to construct (sky130A's
+    ``cells``). Run the fallback only for packages that have yet to register.
     """
-    memo_key = os.path.abspath(lib_dir)
-    memoized = _LOAD_MEMO.get(memo_key)
-    if memoized is not None:
-        return memoized
-
     import klayout.db as kdb
 
-    # The PDK's own autoload macro inserts this directory permanently
-    # (sky130A's sky130_pcells.lym: `sys.path.insert(0, lib_path)`), and it
-    # must stay: a vendor PCell produces its geometry lazily, at
-    # add_pcell_variant time, and may import a sibling module then. This is a
-    # deliberate divergence from `functional_verification`'s insert/remove
-    # pattern, which imports a self-contained testbench module up front.
-    if memo_key not in sys.path:
-        sys.path.insert(0, memo_key)
+    memo_key = os.path.abspath(lib_dir)
+    with _LOAD_LOCK:
+        if memo_key not in _LOAD_MEMO:
+            _LOAD_MEMO[memo_key] = _scan_libraries(memo_key, kdb)
+        loaded, unavailable = _LOAD_MEMO[memo_key]
+        return libraries_for_technology(loaded, technology, kdb), unavailable.copy()
 
-    loaded: list[dict[str, Any]] = []
+
+def _scan_libraries(
+    lib_dir: str, kdb: Any
+) -> tuple[list[tuple[str, Any]], list[dict[str, Any]]]:
+    # Keep the directory on sys.path, as the vendor autoload macro does.
+    # A PCell may import another module later, when it produces geometry.
+    if lib_dir in sys.path:
+        sys.path.remove(lib_dir)
+    sys.path.insert(0, lib_dir)
+
+    loaded: list[tuple[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
-    packages = _pcell_packages_in(memo_key)
-    #: Sibling packages whose import was run by an earlier package's import
-    #: *and* registered a library: the vendor's own ``register()`` already ran
-    #: then, so constructing its library class again would replace the
-    #: registered library and destroy the handle taken for it (issue #2944).
-    registered_by_sibling: set[str] = set()
-    for package in packages:
-        package_dir = os.path.join(memo_key, package)
-        _apply_sys_path_hint(memo_key, package)
-        before = set(kdb.Library.library_names())
-        modules_before = set(sys.modules)
-        try:
-            module = importlib.import_module(package)
-        except Exception as exc:  # - reported, never re-raised
-            unavailable.append(_unavailable_entry(package, exc, package_dir, memo_key))
-            continue
-
-        new_names = set(kdb.Library.library_names()) - before
-        if new_names:
-            registered_by_sibling.update(
-                _siblings_imported_by(packages, package, modules_before)
-            )
-        elif package not in registered_by_sibling:
-            failure = _instantiate_library_classes(module, package, kdb)
-            new_names = set(kdb.Library.library_names()) - before
-            if not new_names and failure is not None:
+    packages = _pcell_packages_in(lib_dir)
+    preloaded = preloaded_libraries(lib_dir, kdb)
+    with observe_package_imports(lib_dir, kdb) as imported_ids:
+        for package in packages:
+            # Reuse the autoloaded handles and construct missing libraries.
+            existing = [
+                handle
+                for handle in preloaded.get(package, ())
+                if not handle._destroyed()
+            ]
+            loaded.extend((package, handle) for handle in existing)
+            package_dir = os.path.join(lib_dir, package)
+            _apply_sys_path_hint(lib_dir, package)
+            before = live_libraries(kdb)
+            try:
+                failure = load_package(package, lib_dir, kdb, imported_ids, existing)
+            except Exception as exc:  # vendor import failed
                 unavailable.append(
-                    _unavailable_entry(package, failure, package_dir, memo_key)
+                    _unavailable_entry(package, exc, package_dir, lib_dir)
                 )
                 continue
+            if failure is not None:
+                unavailable.append(
+                    _unavailable_entry(package, failure, package_dir, lib_dir)
+                )
 
-        for name in sorted(new_names):
-            handle = kdb.Library.library_by_name(name)
-            if handle is not None:
-                loaded.append({"library": name, "package": package, "handle": handle})
+            loaded.extend(
+                (package, handle)
+                for lib_id, handle in live_libraries(kdb).items()
+                if before.get(lib_id) is not handle
+            )
 
-    # A later package's registration may have replaced an earlier library of
-    # the same name; re-resolve so no destroyed handle is handed out.
-    loaded = _reresolve_handles(loaded, kdb)
-
-    loaded.sort(key=lambda entry: entry["library"])
-    _LOAD_MEMO[memo_key] = (loaded, unavailable)
     return loaded, unavailable
-
-
-def _siblings_imported_by(
-    packages: list[str], package: str, modules_before: set[str]
-) -> set[str]:
-    """Return the other ``packages`` first imported as a side effect of
-    importing ``package`` (``modules_before`` is ``sys.modules`` beforehand)."""
-    return {
-        other
-        for other in packages
-        if other != package and other in sys.modules and other not in modules_before
-    }
-
-
-def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
-    """Re-fetch each library's live handle, dropping any no longer registered.
-
-    A later package's registration may have replaced an earlier library of the
-    same name, destroying the handle taken for it.
-    """
-    live: list[dict[str, Any]] = []
-    for entry in loaded:
-        handle = kdb.Library.library_by_name(entry["library"])
-        if handle is not None:
-            live.append({**entry, "handle": handle})
-    return live
 
 
 def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
@@ -599,40 +570,6 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
     if hint_path not in sys.path:
         sys.path.insert(0, hint_path)
-
-
-def _instantiate_library_classes(
-    module: Any, package: str, kdb: Any
-) -> BaseException | None:
-    """Instantiate every ``pya.Library`` subclass ``package`` itself defines.
-
-    Only called when importing the package registered nothing by itself. The
-    vendor's own ``__init__`` does the registering -- klt just constructs the
-    class the vendor exported, exactly as the PDK's own autoload macro does
-    (sky130A's ``sky130_pcells.lym``: ``from cells import sky130`` then
-    ``sky130()``).
-
-    Restricted to classes *defined by* this package (``__module__`` inside it)
-    so a class merely re-exported from a sibling package is not registered
-    twice under two different owners. Returns the first exception raised by a
-    vendor constructor, or ``None``; a failure never aborts the remaining
-    classes.
-    """
-    prefix = f"{package}."
-    failure: BaseException | None = None
-    for value in list(vars(module).values()):
-        if not isinstance(value, type) or not issubclass(value, kdb.Library):
-            continue
-        if value is kdb.Library:
-            continue
-        origin = getattr(value, "__module__", "")
-        if origin != package and not origin.startswith(prefix):
-            continue
-        try:
-            value()
-        except Exception as exc:  # - reported, never re-raised
-            failure = failure or exc
-    return failure
 
 
 def _unavailable_entry(
@@ -667,6 +604,9 @@ def _unavailable_entry(
     Anything else keeps its own text -- never a traceback.
     """
     missing = getattr(exc, "name", None) if isinstance(exc, ImportError) else None
+    # A known import collision takes precedence over guesses about vendor dependencies.
+    if isinstance(exc, VendorImportConflict):
+        return {"package": package, "missing_dependency": None, "reason": str(exc)}
     empty_subdir = _find_empty_vendor_subdir(package_dir)
     if empty_subdir is not None:
         where = package if empty_subdir == "." else f"{package}/{empty_subdir}"
@@ -840,7 +780,7 @@ def _describe_params(declaration: Any) -> list[dict[str, Any]]:
     return [
         {
             "name": param.name,
-            "type": _PARAM_TYPE_NAMES.get(param.type, _type_name(param.type)),
+            "type": PARAM_TYPE_NAMES.get(param.type, _type_name(param.type)),
             "default": _jsonable(param.default),
             "description": param.description,
             "hidden": bool(param.hidden),
@@ -853,7 +793,7 @@ def _describe_params(declaration: Any) -> list[dict[str, Any]]:
 def _type_name(ptype: int) -> str:
     """Name the PCell parameter types no built-in generator uses.
 
-    ``_PARAM_TYPE_NAMES`` in :mod:`klayout_tools.gen` only covers the types
+    ``PARAM_TYPE_NAMES`` in :mod:`klayout_tools.gen` only covers the types
     klt's own generators declare; a vendor PCell may declare a layer, shape,
     or callback parameter too, and reporting ``"unknown"`` for a perfectly
     well-known ``TypeLayer`` would be misleading.
@@ -909,61 +849,6 @@ def _apply_tkinter_workaround(package: str) -> None:
     sys.modules.pop("tkinter", None)
 
 
-def _produce_pdk_pcell(
-    entry: dict[str, Any],
-    pcell_name: str,
-    cell_name: str,
-    raw_params: dict[str, Any],
-    pdk_info: dict[str, Any],
-) -> tuple[kdb.Layout, kdb.Cell]:
-    """Instantiate ``entry``'s ``pcell_name`` into a fresh layout, then
-    validate the variant -- KLayout swallows a vendor ``produce`` failure
-    and leaves an unnamed cell (issue #5936). Otherwise identical in shape
-    to klt's own ``_produce``: resolve the declaration, ``add_pcell_variant``,
-    insert into a fresh top cell; the dbu comes from the PDK's tech LEF (a
-    `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
-    """
-    import klayout.db as kdb
-
-    handle = entry["handle"]
-    try:
-        declaration = handle.layout().pcell_declaration(pcell_name)
-        available = sorted(handle.layout().pcell_names())
-    except Exception as exc:  # - vendor code, never a traceback
-        raise PdkPCellError(
-            f"PDK PCell library '{entry['library']}' is unusable: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
-    if declaration is None:
-        raise PdkPCellError(
-            f"unknown PCell '{pcell_name}' in PDK PCell library "
-            f"'{entry['library']}' -- available: "
-            f"{', '.join(available) if available else '(none)'} "
-            "(see `klt gen --list-pdk-pcells`)"
-        )
-
-    values = _resolve_pcell_params(
-        entry["library"], pcell_name, declaration, raw_params
-    )
-
-    layout = kdb.Layout()
-    layout.dbu = resolve_pdk_dbu(pdk_info) or _FALLBACK_DBU_UM
-    _apply_tkinter_workaround(entry["package"])
-    try:
-        variant = layout.add_pcell_variant(handle, declaration.id(), values)
-        check_pcell_variant(layout, variant, entry["library"], pcell_name)
-        top = layout.create_cell(cell_name)
-        top.insert(kdb.CellInstArray(variant, kdb.Trans()))
-    except PdkPCellError:
-        raise
-    except Exception as exc:  # - vendor code, never a traceback
-        raise PdkPCellError(
-            f"PDK PCell '{entry['library']}/{pcell_name}' failed while "
-            f"producing geometry: {type(exc).__name__}: {exc}"
-        ) from exc
-    return layout, top
-
-
 def _resolve_pcell_params(
     library: str,
     pcell_name: str,
@@ -993,7 +878,7 @@ def _resolve_pcell_params(
             values[name] = _coerce_layer_param(ref, name, value)
         elif param.type in _SETTABLE_PARAM_TYPES:
             try:
-                values[name] = _coerce_param(ref, name, value, param.type)
+                values[name] = coerce_param(ref, name, value, param.type)
             except GenError as exc:
                 raise PdkPCellError(str(exc)) from exc
         else:

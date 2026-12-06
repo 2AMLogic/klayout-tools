@@ -100,3 +100,59 @@ def test_sg13g2_preserved_calls_are_excluded_from_the_passthrough_count(
     assert report["reference_conversion"]["passthrough_cards"] == 0
     (finding,) = ref._unresolved(report)
     assert finding["instance"]["reference"].upper() == "Q9"
+
+
+def test_sg13g2_native_card_is_excluded_from_the_passthrough_count_with_a_deck(
+    tmp_path, fake_klayout
+):
+    # Issue #8981: a native card is hidden from the conversion behind the same
+    # marker when ``reference.deck`` names the curated deck, so the curated MOS
+    # binding no longer renames it ``nfet``/``pfet`` -- and it is not counted
+    # among the DEVICE_LIST cards the echo describes.
+    request = ref._sg13g2_request(
+        tmp_path,
+        ".subckt TOP d g s b a\n"
+        "XM1 d g s b sg13_lv_nmos W=1u L=0.45u ng=2 m=3\n"
+        "XU1 a b my_dev\n"
+        ".ends TOP\n",
+        deck="sg13g2",
+    )
+    (tmp_path / "sg13g2.lvs").write_text('DEVICE_LIST = ["MY_DEV"]\n')
+    report, seen = ref._capture_reference(request)
+    assert "MXM1 d g s b sg13_lv_nmos W=1u L=0.45u ng=2 m=3" in seen["text"]
+    assert "XU1 a b my_dev" in seen["text"]
+    assert report["reference_conversion"] == {
+        "form": "subckt-call",
+        "deck": "sg13g2",
+        "device_map": None,
+        "passthrough_callees": ["my_dev"],
+        "passthrough_cards": 1,
+    }
+
+
+def test_sg13g2_native_source_card_is_excluded_from_the_passthrough_count_with_a_deck(
+    tmp_path, fake_klayout
+):
+    # Issue #8983: a card already native in the source is hidden behind the
+    # same marker as a card written from a call, so ``reference.deck`` cannot
+    # rename its model -- and it is not counted among the DEVICE_LIST cards
+    # the echo describes either.
+    request = ref._sg13g2_request(
+        tmp_path,
+        ".subckt TOP d g s b a\n"
+        "M1 d g s b sg13_lv_nmos W=1u L=0.45u ng=2 m=3\n"
+        "XU1 a b my_dev\n"
+        ".ends TOP\n",
+        deck="sg13g2",
+    )
+    (tmp_path / "sg13g2.lvs").write_text('DEVICE_LIST = ["MY_DEV"]\n')
+    report, seen = ref._capture_reference(request)
+    assert "M1 d g s b sg13_lv_nmos W=1u L=0.45u ng=2 m=3" in seen["text"]
+    assert "XU1 a b my_dev" in seen["text"]
+    assert report["reference_conversion"] == {
+        "form": "subckt-call",
+        "deck": "sg13g2",
+        "device_map": None,
+        "passthrough_callees": ["my_dev"],
+        "passthrough_cards": 1,
+    }

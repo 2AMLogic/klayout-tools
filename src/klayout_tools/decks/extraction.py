@@ -35,6 +35,11 @@ from typing import Any
 
 from .._jsonnum import is_int
 from .extraction_inductor import InductorDevice
+from .extraction_resistor_well import (
+    ResistorWell,
+    check_resistor_well,
+    resistor_well_layers,
+)
 from .rules import RuleProvenance
 
 
@@ -99,28 +104,15 @@ class ResistorDevice:
     PDK/DRM source it came from inline, the same way the DRC decks cite
     rule ids.
 
-    ``fixed_offset_ohm`` (issue #518) is an optional second coefficient: a
-    per-instance resistance added on top of ``L / W * sheet_rho_ohm_sq``,
-    for a precision-resistor flavour whose real PDK model composes a
-    length-scaling *body* term with a fixed-length *head*/end-effect term
-    at the metal-to-resistor contact (sky130's ``res_high_po``'s SPICE
-    ``.subckt`` wires an ``rhead`` sub-resistor -- a constant contact
-    resistance, independent of the segment's own drawn length -- in series
-    with an ``rbody`` sub-resistor that scales with drawn length). KLayout's
-    ``kdb.DeviceExtractorResistor``/``...ResistorWithBulk`` constructors
-    only take one sheet-rho coefficient, so -- mirroring
-    ``CapacitorDevice.perim_cap_f_um``'s post-extraction correction using
-    the already-computed ``A``/``P`` device parameters -- this is *not*
-    threaded into that constructor call: ``extract.py``'s
-    ``_apply_device_parameter_corrections`` reads the already-computed ``R``
-    device parameter back and rewrites it in place to ``L / W *
-    sheet_rho_ohm_sq + fixed_offset_ohm`` after extraction, before the
-    netlist reaches the SPICE writer or ``klt lvs``'s comparer (issue
-    #521). Defaults to ``0.0``, which reproduces ``R = L / W *
-    sheet_rho_ohm_sq`` only -- today's behaviour, bit-for-bit. A deck that
-    transcribes (or, as for sky130's ``res_high_po``, measures via ngspice
-    against) its PDK's composite head-plus-body resistor model should set
-    this rather than leave the fixed head/end term silently dropped.
+    ``fixed_offset_ohm`` (issue #518) is an optional per-instance resistance
+    added to ``L / W * sheet_rho_ohm_sq``, for a PDK model that puts a
+    fixed *head* term in series with the length-scaling *body* (sky130's
+    ``res_high_po`` ``rhead`` + ``rbody``). KLayout's resistor extractors
+    take one sheet-rho coefficient, so ``extract_device_corrections.py``'s
+    ``_apply_device_parameter_corrections`` rewrites the computed ``R`` after
+    extraction, before the SPICE writer or ``klt lvs`` comparer sees it
+    (issue #521), like ``CapacitorDevice.perim_cap_f_um``. ``0.0`` (default)
+    leaves ``R = L / W * sheet_rho_ohm_sq`` unchanged.
 
     ``end_term_ohm_um``/``width_offset_um`` (issue #2652) are two more
     optional coefficients covering a composite PDK resistor model
@@ -151,14 +143,13 @@ class ResistorDevice:
       it.
 
     Both are applied in the same post-extraction correction
-    (``extract.py``'s ``apply_resistor_fixed_offset_corrections``), in the
-    same order relative to series ``combine_devices()`` folding as
-    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device,
-    using its own already-combined ``R``/``W`` (correct: a uniform-width
-    string's combined ``R`` stays linear in the summed ``L``, and only the
-    folded string's two true end contacts get an end term). Both default to
-    ``0.0``, the identity: every entry that does not set them extracts ``R``
-    bit-for-bit as before.
+    (``extract_device_corrections.py``'s ``apply_resistor_fixed_offset_corrections``),
+    in the same order relative to series ``combine_devices()`` folding as
+    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device, using its own
+    already-combined ``R``/``W`` (correct: a uniform-width string's combined ``R`` stays
+    linear in the summed ``L``, and only the folded string's two true end contacts get
+    an end term). Both default to ``0.0``, the identity: every entry that does not set
+    them extracts ``R`` bit-for-bit as before.
 
     ``topology`` (issue #2679) selects how ``body``/``marker`` relate:
 
@@ -199,6 +190,10 @@ class ResistorDevice:
     body's ``W`` terminal region: with a distinct ``tap`` layer (issue #490) a
     contacted substrate-tie ring names the bulk net, else the synthesized
     ``substrate_net`` global is used.
+
+    ``well`` (issue #8355, a :class:`ResistorWell`) classifies each whole
+    body against a well layer: outside, fully inside (``W`` on the well
+    conductor) or crossing (no device). See ``extraction_resistor_well``.
 
     ``flavour_option``/``flavours`` (issue #595) declare an optional,
     caller-selectable **sheet-rho flavour set** for a resistor family whose
@@ -260,8 +255,10 @@ class ResistorDevice:
     terminal_enclosure_um: float = 0.0
     anode_marker: tuple[int, int] | None = None
     ignored_parameters: tuple[str, ...] = ()
+    well: ResistorWell | None = None
 
     def __post_init__(self) -> None:
+        check_resistor_well(self)
         if self.topology not in RESISTOR_TOPOLOGIES:
             raise ValueError(
                 f"ResistorDevice '{self.name}': unknown topology "
@@ -991,16 +988,16 @@ class ExtractionDeck:
             layers.update(resistor.excludes)
             # filter(None, ...) keeps this ratcheted function's complexity put.
             layers.update(filter(None, (resistor.terminal, resistor.anode_marker)))
+            layers.update(resistor_well_layers(resistor))
         for diode in self.diodes:
             layers.add(diode.marker)
             layers.update(diode.anode_requires)
             layers.update(diode.anode_excludes)
             layers.update(diode.cathode_requires)
             layers.update(diode.cathode_excludes)
-            if diode.anode is not None:
-                layers.add(diode.anode)
-            if diode.cathode is not None:
-                layers.add(diode.cathode)
+            layers.update(filter(None, (diode.anode, diode.cathode)))
+            if diode.cathode_well is not None:
+                layers.update(diode.cathode_well.layers())
         for mos_capacitor in self.mos_capacitors:
             layers.add(mos_capacitor.marker)
             layers.add(mos_capacitor.implant)
@@ -1868,7 +1865,7 @@ class CapacitorDevice:
     ``c_f`` becomes ``area_cap_f_um2 * A + perim_cap_f_um * P`` -- ``A``/``P``
     are the same overlap area/perimeter KLayout's own
     ``DeviceClassCapacitor`` already computes and exposes as its ``A``/``P``
-    device parameters (``extract.py``'s
+    device parameters (``extract_device_corrections.py``'s
     ``_apply_device_parameter_corrections`` reads both back and rewrites
     ``C`` in place after extraction, before the netlist reaches the SPICE
     writer or ``klt lvs``'s comparer -- issue #521; KLayout's
@@ -2126,25 +2123,11 @@ class DiodeDevice:
     consumed by ``extract.py``'s ``kdb.DeviceExtractorDiode`` wiring -- the
     diode sibling of :class:`BipolarDevice`.
 
-    A junction diode is an ordinary doped-diffusion/well overlap the PDK
-    marks with a dedicated device-recognition layer, exactly like a vertical
-    BJT: without this declaration that geometry is either dropped from the
-    netlist entirely (nothing recognises it) or, worse, silently merged into
-    surrounding interconnect -- so any diode-based ESD clamp is unverifiable
-    by ``klt lvs``. This is the device-recognition analogue of
-    :class:`ExtractionDeck`'s ``nfet_class``/``pfet_class`` MOS wiring,
-    driving KLayout's native ``klayout.db.DeviceExtractorDiode``: the
-    recognised device is the **geometric overlap** of the two terminal
-    regions, and its extracted parameters are that overlap's area ``A``
-    (square micrometres) and perimeter ``P`` (micrometres) -- reported as
-    ``params.area_um2``/``params.perimeter_um`` in the JSON response.
-
-    Deliberately *not* modelled (issue #542's own "Non-goals"): the device's
-    saturation-current/area-scaling I-V model. A recognised diode is emitted
-    as a schematic-equivalent ``D`` card whose model token is this entry's
-    ``name``, the same fidelity level the MOS/BJT recognisers already
-    provide -- a consumer simulating the netlist supplies a matching
-    ``.model``.
+    The PDK marker identifies a discrete diode for LVS. KLayout measures
+    the overlap of the junction regions and reports area ``A`` (µm²) and
+    perimeter ``P`` (µm) as ``params.area_um2`` and ``params.perimeter_um``.
+    Extraction writes a ``D`` card for ``name``. The circuit simulator
+    supplies the corresponding current-voltage model.
 
     Geometry (all layer fields are ``(layer, datatype)`` pairs, matching the
     layout's own GDS numbering):
@@ -2210,6 +2193,11 @@ class DiodeDevice:
     contact/metal routing to the diffusion names it. This mirrors the
     bipolar block's fixed base->``nwell`` / emitter->``contact`` wiring.
 
+    For a lateral Schottky diode, ``cathode`` selects the pickup fingers
+    and ``cathode_well`` declares their common well conductor. The marked
+    well containing a pickup overlaps each anode finger. This measures the
+    anode junction and lets the well reach metal through its own taps.
+
     ``name`` is the extracted ``DeviceClassDiode`` device class
     (``devices[].class`` in the JSON response, the model token on the
     written ``D`` card, and one of the values
@@ -2235,3 +2223,4 @@ class DiodeDevice:
     cathode_requires: tuple[tuple[int, int], ...] = ()
     cathode_excludes: tuple[tuple[int, int], ...] = ()
     provenance: RuleProvenance | None = None
+    cathode_well: ResistorWell | None = None

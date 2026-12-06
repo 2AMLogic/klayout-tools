@@ -1,8 +1,9 @@
 """``klt artifact put|get|verify|delete``: the fleet artifact-store client (issue
 #4063). The logic lives in :mod:`klayout_tools.artifact_objects` (put/get/
-delete), :mod:`klayout_tools.artifact_verify` (the verify closure) and
-:mod:`klayout_tools.artifact_verify_local` (``verify --local``); this module
-only maps arguments and emits through the shared envelope in
+delete), :mod:`klayout_tools.artifact_verify` (the verify closure),
+:mod:`klayout_tools.artifact_verify_local` (``verify --local``) and
+:mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
+arguments and emits through the shared envelope in
 :mod:`.output` (``docs/json-contract.md``, ``docs/cli/artifact.md``).
 
 No presigned URL ever reaches this module's output: the library keeps URLs
@@ -11,7 +12,8 @@ entries only.
 
 Exit codes:
     0 - put: every file stored (or already present). get: the object was
-        fetched, re-hashed, matched and written. verify: every entry ok.
+        fetched, re-hashed, matched and written (``--all``: every entry
+        restored or already present). verify: every entry ok.
     1 - not done: no broker configured, a broker refusal (its ``error`` and
         ``message`` are in the error envelope), an unreachable broker, a
         malformed manifest, an unreadable input, or -- for get -- fetched
@@ -19,12 +21,18 @@ Exit codes:
         (nothing is written) -- ``output.ERROR_EXIT_CODE``. verify --local
         adds: no entry resolved to a file (``nothing_verified``) and an
         entry name that escapes the verify root (``name_escapes_root``).
+        get --all adds: nothing to restore (``entry_not_found``), an entry
+        name that escapes the output directory (``name_escapes_root``), two
+        entries with different digests claiming one file (``duplicate_name``)
+        and an output path that cannot be written (``write_failed``).
     (delete: 0 - dry run reported, or objects deleted / already absent; 1 - a
         referenced object, a broker refusal or an unreachable broker -- a
         broker without a delete op (404/405/501) is code
         ``unsupported_operation``, other refusals ``broker_refused``.)
-    3 - verify only: ran, and at least one checked entry is missing or
-        mismatched (broker-backed or --local)
+    3 - verify: ran, and at least one checked entry is missing or
+        mismatched (broker-backed or --local). get --all: ran, and at least
+        one entry was not restored (missing, mismatched, ``output_exists``
+        or ``no_name``)
 (2 is reserved for argparse usage errors.)
 """
 
@@ -33,13 +41,15 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from typing import Any
 
 from .. import artifact_objects as store
+from .. import artifact_restore as restore
 from .. import artifact_verify_local as verify_local
 from .output import emit_error, emit_success
 
-#: verify ran and found a missing or mismatched entry.
+#: verify, or ``get --all``, ran and found an entry missing or not ok.
 EXIT_VERIFY_FAILED = 3
 
 
@@ -49,11 +59,47 @@ def _error(command: str, exc: store.ArtifactError, fmt: str) -> int:
     )
 
 
+def _put_entry_names(args: argparse.Namespace) -> Sequence[str | None] | str:
+    """The ``name`` each file is stored under, or the usage problem that
+    refuses the run (exit 2): ``--name`` with several files, ``--name-prefix``
+    with ``--name``, ``--name-root`` without ``--name-prefix``, a file outside
+    the root, or two files that would get one name."""
+    if args.name_prefix is None:
+        if args.name_root is not None:
+            return "--name-root applies to --name-prefix only"
+        if args.name is not None and len(args.files) > 1:
+            return "--name applies to a single file"
+        return [args.name] * len(args.files)
+    if args.name is not None:
+        return "--name-prefix names every file; it takes no --name"
+    return _prefixed_names(args.files, args.name_prefix, args.name_root or os.getcwd())
+
+
+def _prefixed_names(files: list[str], prefix: str, root: str) -> Sequence[str] | str:
+    """``PREFIX`` and each file's path relative to ``root``, joined by one
+    ``/``. Both paths are resolved first, so a symlink is followed; a file
+    whose real path is not under the root's, or a second file that resolves
+    to a name already taken, is the usage problem."""
+    root_real = os.path.realpath(root)
+    head = prefix.rstrip("/")
+    names: list[str] = []
+    claimed: dict[str, str] = {}
+    for path in files:
+        relative = os.path.relpath(os.path.realpath(path), root_real)
+        if relative == os.curdir or relative.split(os.sep)[0] == os.pardir:
+            return f"{path} is not under the --name-root {root}"
+        name = head + ("/" if head else "") + relative.replace(os.sep, "/")
+        if name in claimed:
+            return f"{path} and {claimed[name]} are both named {name!r}"
+        claimed[name] = path
+        names.append(name)
+    return names
+
+
 def run_put(args: argparse.Namespace) -> int:
-    if args.name is not None and len(args.files) > 1:
-        return emit_error(
-            "artifact put", "--name applies to a single file", args.format, exit_code=2
-        )
+    names = _put_entry_names(args)
+    if isinstance(names, str):
+        return emit_error("artifact put", names, args.format, exit_code=2)
     try:
         client = store.resolve_broker(args.broker)
         repo = store.resolve_repo(args.repo)
@@ -70,10 +116,10 @@ def run_put(args: argparse.Namespace) -> int:
                 repo=repo,
                 producer=producer,
                 kind=args.kind,
-                name=args.name,
+                name=name,
                 media_type=args.media_type,
             )
-            for path in args.files
+            for path, name in zip(args.files, names, strict=True)
         ]
         if args.manifest:
             store.add_entries(args.manifest, [r["entry"] for r in results])
@@ -101,12 +147,16 @@ def _print_put_text(payload: dict[str, Any]) -> None:
         print(f"manifest: {payload['manifest']}")
 
 
+def _is_bare_sha256(ref: str) -> bool:
+    return len(ref) == 64 and all(c in "0123456789abcdef" for c in ref)
+
+
 def _target_for_ref(
     ref: str, repo: str | None
 ) -> tuple[store.FetchTarget, dict[str, Any] | None]:
     """A bare sha256 (with the repo from config), an ``artifact:<key>`` URI (as
     a manifest entry's ``uri`` publishes it), or ``MANIFEST[#SELECTOR]``."""
-    if len(ref) == 64 and all(c in "0123456789abcdef" for c in ref):
+    if _is_bare_sha256(ref):
         return store.FetchTarget(
             kind="evidence", repo=store.resolve_repo(repo), sha256=ref
         ), None
@@ -118,6 +168,12 @@ def _target_for_ref(
 
 
 def run_get(args: argparse.Namespace) -> int:
+    if getattr(args, "all", False):
+        return _run_get_all(args)
+    if getattr(args, "prefix", None) is not None:
+        return emit_error(
+            "artifact get", "--prefix applies to --all only", args.format, exit_code=2
+        )
     to_stdout = args.output == "-"
     if not to_stdout and os.path.exists(args.output) and not args.force:
         return emit_error(
@@ -156,6 +212,49 @@ def _print_get_text(payload: dict[str, Any]) -> None:
     )
 
 
+def _get_all_usage_problem(ref: str, output: str) -> str | None:
+    """Why ``--all`` cannot take this ``REF`` and ``-o``, or ``None``. The
+    restore is explicit: ``-o`` is never reinterpreted as a directory."""
+    if _is_bare_sha256(ref):
+        return "--all takes a manifest, not a bare sha256"
+    if ref.startswith(f"{store.URI_SCHEME}:"):
+        return f"--all takes a manifest, not a {store.URI_SCHEME}:<key> URI"
+    if "#" in ref:
+        return "--all restores a whole manifest; pass MANIFEST with no #SELECTOR"
+    if output == "-":
+        return "--all restores entries under -o DIR, not to stdout (-o -)"
+    return None
+
+
+def _run_get_all(args: argparse.Namespace) -> int:
+    problem = _get_all_usage_problem(args.ref, args.output)
+    if problem is not None:
+        return emit_error("artifact get", problem, args.format, exit_code=2)
+    try:
+        client = store.resolve_broker(args.broker)
+        report = restore.restore_manifest(
+            client,
+            args.ref,
+            args.output,
+            prefix=args.prefix,
+            force=args.force,
+            progress=store.progress_to_stderr,
+        )
+    except store.ArtifactError as exc:
+        return _error("get", exc, args.format)
+    emit_success({"schema_version": 1, **report}, args.format, _print_restore_text)
+    return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED
+
+
+def _print_restore_text(payload: dict[str, Any]) -> None:
+    for result in payload["entries"]:
+        print(f"{result['status']:<14} {result['sha256']}  {result.get('name') or ''}")
+    print(
+        f"{payload['manifest']} -> {payload['output']}: {payload['status']} "
+        f"({payload['failed_count']} of {payload['entry_count']} failed)"
+    )
+
+
 def run_verify(args: argparse.Namespace) -> int:
     if getattr(args, "local", False):
         return _run_verify_local(args)
@@ -168,7 +267,9 @@ def run_verify(args: argparse.Namespace) -> int:
         )
     try:
         client = store.resolve_broker(args.broker)
-        report = store.verify_manifest(client, args.manifest)
+        report = store.verify_manifest(
+            client, args.manifest, progress=store.progress_to_stderr
+        )
     except store.ArtifactError as exc:
         return _error("verify", exc, args.format)
     payload = {"schema_version": 1, "manifest": args.manifest, **report}

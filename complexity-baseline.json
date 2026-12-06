@@ -54,11 +54,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/arith_gen.py",
-      "function": "validate_cell_map",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/characterize.py",
       "function": "_load_request",
       "complexity": 13
@@ -72,11 +67,6 @@
       "file": "src/klayout_tools/cli/economy_cmd.py",
       "function": "_print_text",
       "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/cli/equiv_cmd.py",
-      "function": "_print_text",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/cli/extract_text.py",
@@ -99,11 +89,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/cli/mom_cmd.py",
-      "function": "_print_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/sim_cmd.py",
       "function": "_print_text",
       "complexity": 15
@@ -112,11 +97,6 @@
       "file": "src/klayout_tools/cli/synthesize_cmd.py",
       "function": "_print_text",
       "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/components.py",
-      "function": "_components_for_cell",
-      "complexity": 13
     },
     {
       "file": "src/klayout_tools/decks/extraction.py",
@@ -139,31 +119,6 @@
       "complexity": 21
     },
     {
-      "file": "src/klayout_tools/drc_klayout_engine.py",
-      "function": "_parse_klayout_rdb_report",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/equiv_replay.py",
-      "function": "run_counterexample_confirmation",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "_resolve_side",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/equiv_sequential.py",
-      "function": "_run_sequential",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "run_equiv",
-      "complexity": 15
-    },
-    {
       "file": "src/klayout_tools/erc.py",
       "function": "_net_connectivity_findings",
       "complexity": 11
@@ -171,7 +126,7 @@
     {
       "file": "src/klayout_tools/erc.py",
       "function": "run_erc",
-      "complexity": 17
+      "complexity": 12
     },
     {
       "file": "src/klayout_tools/erc_spec.py",
@@ -219,16 +174,6 @@
       "complexity": 23
     },
     {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_build_mom_capacitor_extractor",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_resolve_resistors",
-      "complexity": 15
-    },
-    {
       "file": "src/klayout_tools/extract_validate.py",
       "function": "validate_run_extract_args",
       "complexity": 17
@@ -252,11 +197,6 @@
       "file": "src/klayout_tools/functional_verification_sdf.py",
       "function": "_split_sdf_bus_port_interconnects",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/gen.py",
-      "function": "_coerce_param",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/gen.py",
@@ -369,16 +309,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/gen_pcells/mos_array.py",
-      "function": "_build_mos_array_pcell",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/gen_pcells/mos_array.py",
-      "function": "produce_impl",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/gen_pcells/res_array.py",
       "function": "_build_res_array_pcell",
       "complexity": 12
@@ -402,11 +332,6 @@
       "file": "src/klayout_tools/layout_plan_execute.py",
       "function": "_resolve_placement",
       "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/liberty_writer.py",
-      "function": "_render_cell",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/lvs.py",
@@ -444,11 +369,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "run_lvs",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/lvs_mismatch.py",
       "function": "_build_mismatches",
       "complexity": 18
@@ -477,11 +397,6 @@
       "file": "src/klayout_tools/lvs_netgen.py",
       "function": "_parse_netgen_report",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/mom.py",
-      "function": "run_mom",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/netlist_normalize.py",
@@ -522,36 +437,6 @@
       "file": "src/klayout_tools/post_route_sta.py",
       "function": "run_sta",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_compute_em_verdict",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_validate_current_model",
-      "complexity": 21
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_validate_stackup",
-      "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "run_power",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/precheck.py",
-      "function": "_check_pin_labels_over_drawing",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/render.py",
-      "function": "render_report",
-      "complexity": 21
     },
     {
       "file": "src/klayout_tools/restructure.py",
@@ -604,26 +489,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/size_topology.py",
-      "function": "_parse_topology_log",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/size_topology.py",
-      "function": "_run_topology_size",
-      "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/socket_check.py",
-      "function": "_validate_pins",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/stats.py",
-      "function": "_instance_weights",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/synthesize.py",
       "function": "_compute_baseline",
       "complexity": 11
@@ -637,31 +502,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/trajectory.py",
-      "function": "_validate_record",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/verilog_netlist.py",
-      "function": "_parse_instance_statement",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "_measurements_from_sim_report",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "run_yield",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/yield_sampling_fields.py",
-      "function": "_sampling_from",
-      "complexity": 12
     },
     {
       "file": "tests/helpers/extract_klayout_oracle.py",

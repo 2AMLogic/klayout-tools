@@ -143,7 +143,7 @@ in both flat and hierarchical modes. Expanding each of the 58 via2 polygons
 by 65 nm left zero area outside merged metal3. On a single-via control,
 both versions flagged a 50 nm enclosure on all four sides and accepted
 100 nm. Version 0.30.11 is unmeasured.
-[Operator measurements](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299546606)
+[Operator measurements](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299546606) · [Diagnosis of the 0.30.10 `m3.4` findings](../cli/drc.md#sky130a-m3-enclosure)
 
 ### `klayout.xor` (6 cases, `klt diff --flattened`)
 
@@ -262,7 +262,7 @@ The project tracks the following disagreements against the pinned corpus.
 | ---- | ---------------- | ----- |
 | `klayout.drc/002-drc_vios`, `magic.drc/003-no-drc` | standalone KLayout 0.30.10 reports four `m3.4` violations on each clean layout, where 0.30.12 reports zero | [#8394](https://github.com/2AMLogic/klayout-tools/issues/8394) |
 | `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepted a malformed DEF (doubled `;` at line 33) that Magic rejects, and the merged stream read clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289), fixed by [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296); the test row now asserts the error envelope directly |
-| `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
+| `netgen.lvs/001-success-top-level-pins` | omitting `layout.form` keeps the simulation-form refusal tested by `001`'s probe row; opting into `layout.form: "subckt-call"` with `--engine netgen` and the LibreLane setup now matches the clean layout and catches a grounded-buffer fault | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
 | `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell was refused for want of a pin order; it is accepted now and both rows reach the comparison on both engines | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291), fixed by [#8298](https://github.com/2AMLogic/klayout-tools/pull/8298) |
 
 Not filed: the reversed `klayout.drc` case names (cosmetic; upstream), and

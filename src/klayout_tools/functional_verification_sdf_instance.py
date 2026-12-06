@@ -23,15 +23,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
 from .functional_verification_sdf_rename import _sdf_divider
 
+if TYPE_CHECKING:
+    from .verilog_netlist import ParsedVerilogModule
 
-def _parse_sdf_inventory_module(chunk: str) -> list[dict[str, object]]:
+
+def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
     """Read cell instances even when a continuous assignment cannot be resolved.
 
     SDF inventory callers use only cell and instance names. Keep the full parse
@@ -58,13 +61,13 @@ def _find_gate_level_module(
     hdl_toplevel: str,
     *,
     parse_module: Callable[
-        [str], list[dict[str, object]]
+        [str], list[ParsedVerilogModule]
     ] = _parse_sdf_inventory_module,
-) -> dict[str, Any] | None:
+) -> ParsedVerilogModule | None:
     """The first of ``source_texts`` containing a
     ``module <hdl_toplevel> ... endmodule`` chunk, parsed by ``parse_module``
-    into that chunk's module description (``{"name", "ports", "instances",
-    "port_aliases"}``,
+    into that chunk's module description (a ``ParsedVerilogModule`` --
+    ``{"name", "ports", "instances", "port_aliases"}``,
     :func:`klayout_tools.verilog_netlist.parse_gate_level_verilog`'s shape)
     -- the one lookup behind both
     :func:`functional_verification_sdf._find_gate_level_instances` (which

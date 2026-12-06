@@ -51,10 +51,9 @@ to hand-rolled decks -- a plausible but mis-paired number):
    ``{$klt_plot_<index>}.vout`` -- ngspice's own plot-qualified vector syntax
    -- so it always addresses that step's solve, at full double precision
    (never a printed, rounded copy). After ``noise`` that plot holds only the
-   integrated totals; a ``noise`` step's spectra live in the plot made just
-   before it, captured (only when referenced) into
-   ``klt_plot_<index>_spectrum`` and addressed as
-   ``<step>.spectrum.inoise_spectrum`` / ``<step>.spectrum.onoise_spectrum``.
+   integrated totals; the step's spectra plot is captured when needed into
+   ``klt_plot_<index>_spectrum`` (``inoise_spectrum``, ``onoise_spectrum``,
+   ``frequency``).
 4. Each step-scoped value is copied to a unique, stable log key
    ``<step>__<measurement>`` and ``print``ed, so two steps both measuring
    ``vout`` are harvested separately.
@@ -90,8 +89,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import sim_derive, sim_eye, sim_step_evidence
+from . import sim_derive, sim_eye, sim_noise, sim_step_evidence
 from ._jsonnum import is_finite_number
+from .sim_alter_scan import AlterNetlistScan
 from .sim_errors import SimError
 from .sim_op_args import default_op_args
 from .sim_step_evidence import step_outcomes as step_outcomes
@@ -136,9 +136,9 @@ def is_ac_alter_target(target: str) -> bool:
     return target.lower().endswith(_AC_SUFFIX)
 
 
-#: The ``<step>.spectrum.<vec>`` qualifier: addresses the spectrum plot of a
-#: ``noise`` step (``inoise_spectrum`` / ``onoise_spectrum``), not its totals.
+#: ``<step>.spectrum.<vec>`` addresses a ``noise`` step's spectrum plot.
 _SPECTRUM_QUALIFIER = "spectrum"
+_STEP_SPECTRUM_VECTORS = (*sim_noise.NOISE_SPECTRUM_VECTORS, "frequency")
 
 #: A step-scoped ``.meas``/``.measure`` card: type, name, remainder.
 _MEAS_CARD_RE = re.compile(r"^\s*\.meas(?:ure)?\s+(\S+)\s+(\S+)(.*)$", re.IGNORECASE)
@@ -178,7 +178,7 @@ _ARG_REF_RE = re.compile(r"\$\{([^{}]*)\}")
 #: - search (#4121): bisection loop is scalar-deck only.
 #: - optional (#2925): scalar analysis only; a step's no-value paths also carry
 #:   ``step_failed`` / ``derived_input_unavailable`` causes that must stay errors.
-#: - noise (#2938): one noise plot's spectrum; slope_band (#5518): one dc sweep.
+#: - slope_band (#5518): one dc sweep.
 _UNSUPPORTED_IN_STEPS: tuple[tuple[str, str, bool], ...] = (
     ("crossings", '(kind "tran") for a threshold-crossing series', False),
     ("energy", '(kind "tran") for a source-energy measurement', False),
@@ -188,7 +188,6 @@ _UNSUPPORTED_IN_STEPS: tuple[tuple[str, str, bool], ...] = (
     ("cycle_mean", '(kind "tran") for a cycle-aligned mean', False),
     ("step_resolution", '(kind "tran") for a step-resolution report', False),
     ("settled", '(kind "tran") for a settled-window verdict', False),
-    ("noise", '(kind "noise") for a noise-spectrum measurement', False),
     ("slope_band", '(kind "dc") for a local-slope-band run', False),
 )
 
@@ -241,7 +240,7 @@ def resolve_analysis_steps(
     known: dict[str, dict[str, Any]] = {}
     for index, raw in enumerate(raw_steps):
         step = _resolve_step(raw, index, known)
-        step_specs = _resolve_step_measurements(raw, step, known)
+        step_specs = _resolve_step_measurements(raw, step, index, known)
         known[step["name"].lower()] = {
             "index": index,
             "name": step["name"],
@@ -461,6 +460,7 @@ def _resolve_alter(alter: Any, step: str) -> list[list[Any]]:
 def _resolve_step_measurements(
     raw: dict[str, Any],
     step: dict[str, Any],
+    index: int,
     known: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """One step's measurements, flattened and named ``<step>.<name>``."""
@@ -470,9 +470,7 @@ def _resolve_step_measurements(
             f"step {step['name']!r}: measurements must be an array of objects"
         )
     resolved: list[dict[str, Any]] = []
-    # Lower-cased local name -> the name as written, for the siblings already
-    # resolved; `validate_step_measurement_name` refuses every collision a
-    # new name can cause against them (illegal, duplicate, shadowing #5446).
+    # Lower-cased local name -> written name for already-resolved siblings (#5446).
     local_names: dict[str, str] = {}
     for spec in specs:
         sim_derive.validate_step_form(spec, step["name"])
@@ -481,8 +479,9 @@ def _resolve_step_measurements(
         local = spec["name"]
         validate_step_measurement_name(spec, local, local_names, step)
         local_names[local.lower()] = local
-        resolved.append(_flatten_step_measurement(spec, step, known))
+        resolved.append(_flatten_step_measurement(spec, step, index, known))
     sim_eye.validate_eye_context(resolved, step)
+    sim_noise.validate_step_noise_context(resolved, step)
     return resolved
 
 
@@ -527,6 +526,7 @@ def refuse_scalar_intermediate(measurements_spec: list[dict[str, Any]]) -> None:
 def _flatten_step_measurement(
     spec: dict[str, Any],
     step: dict[str, Any],
+    index: int,
     known: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     local = spec["name"]
@@ -543,6 +543,8 @@ def _flatten_step_measurement(
     if sim_eye.is_eye(spec):
         flat["deck_lines"] = []
         return flat
+    if sim_noise.is_noise(spec):
+        return sim_noise.flatten_step_noise(flat, local, log_key, step, index)
     if spec.get("spice") is not None:
         flat["meas_card"] = spec["spice"]
         first = _meas_command(spec["spice"], local, step)
@@ -696,8 +698,6 @@ def _replace_spectrum(
 ) -> str:
     """One ``<step>.spectrum.<vector>`` reference -> the vector in that
     ``noise`` step's spectrum plot (captured in :func:`control_lines`)."""
-    from .sim_noise import NOISE_SPECTRUM_VECTORS
-
     step_ref, qualifier, vec = match.group("step", "meas", "vec")
     text = f"{step_ref}.{qualifier}.{vec}"
     if qualifier.lower() != _SPECTRUM_QUALIFIER:
@@ -718,11 +718,11 @@ def _replace_spectrum(
             f"{target['name']!r} runs '{target['kind']}', not 'noise' -- only "
             "a noise step has a spectrum plot"
         )
-    if vec.lower() not in NOISE_SPECTRUM_VECTORS:
+    if vec.lower() not in _STEP_SPECTRUM_VECTORS:
         raise SimError(
             f"measurement {owner!r} references {text}, but {vec!r} is not a "
             f"noise spectrum vector of step {target['name']!r} (expected one "
-            f"of: {', '.join(NOISE_SPECTRUM_VECTORS)})"
+            f"of: {', '.join(_STEP_SPECTRUM_VECTORS)})"
         )
     if target["name"] not in spectrum_steps:
         spectrum_steps.append(target["name"])
@@ -747,6 +747,7 @@ def _resolve_derived_measurements(
         name = spec["name"]
         _refuse_unsupported(spec)
         _check_intermediate(spec, "derived")
+        sim_noise.refuse_top_level_in_steps(spec)
         if sim_eye.is_eye(spec):
             raise SimError(
                 f"measurement {name!r}: declare an eye in a transient step; "
@@ -880,16 +881,11 @@ def validate_alter_targets(
     -- issue #2867)."""
     if not is_steps_analysis(analysis):
         return
-    from .sim import _param_only_targets, _top_level_waveform_sources
-
     supply_targets = {
         key.strip().lower() for point in corner_points for key in point.supply_v
     }
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            waveforms = _top_level_waveform_sources(handle.read())
-    except (OSError, UnicodeDecodeError):
-        waveforms = {}
+    scan = AlterNetlistScan(netlist_path)
+    waveforms = scan.waveforms
     for step in analysis["steps"]:
         for target, value in step["alter"]:
             if not is_ac_alter_target(target):
@@ -904,14 +900,14 @@ def validate_alter_targets(
             if not is_ac_alter_target(target)
         }
     )
-    params = _param_only_targets(netlist_path, step_targets) if step_targets else {}
+    params = scan.param_only_targets(step_targets) if step_targets else {}
     ac_targets = [
         (target[: -len(_AC_SUFFIX)], f"step {step['name']!r}: alter target {target!r}")
         for step in analysis["steps"]
         for target, _value in step["alter"]
         if is_ac_alter_target(target)
     ]
-    check_ac_alter_targets_exist(netlist_path, ac_targets)
+    scan.check_ac_targets_exist(ac_targets)
     for step in analysis["steps"]:
         for target, _value in step["alter"]:
             if target in params:
@@ -922,35 +918,6 @@ def validate_alter_targets(
                     "the deck was parsed, so the step would silently solve at "
                     "the nominal value) -- alter the source or element itself"
                 )
-
-
-def check_ac_alter_targets_exist(
-    netlist_path: str, targets: list[tuple[str, str]]
-) -> None:
-    """Reject a missing AC source only when the whole include tree was readable.
-    Each pair gives the source name and its request location for diagnostics."""
-    if not targets:
-        return
-    from .sim import _included_elements, _netlist_declarations
-
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return
-    known = set(decl.elements)
-    if decl.includes:
-        included = _included_elements(netlist_path, decl.includes)
-        if included is None:
-            return
-        known |= included
-    for source, location in targets:
-        if source.strip().lower() not in known:
-            raise SimError(
-                f"{location} names no element in "
-                "the netlist -- ngspice would ignore it and solve at the "
-                "nominal AC magnitude"
-            )
 
 
 def _check_alter_target(

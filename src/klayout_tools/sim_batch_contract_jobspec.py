@@ -54,6 +54,7 @@ def _build_batch_job_spec(
     request_dir: str | None = None,
     client_version: str | None = None,
     version_check: str = "enforce",
+    captured_netlist: sim_staging.StagedNetlist | None = None,
 ) -> BatchJobSpec:
     """Build the `klt sim` fan-out job as a :class:`BatchJobSpec` -- batch's
     analog of :func:`sim_remote._build_remote_job_description`, and the one
@@ -96,6 +97,11 @@ def _build_batch_job_spec(
     still comes from ``models.pdk`` -- image selection is unchanged and
     independent of where the model files come from.
 
+    ``captured_netlist`` (issue #8947) is a closure an earlier staging
+    already resolved; the spec uploads its captured bytes rather than
+    walking the netlist again, so every shard of one fleet request ships
+    the same inputs.
+
     ``job_timeout_s`` (issue #5544) is the caller's stated whole-job wall
     bound (``request.batch.job_timeout_s``): it **is** ``timeout_seconds``,
     instead of the fully-serial worst case -- and it applies to every shard
@@ -110,6 +116,7 @@ def _build_batch_job_spec(
         netlist_staged_name=BATCH_NETLIST_FILENAME,
         reserved_names=(BATCH_REQUEST_FILENAME,),
         backend="batch",
+        captured_netlist=captured_netlist,
     )
     command = (
         _job_stderr_capture_prefix()
@@ -165,8 +172,10 @@ def _build_batch_job_spec(
                 BatchJobInput(
                     name=item.staged_name,
                     label=item.label,
-                    local_path=item.local_path,
-                    content=item.content,
+                    local_path=item.local_path if item.source_bytes is None else None,
+                    content=item.content
+                    if item.content is not None
+                    else item.source_bytes,
                 )
                 for item in staged.files
             ),

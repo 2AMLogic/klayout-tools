@@ -10,6 +10,7 @@ net identity, mirroring `test_gen.py`'s own diff_pair coverage.
 
 import itertools
 import re
+from collections import Counter
 
 import pytest
 
@@ -116,28 +117,35 @@ def test_strapped_report_carries_one_port_triple_per_device(tmp_path, pdk_root, 
 
 
 @pytest.mark.parametrize("splits", [2, 3])
+@pytest.mark.parametrize("w_um", [3.0, 1.0])
 def test_strapped_guard_ring_tap_ports_keep_name_layer_and_width(
-    tmp_path, pdk_root, splits
+    tmp_path, pdk_root, splits, w_um
 ):
     """Strapping must not touch the guard ring's TAP ports (issue #5557
     acceptance criterion): same names, same layer, same width as the
     unstrapped cell. Only their *coordinates* move -- the ring correctly
-    follows the strap's grown core -- so those are asserted to differ,
-    which also proves the comparison is not vacuous."""
+    follows the strap's grown core (the two channels as well, #8610) -- so
+    those are asserted to differ, which also proves the comparison is not
+    vacuous."""
     plain = generate(
         _strap_request(
             tmp_path,
             pdk_root,
-            {"splits": splits, "add_guard_ring": True},
-            f"dp_ring_plain{splits}",
+            {"splits": splits, "add_guard_ring": True, "w_um": w_um},
+            f"dp_ring_plain{splits}_{w_um}",
         )
     )
     strapped = generate(
         _strap_request(
             tmp_path,
             pdk_root,
-            {"splits": splits, "add_guard_ring": True, "strap_splits": True},
-            f"dp_ring_strap{splits}",
+            {
+                "splits": splits,
+                "add_guard_ring": True,
+                "strap_splits": True,
+                "w_um": w_um,
+            },
+            f"dp_ring_strap{splits}_{w_um}",
         )
     )
 
@@ -154,16 +162,20 @@ def test_strapped_guard_ring_tap_ports_keep_name_layer_and_width(
     ], "the ring follows the grown core, so the TAP coordinates must move"
 
 
-def test_strapped_ports_sit_on_drawn_strap_metal(tmp_path, pdk_root):
+@pytest.mark.parametrize("w_um", [3.0, 2.0, 1.0, 0.5, 0.42])
+def test_strapped_ports_sit_on_drawn_strap_metal(tmp_path, pdk_root, w_um):
     """Every reported device port lies on drawn met1 geometry of its strap
-    rail (issue #5557: the port must be landable on the layer it reports)."""
+    rail (issue #5557: the port must be landable on the layer it reports) --
+    at the wide centred placement and at every narrow channel placement
+    down to the floor (issue #8610)."""
+    name = f"dp_on_metal_{w_um}"
     report = generate(
-        _strap_request(tmp_path, pdk_root, {"strap_splits": True}, "dp_on_metal")
+        _strap_request(tmp_path, pdk_root, {"strap_splits": True, "w_um": w_um}, name)
     )
     import klayout.db as kdb
 
     layout = kdb.Layout()
-    layout.read(str(tmp_path / "dp_on_metal.gds"))
+    layout.read(str(tmp_path / f"{name}.gds"))
     met1 = layout.layer(68, 20)
     dbu = layout.dbu
     for p in report["ports"]:
@@ -182,20 +194,25 @@ def test_strapped_ports_sit_on_drawn_strap_metal(tmp_path, pdk_root):
         )
 
 
-def test_strapped_mirror_naming(tmp_path, pdk_root):
-    """`mirror: true` keeps the M1/M2 prefixes on the strapped ports."""
+@pytest.mark.parametrize(("w_um", "prefix"), [(3.0, "Q"), (1.0, "Q"), (1.0, "M")])
+def test_strapped_mirror_naming(tmp_path, pdk_root, w_um, prefix):
+    """`mirror: true` keeps the M1/M2 prefixes on the strapped ports -- the
+    six-terminal contract is the same at a narrow channel width (#8610)."""
     report = generate(
         _strap_request(
-            tmp_path, pdk_root, {"strap_splits": True, "mirror": True}, "dp_mirror"
+            tmp_path,
+            pdk_root,
+            {"strap_splits": True, "mirror": prefix == "M", "w_um": w_um},
+            f"dp_mirror_{w_um}",
         )
     )
     assert _device_ports(report) == [
-        "M1_S",
-        "M1_D",
-        "M1_G",
-        "M2_S",
-        "M2_D",
-        "M2_G",
+        f"{prefix}1_S",
+        f"{prefix}1_D",
+        f"{prefix}1_G",
+        f"{prefix}2_S",
+        f"{prefix}2_D",
+        f"{prefix}2_G",
     ]
 
 
@@ -217,10 +234,82 @@ def test_gen_list_documents_strap_splits():
     report = list_generators()
     generator = next(g for g in report["generators"] if g["name"] == "diff_pair")
     strap = next(p for p in generator["params"] if p["name"] == "strap_splits")
-    assert "strap" in strap["description"].lower()
+    description = strap["description"].lower()
+    assert "strap" in description
+    assert "sky130" in description
+    assert "gate_contact" in description
+    assert "at least 0.42 µm" in description
+    assert "below 2.35 µm" in description
+    assert "channel below the pads" in description
+    assert "at 2.35 µm and above" in description
+    assert "within the pad height" in description
+
+
+@pytest.mark.parametrize(
+    ("spacing_um", "pitch_um"),
+    [(0, 4.350), (0.205, 4.350), (0.210, 4.350), (0.400, 4.540)],
+)
+def test_strapped_row_spacing_keeps_gates_separate(
+    tmp_path, pdk_root, spacing_um, pitch_um
+):
+    import klayout.db as kdb
+
+    generate(
+        _strap_request(
+            tmp_path,
+            pdk_root,
+            {
+                "w_um": 2.35,
+                "row_spacing_um": spacing_um,
+                "flavor": "nfet",
+                "voltage_flavor": "hvi",
+                "strap_splits": True,
+                "add_guard_ring": True,
+            },
+        )
+    )
+    gds = tmp_path / "dp_strap.gds"
+    drc = run_drc(str(gds), "sky130")
+    assert drc["status"] == "clean", drc["rule_counts"]
+
+    extracted = run_extract(str(gds), "sky130")
+    assert extracted["device_count"] == 4
+    spice = gds.with_suffix(".spice").read_text()
+    devices = [line.split() for line in spice.splitlines() if line.startswith("M$")]
+    assert len(devices) == 4
+    assert all(device[5] == "nfet" for device in devices)
+    gate_counts = Counter(device[2] for device in devices)
+    assert sorted(gate_counts.values()) == [2, 2], gate_counts
+    assert len({net for device in devices for net in device[1:4]}) == 6
+
+    # Measure row pitch on the generated diffusion rectangles (sky130 diff.drawing).
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    diffusion = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(65, 20)))
+    lower, upper = sorted({box.bbox().bottom for box in diffusion.each()})
+    assert (upper - lower) * layout.dbu == pytest.approx(pitch_um)
 
 
 # --- DRC + extraction (issue #5557's acceptance matrix) ------------------------
+
+
+def _assert_drc_clean_and_extracts_two_legs(tmp_path, name, splits):
+    """Curated sky130 DRC clean, and an extraction whose devices form
+    exactly two legs -- every device of each leg sharing one source, one
+    drain and one gate net: six pairwise-distinct nets, no shorts, no extra
+    floating nodes."""
+    drc_report = run_drc(str(tmp_path / f"{name}.gds"), "sky130")
+    assert drc_report["status"] == "clean", drc_report["rule_counts"]
+
+    extract_report = run_extract(str(tmp_path / f"{name}.gds"), "sky130")
+    assert extract_report["device_count"] == 2 * splits
+    spice = (tmp_path / f"{name}.spice").read_text()
+    rows = re.findall(r"^M\$\d+ (\\\$\d+) (\\\$\d+) (\\\$\d+) ", spice, re.M)
+    assert len(rows) == 2 * splits
+    legs = {tuple(sorted(terminals)) for terminals in rows}
+    assert len(legs) == 2, f"expected exactly two strapped legs, got {legs}"
+    nets = [net for leg in legs for net in leg]
+    assert len(set(nets)) == 6, f"the six strapped nets are not distinct: {nets}"
 
 
 @pytest.mark.parametrize(
@@ -250,18 +339,7 @@ def test_strapped_cell_is_drc_clean_and_extracts_two_legs(
             name,
         )
     )
-    drc_report = run_drc(str(tmp_path / f"{name}.gds"), "sky130")
-    assert drc_report["status"] == "clean", drc_report["rule_counts"]
-
-    extract_report = run_extract(str(tmp_path / f"{name}.gds"), "sky130")
-    assert extract_report["device_count"] == 2 * splits
-    spice = (tmp_path / f"{name}.spice").read_text()
-    rows = re.findall(r"^M\$\d+ (\\\$\d+) (\\\$\d+) (\\\$\d+) ", spice, re.M)
-    assert len(rows) == 2 * splits
-    legs = {tuple(sorted(terminals)) for terminals in rows}
-    assert len(legs) == 2, f"expected exactly two strapped legs, got {legs}"
-    nets = [net for leg in legs for net in leg]
-    assert len(set(nets)) == 6, f"the six strapped nets are not distinct: {nets}"
+    _assert_drc_clean_and_extracts_two_legs(tmp_path, name, splits)
 
 
 # --- rejection paths --------------------------------------------------------
@@ -284,13 +362,26 @@ def test_strap_without_gate_contact_is_rejected(tmp_path, pdk_root):
 
 
 def test_strap_below_min_width_is_rejected(tmp_path, pdk_root):
-    """`strap_splits` on a device narrower than the four S/D tracks need is
-    a `GenError` stating the floor -- never a silently under-strapped cell."""
-    with pytest.raises(GenError, match=r"w_um"):
+    """`strap_splits` on a device narrower than a legal S/D landing is a
+    `GenError` stating the 0.42 um floor -- never a silently under-strapped
+    cell. Since issue #8610 the strap's own floor
+    (`STRAP_CHANNEL_MIN_W_UM`) is the unit's structural floor, so the
+    public request is refused by the first of the two checks; the strap's
+    own refusal stays in place (and is exercised directly) so the two can
+    never drift apart silently."""
+    from klayout_tools.gen_diff_pair_describe import _validate_strap_params
+    from klayout_tools.gen_diff_pair_strap import STRAP_CHANNEL_MIN_W_UM
+
+    assert STRAP_CHANNEL_MIN_W_UM == 0.42
+    with pytest.raises(GenError, match=r"w_um must be >= 0\.42"):
         generate(
             _strap_request(
-                tmp_path, pdk_root, {"strap_splits": True, "w_um": 1.0}, "dp_narrow"
+                tmp_path, pdk_root, {"strap_splits": True, "w_um": 0.41}, "dp_narrow"
             )
+        )
+    with pytest.raises(GenError, match=r"strap_splits requires params\.w_um >= 0\.42"):
+        _validate_strap_params(
+            {"strap_splits": True, "gate_contact": True, "w_um": 0.41}
         )
 
 

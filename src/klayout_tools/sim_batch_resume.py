@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_resume_status
+from . import _batch_common, sim_batch, sim_batch_resume_status, sim_batch_shard_map
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -80,27 +80,6 @@ def _entry_index(entry: dict[str, Any]) -> int:
     return int(entry.get("index") or 0)
 
 
-def _entry_unit_ids(
-    entry: dict[str, Any],
-    by_id: dict[str, Any],
-    partition: list[list[Any]],
-) -> list[str] | None:
-    """The ordered corner ids one shard map entry's job ran (issue #5775):
-    from the entry's own recorded ``units``, else -- a map written before
-    #5775 -- the one partition slice whose digest matches its recorded
-    ``units_sha256``. ``None`` when the grouping cannot be recovered."""
-    units = entry.get("units")
-    if isinstance(units, list) and all(
-        isinstance(unit, str) and unit in by_id for unit in units
-    ):
-        return list(units)
-    wanted = entry.get("units_sha256")
-    for points in partition:
-        if points and sim_batch._units_digest(points) == wanted:
-            return [point.corner_id for point in points]
-    return None
-
-
 # A harvest's status probe re-reads an unreadable status this many times,
 # pausing between attempts (zero in tests; #7115).
 _STATUS_READ_ATTEMPTS = 3
@@ -141,7 +120,6 @@ def _collect_resume_entry(
     entry: dict[str, Any],
     config: sim_batch.BatchConfig,
     by_id: dict[str, Any],
-    partition: list[list[Any]],
     known: frozenset[str] | set[str],
     *,
     netlist_path: str,
@@ -167,8 +145,8 @@ def _collect_resume_entry(
         # a harvest's (a shard the map says was submitted is launched, not
         # re-minted, when the partition is unchanged).
         return None
-    unit_ids = _entry_unit_ids(entry, by_id, partition)
-    if unit_ids is None:
+    unit_ids = sim_batch_shard_map.recorded_units(entry)
+    if unit_ids is None or any(unit not in by_id for unit in unit_ids):
         _skip_notice(entry, "shard grouping not recoverable")
         return None
     if all(unit in known for unit in unit_ids):
@@ -251,7 +229,7 @@ def _mark_map_collected(
 def harvest_resume_shards(
     *,
     artifacts_dir: str,
-    config: sim_batch.BatchConfig,
+    config: sim_batch.BatchConfig | None = None,
     corner_points: list[sim_batch.CornerPoint],
     request: dict[str, Any],
     netlist_path: str,
@@ -290,8 +268,12 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    if config is None:
+        config = sim_batch.resolve_batch_config(
+            request, corner_count=len(corner_points), timeout_s=timeout_s
+        )
     by_id = {point.corner_id: point for point in corner_points}
-    partition = sim_batch._shard_corner_points(corner_points, hosts)
+    recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
     harvested_indexes: list[int] = []
@@ -302,7 +284,6 @@ def harvest_resume_shards(
             entry,
             config,
             by_id,
-            partition,
             known,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -333,7 +314,7 @@ def harvest_resume_shards(
         if environment is None or not environment.get("client_collected_at"):
             continue
         collected_indexes.append(index)
-    if collected_indexes:
+    if collected_indexes or recovered:
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
     if not fleet:
@@ -368,12 +349,8 @@ def harvest_resume_shard_map(
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
     """
-    config = sim_batch.resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
-    )
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
-        config=config,
         corner_points=corner_points,
         request=request,
         netlist_path=netlist_path,

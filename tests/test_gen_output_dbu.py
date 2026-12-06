@@ -7,19 +7,17 @@ default when neither resolves. Split out of `tests/test_gen.py` for that
 file's file-size ratchet (issue #2766), alongside the implementation in
 `klayout_tools/pdk_output_dbu.py`."""
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 from klayout_tools.pdk_output_dbu import resolve_output_dbu
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 def _write_gen_dbu_tech_lef(variant_dir, cell_library, corner, database_microns):
@@ -260,7 +258,7 @@ _PHASE2_GENERATORS = ("mos_array", "res_array", "guard_ring", "diff_pair")
 @pytest.fixture()
 def both_pdk_root(tmp_path):
     """Both PDK families the phase-2 generators support (see
-    `klayout_tools.gen._PDK_ROLE_LAYERS`), under one install root -- the
+    `klayout_tools.gen.PDK_ROLE_LAYERS`), under one install root -- the
     same shape as `tests/test_gen.py`'s fixture of the same name, kept local
     here for the moved tests."""
     root = tmp_path / "pdk_install"

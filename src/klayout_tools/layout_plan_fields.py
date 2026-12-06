@@ -151,9 +151,18 @@ def _parse_row(raw_row: Any, where: str, group_ids: set[str]) -> dict[str, Any]:
             f"{where}.order must be a non-empty array of strings"
         )
 
-    spacing_um = _parse_nonneg_number(
-        raw_row.get("spacing_um", 0.0), f"{where}.spacing_um"
-    )
+    # ``spacing_um`` (issue #8613): the horizontal gap between adjacent
+    # groups in this row. An *absent* key or an explicit ``null`` (the
+    # default -- distinct from ``0.0``, which forces a flush row) parses to
+    # ``None``, asking Phase C to derive each pair's gap from the two groups'
+    # own declared clearance, the horizontal twin of the ``margin_um``
+    # default below -- see ``layout_plan_execute._resolve_placement``. The
+    # normalized plan echoes that default as ``spacing_um: null`` (#8660), so
+    # accepting ``null`` here keeps a response's ``rows`` re-submittable as a
+    # request, exactly as ``margin_um`` already is.
+    spacing_um = raw_row.get("spacing_um")
+    if spacing_um is not None:
+        spacing_um = _parse_nonneg_number(spacing_um, f"{where}.spacing_um")
 
     align = raw_row.get("align", "bottom")
     if align not in _ROW_ALIGN_VALUES:
@@ -270,15 +279,20 @@ def net_echo(group: dict[str, Any]) -> dict[str, str]:
 
 
 def validate_group_nets(groups: list[dict[str, Any]], digest_nets: Any) -> None:
-    """Application-error pass: ``net`` only on a ``guard_ring`` group, and it
-    must name a net of the ingested netlist digest."""
+    """Require distinct digest net keys and resolve each guard ring's net."""
     from .layout_plan import LayoutPlanError
 
-    names = {
-        n["name"]
-        for n in (digest_nets if isinstance(digest_nets, list) else [])
-        if isinstance(n, dict) and isinstance(n.get("name"), str)
-    }
+    names: set[str] = set()
+    for entry in digest_nets if isinstance(digest_nets, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        name = entry["name"]
+        if name in names:
+            raise LayoutPlanError(
+                f"ambiguous canonical net name '{name}' in the netlist digest: "
+                "distinct nets must have distinct connectivity and routing keys"
+            )
+        names.add(name)
     for group in groups:
         if "net" not in group:
             continue
@@ -335,6 +349,9 @@ def ingest_netlist(netlist_spec: dict[str, Any], resolved_path: str) -> dict[str
             form=netlist_spec["form"],
             deck=netlist_spec["deck"],
             device_map=netlist_spec["device_map"],
+            # Each MOS device's model flavour (hvi/lvt/nvt) rides along so
+            # `execute` can derive `voltage_flavor` from it (#8614).
+            model_flavours=True,
         )
     except LvsError as exc:
         detail = str(exc).replace("reference.form", "netlist.form")

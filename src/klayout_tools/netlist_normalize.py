@@ -83,12 +83,10 @@ plausible netlist that compares clean when it shouldn't). So:
   scale=1.0u`` and write already-micrometre bare literals (``L=0.15`` means
   0.15 um, matching a real fetched sky130A SRAM netlist -- see
   ``pdk_models.py``'s module docstring), while gf180mcu/sg13g2/sg13cmos5l
-  ship no such ambient scale and a bare literal there is genuinely SI metres,
-  unchanged from before this issue. Without ``deck`` (no family known to
-  resolve the convention), a bare literal is a hard error rather than a
-  silent metres assumption -- previously, a unitless-and-scaled schematic
-  export silently mis-scaled every device geometry by ``1e6`` with no
-  diagnostic (see :func:`_parse_um`).
+  ship no such ambient scale and a bare literal there is genuinely SI metres;
+  without ``deck`` it is a hard error, never a silent metres assumption.
+  A ``.option scale=<s>`` the netlist itself declares supersedes both rules
+  (issue #9069): every geometry literal is ``value * s`` (:func:`_parse_um`).
 - resistor/capacitor ``nf``/``m``/``mult`` > 1 (a multi-finger / multiplied
   device the curated plain-element resistor/capacitor forms cannot
   represent) is **rejected**
@@ -139,6 +137,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from typing import Any, NamedTuple
 
+from . import _option_scale
 from . import _spice_number as spice_number
 from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
@@ -308,18 +307,16 @@ def _parse_um(
     form cannot carry) or for a *bare* (unsuffixed, non-exponent) literal
     whose unit cannot be resolved (see below).
 
-    An explicit engineering suffix (``u``/``n``/...) or exponent (``1.5e-6``)
-    is unambiguous SPICE SI metres per the standard, and is parsed the same
-    way regardless of ``geometry_style`` (issue #1492) -- this is the path
-    the module's docstring's "explicit unit suffix... converts correctly"
-    claim covers, and it is unchanged by this function.
-    ``geometry_style`` -- normally
-    :func:`~klayout_tools.pdk_models.geometry_style_for_family` resolved from
+    A ``.option scale=<s>`` declared in the netlist itself (issue #9069)
+    decides everything: every literal, bare or not, is ``value * s`` in SI
+    metres (:mod:`~klayout_tools._option_scale`). Without one, a suffix
+    (``u``/``n``/...) or exponent (``1.5e-6``) is unambiguous SPICE SI metres
+    regardless of ``geometry_style`` (issue #1492); ``geometry_style`` --
+    normally :func:`~klayout_tools.pdk_models.geometry_style_for_family` from
     the caller's ``deck`` -- only disambiguates a genuinely *bare* literal
-    (no suffix, no exponent), which is otherwise ambiguous: it might be SI
-    metres (the SPICE default), or it might already be micrometres under a
-    vendor deck's ambient ``.option scale=1.0u`` (confirmed for sky130, see
-    :data:`~klayout_tools.pdk_models._GEOMETRY_STYLE_BY_FAMILY`):
+    (no suffix, no exponent), which might be SI metres (the SPICE default) or
+    already micrometres under a vendor deck's ambient ``.option scale=1.0u``
+    (sky130 -- see :data:`~klayout_tools.pdk_models._GEOMETRY_STYLE_BY_FAMILY`):
 
     - :data:`~klayout_tools.pdk_models.GEOMETRY_STYLE_BARE_UM` (sky130): the
       bare mantissa *is* the micrometre value already -- no ``1e6`` scaling.
@@ -357,7 +354,8 @@ def _parse_um(
     # does not mean "bare"; it must also lack an exponent marker to be a
     # genuinely ambiguous bare literal (issue #1492).
     has_exponent = "e" in mantissa_text.lower()
-    if not raw_suffix and not has_exponent:
+    option_scale = _option_scale.current()
+    if not raw_suffix and not has_exponent and option_scale is None:
         if geometry_style is None:
             raise NormalizeError(
                 f"device '{device}': parameter '{param.upper()}' value "
@@ -367,12 +365,13 @@ def _parse_um(
                 "'.option scale=1.0u' convention) -- pass reference.deck "
                 '(e.g. "sky130") so the convention can be resolved, or '
                 "write an explicit unit-suffixed or exponent literal "
-                "(e.g. L=0.5u or L=0.15e-6) instead"
+                "(e.g. L=0.5u or L=0.15e-6) instead, or declare the netlist's "
+                "own scale with '.option scale=<s>'"
             )
         if geometry_style == GEOMETRY_STYLE_BARE_UM:
             return mantissa
     metres = mantissa * spice_number.suffix_scale(raw_suffix)
-    return metres * 1e6
+    return metres * (option_scale or 1.0) * 1e6
 
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1830,9 +1829,9 @@ def _deck_resistor_values(
 ) -> dict[str, Callable[[float, float], float]]:
     """``{<lower-cased class>: (L_um, W_um) -> R}`` for each requested class
     ``deck`` models with a sheet resistance (issue #2905), built on
-    ``extract.resistor_r_ohm_for_geometry`` so the reference side can never
-    drift from ``klt extract``'s ``r_ohm``. Best-effort: an unresolvable deck
-    yields ``{}`` (:func:`build_subckt_map` owns the authoritative error)."""
+    ``extract_device_corrections.resistor_r_ohm_for_geometry`` so the reference
+    side can never drift from ``klt extract``'s ``r_ohm``. Best-effort: an unresolvable
+    deck yields ``{}`` (:func:`build_subckt_map` owns the authoritative error)."""
     if not deck or not classes:
         return {}
     from .decks import (
@@ -1840,7 +1839,7 @@ def _deck_resistor_values(
         UnknownExtractionDeckError,
         get_extraction_deck,
     )
-    from .extract import resistor_r_ohm_for_geometry
+    from .extract_device_corrections import resistor_r_ohm_for_geometry
 
     try:
         resolved = get_extraction_deck(deck, deck_options)
@@ -2118,9 +2117,9 @@ def convert_reference_netlist(
     Without ``deck``, no such convention is known, so a bare literal raises
     :class:`NormalizeError` instead of silently assuming SI metres (a wrong
     assumption there previously produced a plausible-looking but
-    ~1e6x-mis-scaled netlist with no diagnostic pointing at units). An
-    explicit unit suffix or exponent is unaffected either way -- see
-    :func:`_parse_um`.
+    ~1e6x-mis-scaled netlist with no diagnostic pointing at units). A
+    ``.option scale=<s>`` the netlist itself declares supersedes all of this
+    (issue #9069): every geometry literal is ``value * s`` (:func:`_parse_um`).
 
     ``mos_flavour_classes`` (issue #3650) emits a MOS call of a flavoured
     model (e.g. sky130's ``nfet_05v0_nvt``) under its own device class
@@ -2142,54 +2141,55 @@ def convert_reference_netlist(
     placeholder_value_classes: dict[str, str] = {}
     out: list[str] = []
     unknown_subckts: list[_UnknownSubcircuitError] = []
-    for line in logical_lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("*"):
-            out.append(line)
-            continue
-        lowered = stripped.lower()
-        if lowered.startswith(".subckt"):
-            tokens = tokenize(stripped)
-            subckt_scope = tokens[1].lower() if len(tokens) >= 2 else ""
-        elif lowered.startswith(".ends"):
-            subckt_scope = ""
-        first = stripped.split(None, 1)[0]
-        if first and first[0] in "Xx":
-            try:
+    with _option_scale.bound(logical_lines):
+        for line in logical_lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("*"):
+                out.append(line)
+                continue
+            lowered = stripped.lower()
+            if lowered.startswith(".subckt"):
+                tokens = tokenize(stripped)
+                subckt_scope = tokens[1].lower() if len(tokens) >= 2 else ""
+            elif lowered.startswith(".ends"):
+                subckt_scope = ""
+            first = stripped.split(None, 1)[0]
+            if first and first[0] in "Xx":
+                try:
+                    out.append(
+                        _convert_x_card(
+                            line,
+                            subckt_to_binding,
+                            device_map_names,
+                            geometry_style,
+                            placeholder_value_classes,
+                            custom_device_classes,
+                            param_scopes,
+                            subckt_scope,
+                            resistor_values,
+                            mos_flavour_classes,
+                            call_overrides,
+                        )
+                    )
+                except _UnknownSubcircuitError as exc:
+                    unknown_subckts.append(exc)
+                    out.append(line)
+            else:
                 out.append(
-                    _convert_x_card(
+                    _convert_plain_card(
                         line,
+                        first,
+                        model_classes,
                         subckt_to_binding,
-                        device_map_names,
                         geometry_style,
                         placeholder_value_classes,
-                        custom_device_classes,
                         param_scopes,
                         subckt_scope,
-                        resistor_values,
-                        mos_flavour_classes,
                         call_overrides,
+                        plain_resistor_classes,
+                        resistor_values,
                     )
                 )
-            except _UnknownSubcircuitError as exc:
-                unknown_subckts.append(exc)
-                out.append(line)
-        else:
-            out.append(
-                _convert_plain_card(
-                    line,
-                    first,
-                    model_classes,
-                    subckt_to_binding,
-                    geometry_style,
-                    placeholder_value_classes,
-                    param_scopes,
-                    subckt_scope,
-                    call_overrides,
-                    plain_resistor_classes,
-                    resistor_values,
-                )
-            )
     if unknown_subckts:
         raise _aggregate_unknown_subcircuits(unknown_subckts)
     return ReferenceConversion("\n".join(out) + "\n", placeholder_value_classes)

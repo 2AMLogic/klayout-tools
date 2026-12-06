@@ -1,0 +1,280 @@
+"""One alter-validation call's reading of its netlist (issue #8618).
+
+``analysis_steps[].alter`` and ``analysis.passes[].alter`` are checked before
+dispatch against the same netlist for four things: a DC target declared with an
+explicit transient waveform, a DC target that only names a ``.param``, an AC
+target that names no element, and -- behind the last two -- the
+``.include``/``.lib`` closure that decides whether an element is really absent.
+Each check used to reopen the root file and re-walk the closure on its own.
+
+:class:`AlterNetlistScan` reads the root once and computes each scan (and the
+closure) at most once, lazily, so a call whose root already settles the question
+never opens an include. It is built per validator call and never cached across
+requests: an edited netlist is always read afresh. The shortcuts, the
+unresolved-include deferral and the diagnostics are exactly the ones the
+separate reads had.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+import re
+from typing import NamedTuple
+
+from ._spice_text import circuit_lines, logical_lines
+from .sim_errors import SimError
+
+_WAVEFORM_KEYWORDS = frozenset(
+    {"pwl", "pulse", "sin", "exp", "sffm", "am", "trnoise", "trrandom", "external"}
+)
+
+
+def _top_level_waveform_sources(netlist_text: str) -> dict[str, str]:
+    """Map lower-cased top-level independent voltage-source names to the
+    explicit waveform keyword (``pwl``/``pulse``/``sin``/...) they declare.
+    Sources declared inside ``.subckt`` bodies are ignored; sources with no
+    waveform (bare value or ``dc``) are absent from the result."""
+    found: dict[str, str] = {}
+    depth = 0
+    for line in logical_lines(netlist_text):
+        lowered = line.lower()
+        if lowered.startswith("."):
+            word = lowered.split(None, 1)[0]
+            if word == ".subckt":
+                depth += 1
+            elif word == ".ends":
+                depth = max(0, depth - 1)
+            continue
+        if depth or lowered[0] != "v":
+            continue
+        # Name, two nodes, then value/DC/waveform specification. Spaces
+        # between a keyword and its "(" are tolerated.
+        tokens = lowered.replace("(", " ( ").split()
+        if len(tokens) < 4:
+            continue
+        spec = " ".join(tokens[3:]).replace(" ( ", "(")
+        for token in spec.split():
+            if token in _WAVEFORM_KEYWORDS or any(
+                token.startswith(k + "(") for k in _WAVEFORM_KEYWORDS
+            ):
+                found[tokens[0]] = re.match(r"[a-z]+", token).group(0)  # type: ignore[union-attr]
+                break
+    return found
+
+
+#: ``.param`` assignment names: ``name=`` (not ``==``), once ``{...}`` and
+#: quoted expressions have been blanked out of the line.
+_PARAM_DECL_NAME_RE = re.compile(r"(?:^|[\s,])([a-z_][a-z0-9_]*)\s*=(?!=)")
+_PARAM_DECL_EXPR_RE = re.compile(r"\{[^{}]*\}|'[^']*'|\"[^\"]*\"")
+
+#: Bound on the ``.include``/``.lib`` files followed while looking for an
+#: element a ``.param``-only target might really name. Past it the
+#: declaration counts as unresolved (never rejected).
+_MAX_DECLARATION_FILES = 256
+
+
+class _NetlistDeclarations(NamedTuple):
+    """Lexical top-level declarations of one netlist file (#2867)."""
+
+    #: Lower-cased names assigned by a top-level ``.param`` card.
+    params: set[str]
+    #: Lower-cased names of top-level elements (first token of a card).
+    elements: set[str]
+    #: Top-level ``V`` source name -> its value/waveform specification.
+    voltage_specs: dict[str, str]
+    #: Raw file references of ``.include``/``.inc``/``.lib <file> <sect>``.
+    includes: list[str]
+
+
+def _netlist_declarations(netlist_text: str) -> _NetlistDeclarations:
+    """Scan a netlist's top level for ``.param`` names, element names and
+    include references. ``.subckt`` bodies and ``.control`` blocks are
+    skipped; ``.lib`` *section* bodies (``.lib tt`` ... ``.endl``) count as
+    top level, since a loaded section is."""
+    decl = _NetlistDeclarations(set(), set(), {}, [])
+    depth = 0
+    for line in circuit_lines(logical_lines(netlist_text)):
+        word = line.split(None, 1)[0].lower()
+        if word == ".subckt":
+            depth += 1
+        elif word == ".ends":
+            depth = max(0, depth - 1)
+        elif not depth:
+            _record_declaration(decl, line)
+    return decl
+
+
+def _record_declaration(decl: _NetlistDeclarations, line: str) -> None:
+    """Record one top-level card (outside any ``.subckt``) into ``decl``."""
+    lowered = line.lower()
+    parts = line.split()
+    word = parts[0].lower()
+    if word in (".include", ".inc") and len(parts) >= 2:
+        decl.includes.append(line.split(None, 1)[1].strip())
+    elif word == ".lib" and len(parts) >= 3:
+        decl.includes.append(" ".join(parts[1:-1]))
+    elif word == ".param" and len(parts) > 1:
+        body = _PARAM_DECL_EXPR_RE.sub(" 0 ", lowered.split(None, 1)[1])
+        decl.params.update(_PARAM_DECL_NAME_RE.findall(body))
+    elif not word.startswith("."):
+        decl.elements.add(word)
+        if word.startswith("v") and len(parts) >= 4:
+            decl.voltage_specs[word] = " ".join(lowered.split()[3:])
+
+
+def resolve_netlist_include(reference: str, base_dir: str) -> str | None:
+    path = os.path.expanduser(reference.strip().strip("\"'"))
+    if not os.path.isabs(path):
+        path = os.path.join(base_dir, path)
+    return path if os.path.isfile(path) else None
+
+
+def _included_elements(netlist_path: str, includes: list[str]) -> set[str] | None:
+    """Element names declared at the top level of every file the netlist
+    pulls in through ``.include``/``.lib`` (recursively), or ``None`` when
+    any reference cannot be resolved and read -- an unresolved declaration
+    is never assumed absent."""
+    closure = _included_declarations(netlist_path, includes)
+    return None if closure is None else closure[0]
+
+
+def _included_declarations(
+    netlist_path: str, includes: list[str]
+) -> tuple[set[str], set[str]] | None:
+    """``(elements, params)`` declared at the top level of every file in the
+    ``.include``/``.lib`` closure (see :func:`_included_elements`; the same
+    walk also collects the ``.param`` names, issue #3035)."""
+    elements: set[str] = set()
+    params: set[str] = set()
+    seen: set[str] = set()
+    pending = [
+        (ref, os.path.dirname(os.path.abspath(netlist_path))) for ref in includes
+    ]
+    while pending:
+        reference, base_dir = pending.pop()
+        path = resolve_netlist_include(reference, base_dir)
+        if path is None:
+            return None
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        if len(seen) > _MAX_DECLARATION_FILES:
+            return None
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                decl = _netlist_declarations(handle.read())
+        except OSError:
+            return None
+        elements |= decl.elements
+        params |= decl.params
+        pending.extend((ref, os.path.dirname(path)) for ref in decl.includes)
+    return elements, params
+
+
+def _classify_declared_targets(
+    decl: _NetlistDeclarations, included: set[str] | None, targets: list[str]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Return parameter-only targets with source hints, and unknown supply names.
+
+    ``included`` is the element names of the include closure, ``None`` when it
+    could not be resolved. An incomplete include closure cannot establish that
+    an element is absent. Hierarchical names can address elements outside the
+    top-level scan.
+    """
+    if included is None:
+        return {}, []
+    elements = decl.elements | included
+    param_only: dict[str, list[str]] = {}
+    unknown: list[str] = []
+    for target in targets:
+        name = target.strip().lower()
+        if name in elements:
+            continue
+        if name in decl.params:
+            pattern = re.compile(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])")
+            param_only[target] = sorted(
+                source
+                for source, spec in decl.voltage_specs.items()
+                if pattern.search(spec)
+            )
+        elif "." not in name:
+            unknown.append(target)
+    return param_only, unknown
+
+
+class AlterNetlistScan:
+    """The root netlist text and what the alter checks derive from it.
+
+    A root that cannot be read as UTF-8 gives no verdict from any check: no
+    waveform is known, no ``.param`` is reported and no AC source is rejected.
+    """
+
+    def __init__(self, netlist_path: str) -> None:
+        self.netlist_path = netlist_path
+        try:
+            with open(netlist_path, encoding="utf-8") as handle:
+                self._text: str | None = handle.read()
+        except (OSError, UnicodeDecodeError):
+            self._text = None
+
+    @functools.cached_property
+    def waveforms(self) -> dict[str, str]:
+        """Map lower-cased top-level source names to explicit waveform keywords."""
+        return {} if self._text is None else _top_level_waveform_sources(self._text)
+
+    @functools.cached_property
+    def _declarations(self) -> _NetlistDeclarations | None:
+        return None if self._text is None else _netlist_declarations(self._text)
+
+    @functools.cached_property
+    def _included(self) -> set[str] | None:
+        """Element names the include closure declares, or ``None`` when any
+        reference cannot be resolved and read (an unresolved declaration is
+        never assumed absent). Walked once per scan."""
+        decl = self._declarations
+        if decl is None:
+            return None
+        return _included_elements(self.netlist_path, decl.includes)
+
+    def param_only_targets(self, targets: list[str]) -> dict[str, list[str]]:
+        """The ``alter`` targets that name a top-level ``.param`` and no
+        element (#2867), each mapped to the top-level voltage sources whose
+        value references that parameter (a hint for the error message).
+
+        ngspice evaluates ``.param`` expressions when it parses the deck, and
+        ``alter <param>=<value>`` addresses no device: ngspice logs ``no such
+        device or model name`` and simulates the nominal value, so a sweep over
+        such a key reports N identical ``pass`` corners. A target is only
+        reported when the lexical scan is conclusive: a name declared as an
+        element anywhere the scan can see is not a ``.param``-only name, and
+        when an ``.include``/``.lib`` reference cannot be resolved nothing is
+        reported. Hierarchical names never match (a ``.param`` name has no
+        dot). The include closure is only walked when a target names a
+        ``.param`` the root does not also declare as an element."""
+        decl = self._declarations
+        if decl is None:
+            return {}
+        if (decl.params - decl.elements).isdisjoint(t.strip().lower() for t in targets):
+            return {}
+        return _classify_declared_targets(decl, self._included, targets)[0]
+
+    def check_ac_targets_exist(self, targets: list[tuple[str, str]]) -> None:
+        """Reject a missing AC source only when the whole include tree was
+        readable. Each pair gives the source name and its request location for
+        diagnostics."""
+        if not targets:
+            return
+        decl = self._declarations
+        included = self._included
+        if decl is None or included is None:
+            return
+        known = decl.elements | included
+        for source, location in targets:
+            if source.strip().lower() not in known:
+                raise SimError(
+                    f"{location} names no element in "
+                    "the netlist -- ngspice would ignore it and solve at the "
+                    "nominal AC magnitude"
+                )

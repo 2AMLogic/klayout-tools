@@ -58,6 +58,13 @@ def _identity_rows(
     ]
 
 
+def separate_image_profile(pdk: str | None) -> bool:
+    """The provisioner routes this PDK variant to a separate image profile,
+    whose runner the default pointer does not describe: its identity is
+    unknown by design, not through a failed read."""
+    return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
+
+
 def read_batch_runner_images(
     pdk: str | None,
     region: str | None,
@@ -65,8 +72,7 @@ def read_batch_runner_images(
     run: Callable[[list[str], float], subprocess.CompletedProcess[str]],
 ) -> list[dict[str, Any]]:
     """Read one small S3 object. An unavailable or invalid pointer is unknown."""
-    # The provisioner routes this variant to a separate image profile.
-    if pdk and pdk.startswith("ihp-sg13cmos5l"):
+    if separate_image_profile(pdk):
         return []
     try:
         with tempfile.TemporaryDirectory() as scratch:

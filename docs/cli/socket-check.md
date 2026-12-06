@@ -15,7 +15,10 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--socket` -- required. Path to a socket descriptor JSON file (see
   [Descriptor schema](#descriptor-schema) below). Not validated by argparse --
   a missing, unreadable, or malformed descriptor exits `1` with a clean error
-  rather than argparse's usage-error exit `2`.
+  rather than argparse's usage-error exit `2`. A numeric field carrying a
+  non-finite value (`Infinity`, `-Infinity` or `NaN`, which Python's JSON
+  reader accepts but strict JSON does not) is refused the same way, naming
+  the field (issue #8657).
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -25,7 +28,8 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--require-power-ports` -- run the [`power_ports`](#power_ports) check
   even when the descriptor declares no `power_ports` object (issue #2839).
 - `--edge-band-um` -- the `power_ports` edge band in micrometres,
-  overriding the descriptor's `power_ports.edge_band_um`.
+  overriding the descriptor's `power_ports.edge_band_um`. Must be finite and
+  non-negative; `inf`, `-inf` and `nan` exit `1` with a clean error.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Why this is a separate verb from `klt precheck`
@@ -163,7 +167,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` block each, under the published `name` (a pin's `label`, issue #8370, is never written to the LEF) — `direction`/`use` from the descriptor when given, else a documented name-based heuristic; `PORT` geometry from real drawn metal at the pin's position, else a synthesized placeholder box (with `klt lef-abstract --no-layout`, always synthesized — the descriptor alone is sufficient input). |
+| `pins[]` | One `PIN <name>` per distinct published `name` — a net exposed at two pad positions is two `pins[]` entries sharing a name, emitted as a single `PIN` with one `PORT` per entry that has port geometry. The LEF carries the published `name`; a pin's `label` (issue #8370) is only the layout text `klt socket-check` matches, never written to the LEF. `DIRECTION`/`USE`, `PORT` geometry (drawn, else synthesized — from the descriptor alone under `klt lef-abstract --no-layout`) and the same-name rules: see the [Pins section of the `klt lef-abstract` guide](lef-abstract.md#pins). |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |

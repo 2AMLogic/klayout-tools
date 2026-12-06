@@ -13,42 +13,27 @@ Two tiers:
   selected at test time from `blocks/README.md`'s "still-private" canary
   list (falling back to a `pytest.skip` -- not a false pass or a failure --
   if every candidate has since gone public), and a full end-to-end ingest
-  of both real public canaries (`2AMLogic/gf180-bandgap`,
-  `2AMLogic/sky130-bandgap`) -- as of issue #896 both have a real, committed
-  layout GDS, so this exercises the `find_layout_gds` -> stage -> render ->
-  `"ok"` status path against real data, not just the synthetic fixture in
-  `test_gds_found_upgrades_to_ok_status`. Skipped (with a clear reason,
-  never silently passing) when `gh`/network access isn't available --
+  of `2AMLogic/gf180-bandgap`, whose real, committed layout GDS (issue
+  #896) exercises the `find_layout_gds` -> stage -> render -> `"ok"` status
+  path against real data, not just the synthetic fixture in
+  `test_gds_found_upgrades_to_ok_status`. `2AMLogic/sky130-bandgap`'s own
+  current run is GDS-less as of #8586 (see `test_ingest_canary_latest_pointer.py`).
+  Skipped (clearly, never silently passing) without `gh`/network access --
   mirrors `tests/test_gallery_signals.py`'s `HAVE_NGSPICE` skip convention.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
-SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
-
-
-def _load_ingest_canary():
-    spec = importlib.util.spec_from_file_location(
-        "ingest_canary", SCRIPTS_DIR / "ingest-canary.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["ingest_canary"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-ic = _load_ingest_canary()
+from ingest_canary_helpers import _entry, _write_manifest, ic
 
 
 def _have_gh_network() -> bool:
@@ -689,13 +674,13 @@ def test_gate_refuses_real_private_canary(tmp_path):
 
 
 @_SKIP_NO_NETWORK
-@pytest.mark.parametrize("repo", ["2AMLogic/gf180-bandgap", "2AMLogic/sky130-bandgap"])
+@pytest.mark.parametrize("repo", ["2AMLogic/gf180-bandgap"])
 def test_full_ingest_real_public_canary_with_layout(tmp_path, repo):
-    """Both wave-1 canaries have a real, committed layout GDS as of issue
-    #896 -- this exercises `find_layout_gds` -> stage -> render against
-    each repo's actual current directory shape (sky130-bandgap's
-    `reports/LATEST` pointer, gf180-bandgap's flatter `layout/<block>/`),
-    not just the synthetic fixture in `test_gds_found_upgrades_to_ok_status`.
+    """gf180-bandgap has a real, committed layout GDS as of issue #896 --
+    this exercises `find_layout_gds` -> stage -> render against the repo's
+    actual flatter `layout/<block>/` shape, not just the synthetic fixture
+    in `test_gds_found_upgrades_to_ok_status`. sky130-bandgap's own current
+    run is GDS-less as of #8586 -- see `test_ingest_canary_latest_pointer.py`.
     """
     blocks_dir = tmp_path / "blocks"
     layout = ic.ingest(repo, blocks_dir=blocks_dir, cache_dir=tmp_path / "cache")
@@ -747,16 +732,6 @@ def test_full_ingest_real_public_canary_with_layout(tmp_path, repo):
 # --------------------------------------------------------------------------- #
 # Manifest mode (issue #4565)
 # --------------------------------------------------------------------------- #
-
-
-def _write_manifest(tmp_path, entries):
-    path = tmp_path / "canaries.json"
-    path.write_text(json.dumps(entries))
-    return path
-
-
-def _entry(name, ref=None):
-    return {"repo": f"2AMLogic/{name}", "slug": name, "pdk": "sky130", "ref": ref}
 
 
 def _fake_ingest(failing=()):

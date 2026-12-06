@@ -21,11 +21,11 @@ klt layout-plan execute request.json --format json
 ```
 
 `klt layout-plan execute <request>` reads a `klt.layout_plan.request/1`
-JSON file and calls `execute_layout_plan_document()` with the request
-file's directory as `request_dir` (so a relative `netlist.path` resolves
-as it does for [`klt gen-compose`](gen-compose.md)). `--format json` emits
-the response below unchanged through the shared envelope
-([`json-contract.md`](../json-contract.md)); `--format text` is a summary.
+JSON file and passes the decoded request to `execute_layout_plan_document()`.
+It uses the file's directory as `request_dir` to resolve relative
+`netlist.path` values as [`klt gen-compose`](gen-compose.md) does.
+The default (`--format text`) prints a summary. With `--format json` the
+command writes the full response to stdout using the [JSON contract](../json-contract.md).
 It adds no routing, placement or geometry logic, and no `--output` /
 `--work-dir` flags — set `options.output` in the request.
 
@@ -33,13 +33,17 @@ It adds no routing, placement or geometry logic, and no `--output` /
 | --- | --- |
 | 0 | Executed; every net routed and mapped |
 | 1 | Unreadable request file, invalid JSON, plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError`), or execution failure (`LayoutPlanExecuteError`) |
-| 2 | Usage error from argparse (missing path, bad `--format`) |
-| 3 | Placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty; full payload still on stdout |
+| 2 | Usage error from argparse: the `request` argument omitted, or an unsupported `--format` value — exits before the request file is read |
+| 3 | All groups placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
 
 Existing limits apply unchanged: topologies are generator-keyed and there
 is no "row of unlike devices" topology — see
 [`custom-transistor-layout-study.md`](../design/custom-transistor-layout-study.md)
-§3.
+§3. That limit is about *topology*, not about *mixing*: a block of
+individually sized MOSFETs, poly resistors and MIM caps — including one with
+two PMOS body nets — is placed and routed as one group per device; see
+[Workflow: a mixed sky130A block with two PMOS body nets](#workflow-a-mixed-sky130a-block-with-two-pmos-body-nets)
+below.
 
 ## What execution does
 
@@ -137,6 +141,7 @@ For every `device_groups[]` entry, this module resolves the `params` a
    | `diff_pair` | MOS `L`, `W` | `l_um`, `w_um` (per-unit — see below) |
    | `esd_device` | MOS `L`, `W` | `l_um`, `finger_width_um` |
    | `res_array` | resistor `L`, `W` | `length_um`, `width_um` |
+   | `cap_array` | capacitor `A`, `P` (solved — see below) | `plate_w_um`, `plate_h_um` |
 
    A digest value of exactly `0.0` (KLayout's own structural default for
    an unset device-class parameter — e.g. a resistor written in the bare
@@ -148,16 +153,37 @@ For every `device_groups[]` entry, this module resolves the `params` a
    netlist-derived sizing at all — a real schematic-flow bipolar device
    (sky130's fixed-geometry `pnp_05v5` family) carries no length/width
    call-site parameter to derive from. `resistor_strip`, `guard_ring`,
-   `cap_array`, and `bond_pad` get none either — `resistor_strip` draws its
+   and `bond_pad` get none either — `resistor_strip` draws its
    whole unit-resistor string as **one** 2-port cell with no per-device
    mapping to derive from (its DRC-clean successor `res_array` is the
-   generator to use for a real netlist-driven block); the other three are
+   generator to use for a real netlist-driven block); the other two are
    enclosure/boundary generators with no per-device sizing concept.
 
    When a group's devices disagree on a netlist-derived value (a
    pathological case — every unit in a matched group should share the same
    schematic sizing), the first device's value wins and every disagreement
    is recorded in `warnings[]`, never silently averaged or dropped.
+
+   `cap_array`'s plate is *solved* rather than copied (issue #8615). The
+   digest does not carry a capacitor's `W`/`L`: `netlist_normalize` converts
+   a subcircuit-call capacitor's `W`/`L` into plate area `A = W*L` and
+   perimeter `P = 2*(W+L)` (the same pair `klt extract` reports for a drawn
+   capacitor), so the unit plate is solved back from that pair — `w + h = P/2`
+   and `w*h = A` give `w, h = (s ∓ √(s² − 4A)) / 2` with `s = P/2`. The
+   digest keeps no record of which of `W`/`L` was which, so **the larger
+   root is always `plate_w_um`**: a `W=9 L=9` capacitor resolves
+   `plate_w_um=9.0`, `plate_h_um=9.0`, and a `W=4 L=10` capacitor
+   (`A=40`, `P=28`) resolves `plate_w_um=10.0`, `plate_h_um=4.0`. When no
+   plate is derivable — `A` or `P` is `0.0`/absent (a bare
+   `C<name> n1 n2 <farads>` card, or a class whose digest exposes neither)
+   or the pair admits no rectangle (`A` above the square's `(P/4)²`) — the
+   generator default (or a `params` override) stays and a `warnings[]`
+   entry names the device and why; the exit code is unchanged. A
+   `cap_array` **bank** — `connect: "parallel"` or `stack: 2`, which draws
+   its `num` units as *one* two-terminal capacitor of `num × C_unit` — is
+   likewise not derived from (its netlist `A`/`P` describe the whole bank,
+   not a unit plate) and carries a `warnings[]` entry saying to set
+   `plate_w_um`/`plate_h_um` explicitly.
 
    `diff_pair`'s `w_um` `klt gen` param is the width of one **unit
    sub-instance**, not the matched device as a whole — `_diff_pair_layout()`
@@ -354,6 +380,20 @@ than declared `drc_hints.min_spacing_um`" warning by default. `rows[].align`
 (`"bottom"`/`"top"`/`"center"`) positions each group within its own row's
 vertical band relative to the row's tallest member.
 
+`rows[].spacing_um`, the horizontal gap between a row's adjacent groups,
+follows the same rule (issue #8613). When set explicitly (including `0.0`, a
+deliberate flush row) it is used verbatim; when left unset (the default),
+**each adjacent pair's** gap is the larger of the two groups' own declared
+clearance — per pair, so one wide neighbour does not push every other pair in
+the row apart. A single-group row has no pair and is unaffected. The declared
+clearance is `drc_hints.foreign_clearance_um` when the generator reports one,
+else `drc_hints.min_spacing_um` — the same preference `gen-compose`'s clearance
+advisory applies (#2638), so a `cap_array` / `res_array` whose
+`min_spacing_um` is a deliberately wide intra-array pitch does not inflate its
+neighbours' gaps (this also governs the derived `margin_um`). Without it a
+default row placed neighbours at `0.00um`, which tripped that advisory on
+every pair and left the router a `0um` channel to jog through.
+
 `abutment[]` is resolved as a final constraint pass, once every `rows[]`-
 listed group has an offset: for a pair `{a, b, edge, gap_um}`, the side that
 already has a placement anchors the other, translating it so the declared
@@ -437,19 +477,59 @@ execution's terminal step *is* a composition:
 | `unrouted_nets[]` | array\<string\> | Straight from `gen-compose.compose()` — every placed group, but this net's pins could not all be connected (includes both `status: "partial"` and `status: "unrouted"` nets, #1169 — see [`gen-compose.md`](gen-compose.md) for the distinction). |
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
 | `unmapped_netlist_nets[]` | array\<string\> | **The one field with no `gen-compose` analogue.** Every digest net that resolved to *zero* `device_groups[]` ports — including a deliberately unrouted supply net (`VDD`/`VSS`-style) or a BJT collector terminal, which stays deliberately unmapped — a MOS bulk net is bound group-level since #5546, so it only lands here when its group reported no tie port; see "Connectivity derivation". Always present, empty when every netlist net touching a declared group's devices resolved to at least one port. No `netlist.ignore_nets[]`-style opt-out exists — a caller judges an entry here benign or not; nothing is silently dropped. |
-| `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
+| `well_taps` | object | Present only when a routed endpoint sat on the PDK's well layer (#8879; additive). Straight from `gen-compose.compose()`: `applied` (`{net: [{block, port}]}` -- the well ties the fallback drew; copy each net's list into `connectivity[].well_taps` to replay through `klt gen-compose`), `suggested`, `failed[]` and `stack`. See [Well-tap repair for a bare well pin](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
+| `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, a `cap_array` plate the netlist could not size (zero/inconsistent `A`/`P`) or was not derived for (a `connect: "parallel"`/`stack: 2` bank, #8615), abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
 
-**Port labels (#4966).** Each netlist subckt port (a digest net with `is_pin`)
-is promoted through `compose()`'s `pins[]` to a top-level label on its first
-resolved device port, so the output GDS carries one label per port name for
+**Port labels (#4966, #8617).** Each declared subcircuit port
+is promoted through `compose()`'s `pins[]` to a top-level label on its
+first resolved device port, so the output GDS carries one label per port for
 `klt lvs`. A port the router already wires (`connectivity[]`) is promoted
-without a duplicate label. A port that resolves to no device port (for
-example a BJT-collector-only net, which is deliberately unmapped, or a MOS
-bulk net whose group reported no tie port) gets a `warnings[]` entry and no
-label. A bound MOS body tie (#5546) *is* a resolved port, so a bulk net now
-carries a label on a family that draws taps. The labels appear in the response's `pins[]`.
+without a duplicate label: the router's own label is the port's. A port that
+resolves to no device port (for example a BJT-collector-only net, which is
+deliberately unmapped, or a MOS bulk net whose group reported no tie port) gets
+a `warnings[]` entry and no label. A bound MOS body tie (#5546) *is* a resolved
+port, so a bulk net now carries a label on a family that draws taps.
+
+The top cell's text is the block's interface and nothing else:
+
+- **Spelling.** A label reads exactly as the selected subcircuit's own `.subckt`
+  header spells the port (`flag_in`, `vdd33`, not `FLAG_IN`, `VDD33`), so the GDS
+  can be used as a block without editing its labels. KLayout's SPICE reader
+  upper-cases every net name, so the spelling is read from the header text
+  itself, including a port continued onto a `+` line and ahead of any
+  `name=value` parameters. KLayout decodes SPICE quotes and escapes, so
+  `"d1"` labels the GDS `d1`, and `\$1` labels it `$1`. Header lookup follows
+  `.include`, `.inc`, and the selected section of a `.lib` file. If the source
+  header is unavailable or its ports cannot be matched to the reader's pins,
+  labels use the upper-case digest names.
+- **Internal nets get none.** A routed net that is not a port (`RC`, `RCB` in the
+  glitch-filter fixture) is still routed, and still appears in `nets[]`, but is
+  not labelled: it extracts as an anonymous net and `klt lvs` matches it by
+  topology (`net_correspondence[].pin` is `false`), so `counts.pins.layout`
+  equals the subcircuit's port count with an empty `pin_set_difference`.
+  A `.global` net remains available for routing and gets a port label only
+  when the selected header also lists it. A `.subckt` header with zero ports
+  produces zero interface labels. A flat netlist with no interface declaration
+  keeps its route labels.
+- **Identifiers stay canonical.** Every JSON field, `connectivity` derivation and
+  `routing.nets` override key uses the digest's upper-case net name (`VBIAS`,
+  `VDD33`); only the text written into the stream follows the header. A
+  prebuilt digest without port spellings still executes, labelling its ports by
+  the names it has. If two distinct nets share a canonical key (for example
+  `Out.A` and `Out_A` both become `OUT_A`), validation reports the ambiguous
+  key before generating a layout.
+
+`pins[].labelled` is read back from the labels actually written, not from what
+was requested. For a promoted port it is `true` when a label exists in the stream
+for it: a single-terminal port labelled at its own geometry, a routed port
+carrying its net's one router label, or a *partially* routed port whose first
+drawn leg was labelled. It is `false` when no text was written: a port whose net
+drew no leg at all (its `unrouted_nets[]` entry says why), or one whose layer has
+no PDK label convention; the reason is in `drc_hints.notes[]`. Such a port is
+a hole in the block's interface, which `klt lvs` reports under
+`pin_set_difference.reference_only_pins`.
 
 **`gate_contact` derivation (#5093).** For `mos_array`, `diff_pair` and
 `esd_device` groups, `execute` sets `params.gate_contact: true` when any
@@ -459,31 +539,42 @@ gate. An explicit `device_groups[].params.gate_contact` (true or false) always
 wins. The derived choice shows in the group's `resolved_params` and as one
 `warnings[]` entry; plans with no such gate net resolve as before.
 
-**`strap_splits` derivation (#5557).** For `diff_pair` groups, `execute` sets
-`params.strap_splits: true` when the group's resolved `splits` is greater
-than one *and* the resolved unit `w_um` (netlist-derived `w_um` divided by
-the resolved `splits`, or an explicit `params.w_um` override taken as
-already-unit) is at least the strap's track floor — an unstrapped
-`splits > 1` group leaves every sub-instance but one per device floating,
-and `gen-compose` cannot strap the interleaved splits itself (measured,
-issue #5557). A plan whose width cannot fit the strap derives nothing and
-keeps the unstrapped sub-instance-level binding rather than failing a
-request the caller never made — but that binding leaves `splits - 1`
-sub-instances per device floating, so `execute` says so in one `warnings[]`
-entry naming the resolved unit `w_um`, the floor (`STRAP_MIN_W_UM`, 2.35 µm)
-and how many sub-instances stay unbound (a decline is never silent). A
-caller who wants the strap regardless sets
-`params.strap_splits` explicitly and hears about an unmet width from the
-generator's own validation. An explicit `device_groups[].params.strap_splits`
-override always wins, with the same divergence warning any other
-derived-param override gets. The derived choice shows in the group's
-`resolved_params` and as one `warnings[]` entry; the group's connectivity
-then binds the generator's device-level `Q1_S`-style ports with no change to
-the k-th-device ↔ k-th-candidate binding rule itself.
+**`strap_splits` derivation (#5557).** For a `diff_pair` on SKY130,
+`execute` derives `params.strap_splits: true` when the group has more than
+one split, gate contacts are enabled, and the unit width is at least
+0.42 µm (`STRAP_CHANNEL_MIN_W_UM`). An explicit `params.w_um` is already
+the unit width. For a netlist-derived width, `execute` divides the matched
+device's width by the resolved number of splits. The group reports the
+derived strap in `resolved_params` and `warnings[]`, and connectivity
+binds its six device-level ports.
+
+If gate contacts are absent or the PDK family does not support straps,
+the plan keeps the sub-instance ports. A warning gives the reason and the
+number of sub-instances left floating per device (`splits - 1`).
+A width below the floor also declines automatic strapping and remains
+subject to the generator's minimum device width. An explicit
+`device_groups[].params.strap_splits` override always wins. Disabling
+eligible straps produces the usual divergence warning. Enabling straps
+explicitly applies the generator's gate, family and width checks.
 
 **Scope.** Routing runs between the generated groups' ports exactly as in
 `gen-compose`; there is no "row of unlike devices" topology, and each
 single-device `mos_array`/`res_array`/`cap_array` group is one unit.
+
+If the ordinary route leaves a net open, the executor tries per-net layer
+assignments in the same order as `gen-compose` suggestion mode. The budget
+is 32 compositions including the original route. Explicit per-net planes
+stay fixed. Each complete candidate must match the plan's reference netlist
+under LVS and pass the curated DRC deck with zero violations. If none passes,
+the output and routing diagnostics describe the original partial layout.
+
+A net left open at a bare well pin is also offered the family's well tie
+(#8879, [`connectivity[].well_taps` in
+`gen-compose`](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)).
+The repaired request is the first candidate, explicit per-net planes still
+stay fixed, and the same LVS-plus-DRC acceptance applies: `klt lvs` must
+match with every body verified. The response's `well_taps` block records an
+accepted tie.
 
 **Automatic plane climb (#6920).** A leg the fixed one-jog backbone cannot
 route on the plan's routing plane — the behind-the-pin (#1895) class a
@@ -560,14 +651,316 @@ class, so `device_groups[].devices[]` entries are class-qualified. The MIM
 capacitor class is `SKY130_FD_PR__MODEL__CAP_MIM` (easy to miss when writing
 `device_class`).
 
+## Workflow: a mixed sky130A block with two PMOS body nets
+
+A designer starting from a four-terminal schematic (one that names a body
+net on every `XM` card) needs to know which placement and routing steps the
+CLI performs, when to take over in KLayout, and how to prove that the two
+PMOS body supplies stayed electrically distinct. The reference block is the
+six-device `glitch_filter` fixture in
+[`tests/test_layout_plan_mixed_sky130_block.py`](../../tests/test_layout_plan_mixed_sky130_block.py)
+— one xhigh poly resistor, one MIM capacitor, four 5 V `hvi` MOSFETs and two
+tie rings — which routes every net, LVS-matches as a four-terminal compare
+and runs DRC-clean (the record paragraph above). The steps below follow it
+and extend it to a second PMOS body net, which the fixture does not have.
+
+### 1. One group per independently sized device, then order the rows
+
+`klt layout-plan execute` shares no diffusion between neighbours, so each
+independently sized MOSFET, poly resistor or MIM cap is its own group and
+its own cell. The fixture's request, with every value the caller must
+supply and nothing it need not:
+
+```json
+{
+  "netlist": {"path": "glitch_filter.spice", "top": "glitch_filter",
+              "form": "subckt-call", "deck": "sky130"},
+  "pdk": {"variant": "sky130A", "root": "/path/to/pdk_install"},
+  "device_groups": [
+    {"id": "r1", "devices": [{"name": "1", "device_class": "RES_XHIGH_PO"}],
+     "generator": "res_array", "params": {"num": 1, "dummy": 0}},
+    {"id": "c1", "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
+     "generator": "cap_array", "params": {"num": 1}},
+    {"id": "p1", "devices": [{"name": "1", "device_class": "PFET"}],
+     "generator": "mos_array", "topology": "array",
+     "params": {"rows": 1, "cols": 1, "dummy": 0, "voltage_flavor": "hvi",
+                "add_guard_ring": true}},
+    {"id": "n2", "devices": [{"name": "2", "device_class": "NFET"}],
+     "generator": "mos_array", "topology": "array",
+     "params": {"rows": 1, "cols": 1, "dummy": 0, "voltage_flavor": "hvi"}},
+    {"id": "p3", "devices": [{"name": "3", "device_class": "PFET"}],
+     "generator": "mos_array", "topology": "array",
+     "params": {"rows": 1, "cols": 1, "dummy": 0, "voltage_flavor": "hvi",
+                "add_guard_ring": true}},
+    {"id": "n4", "devices": [{"name": "4", "device_class": "NFET"}],
+     "generator": "mos_array", "topology": "array",
+     "params": {"rows": 1, "cols": 1, "dummy": 0, "voltage_flavor": "hvi"}},
+    {"id": "vdd_ring", "devices": [], "generator": "guard_ring", "net": "VDD33"},
+    {"id": "gnd_ring", "devices": [], "generator": "guard_ring", "net": "GND",
+     "params": {"add_well": false}}
+  ],
+  "rows": [
+    {"order": ["r1", "c1", "p1", "n2", "p3", "n4"], "spacing_um": 3.0, "align": "bottom"},
+    {"order": ["vdd_ring", "gnd_ring"], "spacing_um": 3.0, "align": "bottom"}
+  ],
+  "options": {"cell_name": "glitch_filter_0", "output": "glitch_filter_0.gds"}
+}
+```
+
+**What the caller supplies.** The grouping (every unit in a group must share
+one sizing, so a differently sized device is a new group), the generator per
+group, `rows[].order` / `spacing_um` / `align` (plus optional `abutment[]`
+and `margin_um`), the tie-ring groups and their `net`s, and any `params`
+override. Every single-device group is one unit: `rows: 1, cols: 1, dummy:
+0`.
+
+**What `execute` derives from the netlist.** Reported per group in
+`device_groups[].resolved_params`. Only `flavor` and `gate_contact` also
+emit one `warnings[]` line per derivation — nine for this request, five
+`derived params.flavor` and four `derived params.gate_contact`. The sizing
+rows — `l_um`, `w_um` (`res_array`: `length_um`, `width_um`) and a
+`cap_array`'s `plate_w_um`/`plate_h_um` — land in `resolved_params`
+silently and reach `warnings[]` only when an explicit override diverges
+(next paragraph); `topology` never warns, being the plan's own
+`device_groups[].topology` echoed back rather than a netlist derivation
+(verified by running the request above with these `params`
+omitted — exit `0`, same placements):
+
+| Derived | From | `p1` resolves to |
+| --- | --- | --- |
+| `l_um`, `w_um` (`res_array`: `length_um`, `width_um`) | the device's own `L`/`W` | `l_um: 0.5`, `w_um: 2.0` |
+| `flavor` | the declared class: `PFET`→`pfet`, `NFET`→`nfet`, `RES_XHIGH_PO`→`xhigh` | `flavor: "pfet"` |
+| `gate_contact` | a gate on a net with two or more terminals, or on a subckt port | `gate_contact: true` |
+| `params.topology` | `device_groups[].topology` | `topology: "array"` |
+| connectivity | each device's `terminals` map in the digest | `RC` → `r1/R0_A`, `c1/C0_BOT`, `p1/U0_G`, `n2/U0_G` |
+
+An explicit `params` value always wins over a derived one and the divergence
+is reported in `warnings[]`, never silently. Device references are
+class-qualified because a name is only unique within its class — the MIM
+class is `SKY130_FD_PR__MODEL__CAP_MIM`.
+
+### 2. Keep the two PMOS body nets separate
+
+A sky130 `mos_array` draws **no** tap of its own, so a ring-less pfet group
+leaves its body on the deck's synthesized substrate net. Two levers give
+every PMOS body a real, named tie — one per body net, never one shared
+between two.
+
+**(a) In the plan: one `add_guard_ring: true` pfet group per body net.**
+Each such group draws its own n-well, a tap ring contacting that well up to
+`li1`, and four `TAP_N`/`TAP_S`/`TAP_E`/`TAP_W` ports. `execute` binds the
+ring's first port (`TAP_N`) to the `B` net of the group's declared devices
+automatically (#5546) — no request field — and routes it like any other
+pin. Because each group owns its well, two pfet groups on different `B` nets
+are two physically separate wells. Verified on the fixture with `XM3`'s body
+moved to a new subckt port `vbias_b`: exit `0`, `VDD33` keeps
+`p1/TAP_N` while `pins[]` labels `p3/TAP_N` as the `vbias_b` port (a body
+net with only that one pin has nothing to route and is labelled, not
+routed), extraction reports the two pfet bodies on `VDD33` and `VBIAS_B`,
+`klt drc --deck sky130` is `clean`, and `klt lvs` is `match` with
+`body_verification.status: "verified"` over 4 devices. Two rules follow:
+
+- A group's declared devices must agree on their body net. A disagreement is
+  an application error (exit `1`) naming the group — split the group so each
+  body net gets its own; never let one ring tie two body nets.
+- Keep the wells apart. `rows[].spacing_um` is a gap between group
+  bounding boxes, and a ringed group's box contains its well, so a spacing of
+  at least sky130's `nwell.2` (1.27 µm, different-potential wells) between
+  two ringed pfet groups keeps their wells legal; the fixture's `3.0` does.
+  `klt drc --deck sky130` enforces this as `nwell.space.1` — but only
+  between *distinct* well polygons (see step 4).
+
+**(b) Explicit placement: separately named `well_island` cells.** When the
+designer needs the well rectangle and its keep-out *reported* rather than
+inferred from a bounding box — or needs the generator to refuse a merged
+well — assemble [`klt gen well_island`](gen.md#well_island-family-3-sibling-named-net-isolated-welltap-island) cells by hand.
+`device_groups[].net` is only accepted on a `guard_ring` group, so a
+`well_island` inside a plan is placed but never bound to a netlist net;
+generate it standalone instead, with `params.net` naming the body net:
+
+```bash
+klt gen well_island --pdk sky130A --params '{"net": "VBODY_A"}' \
+    --cell-name island_a -o island_a.gds --format json
+# -> drc_hints.well_box_um          = {"x0": -0.15, "y0": -0.15, "x1": 3.99, "y1": 3.99}
+#    drc_hints.well_separation_um   = 1.27
+#    drc_hints.well_keepout_box_um  = {"x0": -1.42, "y0": -1.42, "x1": 5.26, "y1": 5.26}
+klt gen well_island --pdk sky130A --cell-name island_b -o island_b.gds \
+    --params '{"net": "VBODY_B",
+               "isolate_from": [[-5.56, -0.15, -1.42, 3.99, "VBODY_A"]]}'
+```
+
+**Coordinate frames.** `well_box_um`, `well_keepout_box_um`, `bbox_um` and
+`ports[]` of a standalone `klt gen` report are in that cell's **own** frame;
+a `layout-plan execute` response's `device_groups[].bbox_um` / `offset_um`
+are already in the composed frame. To place island B beside A: take B's
+x-offset as `A.well_keepout_box_um.x1 - B.well_box_um.x0` (the tightest legal
+placement), and hand A's well to B **in B's frame** — subtract that offset
+from A's `well_box_um` — as `isolate_from`, tagged with A's net so the
+different-potential rule applies. Nudge B closer and the second `klt gen`
+exits `1` instead of drawing a merged well. In the assembled GDS, each
+island's well sits at `well_box_um` plus its placement offset. Never name a
+well with a text on `nwell.pin` (64,5): that labels the polygon directly and
+makes the body net read correctly even with the tie broken — the
+[well-label tautology](gen.md#the-well-label-tautology-and-why-this-generator-avoids-it).
+The full worked example is
+[`gen.md` § Worked example: two body domains](gen.md#worked-example-two-body-domains);
+the round trip (`tests/test_gen.py`,
+`test_well_island_round_trip_two_named_body_nets`) and its broken-tie control
+(`test_well_island_body_net_name_needs_the_real_tie_not_just_the_label`)
+are the executable form.
+
+**The substrate tie.** The nfet bodies (and a poly resistor's `W`
+terminal) need a p-substrate tap too. The fixture supplies it with a
+`guard_ring` group whose `net` is `GND` **and** `params.add_well: false`.
+Left at the default `add_well: true` the ring also draws an n-well
+enclosure, every tap becomes a *well* tie, and the nfet bodies extract onto
+the deck's synthesized `vsubs` global instead of `GND`. The `vdd_ring`
+group (`net: "VDD33"`, default `add_well`) is the block's n-well tie for
+the supply; the pfet groups' own rings are what tie their bodies.
+
+### 3. Read the result: exit `3`, `unrouted_reasons[]`, `unmapped_netlist_nets[]`
+
+Exit `3` means every group was **placed** and the GDS written, but some
+connectivity is missing. Use `--format json` to read the following arrays
+from the full response on stdout. The default output is a text summary.
+
+- **`unrouted_nets[]` / `unrouted_reasons[]`** — one `{"net", "reason"}`
+  per net the router could not fully connect. Look the net up in `nets[]`:
+  `status: "partial"` drew some legs (the stranded ones are in `legs[]` with
+  `routed: false` and the `reason`), `status: "unrouted"` drew none, and
+  `legs[].blocking_net` names the already-routed net whose geometry blocked
+  a leg. The usual classes are a leg that "reaches the pin from behind"
+  (same-facing ports in a row), a bare-poly gate (`gate_contact` left
+  `false`), and an own-ringed group's inner ports. Before scripting
+  anything, try the levers the request already has: reorder `rows[].order`,
+  `device_groups[].orientation`, and `routing.nets[<net>]` `waypoints_um` /
+  `legs` / `layer_role` (see "Scope decisions").
+- **`unmapped_netlist_nets[]`** — nets that resolved to *zero* group ports.
+  A MOS bulk net lands here only when its group reported no tie port (a
+  ring-less sky130 array): fix it with `add_guard_ring: true` on the pfet
+  group or a `guard_ring` group with `net`, not by ignoring the entry. A
+  supply net nothing reaches is reported the same way; nothing is silently
+  dropped.
+
+**What to reuse in a `klayout.db` script.** For a block that needs explicit
+channel tracks the CLI cannot express, take the exit-`3` placement as the
+floorplan and route by hand:
+
+- **Cells.** `gds_path`'s top cell (`options.cell_name`) instantiates one
+  sub-cell per group, named `<id>__<id>_0` (`p1__p1_0`, each holding a
+  `p1_0__core`); every routed net is drawn in the top cell. The standalone
+  per-group files (`<work_dir>/<id>.gds`, cell `<id>_0`) are kept only when
+  the library is called with `work_dir=`.
+- **Port coordinates.** `pins[]` names every subckt port as `{net, block,
+  port, labelled}` and `nets[].pins[]` every routed pin, but neither carries a
+  coordinate. A port's composed-frame position is the group's own `klt gen`
+  `ports[].x_um`/`y_um` (cell frame) **plus** `device_groups[].offset_um`
+  for that `block` — correct as-is only under `orientation: "none"`.
+- **Well bounds.** `well_island`'s `well_box_um` / `well_keepout_box_um`
+  (cell frame; add the placement offset). A ringed `mos_array` reports no
+  well box — its well lies inside its `bbox_um`.
+
+```python
+import klayout.db as kdb
+
+layout = kdb.Layout()
+layout.read("glitch_filter_0.gds")
+top = layout.top_cell()  # options.cell_name
+group = layout.cell("p1__p1_0")  # sub-cell of device_groups[].id "p1"
+li1, li1_pin = layout.layer(67, 20), layout.layer(67, 5)  # sky130 li1 / li1.pin
+
+
+# A label on a port: klt gen's ports[].x_um/y_um for the group + its offset_um.
+def at(port_x, port_y, offset):
+    return kdb.Trans(
+        kdb.Vector(
+            round((port_x + offset["x"]) / layout.dbu),
+            round((port_y + offset["y"]) / layout.dbu),
+        )
+    )
+
+
+top.shapes(li1_pin).insert(kdb.Text("RC", at(0.67, 2.76, {"x": 20.97, "y": 1.40})))
+
+# A well island from its own klt gen output, at a keep-out-derived offset.
+island = kdb.Layout()
+island.read("island_b.gds")  # klt gen well_island -o island_b.gds
+cell = layout.create_cell("island_b")
+cell.copy_tree(island.top_cell())
+top.insert(
+    kdb.CellInstArray(
+        cell.cell_index(), kdb.Trans(kdb.Vector(round(14.41 / layout.dbu), 0))
+    )
+)
+layout.write("block_routed.gds")
+```
+
+### 4. Check the assembled GDS
+
+End with three checks on the final file, in this order; no one of them is
+sufficient alone. The table is what each check reported on the two-island
+assembly of step 2(b) (two pfets, bodies on `VBODY_A`/`VBODY_B`), verified
+on the current deck:
+
+| Assembly | `klt drc --deck sky130` | `devices[].nets["b"]` | `unbiased_pmos_body_nets` | `klt lvs` |
+| --- | --- | --- | --- | --- |
+| correct (B on A's keep-out edge) | `clean` | `VBODY_A`, `VBODY_B` | `[]` | `match`, bodies `verified` |
+| wells 0.6 µm apart, not merged | **`nwell.space.1`** | `VBODY_A`, `VBODY_B` | `[]` | `match` |
+| wells merged into one polygon | `clean` | **`VBODY_A\|VBODY_B`** on both | `[]` | **`net.merged`**, `device.unmatched` |
+| `li1` strap shorting the two rings | `clean` | **`VBODY_A\|VBODY_B`** on both | `[]` | **`net.merged`**, `device.unmatched` |
+
+**Compare each PMOS body terminal with its schematic net.** Run `klt
+extract block.gds --deck sky130 --format json` and check every `pfet`
+device's `devices[].nets["b"]` against the body net on its `XM` card. This
+is the check that catches a short: when two biased wells are shorted —
+merged, or bridged by a metal strap — both bodies extract onto one net whose
+name is the `|`-joined merge of the two labels
+([merged net labels](extract.md#merged-net-labels-issue-470)), so a `nets["b"]`
+that is not *exactly* the schematic net is a failure. `unbiased_pmos_body_nets`
+being empty is necessary but not sufficient — it only reports *floating*
+bodies, and in both shorted rows it is empty.
+
+**Run four-terminal LVS against the input netlist.** `klt lvs` with the
+schematic-flow `X`-card netlist as the reference (`reference.form:
+"subckt-call"`, `deck: "sky130"`, the layout read inline with `layout.deck`)
+compares the bulk terminals rather than ignoring them — set no
+`options.ignore_mos_bulk`. Require `status: "match"` and
+`body_verification.status: "verified"` with `inspected_count` equal to the
+MOS count; a shorted pair reports `net.merged` for the two reference body
+nets. Keep the reference in `X`-card form: a hand-written plain `M` card
+with bare `L=`/`W=` literals is not rewritten and its geometry parses as
+metres, so every device comes back `device.unmatched`.
+
+**Run DRC with the matching deck.** `klt drc block.gds --deck sky130` must
+be `clean` with no rule waived. Read `coverage.layers_checked` to confirm
+`64/20` (nwell) and `65/44` (tap) were actually covered — the fixture pins
+exactly that. DRC is the only one of the three that sees a too-close pair of
+*distinct* wells, and the only one that cannot see a merged well or a
+strap short: those are legal geometry, and a short is an electrical fact
+that only extraction and LVS report.
+
 ## Exit codes
+
+The exit codes of the shipped `klt layout-plan execute` command, matching
+its table under "Command line" above:
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Every device group generated, every row/abutment placed, every resolvable net routed, and `unmapped_netlist_nets[]` is empty. |
-| `1` | `LayoutPlanExecuteError` (or a propagated `klayout_tools.layout_plan.LayoutPlanError` from Phase B's own validation) — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
-| `2` | Reserved for a future CLI subcommand's own argparse usage-error layer — this phase adds none. |
-| `3` | Partial success — `partial_success(response)` is `True`: every group placed, but `unrouted_nets[]` and/or `unmapped_netlist_nets[]` is non-empty. `exit_code_for(response)` returns this. |
+| `1` | Application error, reported through the shared error envelope: an unreadable request file or invalid JSON; a plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError` from Phase B's own validation); or a `LayoutPlanExecuteError` — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
+| `2` | Usage error from argparse, before the request file is read: the `request` argument omitted, or an unsupported `--format` value. |
+| `3` | Partial success. Every group was placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
+
+Argparse exits with `2` before the handler runs on a usage error.
+The handler (`run_execute` in `src/klayout_tools/cli/layout_plan_cmd.py`)
+reads and parses the request file. It returns `1` if either step fails.
+It then passes the decoded request to `execute_layout_plan_document()`.
+Python callers can catch `LayoutPlanError` for validation failures
+(including its subclass `LayoutPlanUsageError`) and `LayoutPlanExecuteError`
+for execution failures, as shown in "Using it" above. The handler maps
+both to `1`. When the library returns a response, the handler prints it in
+the selected format and returns `exit_code_for(response)`, which is `3`
+when `partial_success(response)` is true and `0` otherwise.
 
 **Gate on the payload (e.g. `unrouted_nets[]`/`unmapped_netlist_nets[]`),
 not the exit code.** These codes are additive — a future release may add a
@@ -661,7 +1054,7 @@ than only in a PR description:
   classes produce a disagreement warning. An explicit flavor or metal
   level wins and the post-generation mismatch check still applies.
   A metal-layer resistor `device_class` (e.g. `gf180mcu`'s
-  `rm1`/`rm2`/`rm3`, or sky130's `res_generic_m1`..`m5`) routed through
+  `rm1`..`rm4`, or sky130's `res_generic_m1`..`m5`) routed through
   `res_array` with no explicit `metal_level` override used to silently draw
   the poly-body default instead, with no diagnostic. This phase now checks
   every group right after its `generate()` call succeeds (via a small,
@@ -693,6 +1086,30 @@ than only in a PR description:
   `esd_device` is excluded: it has no `flavor` param (it is always an
   NMOS-style device), so nothing is derived or injected for it, whatever
   its declared class.
+- **MOS `voltage_flavor` derivation (#8614).** With `form: "subckt-call"`
+  a `mos_array`/`diff_pair` group on **sky130** whose `params` do not name a
+  `voltage_flavor` derives the voltage marker from the subcircuit *model* each
+  device was called as: `sky130_fd_pr__{nfet,pfet}_g5v0d10v5` draws `hvi`
+  (75/20), `…_01v8_lvt` draws `lvt`, `sky130_fd_pr__nfet_05v0_nvt` draws
+  `nvt`; an ordinary `…_01v8` model keeps the unmarked default. A wrapper
+  mapped to a MOS class such as `nfet__hvi` in `netlist.device_map` supplies
+  the same voltage marker as its corresponding model. A custom class with
+  no recognised voltage flavour contributes no evidence to the group. Pre-derivation
+  a 5 V netlist silently produced a 1.8 V layout — no `hvi` marker, a clean
+  exit 0 and a default `klt lvs` `match`, failing only once the caller asked
+  for `options.compare_mos_flavour`. The value lands in `resolved_params` and
+  one `warnings[]` entry names the group and the derived value. It is
+  independent of polarity (an explicit `params.flavor` does not suppress it)
+  and looks each device up by `(name, device_class)`, so the `1` that names a
+  PFET, a resistor and a capacitor at once resolves correctly. An explicit
+  `params.voltage_flavor` always wins and is never rewritten, but one that
+  contradicts the model (`native` is the same marker as `nvt`) warns, and a
+  group whose devices want different markers warns and uses the first
+  device's. A `plain-element` netlist names no model, so nothing is derived
+  for it. Other PDK families and sky130's read-only `hvt` model have no
+  derived marker; a group whose devices were called as `…_01v8_hvt` is drawn
+  with the unmarked default and one `warnings[]` entry names the `hvt` model
+  flavour and says no marker could be drawn for it (#9058).
 
 ## See also
 

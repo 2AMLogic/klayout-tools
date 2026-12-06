@@ -2,7 +2,7 @@
 
 Third and final slice of ``gen.py``'s per-family split (issue #2347). Each of
 the ten reference-generator families registered in ``gen.py``'s
-``_GENERATOR_SPECS`` wires up three callables, and the earlier two splits
+``GENERATOR_SPECS`` wires up three callables, and the earlier two splits
 already moved two of them out of the monolith:
 
 * issue #1875 moved every family's ``layer_params`` resolver into
@@ -19,7 +19,8 @@ the helpers used exclusively by them (``_voltage_flavor_hints``, the
 ``_ring_*`` note builders, ``_ring_params_validate``, the
 ``_well_island_*`` isolation solver, and ``_format_box_um``/``_box_um_field``;
 ``_ring_ports`` lives next door in :mod:`klayout_tools.gen_ring_ports`,
-which also holds the strap-window spacing lookup it insets by).
+which also holds the strap-window spacing lookup it insets by and the
+optional guard ring's shared report, ``_optional_guard_ring_report``).
 ``_well_island_layer_params`` comes along too: it is the one ``layer_params``
 resolver #1875 had to leave behind, because it calls
 :func:`_well_island_isolation` to reject an unsatisfiable isolation request
@@ -46,6 +47,14 @@ from .gen_base import (
     WELL_ENCLOSURE_MARGIN_UM,
     GenError,
 )
+from .gen_cap_describe import (  # noqa: F401 -- re-exported
+    # `_cap_array_validate`/`_cap_array_describe` moved to
+    # `gen_cap_describe.py` (file-size ratchet); re-exported here so `gen`'s
+    # `from .gen_describe import _cap_array_validate, ...` keeps working
+    # (the `gen_snap.py` pattern).
+    _cap_array_describe,
+    _cap_array_validate,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -53,27 +62,24 @@ from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # working (the `gen_snap.py` pattern).
     _diff_pair_describe,
     _diff_pair_validate,
+    # Used here, not re-exported: `esd_device`'s S/D/G triple (#8815).
+    _mos_terminal_ports,
 )
 from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR,
     _MAX_METAL_RES_LEVEL,
     _METAL_RES_GEOMETRY_MIN_KEYS,
-    _PDK_CAP_STACK_GEOMETRY_UM,
-    _PDK_ROLE_LAYERS,
     CONTACT_GAP_SAFE_UM,
     ESD_FINGER_WIDTH_MAX_UM,
     ESD_FINGER_WIDTH_MIN_UM,
     ESD_MAX_FINGERS_PER_RING,
     GATE_LENGTH_SAFE_MIN_UM,
-    GUARD_RING_DEFAULT_WIDTH_UM,
     PAD_OPENING_GUIDELINE_MIN_UM,
     PAD_TOP_METAL_ENCLOSURE_MIN_UM,
+    PDK_ROLE_LAYERS,
     TAP_PAD_REACH_UM,
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
-    _cap_family_layers,
-    _cap_geometry_min_um,
-    _check_cap_stack_supported,
     _contact_gate_extra_offset_um,
     _deck_min_width_um,
     _device_implant,
@@ -84,20 +90,28 @@ from .gen_layer_params import (
     _metal_res_geometry_min_um,
     _metal_res_layers,
     _mos_array_well_tap_role_layer,
-    _pdk_family,
     _reject_deferred_family,
     _res_flavor_layers,
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
+    _ring_well_margin_um,
     _role_layer_info,
     _tap_pads_wanted,
     mfg_grid_um,
+    pdk_family,
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_metal_floors import _res_spacing_widen_reason
+from .gen_res_rounding import _res_array_rounding
+from .gen_res_serpentine import (
+    _res_array_series_note,
+    _res_serpentine_describe,
+    _res_serpentine_validate,
+)
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
-from .gen_ring_ports import _ring_ports
+from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
 from .gen_voltage_flavor import _voltage_flavor_hints
 
@@ -432,7 +446,7 @@ def _mfg_grid_warnings(
 
     ``checks`` are the ``(param, role)`` pairs to check (issue #4203:
     ``res_array`` passes ``(("length_um", "poly"),)``)."""
-    roles = _PDK_ROLE_LAYERS[family]
+    roles = PDK_ROLE_LAYERS[family]
     warnings: list[str] = []
     for param, role in checks:
         grid_um = mfg_grid_um(family, roles.get(role))
@@ -568,7 +582,7 @@ def _mos_array_describe(
 ) -> dict[str, Any]:
     from .gen import _mos_array_layout
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     # Must match the same gate `_MosArrayPCell.produce_impl` uses (issue
     # #1473), so the reported `well_box_um`/well-tap port line up with the
     # geometry actually drawn.
@@ -615,8 +629,8 @@ def _mos_array_describe(
         dogbone_terminals=params["dogbone_terminals"],
     )
     unit = info["unit"]
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
-    poly_pair = _PDK_ROLE_LAYERS[family]["poly"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
+    poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     poly_layer = {"layer": poly_pair[0], "datatype": poly_pair[1], "name": None}
     # #492: with `gate_contact` the gate terminal *is* a metal pad, so it is
@@ -705,19 +719,10 @@ def _mos_array_describe(
     # Automatically-sized tap/guard ring (issue #1493): reports the same
     # `TAP_<side>`/`GAP_<side>` ports `diff_pair`/`esd_device`/`bjt_array`
     # already report for their own composed rings.
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
+    )
+    ports.extend(ring_ports)
 
     # Contacted well/substrate tie pads a ring-less gf180mcu array draws (#4143).
     ports.extend(_tap_pad_ports(info["tap_pads"], metal_layer))
@@ -728,9 +733,6 @@ def _mos_array_describe(
     # case would otherwise gain a notes[] entry on every existing caller.
     # `_ring_gap_notes` alone still covers the "ring_gap_side set but no ring
     # drawn" case.
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
-    )
     if params["l_um"] < GATE_LENGTH_SAFE_MIN_UM:
         notes.append(
             f"gate length below {GATE_LENGTH_SAFE_MIN_UM}um (this generator's own "
@@ -740,7 +742,7 @@ def _mos_array_describe(
             "the target PDK's own poly minimum-width rule (e.g. sky130's "
             "poly.width.1 floor is 0.15um), which this generator does not check"
         )
-    if params["flavor"] == "pfet" and _PDK_ROLE_LAYERS[family]["well"] is None:
+    if params["flavor"] == "pfet" and PDK_ROLE_LAYERS[family]["well"] is None:
         notes.append(
             f"params.flavor is 'pfet' but the resolved PDK family ('{family}') has "
             "no well layer checked by its curated DRC deck -- no well shape was drawn"
@@ -879,6 +881,7 @@ def _res_array_validate(params: dict[str, Any]) -> None:
             "family the request eventually resolves to (see "
             "_metal_res_layers for the per-family/level support check)"
         )
+    _res_serpentine_validate(params)
 
 
 def _res_array_ports(
@@ -925,25 +928,6 @@ def _res_array_ports(
                 }
             )
     return ports
-
-
-def _res_array_series_note(joints: list[dict[str, Any]], num: int) -> str:
-    """The ``series=true`` advisory: joint count and per-joint jumper overhead."""
-    in_row = [j["length_um"] for j in joints if j["kind"] == "row"]
-    folds = [j["length_um"] for j in joints if j["kind"] == "fold"]
-    overhead = []
-    if in_row:
-        overhead.append(f"{in_row[0]}um in-row (effective spacing_um)")
-    if folds:
-        overhead.append(f"{folds[0]}um at a row fold (row_pitch_um - pad_height_um)")
-    return (
-        f"series=true: {len(joints)} joint jumper(s) (num - 1) join the "
-        f"units end to end; only R0_A and R{num - 1}_B are reported as ports. "
-        "Per-joint overhead (jumper length): "
-        + (", ".join(overhead) if overhead else "none (num is 1)")
-        + ". Compare against the schematic's single resistor with `klt lvs` "
-        "options.combine_devices: true (default false: one device per unit)"
-    )
 
 
 def _res_min_length_floor_um(
@@ -997,9 +981,9 @@ def _res_array_snap_length(
     below-floor length under ``short_length='refuse'``."""
     if params.get("metal_level", 0) or not params.get("snap", True):
         return None
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     requested = params["length_um"]
-    grid_um = mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("poly"))
+    grid_um = mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("poly"))
     realised = requested
     reasons: list[str] = []
     if _mfg_grid_neighbours(grid_um, requested) is not None:
@@ -1059,10 +1043,12 @@ def _res_array_describe(
 ) -> dict[str, Any]:
     from .gen import _res_array_layout
 
-    family = _pdk_family(pdk_info["variant"])
+    if params.get("runs", 1) > 1:
+        return _res_serpentine_describe(params, dbu, pdk_info)
+    family = pdk_family(pdk_info["variant"])
     metal_level = params.get("metal_level", 0)
     floors = (
-        _metal_res_geometry_min_um(family, metal_level)
+        _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
         if metal_level
         else {key: 0.0 for key in _METAL_RES_GEOMETRY_MIN_KEYS}
     )
@@ -1083,18 +1069,21 @@ def _res_array_describe(
         *end_contact,
         _res_sab_geometry_um(family, flavor, metal_level)[0],
         head_len_um,
+        landing_min_um=floors["landing_min_um"],
+        landing_grid_um=floors["landing_grid_um"],
+        dbu_um=dbu,
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
     # metal, so its ports are reported there directly -- unlike the poly-body
     # case, where `"metal"` (li1) is the practically-routable layer one level
-    # *above* the raw poly terminal (see the module's own `_PDK_ROLE_LAYERS`
+    # *above* the raw poly terminal (see the module's own `PDK_ROLE_LAYERS`
     # "metal" role comment). Both are electrically the same net either way
     # once `klt extract` merges connectivity through the end contact/via.
     metal_pair = (
         _metal_res_layers(family, metal_level)["body"]
         if metal_level
-        else _PDK_ROLE_LAYERS[family]["metal"]
+        else PDK_ROLE_LAYERS[family]["metal"]
     )
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
 
@@ -1102,18 +1091,17 @@ def _res_array_describe(
     ports = _res_array_ports(info, metal_layer, series, params["num"])
 
     notes = []
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under `metal_level`'s own minimum body/end-via spacing (issue
-    # #1639; only sky130's met5/via4 sets one today, so every other
-    # level/family's effective spacing is exactly what was asked for --
-    # mirrors `_cap_array_describe`'s own `cap_min_spacing_um` handling).
     effective_spacing_um = info["spacing_um"]
+    spacing_snapped = effective_spacing_um > max(
+        params["spacing_um"], floors["via_space_min_um"]
+    )
     if effective_spacing_um > params["spacing_um"]:
+        reason = _res_spacing_widen_reason(
+            spacing_snapped, metal_level, floors, info["pitch_grid_um"]
+        )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- metal_level {metal_level}'s own "
-            "minimum body/end-via spacing rule (sky130's met5.space.1) "
-            "binds above the requested value"
+            f"{effective_spacing_um}um -- {reason}"
         )
     elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
         notes.append(
@@ -1147,20 +1135,14 @@ def _res_array_describe(
             + _res_head_note(head_len_um)
         )
 
-    snapped = _grid_snapped(
-        dbu, params["length_um"], params["width_um"], effective_spacing_um
+    # Grid rounding (issue #9066): `snapped_to_grid`, the `length_drawn`
+    # record stating the body length drawn per unit, and their warnings.
+    snapped, length_drawn, rounding_warnings = _res_array_rounding(
+        params, info, dbu, spacing_snapped, effective_spacing_um
     )
 
-    # #2638: `min_spacing_um` above is this array's own *intra-array* pitch --
-    # the inter-unit spacing actually drawn, which the caller chooses and may
-    # deliberately widen far past any DRC rule (e.g. `num: 2` with a wide
-    # pitch, to open a span for other blocks to sit in). That is a different
-    # quantity from the clearance this block needs from *foreign* geometry,
-    # which is bounded by the real rules: `metal_level`'s own minimum
-    # body/end-via spacing, floored under the generic same-layer margin every
-    # other generator reports (`mos_array`, `guard_ring`). Reported
-    # separately so `klt gen-compose`'s "explicit" clearance advisory can read
-    # the clearance rather than misreading the pitch as a keep-out radius.
+    # #2638: gen-compose needs the rule clearance from foreign geometry.
+    # min_spacing_um reports the actual intra-array gap, which may be wider.
     foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["via_space_min_um"])
 
     return {
@@ -1172,12 +1154,9 @@ def _res_array_describe(
             "matched_group_id": f"res_array:{params['num']}",
             "snapped_to_grid": snapped,
             "notes": notes,
+            **({"length_drawn": length_drawn} if length_drawn else {}),
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        )
+        "warnings": rounding_warnings
         + (
             []
             if metal_level
@@ -1186,306 +1165,6 @@ def _res_array_describe(
             )
             + _res_short_length_warnings(family, params)
         ),
-    }
-
-
-def _cap_array_validate(params: dict[str, Any]) -> None:
-    if params["plate_w_um"] < UNIT_MIN_W_UM:
-        raise GenError(
-            f"generator 'cap_array': params.plate_w_um must be >= {UNIT_MIN_W_UM}"
-        )
-    if params["plate_h_um"] < UNIT_MIN_W_UM:
-        raise GenError(
-            f"generator 'cap_array': params.plate_h_um must be >= {UNIT_MIN_W_UM}"
-        )
-    if params["spacing_um"] < 0:
-        raise GenError("generator 'cap_array': params.spacing_um must be >= 0")
-    if params["num"] < 1:
-        raise GenError("generator 'cap_array': params.num must be >= 1")
-    if params["connect"] not in ("independent", "parallel"):
-        raise GenError(
-            "generator 'cap_array': params.connect must be 'independent' or 'parallel'"
-        )
-    if params["stack"] not in (1, 2):
-        raise GenError("generator 'cap_array': params.stack must be 1 or 2")
-    pitch = params["top_via_pitch_um"]
-    if pitch < 0:
-        raise GenError("generator 'cap_array': params.top_via_pitch_um must be >= 0")
-    if pitch > 0 and params["connect"] != "parallel":
-        raise GenError(
-            "generator 'cap_array': params.top_via_pitch_um only applies to "
-            "connect='parallel'"
-        )
-    if 0 < pitch < 2 * CONTACT_SIZE_UM:
-        raise GenError(
-            "generator 'cap_array': params.top_via_pitch_um must be >= "
-            f"{2 * CONTACT_SIZE_UM} (twice the via side) or 0 for the default"
-        )
-
-
-def _cap_array_describe(
-    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
-) -> dict[str, Any]:
-    from .gen import _cap_array_layout
-
-    family = _pdk_family(pdk_info["variant"])
-    layers = _cap_family_layers(family)
-    _check_cap_stack_supported(family, params)
-    floors = _cap_geometry_min_um(family)
-    top_via_metal_min_w_um = floors["cap_top_via_metal_min_w_um"]
-    info = _cap_array_layout(
-        params["plate_w_um"],
-        params["plate_h_um"],
-        params["spacing_um"],
-        params["num"],
-        top_via_metal_min_w_um,
-        floors["cap_top_via_min_w_um"],
-        floors["cap_bottom_plate_margin_min_um"],
-        floors["cap_min_spacing_um"],
-        params["connect"],
-        params["top_via_pitch_um"],
-        params["stack"],
-        _PDK_CAP_STACK_GEOMETRY_UM.get(family),
-    )
-    unit = info["unit"]
-    bottom_pair = layers["cap_bottom_plate"]
-    bottom_layer = {"layer": bottom_pair[0], "datatype": bottom_pair[1], "name": None}
-    # The top-plate port reports the via's own landing-metal layer (`met4`)
-    # when one is configured -- the terminal a downstream router would
-    # actually connect to -- falling back to the bare top-plate mark
-    # (`capm`) layer for a family that declares plates but no top-plate via
-    # (see `_cap_family_layers`'s docstring; not exercised by sky130 today).
-    top_via_metal_pair = layers["cap_top_via_metal"] or layers["cap_top_plate"]
-    top_layer = {
-        "layer": top_via_metal_pair[0],
-        "datatype": top_via_metal_pair[1],
-        "name": None,
-    }
-    # Read straight off the landing pad `_cap_unit_layout` actually sized
-    # (issues #1455/#1555) rather than recomputing its sizing rule here, so a
-    # reported `C<i>_TOP` port width can never drift from the shape on the
-    # layout as more per-family floors (via size, landing-pad width) are
-    # added to :data:`_PDK_CAP_GEOMETRY_MIN_UM`.
-    has_top_via_metal = layers["cap_top_via_metal"] is not None
-    top_port_width_um = (
-        unit["top_pad_w_um"] if has_top_via_metal else params["plate_w_um"]
-    )
-
-    notes = []
-    ports = []
-    parallel = info.get("parallel")
-    stack = info.get("stack")
-    if stack is not None:
-        # Stacked bank (issue #3332): the outer plates (met3 + met5, tied
-        # outside the footprint) and the shared met4 middle plate.
-        outer_pair = _PDK_ROLE_LAYERS[family]["cap2_top_via_metal"]
-        assert outer_pair is not None  # guaranteed by _check_cap_stack_supported
-        ports.append(
-            {
-                "name": "C_OUTER",
-                "net": None,
-                "layer": {
-                    "layer": outer_pair[0],
-                    "datatype": outer_pair[1],
-                    "name": None,
-                },
-                "x_um": stack["outer_xy"][0],
-                "y_um": stack["outer_xy"][1],
-                "width_um": stack["outer_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["S"],
-            }
-        )
-        ports.append(
-            {
-                "name": "C_MID",
-                "net": None,
-                "layer": top_layer,
-                "x_um": stack["mid_xy"][0],
-                "y_um": stack["mid_xy"][1],
-                "width_um": stack["mid_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["N"],
-            }
-        )
-        notes.append(
-            f"stack=2: {params['num']} unit(s) with the met3/capm and "
-            "met4/capm2 MiM levels over one footprint; the outer plates "
-            "(met3 + met5) are strapped outside the footprint (port C_OUTER) "
-            "and met4 is the shared middle plate (port C_MID)"
-        )
-    elif parallel is not None:
-        # One bank, one device: exactly two terminals (issue #3022).
-        ports.append(
-            {
-                "name": "C_BOT",
-                "net": None,
-                "layer": bottom_layer,
-                "x_um": parallel["bot_xy"][0],
-                "y_um": parallel["bot_xy"][1],
-                "width_um": parallel["total_h_um"],
-                "direction_deg": 180,
-            }
-        )
-        ports.append(
-            {
-                "name": "C_TOP",
-                "net": None,
-                "layer": top_layer,
-                "x_um": parallel["top_escape_xy"][0],
-                "y_um": parallel["top_escape_xy"][1],
-                "width_um": parallel["top_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["N"],
-            }
-        )
-        notes.append(
-            f"connect='parallel': {params['num']} unit(s) share one bottom "
-            f"plate, each top plate carries {parallel['vias_per_unit']} "
-            "top-plate via(s), and all are strapped into one capacitor "
-            "(ports C_BOT/C_TOP)"
-        )
-    for c in [] if parallel is not None else info["cells"]:
-        idx = c["idx"]
-        bot_xy = unit["bot_xy"]
-        ports.append(
-            {
-                "name": f"C{idx}_BOT",
-                "net": None,
-                "layer": bottom_layer,
-                "x_um": c["x0_um"] + bot_xy[0],
-                "y_um": c["y0_um"] + bot_xy[1],
-                "width_um": unit["total_h_um"],
-                "direction_deg": 180,
-            }
-        )
-        if has_top_via_metal:
-            # Escape port (issue #1494): the landing pad past the bottom
-            # plate's own bbox (`_cap_unit_layout`'s `top_escape_xy`), not
-            # the interior centre directly over the bottom plate -- a via
-            # stack landed here can step down through the family's own
-            # metal/via stack without ever crossing the bottom plate's
-            # footprint. It faces due north out of the unit cell, so
-            # `direction_deg` is now the same geometrically-derived value
-            # `RING_SIDE_DIRECTIONS["N"]` reports for an edge-side port, not
-            # a fixed placeholder.
-            top_xy = unit["top_escape_xy"]
-            direction_deg = RING_SIDE_DIRECTIONS["N"]
-        else:
-            # No top-plate-via-metal layer configured for this family (not
-            # exercised by any currently-supported family -- see
-            # `_cap_family_layers`'s docstring): fall back to the legacy
-            # interior centre, since there is no landing-metal layer to
-            # escape on. There is no single geometrically-correct outward
-            # direction for an interior point, so this reports a fixed
-            # value, mirroring `mos_array`'s interior gate-contact port
-            # (`_mos_unit_layout`'s own `g_xy`, always `270`).
-            top_xy = unit["top_xy"]
-            direction_deg = 90
-            notes.append(
-                f"C{idx}_TOP is reported at the unit's interior centre, "
-                "directly over the bottom plate -- this PDK family has no "
-                "top-plate-via-metal layer to draw a routable escape pad "
-                "on; a via stack landed here may short the two plates "
-                "together"
-            )
-        ports.append(
-            {
-                "name": f"C{idx}_TOP",
-                "net": None,
-                "layer": top_layer,
-                "x_um": c["x0_um"] + top_xy[0],
-                "y_um": c["y0_um"] + top_xy[1],
-                "width_um": top_port_width_um,
-                "direction_deg": direction_deg,
-            }
-        )
-
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under this family's own minimum (issue #1555; only gf180mcu
-    # sets one today, so every other family's effective spacing is exactly
-    # what was asked for).
-    effective_spacing_um = info["spacing_um"]
-    if effective_spacing_um > params["spacing_um"]:
-        notes.append(
-            f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- this PDK family's own minimum MiM "
-            "capacitor spacing rule (gf180mcu's mim.space.1, between the "
-            "oversized virtual bottom plates of adjacent units) binds above "
-            "the requested value"
-        )
-    elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
-        notes.append(
-            "spacing_um is below the recommended "
-            f"{MIN_SAME_LAYER_SPACING_UM}um margin -- may violate the target "
-            "PDK's minimum same-layer spacing rule"
-        )
-
-    snapped = _grid_snapped(
-        dbu, params["plate_w_um"], params["plate_h_um"], params["spacing_um"]
-    )
-
-    # #2638: same split as `_res_array_describe`'s own -- `min_spacing_um`
-    # above is the *intra-array* inter-unit pitch actually drawn (caller's
-    # choice, deliberately widened on a `num: 2` request meant to open a span
-    # for other blocks); `foreign_clearance_um` is the clearance this block
-    # needs from *unrelated* geometry, bounded by this family's own MiM
-    # spacing rule (gf180mcu's `mim.space.1`) floored under the generic
-    # same-layer margin every other generator reports.
-    foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["cap_min_spacing_um"])
-
-    described: dict[str, Any] = {
-        "device_count": (
-            2 if stack is not None else 1 if parallel is not None else params["num"]
-        ),
-        "ports": ports,
-        "drc_hints": {
-            "min_spacing_um": effective_spacing_um,
-            "foreign_clearance_um": foreign_clearance_um,
-            "matched_group_id": f"cap_array:{params['num']}",
-            "snapped_to_grid": snapped,
-            "notes": notes,
-        },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        ),
-    }
-    if parallel is not None:
-        described["expected"] = _cap_parallel_expected(family, params)
-    return described
-
-
-def _cap_parallel_expected(family: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Expected extracted capacitance (issue #3022) of a ``connect='parallel'``
-    bank: ``num x (area_cap * W * H + perim_cap * 2 * (W + H))`` from the
-    family's extraction-deck :class:`~klayout_tools.decks.CapacitorDevice`
-    -- the same two-term law ``klt extract`` applies to each top plate."""
-    from .decks import get_extraction_deck
-
-    caps = get_extraction_deck(family).capacitors
-    cap = caps[0]
-    w, h = params["plate_w_um"], params["plate_h_um"]
-    unit_f = cap.area_cap_f_um2 * w * h + cap.perim_cap_f_um * 2.0 * (w + h)
-    if params["stack"] == 2:
-        # Both MiM levels, each `num` units, between the same two nets.
-        cap2 = caps[1]
-        unit2_f = cap2.area_cap_f_um2 * w * h + cap2.perim_cap_f_um * 2.0 * (w + h)
-        return {
-            "capacitance_f": (unit_f + unit2_f) * params["num"],
-            "unit_capacitance_f": unit_f + unit2_f,
-            "device_class": cap.name,
-            "area_cap_f_um2": cap.area_cap_f_um2,
-            "perim_cap_f_um": cap.perim_cap_f_um,
-            "levels": [
-                {"device_class": c.name, "unit_capacitance_f": u}
-                for c, u in ((cap, unit_f), (cap2, unit2_f))
-            ],
-        }
-    return {
-        "capacitance_f": unit_f * params["num"],
-        "unit_capacitance_f": unit_f,
-        "device_class": cap.name,
-        "area_cap_f_um2": cap.area_cap_f_um2,
-        "perim_cap_f_um": cap.perim_cap_f_um,
     }
 
 
@@ -1721,14 +1400,14 @@ def _guard_ring_validate(params: dict[str, Any]) -> None:
 def _guard_ring_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
     info = standalone_ring_layout(
         SimpleNamespace(**(params | standalone_ring_cut_params(family))), dbu
     )
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
-    well_supported = _PDK_ROLE_LAYERS[family]["well"] is not None
+    well_supported = PDK_ROLE_LAYERS[family]["well"] is not None
 
     ports = _ring_ports(
         info,
@@ -1894,7 +1573,7 @@ def _well_island_isolation(
 
     notes: list[str] = []
     warnings: list[str] = []
-    well_supported = _PDK_ROLE_LAYERS[family].get("well") is not None
+    well_supported = PDK_ROLE_LAYERS[family].get("well") is not None
     rule_um = _PDK_WELL_ISOLATION_UM.get(family)
     regions = _parse_well_regions("well_island", "isolate_from", params["isolate_from"])
     own_net = params["net"] or None
@@ -1947,7 +1626,7 @@ def _well_island_isolation(
         if regions or params["net"]:
             notes.append(
                 f"the resolved PDK family ('{family}') has no well layer in "
-                "klayout_tools.gen._PDK_ROLE_LAYERS -- no well shape was drawn, "
+                "klayout_tools.gen.PDK_ROLE_LAYERS -- no well shape was drawn, "
                 "so this island encloses no well to isolate or to name"
             )
             warnings.append(
@@ -2098,11 +1777,11 @@ def _well_island_validate(params: dict[str, Any]) -> None:
 def _well_island_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
     cuts = standalone_ring_cut_params(family)
     info = standalone_ring_layout(SimpleNamespace(**(params | cuts)), dbu)
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     net = params["net"] or None
 
@@ -2129,7 +1808,7 @@ def _well_island_describe(
     )
     notes.extend(isolation["notes"])
 
-    label_present = _PDK_ROLE_LAYERS[family].get("metal_label") is not None
+    label_present = PDK_ROLE_LAYERS[family].get("metal_label") is not None
     if net is None:
         notes.append(
             "params.net is empty -- no net label was drawn, so the island's "
@@ -2139,7 +1818,7 @@ def _well_island_describe(
     elif not label_present:
         notes.append(
             f"params.net is '{net}' but the resolved PDK family ('{family}') "
-            "has no metal label layer in klayout_tools.gen._PDK_ROLE_LAYERS -- "
+            "has no metal label layer in klayout_tools.gen.PDK_ROLE_LAYERS -- "
             "no net label was drawn"
         )
 
@@ -2191,7 +1870,7 @@ def _well_island_layer_params(
     """
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _reject_deferred_family("well_island", family)
     well = _role_layer_info(family, "well")
     metal_label = _role_layer_info(family, "metal_label")
@@ -2274,7 +1953,7 @@ def _bjt_array_describe(
 ) -> dict[str, Any]:
     from .gen import _bjt_array_layout
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     info = _bjt_array_layout(
         params["emitter_um"],
         params["rows"],
@@ -2286,14 +1965,15 @@ def _bjt_array_describe(
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
         _bjt_unit_implant_margin_um(family),
+        _ring_well_margin_um(family),
     )
     unit = info["unit"]
-    tap_pair = _PDK_ROLE_LAYERS[family]["tap"]
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
+    tap_pair = PDK_ROLE_LAYERS[family]["tap"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     tap_layer = {"layer": tap_pair[0], "datatype": tap_pair[1], "name": None}
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
-    well_supported = _PDK_ROLE_LAYERS[family]["well"] is not None
-    mark_supported = _PDK_ROLE_LAYERS[family]["bjt_mark"] is not None
+    well_supported = PDK_ROLE_LAYERS[family]["well"] is not None
+    mark_supported = PDK_ROLE_LAYERS[family]["bjt_mark"] is not None
 
     ports = []
     ex, ey = unit["e_xy"]
@@ -2383,11 +2063,9 @@ def _bjt_array_describe(
             "snapped_to_grid": snapped,
             "notes": notes,
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        ),
+        "warnings": ["one or more dimensions were rounded to the technology grid"]
+        if snapped
+        else [],
     }
 
 
@@ -2423,7 +2101,7 @@ def _bond_pad_validate(params: dict[str, Any]) -> None:
 def _bond_pad_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     opening_um = params["opening_um"]
     enclosure_um = params["enclosure_um"]
 
@@ -2432,7 +2110,7 @@ def _bond_pad_describe(
     # net is the top-metal strap electrically, per PAD.4's own framing ("top
     # layer metal overlap of pad opening"); the opening is a process step,
     # not a separate net a `klt gen-compose` route would ever target.
-    top_metal_pair = _PDK_ROLE_LAYERS[family]["top_metal"]
+    top_metal_pair = PDK_ROLE_LAYERS[family]["top_metal"]
     top_metal_layer = {
         "layer": top_metal_pair[0],
         "datatype": top_metal_pair[1],
@@ -2586,7 +2264,7 @@ def _esd_device_describe(
 ) -> dict[str, Any]:
     from .gen import _esd_device_layout
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     info = _esd_device_layout(
         params["finger_width_um"],
         params["l_um"],
@@ -2603,79 +2281,36 @@ def _esd_device_describe(
         top_endcap_um=_gate_top_endcap_um(family),
     )
     unit = info["unit"]
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
-    poly_pair = _PDK_ROLE_LAYERS[family]["poly"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
+    poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     poly_layer = {"layer": poly_pair[0], "datatype": poly_pair[1], "name": None}
     # #492 -- see the equivalent comment in `_mos_array_describe`.
     gate_layer = metal_layer if params["gate_contact"] else poly_layer
 
-    sx, sy = unit["s_xy"]
-    dx, dy = unit["d_xy"]
-    gx, gy = unit["g_xy"]
-    ports = [
-        {
-            "name": "M1_S",
-            "net": None,
-            "layer": metal_layer,
-            "x_um": sx,
-            "y_um": sy,
-            "width_um": unit["height_um"],
-            "direction_deg": 180,
-        },
-        {
-            "name": "M1_D",
-            "net": None,
-            "layer": metal_layer,
-            "x_um": dx,
-            "y_um": dy,
-            "width_um": unit["height_um"],
-            "direction_deg": 0,
-        },
-        {
-            "name": "M1_G",
-            "net": None,
-            "layer": gate_layer,
-            "x_um": gx,
-            "y_um": gy,
-            "width_um": unit["g_width_um"],
-            "direction_deg": 90,
-        },
-    ]
+    ports = _mos_terminal_ports(unit, "M1", metal_layer, gate_layer)
 
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
-
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
     )
+    ports.extend(ring_ports)
+
     voltage_flavor_hints = _voltage_flavor_hints(family, params, notes)
     if not params["add_guard_ring"]:
         notes.append(
             "no tap ring drawn (params.add_guard_ring is false) -- substrate "
             "isolation from adjacent structures is the caller's responsibility"
         )
-    if _PDK_ROLE_LAYERS[family].get("esd_mark") is None:
+    if PDK_ROLE_LAYERS[family].get("esd_mark") is None:
         notes.append(
             f"the resolved PDK family ('{family}') has no citable ESD "
             "device-class marker layer in this repo's curated deck -- no "
             "esd_mark shape was drawn (see the esd_mark role's own comment "
-            "in _PDK_ROLE_LAYERS)"
+            "in PDK_ROLE_LAYERS)"
         )
     if (
         params["salicide_block"]
-        and _PDK_ROLE_LAYERS[family].get("salicide_block") is None
+        and PDK_ROLE_LAYERS[family].get("salicide_block") is None
     ):
         notes.append(
             f"params.salicide_block is true but the resolved PDK family "
@@ -2731,11 +2366,11 @@ def _diode_describe(
 ) -> dict[str, Any]:
     from .gen_diode import _diode_layout, diode_notes, diode_ports
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     info = _diode_layout(
         params["kind"], params["voltage_class"], params["width_um"], params["length_um"]
     )
-    metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
+    metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     assert metal_pair is not None
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     ports = diode_ports(info, metal_layer)

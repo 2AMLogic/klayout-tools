@@ -346,13 +346,10 @@ on `created_at`, not `run_started_at`: a re-run executes its original commit's
 `ci.yml`, and so its original runner labels. The history payload records the
 `cutoff` it applied and how many listed runs it dropped (`dropped_stale_runs`).
 
-**History durations are compute, too.** The fetcher subtracts the same
-non-compute time the check subtracts from the run being judged (see
-[Cache-miss rebuilds are not compute](#cache-miss-rebuilds-are-not-compute)
-and [Checkout is fixed setup, not compute](#checkout-is-fixed-setup-not-compute-issue-5964)),
-via the shared `scripts/ci_wall_clock_steps.py` module, so neither a cache
-outage nor a checkout stall inside the window can inflate a baseline or fake
-a busy pool.
+**History durations are compute, too.** The fetcher and the checker use
+`scripts/ci_wall_clock_steps.py` to measure checkout, cache-miss recovery and
+the gap after a completed job's final step. A running peer contributes its
+elapsed compute so far as a lower bound.
 
 The trade-off accepted is a dependency on the Actions API, which is why
 [`scripts/fetch_ci_wall_clock_history.py`](../../scripts/fetch_ci_wall_clock_history.py)
@@ -456,9 +453,8 @@ Per job, the check excludes:
   the retry loop of a degraded cache service is exactly when they stop being
   ~1 s, and a freshly built cache also has to be uploaded.
 
-Nothing else is ever excluded. `pytest`, the techmap build, the apt installs
-and every other step stay in the compute figure, so a real slowdown breaches
-just as it did before — including in the same run as a cache miss.
+`pytest`, the techmap build and apt installs still count toward compute,
+so a slowdown in those steps can breach the budget during a cache miss.
 `tests/test_ci_wall_clock.py` pins both halves of that:
 `test_cache_miss_rebuild_time_does_not_breach_the_budget` and
 `test_a_real_slowdown_alongside_a_cache_miss_still_fails`.
@@ -501,8 +497,7 @@ Like the cache miss, that time is measured (`measure_checkout` in
 figure **always** -- not only when it stalls -- because checkout is fixed
 git/setup time by construction: the same commit, action pin and repo size on
 every job of a run. The history fetcher applies the same subtraction, so the
-rolling baseline stays the same kind of number; and as with the cache miss,
-nothing else is excluded -- a slower pytest/cargo step still breaches.
+rolling baseline stays comparable. A slower pytest or cargo step can still breach.
 
 **What you see.** A checkout figure of 60 s or more (`CHECKOUT_STALL_SECONDS`)
 gets a per-row `(+Ns checkout, excluded)` flag, a `CHECKOUT STALL:` block
@@ -531,6 +526,21 @@ halves.
 link: it fails on any `actions/checkout` step in `ci.yml`, named or bare,
 that no prefix matches (unless its job is in `exclude_jobs`), and on any
 `name: Check out` step that is not a checkout.
+
+## Time after the final recorded step
+
+When a completed job's step list ends with a completed `Complete job` entry,
+the checker deducts the interval from that step's `completed_at` to the job's
+`completed_at` from compute. A missing marker, an invalid timestamp or a
+timestamp that conflicts with the job or step timings yields no deduction.
+Startup, gaps between steps and timed post-job steps still count under the
+usual checkout and cache-miss rules.
+
+The JSON report records the deduction in `terminal_gap_seconds` per job and
+`total_terminal_gap_seconds` across jobs. The job's `total_seconds` and the
+run's wall clock include the full interval. For example, the static-timing
+job took 172 s from start to finish. Its 3 s checkout and 90 s after
+`Complete job` left 79 s against its 150 s compute budget. [Recorded job](https://github.com/2AMLogic/klayout-tools/actions/runs/47185290689/job/144535927672)
 
 ## Fork PRs are report-only
 

@@ -172,8 +172,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   alone, a `submitted` shard is launched under its recorded job id, and no
   shard that already has an id is given a new one. A shard whose launch was
   in progress when the earlier run stopped (`launching`, outcome unknown) is
-  not launched again, to avoid billing it twice; `--attach` reports it if it
-  never started. A manifest or shard map written for different inputs is
+  not launched again, to avoid billing it twice; if it has a `job.json` but
+  never publishes a `status.json`, `--attach` (and `--resume`) stops waiting
+  after 600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
+  instead of `batch.poll_timeout_s`, reporting its units unrun
+  (`batch_poll_timeout`, same as a poll timeout) while collecting the other
+  shards (`--resume` on a retained shard map then harvests completed shards and
+  re-submits the unrun units). A manifest or shard map written for different inputs is
   refused (`resume_fingerprint_mismatch`; submit into a fresh `--outdir`
   instead).
 - `--deck-option` — repeatable `<key>=<value>`, passed through verbatim to
@@ -1090,7 +1095,7 @@ SPICE-global); see the `substrate_dc_tie` sub-field table in
 
 `klt extract --parasitics` now emits one `R<net>_dctie <net> 0 1e+12` shunt
 per synthesized substrate net **inside the extracted `.SUBCKT` body** — see
-[`extract.md`](extract.md#substrate-dc-reference-issue-1263). Because the
+[`extract.md`](extract.md#substrate-dc-reference-issue-1263-node-scope-issue-1503). Because the
 tie lives in the extracted artifact rather than in `klt pex`'s
 testbench-assembly step, both legs behave predictably and nothing in this
 command's own contract changes:
@@ -2096,7 +2101,7 @@ older fleet runner is refused pre-launch instead of returning counts.
 Issue #871 (Phase 2b of epic #706, merged before this command existed) taught
 `klt signoff`'s envelope-kind detector a **provisional, Curator-proposed**
 `pex` shape ahead of this command's own definition (see
-[`signoff.md`](signoff.md#item-7-is-kind-restricted-klt-pex)) — its own
+[`signoff.md`](signoff.md#item-7-is-kind-restricted-per-block-kind)) — its own
 worked examples show `klt pex extracted.spice schematic.spice --format json`,
 i.e. **two already-produced netlists** as input. This command's actual
 Acceptance Criteria (and Epic #709's Phase 1a goal) instead take a **routed
@@ -2584,7 +2589,7 @@ authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 
 `klt signoff`'s tier-verdict mode (`--manifest`, Epic #706) grades T1 item 7
 ("Post-layout verification") only against a citation that classifies as kind
-`"pex"` — see [`signoff.md`](signoff.md#item-7-is-kind-restricted-klt-pex).
+`"pex"` — see [`signoff.md`](signoff.md#item-7-is-kind-restricted-per-block-kind).
 This command's `--format json` output classifies as that kind (a top-level
 `delta[]` list plus `reference_netlist`) and passes item 7 on `status:
 "pass"`, exactly as that document describes.

@@ -35,14 +35,18 @@ description alone):
    actually carry a length/width-style parameter in the Phase A digest *and*
    map one netlist device onto one generated unit device: ``mos_array``/
    ``diff_pair``/``esd_device`` (MOS ``L``/``W`` -> ``l_um``/``w_um``, or
-   ``finger_width_um`` for ``esd_device``) and ``res_array`` (resistor
-   ``L``/``W`` -> ``length_um``/``width_um``). ``resistor_strip`` (the
-   phase-1, PDK-agnostic reference generator ``res_array`` superseded, see
-   ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
+   ``finger_width_um`` for ``esd_device``), ``res_array`` (resistor
+   ``L``/``W`` -> ``length_um``/``width_um``) and ``cap_array`` (capacitor
+   ``A``/``P`` solved back to ``plate_w_um``/``plate_h_um``, the larger
+   root first -- the digest keeps no ``W``/``L``; a ``cap_array`` bank,
+   ``connect="parallel"``/``stack`` > 1, is one netlist device for the
+   whole bank, so it derives nothing and warns, issue #8615). ``resistor_strip``
+   (the phase-1, PDK-agnostic reference generator ``res_array`` superseded,
+   see ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
    (``P1``/``P2``) composite cell with no per-unit port at all, so it has no
    per-device mapping to derive sizing (or connectivity, scope decision 3
-   below) from either -- same treatment as ``guard_ring``/``cap_array``/
-   ``bond_pad``. ``bjt_array`` gets no netlist-derived sizing either -- a
+   below) from either -- same treatment as ``guard_ring``/``bond_pad``.
+   ``bjt_array`` gets no netlist-derived sizing either -- a
    real schematic-flow bipolar device (sky130's fixed-geometry ``pnp_05v5``
    family) carries no length/width call-site parameter at all (see
    ``netlist_normalize.py``'s own "Device family coverage" note), so there
@@ -102,11 +106,8 @@ description alone):
    silently drop... let the caller judge it benign"). Only BJT ``C`` is
    still such a terminal; MOS ``B`` was too until #5546 bound it
    group-level -- see :func:`~klayout_tools.layout_plan_body_nets.bind_body_nets`.
-6. **No ``klt`` CLI subcommand is added this phase**, mirroring Phase B's
-   own decision and for the same reason: :func:`execute_layout_plan`/
-   :func:`execute_layout_plan_document` are a complete library surface, and
-   there is no clear win yet over calling this module directly from a larger
-   pipeline. Revisit once a real caller wants a shell-level entry point.
+6. **Shell surface.** The ``klt layout-plan execute`` handler (``run_execute``)
+   passes the decoded JSON request to :func:`execute_layout_plan_document`.
 7. **Routing layer/width**: Phase B's merged schema has no ``routing``
    field. This module accepts an optional, additive ``request.routing``
    field -- ``layer_role``/``width_um``, defaulting to
@@ -153,20 +154,22 @@ description alone):
    ``_res_flavor_layers`` already hard-reject in ``gen.py`` itself) for
    every device whose declared class does not match what was actually
    drawn. A generator/family/selector pair with no static prediction
-   available (``_resolve_expected_device_class`` returns ``None``), or a
+   available (``resolve_expected_device_class`` returns ``None``), or a
    declared class that is one of KLayout's own generic primitive-element
    names (``RES``/``CAP``/..., see
    :data:`_GENERIC_PRIMITIVE_DEVICE_CLASSES`), is silently skipped --
    "cannot determine" is deliberately not treated as "confirmed mismatch."
 
-**Exit-code trichotomy** (per the issue's acceptance criteria): this module
-raises :class:`LayoutPlanExecuteError` for every application-error condition
-(exit 1) -- an unresolvable generation/PDK/placement failure. There is no
-usage-error tier here (exit 2 is reserved for a future CLI's own argparse
-layer, per the issue; this phase adds none). Partial success (exit 3 --
-placed, but ``unrouted_nets``/``unmapped_netlist_nets`` non-empty) is not an
-exception at all -- it is a normal, successful return value; call
-:func:`partial_success`/:func:`exit_code_for` on the response to decide.
+**Exit codes.** Argparse exits with 2 for an omitted request argument or
+unsupported ``--format``. The CLI handler returns 1 if it cannot read or parse
+the request file. Given the decoded request, :func:`execute_layout_plan_document`
+raises :class:`klayout_tools.layout_plan.LayoutPlanError` for validation failures
+(including its subclass ``LayoutPlanUsageError``) and :class:`LayoutPlanExecuteError`
+for execution failures. The handler reports either exception as exit 1.
+When the library returns a response, the handler prints a text summary by default or the
+full response with ``--format json``, then returns :func:`exit_code_for`.
+This is 3 when ``unrouted_nets`` or ``unmapped_netlist_nets`` is non-empty
+(:func:`partial_success`), and 0 otherwise.
 """
 
 from __future__ import annotations
@@ -179,16 +182,17 @@ from typing import Any
 
 from . import layout_plan, layout_plan_body_nets, layout_plan_ports
 from . import layout_plan_routing as nr
-from ._jsonnum import is_number
-from ._paths import _resolve_relative
-from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
-from .gen_compose import GenComposeError, compose, translate_bbox
+from ._paths import resolve_relative
+from .gen import GenError, generate, pdk_family, resolve_expected_device_class
+from .gen_compose import translate_bbox
+from .layout_plan_clearance import group_clearance_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
+from .layout_plan_flavors import _resolve_family
 from .layout_plan_ports import (
-    _netlist_derived_size_params,
     apply_derived_flavors,
     apply_gate_contact,
+    derive_group_size_params,
     device_owned_port_names,
     diff_pair_leg_error,
     extract_raw_params_by_id,
@@ -264,8 +268,7 @@ class LayoutPlanExecuteError(Exception):
     entry with no reachable placement (no ``rows[]`` entry and no resolvable
     ``abutment[]`` chain), a ``diff_pair`` group whose declared devices are
     not electrically distinct legs (#5765), or a ``gen_compose.compose()``
-    failure. Exit code 1 -- see the module docstring's "Exit-code
-    trichotomy" note.
+    failure. The CLI reports this as exit 1.
     """
 
 
@@ -280,12 +283,10 @@ def partial_success(response: dict[str, Any]) -> bool:
 
 
 def exit_code_for(response: dict[str, Any]) -> int:
-    """Map an :func:`execute_layout_plan`/:func:`execute_layout_plan_document`
-    response to the exit code a caller (e.g. a future CLI wrapper) should
-    use: ``3`` for partial success, ``0`` otherwise. A raised
-    :class:`LayoutPlanExecuteError` (or
-    :class:`klayout_tools.layout_plan.LayoutPlanError`) is always exit 1,
-    outside this function's scope (there is no response to inspect).
+    """Return 3 for a partial layout or 0 for a complete layout.
+
+    The CLI prints the response before returning this code. If validation or
+    execution raises a plan error, the CLI returns 1 before calling this helper.
     """
     return 3 if partial_success(response) else 0
 
@@ -353,6 +354,7 @@ def _resolve_group_params(
     digest_devices_by_key: dict[tuple[str, str], dict[str, Any]],
     overrides: dict[str, Any],
     digest: dict[str, Any] | None = None,
+    family: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Resolve one ``device_groups[]`` entry's ``klt gen`` ``params`` --
     netlist-derived sizing first (from every device the group declares, per
@@ -361,37 +363,21 @@ def _resolve_group_params(
     :func:`extract_raw_params_by_id`) layered on top, every divergence
     between the two surfaced as a ``warnings[]`` entry (never silent, per
     the spike's own precedence rule).
-    """
-    warnings: list[str] = []
-    derived: dict[str, float] = {}
 
-    for device_ref in group["devices"]:
-        key = (device_ref["name"], device_ref["device_class"])
-        digest_device = digest_devices_by_key.get(key)
-        if digest_device is None:
-            continue
-        for gen_param, value in _netlist_derived_size_params(
-            group["generator"], digest_device["params"]
-        ).items():
-            if gen_param not in derived:
-                derived[gen_param] = value
-            elif abs(derived[gen_param] - value) > 1e-9:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): devices disagree on "
-                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
-                    f"reports {value}, an earlier device in this group already "
-                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
-                )
+    The derivation (including the ``cap_array`` plate solve and its bank /
+    not-derivable ``warnings[]``, issue #8615) is
+    :func:`~klayout_tools.layout_plan_ports.derive_group_size_params`.
+    """
+    derived, warnings = derive_group_size_params(
+        group, digest_devices_by_key, overrides
+    )
 
     resolved: dict[str, Any] = dict(derived)
     # gate_contact (#5093): derived from gate-net fan-out; overrides win below.
     warnings.extend(
         apply_gate_contact(resolved, group, digest, digest_devices_by_key, overrides)
     )
-    # strap_splits (#5557): derived for diff_pair groups resolving splits > 1;
-    # recorded in `derived` so a diverging explicit override still gets the
-    # generic divergence warning from the loop below.
-    warnings.extend(apply_strap_splits(resolved, derived, group, overrides))
+    warnings.extend(apply_strap_splits(resolved, derived, group, overrides, family))
     # `device_groups[].topology` is a top-level plan field (Phase B's own
     # matching-pattern concept, already validated against the named
     # generator's own support table) but only `mos_array`/`bjt_array` accept
@@ -481,7 +467,7 @@ def _device_class_mismatch_warnings(
     ``kdb.NetlistSpiceReader`` assigns every device class it builds from SPICE
     text (confirmed against the installed ``klayout.db`` module -- e.g. a
     ``rm1``-model resistor call digests as ``"RM1"``, never ``"rm1"``) --
-    while :func:`klayout_tools.gen._resolve_expected_device_class` reports the
+    while :func:`klayout_tools.gen.resolve_expected_device_class` reports the
     lower-case class names ``klt extract``/the curated decks
     (``klayout_tools.decks.*.EXTRACTION_DECK``) actually use. These are the
     same device class under two different naming conventions from two
@@ -496,16 +482,16 @@ def _device_class_mismatch_warnings(
     PDK device class, so it can neither confirm nor contradict what the
     generator drew.
 
-    Never raises: :func:`klayout_tools.gen._resolve_expected_device_class`
+    Never raises: :func:`klayout_tools.gen.resolve_expected_device_class`
     returning ``None`` (this generator/family/selector combination has no
     static device-class prediction) is treated as "nothing to check," not a
     mismatch, so this returns ``[]`` for every generator/family
-    :func:`klayout_tools.gen._resolve_expected_device_class` does not yet
+    :func:`klayout_tools.gen.resolve_expected_device_class` does not yet
     cover -- no false positives for `mos_array`/`diff_pair`/`bjt_array`/
     `cap_array`/`guard_ring`/`bond_pad`/`resistor_strip`/`esd_device`/
     `well_island` groups today.
     """
-    expected_class = _resolve_expected_device_class(
+    expected_class = resolve_expected_device_class(
         group["generator"], family, resolved_params
     )
     if expected_class is None:
@@ -538,8 +524,8 @@ def _build_connectivity(
     digest's own device-to-net map (the module docstring's core job) --
     returns ``(connectivity, unmapped_netlist_nets, warnings, pins)``.
 
-    ``pins`` is the ``gen_compose`` ``pins[]`` list promoting each subckt
-    port net (``is_pin``) to a labelled top-level pin on its first resolved
+    ``pins`` is the ``gen_compose`` ``pins[]`` list promoting each declared
+    subcircuit port to a labelled top-level pin on its first resolved
     device port (#4966), so the GDS carries a label per netlist port for
     ``klt lvs``; a port net with no resolved device port gets a
     ``warnings[]`` entry and no label.
@@ -691,22 +677,6 @@ def _abutment_target_offset(
     return offset
 
 
-def _group_min_spacing_um(generator_report: dict[str, Any]) -> float:
-    """Extract a generated group's own declared minimum same-layer spacing
-    (``generator_report.drc_hints.min_spacing_um``) -- mirrors
-    ``gen_compose._parse_blocks``'s identical parsing so both modules treat
-    an absent/unusable value the same way: "no clearance claimed" (``0.0``),
-    never an error.
-    """
-    drc_hints = generator_report.get("drc_hints")
-    if not isinstance(drc_hints, dict):
-        return 0.0
-    spacing = drc_hints.get("min_spacing_um")
-    if not is_number(spacing):
-        return 0.0
-    return max(0.0, float(spacing))
-
-
 def _place_rows(
     rows: list[dict[str, Any]],
     bboxes_um: dict[str, dict[str, float]],
@@ -736,17 +706,27 @@ def _place_rows(
         )
         align = row["align"]
         cursor_x1: float | None = None
+        previous_group_id: str | None = None
         row_top = cumulative_y + row_height
         for group_id in order:
             bbox = bboxes_um[group_id]
             # Same recurrence as ``compute_row_offsets`` (first block
             # untranslated, each successor ``spacing_um`` past the previous
             # block's right edge), but built from the *snapped* predecessor.
-            if cursor_x1 is None:
+            if cursor_x1 is None or previous_group_id is None:
                 x = 0.0
             else:
-                x = snap(group_id, "x", (cursor_x1 + row["spacing_um"]) - bbox["x0"])
+                spacing_um = row["spacing_um"]
+                if spacing_um is None:
+                    # Omitted (#8613): this pair's gap is the larger of its two
+                    # groups' declared clearance (per pair, not row-wide).
+                    spacing_um = max(
+                        min_spacing_um_by_group.get(previous_group_id, 0.0),
+                        min_spacing_um_by_group.get(group_id, 0.0),
+                    )
+                x = snap(group_id, "x", (cursor_x1 + spacing_um) - bbox["x0"])
             cursor_x1 = bbox["x1"] + x
+            previous_group_id = group_id
             if align == "bottom":
                 y = cumulative_y - bbox["y0"]
             elif align == "top":
@@ -844,6 +824,11 @@ def _resolve_placement(
     ``gen_compose``'s own "closer than declared drc_hints.min_spacing_um"
     clearance warning. The first row has no predecessor, so no margin is
     added before it.
+
+    **Intra-row spacing (issue #8613).** The horizontal twin: an explicit
+    ``rows[].spacing_um`` wins (``0.0`` is a deliberate flush row); an omitted
+    one (``None``) derives each adjacent pair's gap as the larger of that
+    pair's two ``min_spacing_um_by_group`` values.
 
     **Manufacturing-grid snap (issues #4202, #4267).** When ``grid_um > 0``
     every origin is snapped onto the grid *as it is resolved*, before any
@@ -958,13 +943,10 @@ def execute_layout_plan(
     device-to-net map; and calls :func:`klayout_tools.gen_compose.compose`
     for the actual generation/placement/routing pass.
 
-    ``work_dir`` is the directory each per-group ``klt gen`` GDS artifact is
-    written to before ``compose()`` reads them back in -- defaults to a
-    fresh, auto-cleaned temporary directory (the composed output at
-    ``options.output`` is fully self-contained afterwards, so nothing under
-    ``work_dir`` needs to survive the call); pass an explicit directory to
-    inspect the intermediate per-group artifacts (it is never cleaned up in
-    that case).
+    ``work_dir`` receives each per-group ``klt gen`` GDS before ``compose()``
+    reads them back; it defaults to a fresh, auto-cleaned temporary directory
+    (the output at ``options.output`` is self-contained). An explicit
+    directory is kept, to inspect the intermediate artifacts.
 
     Returns the response envelope described in the module docstring (see
     also ``docs/cli/layout-plan-execute.md``). Raises
@@ -1004,25 +986,26 @@ def execute_layout_plan(
             )
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
-            params, param_warnings = _resolve_group_params(
-                group,
-                digest_devices_by_key,
-                raw_params,
-                digest,
-            )
-            warnings.extend(param_warnings)
-            resolved_params_by_id[group["id"]] = params
-            gen_request = {
-                "generator": group["generator"],
-                "pdk": pdk_spec,
-                "params": params,
-                "options": {
-                    "cell_name": f"{group['id']}_0",
-                    "output": os.path.join(work_directory, f"{group['id']}.gds"),
-                },
-            }
             try:
-                warnings.extend(apply_derived_flavors(group, params, pdk_spec, family))
+                family = _resolve_family(pdk_spec, family)
+                params, param_warnings = _resolve_group_params(
+                    group, digest_devices_by_key, raw_params, digest, family
+                )
+                warnings.extend(param_warnings)
+                resolved_params_by_id[group["id"]] = params
+                gen_request = {
+                    "generator": group["generator"],
+                    "pdk": pdk_spec,
+                    "params": params,
+                    "options": {
+                        "cell_name": f"{group['id']}_0",
+                        "output": os.path.join(work_directory, f"{group['id']}.gds"),
+                    },
+                }
+                derived = apply_derived_flavors(
+                    group, params, pdk_spec, family, digest_devices_by_key
+                )
+                warnings.extend(derived)
                 generated[group["id"]] = generate(gen_request)
             except GenError as exc:
                 raise LayoutPlanExecuteError(
@@ -1032,7 +1015,7 @@ def execute_layout_plan(
                 raise LayoutPlanExecuteError(str(exc)) from exc
 
             # Reuse the actual PDK family when resolving subsequent groups.
-            family = _pdk_family(generated[group["id"]]["pdk"]["variant"])
+            family = pdk_family(generated[group["id"]]["pdk"]["variant"])
             warnings.extend(_device_class_mismatch_warnings(group, params, family))
 
         bboxes_um = {
@@ -1040,8 +1023,7 @@ def execute_layout_plan(
         }
         group_ids = {group["id"] for group in device_groups}
         min_spacing_um_by_group = {
-            group_id: _group_min_spacing_um(generated[group_id])
-            for group_id in group_ids
+            group_id: group_clearance_um(generated[group_id]) for group_id in group_ids
         }
         offsets_um, placement_warnings = _resolve_placement(
             validated["rows"],
@@ -1050,7 +1032,7 @@ def execute_layout_plan(
             group_ids,
             min_spacing_um_by_group,
             _family_mfg_grid_um(
-                _pdk_family(generated[device_groups[0]["id"]]["pdk"]["variant"])
+                pdk_family(generated[device_groups[0]["id"]]["pdk"]["variant"])
             ),
         )
         warnings.extend(placement_warnings)
@@ -1089,10 +1071,10 @@ def execute_layout_plan(
         if connectivity:
             compose_request["routing"] = routing_spec
 
-        try:
-            composed = compose(compose_request, request_dir=request_dir)
-        except GenComposeError as exc:
-            raise LayoutPlanExecuteError(f"composition failed: {exc}") from exc
+        netlist = request["netlist"]
+        composed = layout_plan_ports.compose_with_ports(
+            compose_request, digest, request_dir, LayoutPlanExecuteError, netlist
+        )
 
         blocks_by_id = {block["id"]: block for block in composed["blocks"]}
         device_groups_response = [
@@ -1119,6 +1101,8 @@ def execute_layout_plan(
             "unrouted_nets": composed["unrouted_nets"],
             "unrouted_reasons": unrouted_reasons(composed),
             "unmapped_netlist_nets": unmapped_netlist_nets,
+            # #8879: present only when a routed endpoint sat on a bare well pin.
+            **({"well_taps": composed["well_taps"]} if "well_taps" in composed else {}),
             "drc_hints": composed["drc_hints"],
             "warnings": [*warnings, *composed["warnings"]],
         }
@@ -1156,7 +1140,7 @@ def execute_layout_plan_document(
         )
 
     netlist_spec = parse_netlist(request["netlist"])
-    resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
+    resolved_path = resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)
 
