@@ -151,6 +151,27 @@ def test_a_dotted_sibling_key_stays_not_compared(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(("nested", "literal"), [(1, True), (1.0, 1), (-0.0, 0.0)])
+def test_colliding_input_paths_preserve_both_json_values(
+    tmp_path, capsys, nested, literal
+):
+    def edit(envelope):
+        binding = envelope["provenance"]["input"]
+        binding["paths"][0]["old"] = nested
+        binding["paths.0.old"] = literal
+
+    inventory, committed = _item_1(tmp_path, edit)
+    code, result = _cli_check(inventory, committed, capsys)
+
+    assert code == 3
+    [drift] = result["drift"]
+    [uncompared] = result["not_compared"]
+    assert drift["field"] == uncompared["field"] == "provenance.input.paths.0.old"
+    assert drift["fresh"] is None
+    assert json.dumps(drift["committed"]) == json.dumps(literal)
+    assert json.dumps(uncompared["committed"]) == json.dumps(nested)
+
+
 # --------------------------------------------------------------------------- #
 # The #5866 carve-out is unchanged outside ``provenance.input``
 # --------------------------------------------------------------------------- #

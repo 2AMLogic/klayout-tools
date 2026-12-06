@@ -34,6 +34,7 @@ nothing from ``signoff_attest`` -- it reads only the envelopes it is handed.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -121,8 +122,9 @@ def promote_committed_only_input_scalars(
     from an entry's rendered ``field``: that pointer is ``".".join(path)``,
     so a scalar at ``provenance["input.old"]`` renders the same
     ``provenance.input.old`` as ``provenance["input"]["old"]``. Only an
-    entry equal to the one the subtree key would produce is moved, at most
-    one per key, so the unrelated dotted sibling stays in ``not_compared``.
+    entry with the same field and serialized JSON value is moved, at most
+    one per key, so the unrelated dotted sibling stays in ``not_compared``
+    even when Python considers the two values equal (e.g. ``True == 1``).
     A key with no such entry adds nothing: a committed ``dict`` or ``list``
     is one the carve-out never takes, so it is already a ``drift`` entry
     and is never reported twice.
@@ -138,10 +140,12 @@ def promote_committed_only_input_scalars(
         return
     for key in sorted(committed_binding.keys() - fresh_binding.keys()):
         field = f"provenance.input.{key}"
-        entry = {"field": field, "committed": committed_binding[key]}
-        if entry in not_compared:
-            not_compared.remove(entry)
-            result["drift"].append({**entry, "fresh": None})
+        for index, entry in enumerate(not_compared):
+            if entry["field"] != field:
+                continue
+            if json.dumps(entry["committed"]) == json.dumps(committed_binding[key]):
+                result["drift"].append({**not_compared.pop(index), "fresh": None})
+                break
     if not not_compared:
         del result["not_compared"]
     result["status"] = "drifted" if result["drift"] else "match"
