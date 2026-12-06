@@ -344,3 +344,70 @@ def test_asserted_region_over_a_drawn_well_adds_no_join_for_its_taps(tmp_path):
         "vsubs": ["a1", "c1"],
         "0,4000,12000,8000": ["b1"],
     }
+
+
+@pytest.mark.parametrize("cut_first", [False, True])
+def test_cut_tie_owns_only_its_connected_site(tmp_path, cut_first):
+    layout, top = _two_rails()
+    # A second tap on the VSS2 rail. Only this one connects through licon.
+    _box(top, layout, (21, 0), 7, 5.2, 7.6, 5.8)
+    _box(top, layout, (22, 0), 6.8, 5, 7.8, 6)
+    _box(top, layout, (2, 0), 7.1, 5.3, 7.5, 5.7)
+    ties = [_ptie("psub", "VSS"), _ptie("cut_tie", "VSS2", through="licon")]
+    if cut_first:
+        ties.reverse()
+    report = _run(tmp_path, layout, _spec(ties))
+    (short,) = _shorts(report)
+    assert short["body"]["joins"] == [
+        {
+            "net": "VSS",
+            "tie": "psub",
+            "bbox": {"left": 2000, "bottom": 200, "right": 2600, "top": 800},
+        },
+        {
+            "net": "VSS2",
+            "tie": "cut_tie",
+            "bbox": {"left": 7000, "bottom": 5200, "right": 7600, "top": 5800},
+        },
+        {
+            "net": "VSS2",
+            "tie": "psub",
+            "declared_net": "VSS",
+            "bbox": {"left": 2000, "bottom": 5200, "right": 2600, "top": 5800},
+        },
+    ]
+
+
+def test_substrate_assertion_preserves_the_wrong_rail_join_inside_a_well(tmp_path):
+    layout, top = _two_rails()
+    _box(top, layout, (10, 0), 0, -1, 20, 7)  # drawn well over both rails
+    well = _ptie("well", "VSS2", well_layer="10/0", well_complement_of=None)
+    asserted = _ptie("sub", "VSS", well_complement_of=None, well_boxes=[[-1, 0, 21, 1]])
+    (before,) = _shorts(_run(tmp_path, layout, _spec([well])))
+    assert before["body"]["kind"] == "well"
+    assert before["body"]["joins"][0] == {
+        "net": "VSS",
+        "tie": "well",
+        "declared_net": "VSS2",
+        "bbox": {"left": 2000, "bottom": 200, "right": 2600, "top": 800},
+    }
+    assert _shorts(_run(tmp_path, layout, _spec([well, asserted]))) == [before]
+
+
+@pytest.mark.parametrize("shares_fault_cluster", [False, True])
+def test_undeclared_tie_preserves_a_short_with_a_wrong_rail_join(
+    tmp_path, shares_fault_cluster
+):
+    layout, top = _two_rails()
+    if shares_fault_cluster:
+        top.shapes(layout.layer(3, 5)).insert(
+            kdb.Text("MID", kdb.Trans(_um(5), _um(5.5)))
+        )
+    else:
+        _rail(layout, top, 10, "MID")
+    psub = _ptie("psub", "VSS")
+    (before,) = _shorts(_run(tmp_path, layout, _spec([psub])))
+    assert before["body"]["joins"][1]["declared_net"] == "VSS"
+    report = _run(tmp_path, layout, _spec([psub, _ptie("p_mid", "MID")]))
+    assert _ties_by_id(report) == {"vsubs": ["p_mid", "psub"]}
+    assert report["erc_findings"] == [before]
