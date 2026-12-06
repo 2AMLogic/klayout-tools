@@ -7337,8 +7337,9 @@ other expression's plot too. `pulse_width` is measured from the samples
   open at the last, reaches that sample. Each excursion is clipped to the
   intersection of the `from`/`to` window and the sampled time span, so a
   window that cuts a pulse short contributes only the part inside it. A
-  sample exactly on the level is on neither side: a span at the threshold
-  adds no duration and separates two excursions.
+  sample exactly on the level marks the pulse boundary at its recorded
+  timestamp. A span at the threshold adds no duration and separates two
+  excursions.
 - **Reported fields.** `crossings.reductions.pulse_width` carries `n`,
   `min`, `max` and `mean`, in seconds, over the excursions of positive
   duration inside the window. They are computed from the samples over the
@@ -7352,7 +7353,8 @@ other expression's plot too. `pulse_width` is measured from the samples
   no instant with the sampled span (entirely before the first sample or
   after the last) is `status: "error"` with a `code: "measurement"`
   diagnostic naming the window and the span, never a `0` that would pass a
-  `limits.max`.
+  `limits.max`. A non-finite signal sample also produces a measurement
+  error if it falls inside the window or is needed to interpolate a boundary.
 - **Transient only.** Like the other reductions, `pulse_width` is refused on
   a `dc` sweep before any run.
 

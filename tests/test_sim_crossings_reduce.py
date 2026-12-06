@@ -149,19 +149,12 @@ def test_pulse_width_is_each_interpolated_excursion_clipped_to_the_window():
         pytest.param([1.0, 0.0, 0.0, 1.0, 1.0], "rise", {}, [1.0, 2.0], id="plateau"),
         pytest.param([1.0, 0.0, 1.0], "rise", {}, [1.0, 1.0], id="exact-touch"),
         pytest.param([-1.0, 0.0, -1.0], "rise", {}, [], id="touch-only"),
-        pytest.param(
-            [1.0, float("nan"), 1.0, -1.0], "rise", {}, [0.5], id="beside-nan"
-        ),
-        pytest.param(
-            [-float("inf"), 1.0, -float("inf"), 1.0], "fall", {}, [], id="beside-inf"
-        ),
         pytest.param([1.0], "rise", {}, [], id="single-sample"),
     ],
 )
 def test_pulse_width_edge_cases(values, edge, window, expected):
     """Constant on each side; a plateau at the level contributes no duration
-    and separates two excursions; an exact touch likewise; a non-finite
-    neighbour leaves an excursion at the sample known to be on the side."""
+    and separates two excursions; an exact touch likewise."""
     scale = [float(index) for index in range(len(values))]
     assert _widths(values, edge=edge, scale=scale, **window) == pytest.approx(expected)
 
@@ -179,6 +172,36 @@ def test_pulse_width_window_is_clipped_to_the_sampled_span():
     assert _widths(_PULSE_VALUES, start=13.5, stop=99.0) == pytest.approx([0.5])
     # A window sharing one instant with the span holds no duration.
     assert _widths(_PULSE_VALUES, start=14.0) == []
+
+
+@pytest.mark.parametrize(
+    ("values", "start", "stop"),
+    [
+        ([1.0, math.nan, 1.0, -1.0], 0.0, 3.0),
+        ([math.inf, 1.0, -1.0, -1.0], 0.25, 0.75),
+        ([-1.0, 1.0, -1.0, -math.inf], 1.5, 2.5),
+    ],
+)
+def test_nonfinite_sample_needed_for_interpolation_invalidates_width(
+    values, start, stop
+):
+    widths, error = pulse_widths([0, 1, 2, 3], values, 0.0, start=start, stop=stop)
+    assert widths == []
+    assert error is not None and "non-finite" in error
+
+
+@pytest.mark.parametrize(
+    ("scale", "level"),
+    [([0, math.nan, 2], 0.5), ([0, 1, 2], math.nan)],
+)
+def test_nonfinite_time_or_resolved_level_invalidates_width(scale, level):
+    widths, error = pulse_widths(scale, [0, 1, 2], level)
+    assert widths == []
+    assert error is not None and "non-finite" in error
+
+
+def test_pulse_ending_at_an_exact_threshold_uses_the_sample_time():
+    assert _widths([0.9, 0, 0], scale=[0, 5e-9, 1e-8]) == [5e-9]
 
 
 @pytest.mark.parametrize(
@@ -336,6 +359,59 @@ def test_pulse_width_window_outside_the_span_is_a_measurement_error(
         "measurement 'dwell': crossings.from/to window [20.0, 30.0] s lies entirely "
         "outside the sampled time span [0.0, 14.0] s"
     )
+
+
+@pytest.mark.parametrize("ask", _ASKS)
+@pytest.mark.parametrize("edge", ["rise", "fall"])
+def test_nonfinite_waveform_cannot_pass_a_pulse_width_limit(
+    tmp_path, monkeypatch, ask, edge
+):
+    points = [(0.0, math.nan), (1.0, math.nan), (2.0, math.nan)]
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        {"signal": "v(out)", "level": 0, "edge": edge, **ask},
+        points,
+        limits={"max": 0.5},
+    )
+    (corner,) = report["corners"]
+    (measurement,) = corner["measurements"]
+    assert (measurement["status"], measurement["value"], measurement["margin"]) == (
+        "error",
+        None,
+        None,
+    )
+    (diagnostic,) = corner["diagnostics"]
+    assert diagnostic["code"] == "measurement"
+    assert "non-finite" in diagnostic["message"]
+
+
+@pytest.mark.parametrize("ask", _ASKS)
+def test_nonfinite_samples_beyond_the_window_do_not_change_its_width_or_count(
+    tmp_path, monkeypatch, ask
+):
+    points = [(0, -math.inf), (1, 1), (2, 1), (3, math.nan)]
+    crossings = {**_PULSE, "from": 1, "to": 2, **ask}
+    report = _run(tmp_path, monkeypatch, crossings, points)
+    (measurement,) = report["corners"][0]["measurements"]
+    assert measurement["status"] == "pass"
+    assert measurement["crossings"]["times"] == []
+    assert measurement["crossings"]["reductions"]["pulse_width"]["max"] == 1
+    assert measurement["value"] == (1 if "value_from" in ask else 0)
+
+
+@pytest.mark.parametrize("ask", _ASKS)
+@pytest.mark.parametrize(("edge", "first"), [("rise", 0.9), ("fall", -0.9)])
+def test_exact_threshold_at_window_start_has_zero_pulse_width(
+    tmp_path, monkeypatch, ask, edge, first
+):
+    points = [(0, first), (5e-9, 0), (1e-8, 0)]
+    crossings = {**_PULSE, "edge": edge, "from": "5n", "to": "10n", **ask}
+    report = _run(tmp_path, monkeypatch, crossings, points, limits={"max": 0})
+    (measurement,) = report["corners"][0]["measurements"]
+    width = measurement["crossings"]["reductions"]["pulse_width"]
+    assert (width["n"], width["max"]) == (0, 0.0)
+    assert (measurement["status"], measurement["value"]) == ("pass", 0.0)
 
 
 @pytest.mark.parametrize("ask", _ASKS)

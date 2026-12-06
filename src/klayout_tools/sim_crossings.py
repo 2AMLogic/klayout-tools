@@ -50,6 +50,7 @@ extracted -- the same "new optional member, absent when not applicable" rule
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -388,6 +389,8 @@ def find_crossings(
 
 
 def _segment_direction(y0: float, y1: float, level: float) -> str | None:
+    if not (math.isfinite(y0) and math.isfinite(y1)):
+        return None
     if y0 < level <= y1:
         return "rise"
     if y0 > level >= y1:

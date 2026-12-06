@@ -32,6 +32,7 @@ there is nothing to reduce: no excursion is a gradeable answer,
 
 from __future__ import annotations
 
+import bisect
 import math
 from typing import Any
 
@@ -183,6 +184,10 @@ def _interpolate(
 ) -> float:
     t0, t1 = scale[index - 1], scale[index]
     y0, y1 = values[index - 1], values[index]
+    if level == y0:
+        return t0
+    if level == y1:
+        return t1
     # y1 != y0 is guaranteed by the caller: `_segment_direction`'s strict
     # inequality, or one endpoint of the segment on the selected side and
     # the other off it.
@@ -209,14 +214,27 @@ def pulse_widths(
     is on neither side, so a span at the threshold contributes no duration
     and separates two excursions. Only positive-duration clipped widths are
     returned, in time order. The second element is the per-measurement
-    error, set when the window shares no instant with the sampled span
-    ``[scale[0], scale[-1]]`` (the list is then empty)."""
+    error if the window misses the sampled span or the samples needed to
+    determine the width are non-finite."""
     lo, hi, error = _pulse_window(scale, start, stop)
     if error is not None:
         return [], error
+    if not math.isfinite(level):
+        return [], "window has a non-finite resolved pulse-width level"
+    # Include the samples needed to interpolate each window boundary. At an
+    # exact sample time its neighbour outside the window is irrelevant.
+    first = bisect.bisect_right(scale, lo) - 1
+    last = bisect.bisect_left(scale, hi)
+    samples = range(first, last + 1)
+    for index in samples:
+        if not math.isfinite(values[index]):
+            return [], (
+                f"window [{lo!r}, {hi!r}] s needs the non-finite signal sample "
+                f"at {scale[index]!r} s to determine pulse width"
+            )
     clipped = [
         (max(begin, lo), min(end, hi))
-        for begin, end in _excursions(scale, values, level, edge)
+        for begin, end in _excursions(scale, values, level, edge, samples)
     ]
     return [end - begin for begin, end in clipped if end > begin], None
 
@@ -227,6 +245,12 @@ def _pulse_window(
     """The ``[start, stop]`` window of a pulse-width reduction clipped to the
     sampled span ``[scale[0], scale[-1]]``; the error is set when the two
     share no instant, so no excursion can be observed."""
+    if not all(map(math.isfinite, scale)):
+        return (
+            0.0,
+            0.0,
+            "window cannot be located on a scale with non-finite sample times",
+        )
     lo = scale[0] if start is None else max(start, scale[0])
     hi = scale[-1] if stop is None else min(stop, scale[-1])
     if lo <= hi:
@@ -242,7 +266,7 @@ def _pulse_window(
 
 
 def _excursions(
-    scale: list[float], values: list[float], level: float, edge: str
+    scale: list[float], values: list[float], level: float, edge: str, samples: range
 ) -> list[tuple[float, float]]:
     """``(begin, end)`` of every excursion of ``values`` onto the side ``edge``
     names, unclipped and in time order: from the level crossing that opens
@@ -250,30 +274,23 @@ def _excursions(
     closes it (the last sample when it is still open there)."""
     spans: list[tuple[float, float]] = []
     begin: float | None = None
-    for index, value in enumerate(values):
+    for index in samples:
+        value = values[index]
         on_side = value > level if edge == "rise" else value < level
         if begin is None:
             if on_side:
-                begin = _run_edge(scale, values, index, level, scale[index])
+                begin = (
+                    scale[index]
+                    if index == samples.start
+                    else _interpolate(scale, values, index, level)
+                )
         elif not on_side:
-            end = _run_edge(scale, values, index, level, scale[index - 1])
+            end = _interpolate(scale, values, index, level)
             spans.append((begin, end))
             begin = None
     if begin is not None:
-        spans.append((begin, scale[-1]))
+        spans.append((begin, scale[samples[-1]]))
     return spans
-
-
-def _run_edge(
-    scale: list[float], values: list[float], index: int, level: float, sample: float
-) -> float:
-    """Where the excursion opening (closing) at sample ``index`` begins
-    (ends): the level crossing on the segment into the sample, or ``sample``
-    -- the one known to be on the selected side -- when that segment has no
-    crossing to place (the first sample, or a non-finite neighbour)."""
-    if index == 0 or not math.isfinite(values[index - 1] + values[index]):
-        return sample
-    return _interpolate(scale, values, index, level)
 
 
 def _pulse_width(widths: list[float]) -> dict[str, Any]:
@@ -389,8 +406,8 @@ def reduce_series(
     """``crossings.reductions`` for one transient ``crossings`` body: every
     name its ``reduce`` list asks for, plus the one its ``value_from``
     selector grades. ``(None, None)`` when it asks for none; ``(None,
-    message)`` when ``pulse_width`` finds the window entirely outside the
-    sampled span. ``pulse_width`` is read off the raw ``scale`` / ``values``
+    message)`` when a pulse width cannot be measured in the window.
+    ``pulse_width`` is read off the raw ``scale`` / ``values``
     the corner still holds, never off ``times``."""
     edge = body.get("edge", "rise")
     value_from = body.get("value_from")
