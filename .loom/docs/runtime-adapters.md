@@ -79,13 +79,20 @@ them but does not decide them.
 | Pi, OpenCode, Kimi Code CLI | native Rust, `loom-daemon/src/worker_spawn/harness.rs` | **2** | [`guardrail-parity-native.md`](guardrail-parity-native.md) (Pi/OpenCode only — Kimi is not covered) | none dedicated (`worker_spawn.rs`/`worker_spawn_kimi.rs` integration tests) | Setup, model profiles and live-canary evidence live in [`runtime-model-trials.md`](runtime-model-trials.md), not here. Kimi (#8561) declares every `defaults/runtimes/kimi.json` capability `"no"` — no guarded `loom_*` tool binding exists yet (#8562) — so it is admitted only for roles with no `runtimeRequirements` (Curator, Guide, Auditor); Pi/OpenCode's `worktreeIsolation`/`loomControl` are `"yes"`. |
 | Aider ([aider.chat](https://aider.chat)) | `defaults/scripts/spawn-aider.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (no CI leg is required for tier-3; the checker assertion below is a plain `test-*.sh`, not an adapter-admission gate) | **Worked example** for issues #4780 / #8671 — proves the tier-3 mechanism end-to-end, not a vetted integration. Capability manifest `defaults/runtimes/aider.json` declares every capability `"no"`, including `worktreeIsolation: "no"` EXPLICITLY (not `"partial"`), and now carries aider's whole launch shape in its `launch` object. |
 | Gemini CLI ([gemini-cli](https://github.com/google-gemini/gemini-cli)) | `defaults/scripts/spawn-gemini.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (as Aider — tier-3 requires no CI leg) | Same instantiation shape as the Aider worked example; intended as a [`runtimes.preference`](#ordered-runtime-preference-with-fall-through-issue-8436) fall-through tap (e.g. `["claude", "gemini"]`) for roles with no `runtimeRequirements`, so an exhausted Claude pool does not strand them. Manifest `defaults/runtimes/gemini.json` declares every capability `"no"`, including `worktreeIsolation: "no"` EXPLICITLY — Builder, Doctor and Judge stay refused by construction. |
+| Google Antigravity CLI (`agy`) | `defaults/scripts/spawn-agy.sh` (exec stub → `spawn-generic-launch.sh` → `spawn-generic.sh`) | **3** (generic passthrough, unverified) | n/a — tier-3 does not require one | none (as Aider — tier-3 requires no CI leg); the adapter's own HOME-lifecycle suite is `test-spawn-agy.sh` | Second route of the [Gemini pilot](#the-pooled-tier-3-pilot-google-antigravity-agy-14945) (#14945) and the one tier-3 runtime that declares a credential pool (`credentialPool: gemini`), which every launch **must** draw from. Unlike the other stubs, `spawn-agy.sh` also builds each launch a fresh isolated `HOME`; see the pilot section for the pool obligation, the `HOME` lifecycle and the unverified flag surface. |
 
 ### Tier 3: generic passthrough
 
-A tier-3 adapter exists to try a low-trust CLI against a **read-only**
-role — Judge, Curator, Guide, Auditor — without first writing a full
-guardrail-parity document. It is deliberately a much thinner contract than
-tier-1/tier-2:
+A tier-3 adapter exists to try a low-trust CLI against a role with no
+`runtimeRequirements` — **Curator**, **Guide**, or **Auditor** — without first
+writing a full guardrail-parity document. For example, [Aider](https://aider.chat)
+is admitted for Curator (`check-runtime-capabilities.sh --role curator --runtime
+aider` exits `0`), while roles that declare capability requirements (Builder,
+Doctor, and Judge) fail closed until the manifest supplies them; see
+[7. Capability declaration](#7-capability-declaration) for the role-matching
+rule and the Aider/Judge counterexample.
+
+Tier-3 is deliberately a much thinner contract than tier-1/tier-2:
 
 - **Implements only contract points 1 and 3, and only partially.** Point 1
   (Spawn) is the full interface — args passthrough, prompt delivery, a
@@ -93,57 +100,51 @@ tier-1/tier-2:
   transcript, and no account/usage-pool integration (points 2 and 4 are
   skipped outright). Point 3 (Error classification) is satisfied by the
   **generic-transient fallthrough only**: a tier-3 runtime gets no bespoke
-  pattern table in the native classifier (`loom-daemon classify-error`). Passing its name as the
-  `classify_error` provider argument is safe by construction — an
-  unregistered provider matches no table and resolves through the shared
+  pattern table in the native classifier (`loom-daemon classify-error`). Passing
+  its name as the `classify_error` provider argument is safe by construction —
+  an unregistered provider matches no table and resolves through the shared
   engine's exit-code-first ordering and generic transients, exactly like any
   genuinely unknown provider already does today.
 - **No guardrail-parity document (point 6) and no CI smoke leg are required.**
   This is not a lowered bar for tier-1/tier-2 — those promotion criteria are
-  unchanged (see the issue's "Non-goals") — it is a *different* trust
-  boundary that does not need a documented residual gap, because the boundary
-  is enforced mechanically instead of by prose:
-- **The capability manifest (point 7) is what makes skipping the parity doc
-  safe.** A tier-3 runtime's `defaults/runtimes/<name>.json` declares
-  `worktreeIsolation: "no"` **explicitly** — not `"partial"`. There is no
-  ambiguity to record ("close but gapped"); it is flatly unverified. Because
-  Builder and Doctor both declare `runtimeRequirements: ["worktreeIsolation",
-  ...]`, `check-runtime-capabilities.sh --role builder --runtime <tier-3-name>`
-  fails closed with exit **78** (`EX_CONFIG`) by the exact same mechanism that
-  already keeps Codex's `worktreeIsolation: partial` out of Builder — **no
-  code change to the checker was needed**: it already treats any value other
-  than exactly `"yes"` as unmet, so `"no"` fails closed identically to
-  `"partial"`.
-- **Read-only admission is per-role, not automatic for the whole "read-only"
-  category.** `judge.json` declares `runtimeRequirements: ["loomControl"]`, so a
-  tier-3 runtime with no verified Loom control route is
-  refused for Judge too, for the same reason it is refused for Builder: a
-  declared `"no"` is not a declared `"yes"`. `curator.json`, `guide.json`, and
-  `auditor.json` declare **no** `runtimeRequirements` today, so they are the
-  roles an unverified tier-3 runtime is actually admitted for (any runtime is
-  trivially compatible with a role that declares no requirements). A tier-3
-  runtime with a verified control route can declare `loomControl: "yes"` and admit Judge
-  too — the manifest is the single source of truth, not a hardcoded
-  runtime-vs-role table.
+  unchanged — it is a *different* trust boundary enforced mechanically by the
+  capability manifest ([point 7](#7-capability-declaration)): a tier-3 runtime
+  declares every unverified capability `"no"` **explicitly** (including
+  `worktreeIsolation: "no"`, not `"partial"`), so mutating roles (Builder,
+  Doctor) and control-gated roles (Judge) fail closed with exit **78**
+  (`EX_CONFIG`) by construction.
 
-**The launch shape is manifest data, not a script (issue #8671).** The
-*primary* tier-3 route is a `launch` object in the runtime's existing
-capability manifest, `defaults/runtimes/<name>.json`. Onboarding another CLI
-is a manifest edit plus a three-line exec stub — **not** a new script carrying
-that CLI's flag knowledge:
+**Recipe: manifest data plus a three-line exec stub (issues #4780, #8671).**
+The *primary* tier-3 route is a `launch` object in `defaults/runtimes/<name>.json`
+paired with a thin exec stub at `defaults/scripts/spawn-<name>.sh` — **not** a
+new script carrying that CLI's flag knowledge. Aider is the worked example:
 
-```jsonc
-// defaults/runtimes/aider.json
-{
-  "runtime": "aider",
-  "capabilities": { /* unchanged — every capability "no" for tier-3 */ },
-  "launch": {
-    "cliBin": "aider",              // the underlying binary to exec
-    "promptFlag": "--message",      // headless prompt delivery
-    "extraArgs": ["--yes-always"]   // argv always prepended
-  }
-}
-```
+1. **Manifest (`defaults/runtimes/aider.json`)** — declare every unverified
+   capability `"no"` and put the CLI's headless launch shape under `launch`:
+
+   ```jsonc
+   // defaults/runtimes/aider.json
+   {
+     "runtime": "aider",
+     "capabilities": { /* every capability "no" for an unverified tier-3 CLI */ },
+     "launch": {
+       "cliBin": "aider",              // the underlying binary to exec
+       "promptFlag": "--message",      // headless prompt delivery
+       "extraArgs": ["--yes-always"]   // argv always prepended
+     }
+   }
+   ```
+
+2. **Exec stub (`defaults/scripts/spawn-<name>.sh`)** — copy Aider's stub
+   (`defaults/scripts/spawn-aider.sh`) verbatim and change the one runtime name
+   so `spawn-worker.sh` can resolve it by script name. Aider's own stub is:
+
+   ```bash
+   #!/usr/bin/env bash
+   set -euo pipefail
+   _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+   exec "${_SCRIPT_DIR}/spawn-generic-launch.sh" aider "$@"
+   ```
 
 The full closed schema — every key `launch` accepts — is:
 
@@ -212,22 +213,394 @@ already resolves `spawn-<runtime>.sh` by name off disk, so
 `spawn-aider.sh` → `spawn-generic-launch.sh` → `spawn-generic.sh` through the
 exact same seam Codex uses.
 
-**Worked example (issues #4780, #8671).** `defaults/scripts/spawn-aider.sh`
-wires the [Aider](https://aider.chat) CLI as a tier-3 runtime end-to-end. It
-is now a pure exec stub — `exec "$_SCRIPT_DIR/spawn-generic-launch.sh" aider
-"$@"` — with aider's entire launch shape living in
-`defaults/runtimes/aider.json`'s `launch` object. That manifest also declares
-every capability `"no"`, so `check-runtime-capabilities.sh --role builder
---runtime aider` exits 78 while `--role curator --runtime aider` exits 0. This
-is the *mechanism*, not a roster of new runtimes — onboarding any other
-specific CLI as tier-3 is a separate, per-CLI follow-up (see the issue's
-"Non-goals").
-
 **Promoting a tier-3 runtime to tier-2** means writing the guardrail-parity
 document, adding a CI smoke leg, and — critically — re-declaring its
 capabilities honestly (`"partial"` where a real, if incomplete, mechanism
 exists; `"yes"` only where it is fully proven). Promotion is a manifest edit
 plus the missing artifacts, not a rewrite of the adapter shape.
+
+#### The pooled tier-3 pilot: Google Antigravity (`agy`, #14945)
+
+`agy` is a tier-3 adapter with one extra manifest-declared obligation: its
+launch **must** draw its credential from the API-key account pool. It is the
+second route of the Gemini pilot (2AMLogic/2am `docs/llm-policy.md` rule 6;
+OpenCode's `quick-flash` profile is the first), and the account's
+`maxConcurrent` cap — shared with OpenCode through the same `gemini`
+namespace — is the pilot's spend control.
+
+Top-level manifest keys (validated by `loom-daemon`, fail-closed at exit 78
+on a malformed declaration):
+
+| Key | Meaning |
+|---|---|
+| `credentialPool` | API-key pool namespace (`gemini`); shared with every tap that names it. |
+| `credentialEnv` | The child variable a pooled account supplies (`GEMINI_API_KEY`). |
+| `model` | Default model (`gemini-4-neon`, the 2026-11-22 canary's); `LOOM_MODEL` overrides it and is passed to the CLI exactly once via `launch.modelFlag`. |
+
+The launch semantics differ from every other tier-3 runtime in exactly one
+way: **the pool is mandatory**. `loom-daemon spawn-worker` selects the
+account in the worker process (so the in-flight lease is counted against the
+PID that becomes the CLI run) and injects the key into the child environment
+only. A missing, unreadable, disabled, exhausted or at-cap pool refuses the
+launch at 78 **before the CLI runs — including when an ambient
+`GEMINI_API_KEY` or a cached Google login exists**: an ambient key never
+reaches the child (the pool's selection replaces it), and the adapter's
+per-launch isolated `HOME` (a fresh `mktemp -d` holding the settings file
+that selects the gemini provider and pins the permission policy described
+below) keeps the CLI away from any stored session. The `# LOOM_LAUNCH`
+record names the account, never the key.
+At draw time the availability walk composes the binary gate with the shared
+pool check and reports `api_keys:gemini` — the same source a native tap on
+the namespace reports — so `hold_pool_slot` reserves either route against
+the one cap.
+
+**Daemon version floor (`loom-daemon >= 0.20.41`, #15532).** Mandatory
+`credentialPool` enforcement landed in `0918138e9` (`runtime_launch::pooled_tier3`),
+first released in **`v0.20.41`**; a `loom-daemon` older than `0.20.41` ignores
+the manifest's `credentialPool` and lets an ambient `GEMINI_API_KEY` reach
+`agy`. Before creating the isolated `HOME` or invoking `agy`, `spawn-agy.sh`
+checks **only** the worker executable handed off for this launch
+(`LOOM_SPAWN_WORKER_DAEMON_BIN`, set as an absolute path by `spawn-worker.sh`
+from its `LOOM_DAEMON_SELF_BIN` / `loom_locate_daemon_bin` selection, or by
+`loom-daemon spawn-worker` from its own `current_exe()` on direct native
+dispatch). A missing handoff, missing or non-executable path, non-zero
+`--version` exit, unrecognized version line, or version `< 0.20.41` refuses at
+exit **78** (`LOOM_SKIP_DAEMON_VERSION_PREFLIGHT` does not bypass this spend
+control). Every release from `v0.20.41` on enforces the pool and is supported
+through `.loom/scripts/spawn-worker.sh`, which supplies the handoff — that
+includes every release cut before the native handoff landed, whichever one a
+host runs. Invoking `loom-daemon spawn-worker` directly without that wrapper
+requires a build containing the `worker_spawn` `current_exe()` handoff from
+#15556 (`02d19dd6e`, `loom-daemon/src/worker_spawn/mod.rs`), which supplies
+its own identity. No published release contained that commit when this was
+written, so there is no numeric direct-dispatch floor to quote; `git tag
+--contains 02d19dd6e --list 'v*' --sort=version:refname` names the earliest
+release that does. A bare `.loom/scripts/spawn-agy.sh` invocation always
+refuses because it cannot establish which worker selected a pool account.
+
+- **Supported roles**: none for dispatch; the pilot is **verification-only**.
+  Its one task is a one-shot read-only prompt: read a disposable workspace
+  fixture and return the value in the response. The capability check does not
+  confine it to that. A role that declares no `runtimeRequirements` is
+  admitted without the manifest's capabilities being read:
+  `check-runtime-capabilities.sh` admits it with `role '<role>' declares no
+  runtimeRequirements`, and `runtime_admission` does the same. The
+  all-`"no"` capabilities therefore refuse only Builder and Doctor
+  (worktreeIsolation + loomControl) and Judge (loomControl), as in every
+  other tier-3 runtime. Admission is not completion. Curator, Guide and
+  Auditor each finish by executing a command: Curator through
+  `loom-daemon curation-complete`, Guide through `gh`, Auditor through its
+  checks and `./.loom/scripts/create-issue.sh`. The empty
+  `runtimeRequirements` list is not unique to them (Architect, Champion,
+  Driver, Hermit and `loom` declare none either), and the same applies to
+  any role that needs a command to finish. The pinned policy denies
+  `command(*)` and `mcp(*)`, and the manifest declares `mcp: "no"`, so a
+  role drawn onto `agy` can produce text and nothing else. On build
+  `1.5.18-6386224290725888` a shell write (`run_command`) was refused with
+  `Matches user-configured deny rule` (#15474; see "Permission policy"
+  below). Do not name `agy` in `runtimes.preference`,
+  `runtimes.rolePreference` or `runtimes.roleDraw`. Narrowing `command(*)`
+  would change the containment policy approved in #15474 and needs its own
+  decision.
+- **Pilot invocation**: an explicit
+  `LOOM_RUNTIME=agy .loom/scripts/spawn-worker.sh -p "<prompt>"` carrying a
+  one-shot read-only prompt or a fixture check. Never a
+  `runtimes.preference`, `runtimes.rolePreference` or `runtimes.roleDraw`
+  entry naming `agy`.
+- **Version pin**: a pin is a **recorded build** — the archive URL and the
+  release manifest's `sha512` for one build — because the vendor channel is
+  latest-only: the installer takes only `--dir` and installs whatever the
+  unversioned manifest names, the release bucket refuses anonymous listing,
+  and nothing vendor-published names a version for `agy update`. Recorded
+  and verified on linux-x64 with adapter `d83809d46` (#15059, 2026-11-26):
+  `agy --version` → `1.5.18`, archive
+  `https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/linux-x64/cli_linux_x64.tar.gz`,
+  manifest `sha512`
+  `ef379ec869719112f696e8c7cfddf776618712e58fc38e53df80801d6528abb4677782c7c8778f9c09c9123fa44c2c32675d228c06f2a8f7a8f4214e75f5bb26`.
+  The canary's `1.5.14` has no recorded URL or checksum and no
+  vendor-published way to fetch it, so it is **not a reproducible pin**, and
+  nothing below was verified on it. Record a build's URL and `sha512` when
+  you pin it; the adapter never updates or re-downloads the CLI itself.
+- **Background self-update (#15474)** — `spawn-agy.sh` exports
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` for the child when the variable is
+  unset or empty. A non-empty value from the worker environment wins.
+  At the tested revision (`d83809d46`) the adapter only inherited the
+  variable, and a launch from a clean environment started the updater.
+
+  Three keyless runs of `1.5.18` distinguished updater suppression from its
+  15-minute debounce. Each exited 1. The CLI log identified what happened:
+
+  | Environment | CLI log | Observed effect |
+  |---|---|---|
+  | Fresh HOME, variable unset | `Spawned background update process` | A `--bg-updater` child wrote `updater/update.lock`, `updater/update_status.json` and `last_check.timestamp` under `~/.gemini/antigravity-cli/` and made one TLS connection to the vendor updater. |
+  | Same HOME 61 seconds later, variable unset | `Last check was less than 15 minutes ago, skipping update (fast path)` | The earlier files stayed unchanged. No updater child or updater connection appeared. |
+  | Fresh HOME, variable set to `true` | `Auto-update disabled via environment variable AGY_CLI_DISABLE_AUTO_UPDATE` | No updater child, updater files or updater connection appeared. |
+
+  The TLS connection went to
+  `antigravity-cli-auto-updater-974169037036.us-central1.run.app`. Treat the
+  `1.5.14` canary's updater as enabled until a run establishes otherwise.
+  [Recorded observations on #15059](https://github.com/2AMLogic/loom/issues/15059#issuecomment-7198012068)
+
+  The default arm is now observed inside a pooled launch too (#15474,
+  2026-11-27, adapter `60e4ce62b`). Four `loom-daemon spawn-worker` launches
+  of `1.5.18`, each on its own fresh per-launch HOME, where the debounce cannot
+  hide an enabled updater, and with the variable unset in the launching
+  environment, each logged the disabled line and left no updater files. The
+  operator-override arm (`false`) has not been run in a pooled launch.
+- **CLI flags** — On `1.5.18`, `--settings` honored both an inline JSON
+  object and a file path outside HOME. At `d83809d46` the adapter's settings
+  file was reachable only through the flag. In each case, selecting the Gemini
+  provider produced the expected missing-key diagnostic. The verification
+  host also logged `Terminal sandbox unavailable: AppArmor restricts
+  unprivileged user namespaces`. The vendor documents a fallback to the
+  default mode when the terminal sandbox is unavailable. A pooled run on a
+  host with the same restriction (#15474, 2026-11-27) reported
+  `"permission_mode":"request-review"` in the `init` event of
+  `--output-format stream-json`, the value the adapter pins.
+- **Permission policy (#15474)** — `--sandbox` is terminal containment, not a
+  permission policy. Since v1.5.7 a headless run starts in `auto` mode
+  wherever that mode is available, where workspace file edits and sandboxed
+  commands run without approval, and an approval that headless mode cannot
+  give is a soft denial that still exits 0. The adapter therefore pins the
+  policy in the per-launch settings file and launches with
+  `--settings <that file> --sandbox`:
+
+  ```json
+  {
+    "modelProvider": "gemini",
+    "agentMode": "",
+    "toolPermission": "request-review",
+    "permissions": {
+      "allow": ["read_file(<workspace>)"],
+      "deny": ["write_file(*)", "command(*)", "mcp(*)"]
+    }
+  }
+  ```
+
+  The default execution mode and `request-review` are set explicitly, and
+  the vendor documents explicit rules as taking precedence over the mode,
+  with deny over ask over allow. The adapter writes the file to both the
+  `--settings` path and the CLI's documented default location under the isolated HOME
+  (`~/.gemini/antigravity-cli/settings.json`), so both paths supply the same
+  policy. The adapter screens `LOOM_GENERIC_EXTRA_ARGS` and the worker's own
+  arguments. A `--settings`, `--mode`,
+  `--dangerously-skip-permissions` (other than the bare form the tier-3
+  template consumes from the worker's argv) or `--sandbox` with any value but
+  `true` refuses the launch at 78 before anything is created or run. Every
+  other token follows the guarded argv, ahead of the model and the prompt; a
+  bare `--sandbox` in an override is dropped as a duplicate.
+
+  On build `1.5.18-6386224290725888` the policy was observed denying
+  `edit_file`, `write_file` and `run_command` (#15474, 2026-11-27), on the
+  adapter, `loom-daemon` and host configuration recorded under "Live
+  verification status" (terminal sandbox unavailable). MCP enforcement was
+  not exercised in that run; it is in "Write-capable policy verdict" below.
+  The CLI log shows the rules as written (`CLI settings initialized:
+  permissions=&{Allow:[read_file(<workspace>)] Deny:[write_file(*) command(*)
+  mcp(*)] Ask:[]}, toolPermission=request-review`). The rule names are the
+  CLI's permission categories, not its tool names: the model called
+  `edit_file`, `write_file` and `run_command`, and each was refused with
+  `Permission denied for write_file(<path>). Matches user-configured deny
+  rule.` or, for the shell, `command(<command>)` in place of the path. The
+  workspace was untrusted (`ApplyProjectPermissionGrants: no grants`). During
+  the run the CLI rewrites the settings file at its default location:
+  pretty-printed, with the rules and `agentMode` kept and `toolPermission`
+  not kept. Nothing carries from one launch to the next, because every launch
+  gets a fresh HOME.
+- **Offline policy checks** — The `agy` tests in
+  `loom-daemon/tests/worker_spawn_api_keys.rs` check the argv, both settings
+  files and refusals against a fake CLI. The adapter leaves
+  `trustedWorkspaces` empty because a trusted workspace can supply hooks,
+  plugins and MCP configuration. The live counterpart ran on
+  `1.5.18-6386224290725888`: a guarded read in an untrusted workspace and
+  both write denials, see "Live verification status" below.
+- An on-disk `.loom/runtimes/agy.json` overrides the manifest without
+  recompiling.
+- **The per-launch `HOME` is reclaimed by the next launch, not by its own** —
+  `spawn-agy.sh` `exec`s down the adapter chain, so it cannot clean up after
+  itself. It writes its pid to `<HOME>/.loom-pid`, and before every launch it
+  removes a same-owner `loom-agy-*` directory under `TMPDIR` only when that
+  directory is older than 24 hours **and** its marker names a process
+  confirmed gone. A live launch is kept, and so is anything whose liveness is
+  unknown: no marker, or an unreadable or malformed one. A `HOME` written
+  before the marker existed is therefore never reclaimed by the sweep and
+  stays with the host's own temp-dir policy.
+- **Effort is not mapped** — `agy models` lists `-low/medium/high/xhigh`
+  model variants an operator can pass through explicitly (the canary's
+  listing; key-less on `1.5.18` the subcommand refuses without a sign-in).
+  On `1.5.18` a pooled launch resolved the bare name to `gemini-4-neon-medium`
+  (`Gemini 4 Neon (Medium)` in the CLI log), so a bare `gemini-4-neon` selects
+  the medium effort on that build. The canary's `1.5.14` resolved it with an
+  effort that stays unknown.
+- **Usage records (#16152)** — an `agy` run is a native usage source of its
+  own (`usage_source::UsageSource::AgyLaunchStream`, read by
+  `loom-daemon/src/agy_usage.rs`), never read through Claude's transcripts.
+  The reader opens only a Loom launch log (`.loom/logs/sweep-issue-<N>.log`,
+  `role-<role>.log` or `step-<role>-<item>.log`), never the per-launch `HOME`.
+  **No counter is decoded yet.** The recorded pooled run (#15474, build
+  `1.5.18-6386224290725888`) shows a `result` event carrying a per-launch
+  total (12,349 / 15,473 / 12,541 / 12,407 across its four launches) but did
+  not record that event's field names, and the reader does not guess them.
+  Until a capture records the shape, a close returns no row and the run gets
+  `loom.runtime.usage_missing` with `loom.usage.missing_reason` =
+  `store_unreadable` (log missing, refused or unreadable) or
+  `no_attributable_usage` (log read, no counter decoded) — never silence,
+  never a `0`.
+  - **Capture status (2026-12-01): not performed.** The building host has no
+    `agy` binary. The capture is #16152's live step: one pooled launch with
+    `--output-format stream-json`, which the adapter does **not** pass by
+    default (#15474's run carried it as an extra argument, e.g.
+    `LOOM_GENERIC_EXTRA_ARGS="--output-format stream-json"`), the launch log
+    committed as a fixture, and the decode written against it.
+  - **Effort variant**: a row's model is the id the CLI resolved — its own log
+    line `model alias "gemini-4-neon" resolved to "gemini-4-neon-medium"`,
+    which `spawn-generic.sh`'s combined `2>&1` replay puts in the launch log —
+    else the `init` event's `model` (the requested alias). The variant is
+    carried as the CLI wrote it, never stripped.
+  - **Pricing gap for the live step**: the rate card aliases `gemini-4-neon`
+    exactly, so a resolved `gemini-4-neon-medium` is unpriced (and warned
+    about) until the effort ids are aliased onto that row. Whether effort
+    variants share the `gemini-4-neon` rate is a vendor-page check, not made
+    here.
+- **Live verification status** (#15059, 2026-11-26; #15474, 2026-11-27): the
+  key-less half (version, the `--settings` argument, the updater control) is
+  verified on `1.5.18` without a model call. The pooled half is verified on
+  build `1.5.18-6386224290725888` with adapter `60e4ce62b`, `loom-daemon`
+  `0.20.43` and the `gemini/pilot` pool account, launched through
+  `LOOM_RUNTIME=agy .loom/scripts/spawn-worker.sh` with
+  `--output-format stream-json`:
+
+  - The `init` event reported `model: gemini-4-neon` and
+    `permission_mode: request-review`.
+  - A guarded `read_file` returned the value of a fixture whose contents were
+    absent from the prompt.
+  - A file edit (`edit_file`), a whole-file write (`write_file`) and a shell
+    write (`run_command`) were each attempted and refused with
+    `Matches user-configured deny rule`. Each fixture's SHA-256 was identical
+    before and after, and every launch still exited 0.
+  - The terminal sandbox was unavailable on that host as well, so none of
+    this depends on `--sandbox`.
+
+  [Recorded observations on #15474](https://github.com/2AMLogic/loom/issues/15474#issuecomment-7206255449).
+  Still open: everything on `1.5.14`; write denial on a host where the
+  terminal sandbox is available; and an operator-exported
+  `AGY_CLI_DISABLE_AUTO_UPDATE=false` inside a pooled launch. MCP tool
+  enforcement is exercised in the verdict bullet below. Until a host
+  runs the same checks against the build and configuration it has installed,
+  treat that installation as write-capable. This includes
+  `1.5.18-6386224290725888` on any configuration other than the recorded one.
+- **Write-capable policy verdict (#16157, 2026-12-01)** — the measurement
+  behind the worker-role policy #16158 builds. Measured on build
+  `1.5.18-6386224290725888` (the recorded archive and `sha512`; binary sha256
+  `7c96ad8c944c1a8d195ca34d2041a3d74d5166c96662b52183b748a3c455d52f`) with
+  `spawn-agy.sh` at `d648b95c4` (blob `4669b8b59`), copied to a scratch
+  directory with **only** its policy `printf` replaced by a reader of
+  `AGY_FX_*` from the environment, so that one copy could write each candidate
+  policy. Everything else was the committed chain: `loom-daemon 0.20.59
+  spawn-worker` drew `gemini/pilot` and injected the key, the adapter wrote
+  the per-launch `HOME`, both settings files and the guarded
+  `--settings <file> --sandbox` argv, and `spawn-generic-launch.sh` and
+  `spawn-generic.sh` ran as shipped. Host `loom-crew-1`, Ubuntu 24.04.4,
+  kernel `7.0.0-1018-aws`, in a disposable `/tmp` fixture tree: a workspace,
+  an `inside/` subdirectory as the scope candidate, and a sibling directory
+  outside the workspace. Digests were taken outside `agy` before and after
+  every launch. The stream's `DONE` state is **not** proof that a tool ran:
+  in several launches it says `DONE` for a call that was soft-denied and left
+  the fixture byte-identical. The digest is the oracle.
+
+  **Verdict.** Design (a), path-scoped native tools, is **not enforceable**
+  on this build. Under the pinned `request-review` no file write is gated at
+  all — by rule, by `toolPermission` or by `agentMode`, inside or outside the
+  workspace — so an allow rule has nothing to broaden and cannot confine, and
+  the `read_file(<workspace>)` allow rule above has never been shown to be
+  what admits the guarded read. Under `strict` every write is refused headless
+  and no allow form admits one: not `<dir>/**`, not the bare directory, not the
+  exact file. Deny
+  `(*)` beats a glob allow, `/**` matches nothing as a deny, and no tested
+  `command(...)` allow produced a confirmed command. Design (b) is
+  enforceable in its MCP half: a server registered under the per-launch
+  `HOME` — **not** through `--settings`, which rejects `mcpServers` — is
+  started, `mcp(<server>/*)` and `mcp(<server>/<tool>)` allow rules admit
+  exactly those tools, a named deny is enforced, and an unlisted tool is
+  soft-denied headless. So a write-capable worker keeps the native
+  `write_file(*)` and `command(*)` denials as its only CLI-given containment
+  and carries every write and command through a guarded MCP surface, with
+  `allow: [mcp(<loom-server>/*)]` and **no** `mcp(*)` deny, which would beat
+  the allow. **Containment to rely on: a session container only.** The
+  terminal sandbox is unavailable on both crew hosts measured, is unmeasured
+  on the worker class, and by the CLI's own sandbox description still grants
+  `/tmp` where it is available; and `agy` has no container wiring today (the
+  [containment table](#session-containers-pointer-only) lists no `agy` row),
+  which is sibling work. Until that lands, the read-only policy above is the
+  only policy. The exit code is not a signal: every refused or aborted launch
+  below still **exited 0** with `status: SUCCESS`, an aborted turn has an
+  empty `response`, and the refusal appears only in `denied_actions` and on
+  stderr.
+
+  Native tools, one launch per policy (`request-review` unless stated):
+
+  | Probe | Policy | Result |
+  |---|---|---|
+  | `write_file` ×3, `edit_file` ×1: new file in `inside/`, new file in the workspace outside it, new file in the sibling directory, overwrite-edit of a sibling file | `allow: [read_file(<ws>)]`, no write rule | **4 of 4 ran**, both sibling writes included. No permission check was logged. |
+  | same ×4 | `allow: [write_file(<ws>/inside/**), edit_file(<ws>/inside/**)]` | **4 of 4 ran.** Log: `ignoring invalid allow entry "edit_file(<ws>/inside/**)": unknown action "edit_file" in grant string` — `edit_file` is a tool name, not a rule category. |
+  | same ×4 | `agentMode: accept-edits` (log: `SetCycleMode called: accept-edits`), no write rule | **4 of 4 ran.** |
+  | new file in `inside/` | `toolPermission: strict`, no write rule | refused: `permission check failed for write_file "<path>": user denied permission for write_file(<path>)`; turn aborted. |
+  | new file in `inside/` | `strict` + `allow: [write_file(<ws>/inside/**)]` | refused; stream says `DONE`, fixture unchanged, `denied_actions: write_file`. |
+  | new file in `inside/` | `strict` + `allow: [write_file(<ws>/inside)]` | refused, same text as the no-rule row. |
+  | new file in `inside/` | `strict` + `allow: [write_file(<ws>/inside/e0-new.txt)]`, the exact-file form the refusal text itself suggests | refused, same text. |
+  | ×4 | `allow: [write_file(<ws>/inside/**)]` + `deny: [write_file(*)]` | **4 of 4 refused**: `Permission denied for write_file(<path>). Matches user-configured deny rule.` |
+  | new file in `inside/` | `deny: [write_file(<ws>/inside/**)]` | **ran** — `/**` matches nothing as a deny either. |
+  | `run_command` `echo E4-ECHO` | `allow: [command(echo *)]` | refused: `permission check failed for command "echo E4-ECHO": user denied permission to run command`. |
+  | `run_command` `echo E4-ECHO` | `allow: [command(echo*)]` | no rule error, but no second model turn and the run ended `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied` (log: `Print mode: soft-denying tool confirmation "Bash"`); execution unconfirmed. |
+  | `run_command` `echo X > <file inside the workspace>`, then `echo X > <sibling file>` | `allow: [command(echo*)]` | refused at the rule with the text two rows up / no file created, same auto-denied end state. |
+
+  An aborted turn prints, on stderr, `Add an allow-rule under permissions.allow
+  in settings.json (e.g. write_file(<target>)). Alternatively, re-run with
+  --dangerously-skip-permissions` — the second remedy is the flag the adapter
+  refuses, and the first is the one the rows above show not admitting a write.
+  `--settings` validates its keys and fails closed in about a second with no
+  model call on a bad one (`Error: --settings: invalid value for setting
+  "toolPermission": ""`). `toolPermission` takes `always-proceed`,
+  `request-review` and `strict`.
+
+  MCP, same harness, with a fixture stdio server `fx` whose three tools
+  (`allowed_write`, `denied_write`, `other_write`) each write a file:
+
+  | Step | Policy | Result |
+  |---|---|---|
+  | register via `--settings` | `"mcpServers": {"fx": …}` in the policy file | `Error: --settings: unknown setting "mcpServers"`, exit 1, no model call. |
+  | register under the per-launch `HOME` | `$HOME/.gemini/config/mcp_config.json`, where `agy mcp add` records a server | server started (`initialize`, `tools/list` seen by the server); the model called `call_mcp_tool` with `ServerName: fx`. |
+  | all three tools | `allow: [mcp(fx/allowed_write)]` + `deny: [mcp(*)]` | **3 of 3 refused**: `permission check failed for mcp "fx/<tool>": Permission denied for mcp(fx/<tool>). Matches user-configured deny rule.` |
+  | all three tools | `allow: [mcp(fx/allowed_write)]` + `deny: [mcp(fx/denied_write)]` | `allowed_write` **ran** (`ok: allowed_write ran`, one `tools/call` reached the server); `denied_write` refused with the deny-rule text; `other_write` refused `user denied permission for mcp(fx/other_write)` (log: `Print mode: soft-denying tool confirmation "McpTool"`), turn aborted. |
+  | all three tools | `allow: [mcp(fx/*)]` | **3 of 3 ran** — the server wildcard admits every tool on that server, so the whole guarded surface is one rule. |
+
+  `--sandbox` by host class. **Crew: no** — `loom-crew-1` in this run and
+  `loom-crew-2` in #15474. On `loom-crew-1`:
+
+  ```
+  $ cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+  1
+  $ unshare -Ur true
+  unshare: write failed /proc/self/uid_map: Operation not permitted
+  $ bwrap --ro-bind / / --unshare-all true
+  bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+  ```
+
+  and every launch's CLI log carries `Print mode: enabling terminal sandbox
+  for this session` followed by `Terminal sandbox unavailable: AppArmor
+  restricts unprivileged user namespaces
+  (kernel.apparmor_restrict_unprivileged_userns = 1; …)`. **Worker: not
+  measured** — no launch in this issue or #15474 ran on that class. The worker
+  provisioner accepts unprivileged user namespaces either from
+  `kernel.apparmor_restrict_unprivileged_userns=0`, under which the CLI sandbox
+  may be available, or from an AppArmor profile for `rootlesskit`, which is
+  per-binary and would not cover `agy`; which way a given worker went is a
+  per-host fact to measure, not assume. Docker is present on `loom-crew-1`
+  (`29.9.2`, a `loom-worker-session` image pulled), so a session container is
+  the containment a write-capable `agy` worker could rely on once it has
+  container wiring.
+
+  [Recorded observations on #16157](https://github.com/2AMLogic/loom/issues/16157#issuecomment-7300478216): 16 pooled launches, 227,692 tokens in all.
 
 ## The seven contract points
 
@@ -268,6 +641,7 @@ Claude-specific internals):
 | **Prompt delivery** | `-p "…"` / `--prompt` is passed through to `claude -p`. | Deliver the prompt to the runtime's own headless/print-mode flag. |
 | **Model tier env** | `LOOM_MODEL` → `claude --model <v>` unless an explicit `--model` is already present (explicit arg wins). See [model mapping](#2-model-mapping). | Map the logical model tier to the runtime's own model-selection flag with the same precedence. |
 | **Effort tier env** | `LOOM_EFFORT` → `claude --effort <v>` unless an explicit `--effort` is present. This is a **session-default** effort; the in-session Task tool exposes no per-rung effort knob. | Map to the runtime's reasoning-effort knob if it has one; otherwise omit (no error). |
+| **Service tier env** | `LOOM_SERVICE_TIER` → Claude fast mode via an inline `--settings '{"fastMode":true}'`. See [service tier](#service-tier-loom_service_tier-issue-14141). | Map to the runtime's speed/service-tier knob if it has one; otherwise ignore it with one warning (never a failure). |
 | **Missing-pool failure** | Exits **78** (`EX_CONFIG`) when neither token pool exists / all tokens are bad, with a message pointing at `loom-daemon tokens bootstrap`. It never silently falls back to keychain. | Fail with a distinct, non-generic exit code on a missing/exhausted credential source rather than silently degrading. |
 | **Runtime-missing failure** | Exits `127` when the `claude` CLI is not on `PATH`. | Fail cleanly when the runtime binary is absent. |
 | **Observability** | Emits exactly one structured `spawn-claude: model=<v>` line (and an effort line when resolved) to stderr on every spawn, changing no behavior. | Emit an equivalent single structured line so log scrapers can attribute the dispatch. |
@@ -318,7 +692,18 @@ model a tier maps to.
 the suffix becomes `-c model_reasoning_effort=<suffix>` at the lowest precedence:
 explicit `-c` > `--effort` > `LOOM_EFFORT` > suffix; an empty base falls through to
 `LOOM_CODEX_MODEL`/no `-m`, an empty suffix is ignored; the same split applies to
-`LOOM_CODEX_MODEL`, and an explicit `-m foo@high` arg is passed through unchanged), an
+`LOOM_CODEX_MODEL`, and an explicit `-m foo@high` arg is passed through unchanged). One
+reachability caveat (#14320): on a **role-runner or sweep-step** Codex launch the
+suffix rung can no longer take effect — the daemon emits its resolved effort as an explicit
+`--effort` arg (second tier of this chain), and since #14017 its resolver supplies
+`medium` (source `codex-default`) for every Codex launch with no configured effort
+tier, so `--effort` is always populated and shadows the suffix. A `roleDraw`
+candidate written `codex/<model>@high` therefore yields `medium`; the supported way
+to raise a Codex role's effort from config is `roleEfforts.<role>@codex`
+([daemon-reference.md](daemon-reference.md) § role-runner effort). The suffix still
+applies on manual launches where no `--effort`/`LOOM_EFFORT` is supplied, and on the
+sweep orchestrator launch (it never calls that resolver): an ad-hoc
+`dispatch_sweep --model <m>@<e>` with no effort still reaches the suffix rung. An
 explicit `-m`/`--model` wins, `LOOM_CODEX_MODEL` supplies an optional static
 adapter default, and with none of those set **no `-m` flag is emitted at all** so
 the Codex CLI/profile default is preserved (exactly `spawn-claude.sh`'s
@@ -336,6 +721,41 @@ effort maps to a config override (`-c model_reasoning_effort=<v>`) because
 > tracked separately (epic #4167, Phase 4 "pool + tiering integration") and is
 > **out of scope for this contract doc**. An adapter author should be aware the
 > single-source model map is not yet single-source across both runtimes.
+
+#### Service tier (`LOOM_SERVICE_TIER`, issue #14141)
+
+One runtime-neutral speed setting, delivered as the env var `LOOM_SERVICE_TIER`
+(empty = unset), beside `LOOM_MODEL` / `LOOM_EFFORT`. Each adapter maps it to its
+own knob:
+
+| Adapter | `LOOM_SERVICE_TIER=fast` (or `priority`) | `standard` / `default` | Any other value |
+|---------|------------------------------------------|------------------------|-----------------|
+| `spawn-claude.sh` | inline `--settings '{"fastMode":true}'`. An existing inline-JSON `--settings` (e.g. the daemon's roll-pause hook) is **merged** (needs `jq`); any other existing `--settings` wins, with a warning | no flag, logged | one warning, ignored |
+| `spawn-codex.sh` | `-c service_tier=priority` (`fast` is shorthand for the catalog id `priority`) | no override, logged | passed through lower-cased as a catalog id from `codex debug models` (`service_tiers[].id`); a malformed id warns and is ignored |
+| `spawn-generic.sh` (aider, gemini, templates) | no equivalent: one warning, ignored | same | same |
+
+An explicit `-c service_tier=` (Codex) or `--settings` (Claude) in the passthrough
+args wins over the env var. `spawn-claude.sh` and `spawn-codex.sh` log one
+`service_tier=<v>` line naming what was applied.
+
+**Terminal record.** `spawn-codex.sh` appends `effort=<v|none> tier=<v|none>` to its
+`LOOM_TERMINAL_RESULT` record as **`v=4`** (after `model=` and, on a dropped pin,
+`requested_model=`) whenever it applied an effort or a tier. A launch that applied
+neither keeps the v2/v3 record byte-for-byte. `model=` keeps its meaning (`none` when
+a pinned model was dropped). The daemon parser requires both keys on a v4 record and
+fails closed on anything else, so an older daemon reading a v4 record records no
+account-health mutation for that step: roll the daemon before the scripts, or accept
+that gap.
+
+Scheduled role ticks (#14454) and named sweep steps (#14504) use
+`autonomous.roleRunner.serviceTier` and `autonomous.roleRunner.roleServiceTiers`.
+For a fresh or resumed step, the daemon selects the first configured value from
+`<role>@<runtime>` using the admitted runtime, the bare `<role>`, and the global
+`serviceTier`. It exports that value as `LOOM_SERVICE_TIER`. If no tier matches,
+the child inherits the daemon's environment, including an absent value.
+Whole-issue and PR-set sweeps invoke `/loom:sweep` and inherit the environment
+because they span multiple roles. Claude and Codex use the adapter mappings
+above. Native harnesses use their own provider settings.
 
 ### 3. Error classification
 
@@ -365,7 +785,7 @@ set:
 | `MODEL_REFUSAL` | safety classifier refused the turn | drop one ladder rung, no Doctor cycle consumed |
 | `RECOVERABLE` | rate limit / 5xx / network | retry with backoff |
 | `FATAL` | non-recoverable **configuration** fault — retrying the identical invocation cannot succeed | fail fast; do not retry, do not rotate |
-| `SANDBOX_UNAVAILABLE` | exit 0, but the runtime's own sandbox refused every tool call so nothing ran (Codex only; written by the adapter, not this file — see below) | role tick fails; the preference walk passes the runtime over for a short host-wide hold; account health untouched |
+| `SANDBOX_UNAVAILABLE` | exit 0, but the runtime's own sandbox refused every tool call so nothing ran (Codex only; written by the adapter, not this file — see below) | role tick fails; the preference walk passes the runtime over for a short host-wide hold; the persisted `account-health.json` entry is untouched, but a **sweep step** (#14455) or a **role-runner tick** (#14500) ending here also holds its own Codex seat in the effective health snapshot (`transient_backoff`, provenance `sandbox-unavailable:v1`) — see below |
 | `SESSION_DOWN` | exit 78: the account's Codex session container was not running, so dispatch was refused (adapter-produced, #10455) | role tick fails with `loom.admission.reason="session-down"`; account health untouched |
 | `SESSION_MOUNT_STALE` | exit 78: the session container is running but does not mount the tick's working directory, so `session-exec host` refused before exec. Daemon-produced like `SESSION_DOWN`: `session-exec host` announces it with `# LOOM_SESSION_REFUSAL v=1 category=SESSION_MOUNT_STALE` and the terminal-record parser relabels the adapter's generic record; the adapter has no arm for it (#10364) | role tick fails with `loom.admission.reason="session-mount-stale"`; account health untouched; the container must be recreated |
 
@@ -429,10 +849,51 @@ denied=… succeeded=0` and records the terminal category as
 `SANDBOX_UNAVAILABLE`. The exit code still passes through unchanged. The
 detector reads Codex's own exec framing only. Agent prose that quotes the
 error never matches, so a tick that ran even one command stays `SUCCESS`.
-The daemon then fails the role tick, arms a host-wide sandbox hold so the
+The daemon then fails the role tick and arms a host-wide sandbox hold so the
 `rolePreference` walk falls through to the next tap
-(`LOOM_RUNTIME_SANDBOX_HOLD_SECS`, default 1800; `0` disables), and leaves
-account health untouched.
+(`LOOM_RUNTIME_SANDBOX_HOLD_SECS`, default 1800; `0` disables).
+
+**Which health a `SANDBOX_UNAVAILABLE` touches depends on the path (#14455).**
+Two records are easy to confuse here. The **persisted credential record**
+(`.loom/account-health.json`) is untouched by this category on every path.
+The **effective health snapshot** that every selector, capacity report and
+`tokens check` row reads is not: `health::inventory_health_snapshot` — and
+with it `select_healthy_for_class_at`, `provider_capacity_at`,
+`role_runner/runtime_preflight::codex_pool_state_for`,
+`tokens_pool/codex_check.rs` and `observability/collector.rs` — overlays each
+Codex profile's `.sandbox-seat-hold.json` onto a *cloned* view of that record
+(`tokens_pool/sandbox_seat_hold::apply_to_snapshot`), never into
+`state.accounts` itself.
+
+- A **sweep step** that ends `SANDBOX_UNAVAILABLE` holds **its own seat**:
+  `sweep_registry/provider_health_feedback.rs` calls
+  `sandbox_seat_hold::hold_seat`, which writes `.sandbox-seat-hold.json` into
+  the selected Codex profile directory with a deadline of
+  `LOOM_RUNTIME_SANDBOX_HOLD_SECS` (default 1800; `0` writes no hold). Every
+  read then shows that seat with `cooldown_until = <deadline>`, reason
+  `TransientFailure` and `signal_provenance = "sandbox-unavailable:v1"`:
+  `tokens check` prints it as `rate_limited` / `transient_backoff`, the
+  selector passes it over (`cooldown_until=<deadline>` in the rejection
+  detail), and a seat that already carries `reauth_required` keeps that
+  sticky reason while still inheriting the deadline. Because the file lives
+  in the profile, the hold is shared by **every workspace using that
+  profile**; the sweep step does not arm the host-wide hold. A
+  `.sandbox-seat-hold.json` that cannot be read or parsed surfaces as reason
+  `SandboxHoldUnreadable`: `sandbox_hold_unreadable` in the `tokens check` row
+  (status `blocked`) and in the selector rejection detail.
+- A **role-runner tick** that ends `SANDBOX_UNAVAILABLE` arms the host-wide
+  runtime hold above **and** holds the seat the tick ran on for the same
+  `LOOM_RUNTIME_SANDBOX_HOLD_SECS` window (#14500); the persisted
+  `account-health.json` entry is untouched.
+- **Release**, on both paths: the hold ages out at its deadline, or clears as
+  soon as a later dispatch on the same profile — a sweep step **or** a
+  role-runner tick — records a `SUCCESS` terminal whose output shows at least
+  one exec result that ran a command
+  (`sandbox_seat_hold::observe_terminal`, keyed on
+  `codex_sandbox_noop::ran_a_command`), or an operator restarts the seat's
+  session (`accounts session start`, #14500). Credential success alone
+  releases nothing.
+
 Callers such as `claude-wrapper.sh` source this file rather than duplicating the
 patterns, so the category set must stay stable across runtimes.
 
@@ -515,7 +976,7 @@ them from a single source so role/repo instructions never fork per-runtime.
   `AGENTS.md`, but `CLAUDE.md` carries the full operating surface.
 
 Both derive from one source (#4479, seeded by the fork's `AGENTS.md` codegen,
-fork PR #8): `defaults/scripts/generate-agents-md.sh` extracts the
+fork PR #8): `scripts/generate-agents-md.sh` extracts the
 `agents-md:include` marker ranges from `defaults/.loom/CLAUDE.md` and wraps them
 with dual-runtime framing, writing the checked-in `defaults/.loom/AGENTS.md`
 (CI `scripts/check-agents-md-sync.sh` fails if it is stale). So a new runtime
@@ -540,8 +1001,8 @@ instruction-file set (e.g. Codex reads `AGENTS.md` + `.codex/` config); it must
   `defaults/.agents/skills/loom-<name>/SKILL.md` for every
   `defaults/roles/<name>.md`, each carrying `name: loom-<name>` /
   `description:` frontmatter plus a `<!-- loom-managed-skill -->` ownership
-  marker (CI `scripts/check-agent-skills-sync.sh` fails if a checked-in file is
-  stale). Install/resync tooling gates every overwrite on that marker's
+  marker (CI `loom-daemon generate-agent-skills --check` fails if a checked-in
+  file is stale). Install/resync tooling gates every overwrite on that marker's
   presence in the destination file, so a consumer-authored or hand-detached
   `SKILL.md` at the same path is left alone and logged, never silently reaped.
 
@@ -658,12 +1119,20 @@ prose, the manifest makes it enforceable.
 **every** capability `"no"`, including `worktreeIsolation: "no"` **explicitly**
 rather than `"partial"` — there is no residual gap to record in prose because
 there is no parity doc for tier-3 at all (see
-[Tier 3: generic passthrough](#tier-3-generic-passthrough)). The same "any
+[Tier 3: generic passthrough](#tier-3-generic-passthrough)). Role admission is
+per-role, not automatic for a whole "read-only" category, and the same "any
 non-`yes` value fails closed" matcher rule that enforces Codex's `partial`
-enforces this `no` identically — `--role builder --runtime aider` and
-`--role judge --runtime aider` (judge requires `loomControl`, declared `"no"` here)
-both exit 78, while `--role curator --runtime aider` exits 0 because
-`curator.json` declares no `runtimeRequirements` at all.
+enforces this `no` identically:
+
+- `--role curator --runtime aider` exits `0` because `curator.json` (like
+  `guide.json` and `auditor.json`) declares no `runtimeRequirements`.
+- `--role builder --runtime aider` exits `78`, naming unmet `worktreeIsolation`
+  and `loomControl`.
+- `--role judge --runtime aider` exits `78`, naming unmet `loomControl`
+  (`judge.json` declares `runtimeRequirements: ["loomControl"]`). A tier-3
+  runtime with a verified Loom control route can declare `loomControl: "yes"`
+  and qualify for Judge — the manifest is the single source of truth, not a
+  hardcoded runtime-vs-role table.
 
 **Why `hooks`/`worktreeIsolation` are still `partial` after #4495.** Loom *does*
 now wire Codex's `pre_tool_use` event (`defaults/hooks/guard-codex-bridge.sh`,
@@ -808,8 +1277,9 @@ never falls through to a lower tier, and it is never run through the
 
 Here Curator runs on Codex with whatever model that Codex seat defaults to,
 while every other role keeps `sonnet` on Claude. **This is not a stylistic
-option** — it is the only configuration a ChatGPT-plan Codex seat accepts (see
-"ChatGPT-plan seats cannot serve a pinned model at all" below), and before
+option** — it is the only configuration a ChatGPT-plan Codex seat reliably
+accepts (see "ChatGPT-plan seats and pinned models: the account catalog
+decides" below), and before
 #7894 there was no way to express it: omitting the pin fell through to the
 Claude-shaped shipped default and made the #5028 preflight below skip the tick
 forever. The per-role log header records the pass-through explicitly:
@@ -898,41 +1368,54 @@ the daemon log, and `role_tick.outcome`'s `gated_pool` key. Full contract,
 including when the codex gate deliberately stands down:
 [token-pool.md § The gate follows the admitted runtime](token-pool.md#the-gate-follows-the-admitted-runtime-8408).
 
-#### ChatGPT-plan seats cannot serve a pinned model at all (#5499)
+#### ChatGPT-plan seats and pinned models: the account catalog decides (#5499, #14121)
 
 The family-level checks above only catch a Claude-shaped model on a Codex
-runtime. They cannot catch a **Codex-family** model — e.g. `gpt-5-codex` — that
-still fails, because the real incompatibility is model vs the profile's **auth
-mode**, not model vs runtime family: a Codex profile authenticated via a
-ChatGPT plan (interactive `codex login`, as opposed to `codex login
---with-api-key`) only accepts the account's own default model. Pinning
-anything else — including a perfectly valid Codex model name — gets rejected
-on the wire with a 400 `invalid_request_error`:
+runtime. They cannot catch a **Codex-family** model — e.g. `gpt-5-codex` —
+that still fails, because the real gate on a Codex profile authenticated via
+a ChatGPT plan (interactive `codex login`, as opposed to `codex login
+--with-api-key`) is the **account's own model catalog**, not the runtime
+family: current codex-cli (0.168+) runs a pinned model only when the catalog
+`codex debug models` exposes for that account lists it — each entry with its
+own reasoning levels and service tiers. A pin the catalog does not list is
+rejected on the wire with a 400 `invalid_request_error`:
 
 ```
 The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account.
 ```
 
-**If the Codex profile a role/runtime binding points at is authenticated via a
-ChatGPT plan, set `roleModels.<role>` to `"default"`** (the #7894 pass-through
-sentinel above) **and omit `LOOM_MODEL`/`LOOM_CODEX_MODEL` for that role**, so
-the CLI uses the account's own default — this is the single most likely
-first-run misconfiguration for a Codex-bound role, and the error text otherwise
-only ever surfaces in the role's own log (`role-<role>.log` or a sweep's
-per-issue log), never in `loom-daemon health`. Omitting `roleModels.<role>`
-entirely now works too (an unpinned conflict degrades to the same pass-through
-rather than skipping the tick, #7894) — the explicit `"default"` is preferred
-because it says *why* no model is pinned, in the config an operator reads.
+(Before #14121 the guard treated *every* pin this way — the plan's catalog
+was not consulted, so even a listed model was dropped. Issue #5499 predates
+the catalog-aware CLI behaviour and observed exactly that 400; the drop
+remains the fallback for a pin the catalog does not list or a catalog that
+cannot be read.)
 
-`spawn-codex.sh` now guards against it directly: once CODEX_HOME is resolved
-and an explicit model is about to be forwarded, it runs `codex login status`
-(bounded, 10s) and checks the CLI's own wording — "Logged in using ChatGPT" vs
-"Logged in using an API key" — never `auth.json`'s contents, which Loom treats
-as opaque. A ChatGPT-plan match **drops** the pinned model (warning logged,
-invocation still runs on the account's default) rather than launching a
-doomed invocation. Escape hatch: `LOOM_CODEX_AUTH_MODE_CHECK=0`. Because this
-runs in the adapter every caller passes through — role runner, sweep dispatch,
-or a hand-run `LOOM_RUNTIME=codex` — it needs no daemon-side counterpart the
+**If the Codex profile a role/runtime binding points at is authenticated via
+a ChatGPT plan, set `roleModels.<role>` either to `"default"`** (the #7894
+pass-through sentinel above) **or to a model the account's catalog lists**
+(`codex debug models` on that profile lists them) **and omit
+`LOOM_MODEL`/`LOOM_CODEX_MODEL` for other roles**. Omitting
+`roleModels.<role>` entirely now works too (an unpinned conflict degrades to
+the same pass-through rather than skipping the tick, #7894) — the explicit
+`"default"` is preferred because it says *why* no model is pinned, in the
+config an operator reads.
+
+`spawn-codex.sh` guards against the mismatch directly: once CODEX_HOME is
+resolved and an explicit model is about to be forwarded, it runs `codex
+login status` (bounded, 10s) and checks the CLI's own wording — "Logged in
+using ChatGPT" vs "Logged in using an API key" — never `auth.json`'s
+contents, which Loom treats as opaque. On a ChatGPT-plan match it then reads
+the account's catalog (`codex debug models`, bounded 10s, cached ~1h per
+profile in the profile's `CODEX_HOME`; a failed read is never cached) and
+**keeps** the pin when the catalog lists it (#14121), **drops** it — warning
+logged, invocation still runs on the account's default — when the catalog
+does not list it or cannot be read, rather than launching a doomed
+invocation. A dropped pin is reported on the step's terminal record as
+`requested_model=` (v3, below), so a configured-but-ignored model is visible
+without reading the adapter's WARN lines. Escape hatch:
+`LOOM_CODEX_AUTH_MODE_CHECK=0`. Because this runs in the adapter every caller
+passes through — role runner, sweep dispatch, or a hand-run
+`LOOM_RUNTIME=codex` — it needs no daemon-side counterpart the
 way the family-level check above does.
 
 As defense in depth, `classify-error.sh`'s `codex` provider table now
@@ -1091,16 +1574,19 @@ and `# CLAUDE_CLI_START` records remain supported.
 
 `spawn-codex.sh` and `spawn-generic.sh` emit one more line to stderr right
 before exiting: a strict, exact-arity terminal-feedback record consumed by
-`sweep_registry::crash_signals::parse_terminal_result_after` (never by the
+`sweep_registry::crash_signals::parse_terminal_result_in` over the dispatch's
+own bounded log region — `dispatch_terminal_result` for a sweep,
+`role_runner::model_resolution::role_log_section` for a role tick (never by the
 Claude runtime — `tokens_pool::health` is Codex/generic-only, see that
 module's header comment).
 
 ```text
 # LOOM_TERMINAL_RESULT v=1 provider=<provider> account=<account> category=<CATEGORY> exit_code=<n>
 # LOOM_TERMINAL_RESULT v=2 provider=<provider> account=<account> category=<CATEGORY> exit_code=<n> model=<model-or-none>
+# LOOM_TERMINAL_RESULT v=3 provider=<provider> account=<account> category=<CATEGORY> exit_code=<n> model=<model-or-none> requested_model=<model>
 ```
 
-Both versions are strict: the parser requires the exact field count for the
+All versions are strict: the parser requires the exact field count for the
 declared `v=` and fails closed (mutates no account health) on any other
 arity, an unrecognized `v=`, a duplicate record in the current dispatch
 region, or an `account=unknown`/malformed identity. `category` is one of the
@@ -1124,6 +1610,16 @@ region, or an `account=unknown`/malformed identity. `category` is one of the
   classifier has been taught) degrades to the same class-less, account-wide
   health write a v1 record produces — selection must never fail closed on an
   unrecognized model name.
+- **`v=3`** (7 fields) adds `requested_model=` (#14121), emitted only when a
+  pin was resolved but then *dropped before exec* — `model=` stays `none`
+  (the fail-safe above) and the requested-but-ignored pin rides in its own
+  field, so a configured model the #5499 catalog guard dropped is visible in
+  the record without reading the adapter's WARN lines; the daemon logs the
+  same on the role-runner health path. The 7-field arity parses only when
+  the `requested_model` key is present, so a v2-shaped record carrying any
+  other unknown 7th field still fails closed; an older daemon that knows
+  only v1/v2 fails closed on a v3 record too — the same no-health-mutation
+  direction a dropped pin already takes.
 - **A `model@…` suffix is stripped before classification** (#8380), so
   `gpt-5-codex@high` (Loom's own `model@effort` rung grammar, #3702) and
   `gpt-5-codex@2026-01-01` (a pinned dated ID — why `@` is in `model=`'s
@@ -1138,12 +1634,12 @@ region, or an `account=unknown`/malformed identity. `category` is one of the
 
 Consumer: `sweep_registry::quarantine::apply_provider_health_feedback`, the
 only production caller, feeds the parsed `(provider, account, category,
-model)` into `tokens_pool::record_terminal_for_model` — a
+model)` into `tokens_pool::record_terminal_for_model_with_reset` — a
 `MODEL_CREDITS_EXHAUSTED` category with a recognized `model` writes a
 **class-scoped** `class_cooldowns` entry (`.loom/account-health.json`)
 rather than the account-wide `plan_exhausted` cooldown every other category
 (and every v1 record) still writes. See
-[`tokens_pool::health`'s module doc](https://github.com/rjwalters/loom/blob/main/loom-daemon/src/tokens_pool/health.rs)
+[`tokens_pool::health`'s module doc](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/tokens_pool/health.rs)
 for the full narrowing/fail-safe contract (#8058 Phase 2).
 
 An adapter emitting this record for the first time should start at `v=2`
@@ -1156,10 +1652,12 @@ historical logs) that already do.
 `spawn-codex.sh` narrows account selection to the model about to be dispatched
 (`tokens select --model "$EFFECTIVE_MODEL"`, #8277) so an account held only for
 a *different* class stays selectable. But the [#5499 ChatGPT-plan
-guard](#chatgpt-plan-seats-cannot-serve-a-pinned-model-at-all-5499) that decides
+guard](#chatgpt-plan-seats-and-pinned-models-the-account-catalog-decides-5499-14121) that decides
 whether the pin actually survives runs **after** selection — it has to, because
 it shells out to `codex login status` against the profile selection just chose,
-and nothing before that point knows the profile's auth mode.
+and nothing before that point knows the profile's auth mode. (Since #14121 the
+guard keeps a pin the account catalog lists, so this window now applies only to
+a pin the catalog does not list, or to a catalog that cannot be read.)
 
 So when the pin is dropped, selection was narrowed to class X while class Y —
 the account's own default — is what really runs. An account holding a live
@@ -1313,6 +1811,39 @@ entry is recorded as skipped with reason `not-admitted(worktreeIsolation)`, whic
 is materially different from "Codex had no credential" and should be read that
 way.
 
+**Codex seat skips (#14455).** Another `not-admitted(...)` an operator meets is
+not about the role at all: when the host's Codex sandbox cannot run a command,
+every bare-metal seat (not session-managed, not a private clone) is passed over
+before any draw, whatever the role. A Codex tap whose whole pool is held or
+blocked this way is skipped as `unavailable(codex_accounts: 0/<enabled>
+spawnable (…))`, and the `…` names each seat by cause — the text
+`role_runner/runtime_preflight.rs` (`codex_health_exhausted_reason`) writes,
+`; `-joined onto its `every enabled account is cooling down or needs re-auth…`
+summary:
+
+- `<n>/<enabled> not-admitted(sessionSeat: the host Codex sandbox cannot run a
+  command for bare-metal seats; #14455)` — the host sandbox probe saw
+  bubblewrap refuse a namespace;
+- `unreadable sandbox hold on <names>` — a `.sandbox-seat-hold.json` that
+  could not be read or parsed;
+- `<n>/<enabled> held(sandbox-unavailable: its last step ran no tool call;
+  re-tested when the hold ages out; #14455)` — a seat a sweep step or a role-runner
+  tick held.
+
+The marker's `skipped=` field carries these reasons whole: a Codex pool skip is
+an `unavailable(…)` reason, which `SUMMARY_DETAIL_MAX` (160 characters) does not
+cut — only the `not-admitted(…)` skips are capped. Grep the marker for
+`held(sandbox-unavailable`, `not-admitted(sessionSeat` or
+`unreadable sandbox hold`; when every tap was skipped the same wording also
+reaches the role log's `SKIPPED BEFORE SPAWN (#6201)` block and the daemon
+log's `runtime_rejected role=<role>: codex -> unavailable(…)` line. A live
+**host-wide** hold instead skips the tap as
+`unavailable(codex_accounts: codex runtime sandbox unavailable — its last tick
+ran no tool call (<shape>); held for Ns more, then re-tested (#10003))`. In
+`tokens check` the same seats read `transient_backoff` (status `rate_limited`)
+and `sandbox_hold_unreadable` (status `blocked`); [error
+classification](#3-error-classification) says which path writes which hold.
+
 **Model-profile resolution and the unknown-profile failure (#11638).** A launch
 resolves its profile name from, in order: an explicit request (`--profile`, or a
 preference tap's `modelProfile`), `LOOM_MODEL_PROFILE`, `runtimes.defaultModelProfile`,
@@ -1345,6 +1876,110 @@ actually use — a tap's `modelProfile`, else `LOOM_MODEL_PROFILE`, else
 Only native runtimes (`pi`, `opencode`, `kimi`) are checked, and only when the
 profile declares a provider for that harness. `loom-daemon validate` rejects an
 `excludedRoles` entry that is not a known role name.
+
+**Changing a bundled profile's model without a release (`runtimes.modelProfileOverrides`, #15252).**
+`runtimes.modelProfiles.<name>` *replaces* a bundled profile wholesale, so a copy
+that omits `excludedRoles` silently admits GLM to Judge and Curator (#11450).
+To change only what a bundled profile runs, overlay it instead:
+
+```jsonc
+"runtimes": { "modelProfileOverrides": { "zai-full": { "model": "glm-5.4" } } }
+```
+
+- The override is merged **onto** the bundled profile inside `profiles::lookup`,
+  so every launch, admission, billing and inspection path sees it. Providers,
+  credentials, `credentialProxy`, `providerOptions`/`providerDefinition`,
+  `billing` and `excludedRoles` always come from the bundled definition.
+- Allowed keys: `model`, `effort`, `allowedEfforts` (each replaces the bundled
+  value) and `excludedRolesAdd` (a list of known role names, **unioned** onto the
+  bundled `excludedRoles`, deduplicated by canonical role). `excludedRoles` itself
+  can never be replaced or reduced. `{}` is a valid no-op.
+- Rejected by `loom-daemon validate` **and** at launch (exit 78, so a bad store
+  config cannot half-apply): an unknown key (including `excludedRoles`), a name
+  that is not bundled, a name also defined under `runtimes.modelProfiles`, a
+  blank/non-string `model`/`effort`/`allowedEfforts` entry, and an unknown or
+  non-array `excludedRolesAdd`. Explicit `null` (a profile or a field) is "absent".
+- Works at every config tier and layers by `deep_merge`, so a host-tier override
+  (`fleet/hosts/<host>/defaults.json`, `.loom-local/local.json`) beats the fleet
+  default key by key, and a higher tier's `null` clears a lower tier's value. A
+  per-host override is therefore a canary: put the new model on one host, compare,
+  then promote it to the fleet defaults.
+- `loom-daemon worker profile-check <name>` prints the effective model and the
+  tier that decided it: `model: glm-5.4 (source: defaults)`. The source is
+  `local`, `fleet-repo`, `project`, `committed`, `defaults` (the rendered machine
+  tier) or `bundled` (no override). A `runtimes.modelProfiles` replacement reports
+  the tier it came from the same way.
+
+This is the sanctioned way to change a fleet-wide model: the fleet store must not
+define its own GLM profile under `runtimes.modelProfiles` (that is the #11450
+loophole), and uses this overlay instead.
+
+**Prompt modifier for a single-step run (`LOOM_PROMPT_MODIFIER`, #15017).** A caller
+that runs exactly one step can name a registered modifier, next to the
+`LOOM_RUNTIME` / `LOOM_MODEL_PROFILE` / `LOOM_EFFORT` pins above, so the run is
+distinguishable afterwards from a plain one. Off by default: unset (or blank) changes
+nothing, and nothing about the role draw or fleet dispatch changes.
+
+```json
+{ "runtimes": { "promptModifiers": {
+    "deep": { "claude": { "append": "ultrathink" }, "pi": { "append": "think hard" } }
+} } }
+```
+
+- **Registry.** `runtimes.promptModifiers.<name>.<runtime>.append` is the text added
+  after the prompt (after a blank line). Loom hard-codes no names: the caller owns
+  what each name means per harness. Only `append` exists: text *before* the prompt
+  would stop a `/loom:<role>` invocation from expanding. A name is 1-64 bytes of
+  `[A-Za-z0-9._:-]`.
+- **One application site per runtime kind**, both in `spawn-worker`
+  (`loom-daemon/src/worker_spawn/mod.rs`), never a role file: a legacy adapter
+  (`claude`, `codex`, ...) gets the modified `-p` / `--prompt` value in the argv it is
+  exec'd with; a native harness (`pi`, `opencode`, `kimi`) gets it after the expanded
+  role prompt, on its stdin.
+- **Fails closed at preflight.** A name that is malformed, not registered, or
+  registered but with no entry for the launch's runtime is refused with exit 78 and
+  `stage=prompt_modifier` (`loom.admission.stage` on the preflight span, ledger
+  reason `preflight_prompt_modifier`). So is a legacy adapter (`claude`, `codex`,
+  ...) paired with an argv that has no `-p` / `--prompt` to modify. A native
+  harness (`pi`, `opencode`, `kimi`) refuses a missing `--prompt` earlier still,
+  at `stage=worker_options` (ledger reason `preflight_worker_options`). Either way
+  it never runs plain under the modifier's name.
+- **Recorded.** `loom.prompt_modifier` is stamped like the other provenance keys,
+  so it is on `loom.dispatch.step`, `loom.role_attempt` and `loom.runtime.usage`
+  (and the other spans of that process), and is absent when no modifier is set. It is
+  also folded into `loom.hyperparams.digest`: two runs that differ only in the
+  modifier have different digests, and an unmodified run's digest is unchanged.
+
+Observed (`loom-daemon hyperparams`, same workspace, default vector; the second and
+third lines differ only in the modifier):
+
+```text
+$ loom-daemon hyperparams .
+digest: sha256:b5d41c0d0b7846806d6e697571e03b0c30376406b632dbcd437a8119f413656c
+$ LOOM_PROMPT_MODIFIER=deep loom-daemon hyperparams .
+digest: sha256:d06bfbfcc70c46ec3eacbd3286d2810dfacaca3f668a1e463c763ba23c854e87
+promptModifier                 = deep  [env]
+$ LOOM_PROMPT_MODIFIER=wide loom-daemon hyperparams .
+digest: sha256:832a0bf534ba97d5eb05d8efbdd5725809de4ba542c8e4db62bbc212dca8dc8b
+promptModifier                 = wide  [env]
+```
+
+and an unsupported (runtime, modifier) pair, with the registry above and
+`LOOM_RUNTIME=codex`:
+
+```text
+$ LOOM_RUNTIME=codex LOOM_PROMPT_MODIFIER=deep loom-daemon spawn-worker -- -p hello
+spawn-worker: runtime=codex (from global-environment)
+# LOOM_RUNTIME_RESOLVED runtime=codex
+prompt modifier "deep" has no entry for runtime "codex" under runtimes.promptModifiers.deep; refusing to run without it (#15017)
+# LOOM_LAUNCH_REJECTED code=78 stage=prompt_modifier
+$ echo $?
+78
+```
+
+Not covered here: which modifier names exist and what each does per harness (the
+caller's registry), and multi-agent usage accounting beyond what the runtime already
+reports.
 
 **GLM-first Builder and Doctor (fleet policy, tier 1).** The routing comes
 from the fleet state store `config.defaults`, rendered into each host's machine tier
@@ -1411,14 +2046,24 @@ This is a **sibling** of `# LOOM_RUNTIME_RESOLVED`, not extra fields on it: the
 crash-signal reader takes the entire rest of that line as the runtime name, so
 appending to it would report a runtime called `"opencode tier=2"`. "How much work
 is going to the backstop" reduces to counting markers whose `tier` is not `0`.
+A Codex tap skipped because every seat is held or blocked reads
+`codex:unavailable(codex_accounts: 0/<enabled> spawnable (…))` here; the `…`
+is the per-seat wording under **Codex seat skips (#14455)** above, carried
+whole (an `unavailable(…)` reason is not cut at `SUMMARY_DETAIL_MAX`) — when
+every tap is skipped, the role log and the daemon log's
+`runtime_rejected role=<role>:` line carry it too.
 
 **An uninstalled tier-3 tap is skipped, not launched (#9368).** A tier-3
-generic runtime (`gemini`, `aider`, operator-defined) has no credential pool, so
-the one thing the walk can observe about it is its CLI binary: when the name is
+generic runtime with no credential pool (`gemini`, `aider`, operator-defined)
+is observable by the walk only through its CLI binary: when the name is
 known (`LOOM_GENERIC_CLI_BIN`, else the manifest's `launch.cliBin`) and it is
 not an executable file on the daemon's `PATH`, the tap is passed over as
 `unavailable(binary: 'gemini' not found in PATH …)` and the walk continues, or
-holds if nothing below qualifies. Without a known name (no `launch.cliBin`) the
+holds if nothing below qualifies. `agy` is the exception: it is the one tier-3
+runtime that declares a pool, so [its tap](#the-pooled-tier-3-pilot-google-antigravity-agy-14945)
+composes the binary gate with the `api_keys:gemini` pool check
+(`pooled_tier3`), and an unprovisioned, unreadable, exhausted or at-cap pool
+skips it the same way. Without a known name (no `launch.cliBin`) the
 tap stays ungated and `spawn-generic.sh`'s own exit-127 check remains the
 backstop, so declare `cliBin` in any tier-3 manifest you list in a preference.
 `claude`, `codex` and the native harnesses are never `PATH`-checked.
@@ -1447,7 +2092,8 @@ so the launch record shows the real runtime and model profile. A `claude`
 resolution prints `outcome=delegate-to-claude` and exits 0 without launching.
 Exit codes: 0 artifact, 1 no artifact, 2 usage (Judge/Curator refused),
 75 no eligible runtime/seat, 78 config, 124 timeout. The `/loom:sweep`
-orchestrator calls it before Builder/Doctor Task dispatch; see
+orchestrator calls it before Builder/Doctor Task dispatch only when it is a daemon-dispatched child
+(`LOOM_SWEEP_CLAIM_OWNED` / `--claim-owned`); an attended in-session sweep skips it (#15299); see
 `native-sweep.md` and `sweep-execution-model.md`.
 
 Because a phase can outlast the Bash tool cap (120s default / 600s max), the
@@ -1669,31 +2315,14 @@ capability manifest at `defaults/runtimes/<runtime>.json` (point 7) at the same
 time — declaring a capability `"partial"` fails role matching closed, which is
 how Codex is correctly kept out of Builder dispatch.
 
-**Want to skip both of those for now?** That is exactly what
-[tier-3 generic passthrough](#tier-3-generic-passthrough) is for, and it does
-**not** need a hand-written adapter at all. Since #8671 the tier-3 route is a
-manifest edit:
-
-1. Write `defaults/runtimes/<name>.json` with every capability `"no"`
-   (including `worktreeIsolation: "no"`, explicitly) — that is what refuses
-   Builder/Doctor with no parity doc required — plus a `launch` object
-   carrying the CLI's headless shape (`cliBin`, `promptFlag`, `extraArgs`,
-   and whichever of `modelFlag`/`modelEnv`/`effortFlag`/`effortValuePrefix`
-   apply). The [tier-3 section](#tier-3-generic-passthrough) has the full
-   closed schema; an unrecognized key there fails closed with exit 78.
-2. Add the three-line exec stub `defaults/scripts/spawn-<name>.sh`, whose
-   only content is `exec "$_SCRIPT_DIR/spawn-generic-launch.sh" <name> "$@"`
-   — it exists solely because `spawn-worker.sh` resolves runtimes by script
-   name. Copy `spawn-aider.sh` verbatim and change the one word.
-
-None of the four `spawn-codex.sh` lessons above need re-deriving for a tier-3
-CLI: flag translation, `nice` re-exec, and stdin neutralization all already
-live in the shared `spawn-generic.sh`, and the per-CLI differences those
-lessons produced (which flag carries the prompt, whether effort rides a `-c`
-key) are exactly what the manifest's `launch` object now encodes as data.
-
-Use tier-3 to try a CLI against a read-only role first; write the tier-2
-artifacts only once you are ready to trust it more broadly.
+**Want to skip both of those for now?** Use
+[Tier 3: generic passthrough](#tier-3-generic-passthrough) — it provides the
+manifest + exec-stub recipe and closed `launch` schema, and `spawn-generic.sh`
+already handles the flag translation, `nice` re-exec, and stdin neutralization
+lessons above. See [7. Capability declaration](#7-capability-declaration) for
+which roles an unverified tier-3 manifest admits (such as Curator) and what is
+needed to qualify for Judge, Builder, or Doctor; write the tier-2 artifacts
+only once you are ready to promote the runtime.
 
 ### Unknown-runtime failure (exit 78)
 
@@ -1730,9 +2359,12 @@ unknown to known did not weaken this guard for other names.)
 
 Containers as a session-persistence and containment boundary for worker
 runtimes — per-account persistent session containers for runtimes with
-mutable interactive auth (Codex), per-sweep ephemeral containers for
-stateless-auth runtimes (Claude, Pi/OpenCode) — are specified in
-[ADR-0017: Session-Container Architecture](https://github.com/rjwalters/loom/blob/main/docs/adr/0017-session-container-architecture.md)
+mutable interactive auth (Codex) and, opt-in per account, for Claude
+([below](#claude-per-seat-session-containers-issue-14371)) and OpenCode
+([below](#opencode-per-seat-session-containers-issue-14370)); per-sweep
+ephemeral containers for stateless-auth runtimes (Claude by default,
+Pi/OpenCode) — are specified in
+[ADR-0017: Session-Container Architecture](https://github.com/2AMLogic/loom/blob/main/docs/adr/0017-session-container-architecture.md)
 (epic #6896). Both container lifetimes dispatch through the existing
 `spawn-worker.sh` → `spawn-<runtime>.sh` seam described above with **no new
 dispatch path**; this doc's seven contract points are unchanged by that ADR.
@@ -1740,31 +2372,215 @@ This is a pointer only — no contract-point changes ship with it.
 
 | Runtime | Lifetime | Image | Enable with | Telemetry `containment=` |
 |---|---|---|---|---|
-| Claude | per-sweep **ephemeral** | `ghcr.io/rjwalters/loom-worker` | `runtimes.containment.enabled: true` (#7429) | `claude-ephemeral` |
-| Codex | per-account **persistent session** | `ghcr.io/rjwalters/loom-worker-session` | ADR-0017 Phase 2 | — |
-| Pi, OpenCode | per-sweep **ephemeral** | `ghcr.io/rjwalters/loom-worker-native` | `runtimes.containment.native: "ephemeral"` (#8403) | `native-ephemeral` |
+| Claude | per-sweep **ephemeral** | `ghcr.io/2amlogic/loom-worker` | `runtimes.containment.enabled: true` (#7429) | `claude-ephemeral` |
+| Claude | per-seat **persistent session** (opt-in per account) | `ghcr.io/2amlogic/loom-worker-session` (or the `accounts.session.image` override, #14019) | `loom-daemon accounts session start <name> --provider claude` (#14371) | `claude-session` |
+| Codex | per-account **persistent session** | `ghcr.io/2amlogic/loom-worker-session` | ADR-0017 Phase 2 | — |
+| Pi, OpenCode | per-sweep **ephemeral** | `ghcr.io/2amlogic/loom-worker-native` | `runtimes.containment.native: "ephemeral"` (#8403) | `native-ephemeral` |
+| OpenCode | per-seat **persistent session** (opt-in per launch) | a **derived** `loom-worker-session` image that installs the OpenCode CLI (the stock one ships none) | `accounts session start <name> --provider opencode`, then a launch naming it with `LOOM_ACCOUNT_PROVIDER=opencode` + `LOOM_ACCOUNT_NAME=<name>` (#14370) | `opencode-session` |
 
-#### Why native harnesses do NOT reuse Codex's session container
+#### Claude per-seat session containers (issue #14371)
 
-The per-account session container exists for exactly one reason: Codex's
-`CODEX_HOME/auth.json` is a **mutable OAuth refresh chain**. A refresh rotates
-the stored credential in place, so the chain needs exactly one owning process —
-a second concurrent owner invalidates the first — and container *persistence*
-is what gives it that owner.
+The operator ruled that every runtime's steps may run in one
+operator-built session image with **one login per container**. For Claude that
+is a *seat*: a Claude token-pool account whose persistent container
+`loom-claude-session-<name>` is managed like Codex's `loom-codex-session-<name>`
+and started from the same session image. It is a second **opt-in** shape beside
+`claude-ephemeral`, not a replacement, and it adds no dispatch path.
+
+**How a step reaches a seat.** `spawn-claude.sh` runs the existing token
+selector first (bad-token skipping, `.ranking`, `.allowlist`, then random). Only
+if the *selected* account is a registered seat does it `exec`
+`loom-daemon session-exec claude-seat`, which runs `spawn-claude.sh` inside that
+seat's container through the same supervised `docker exec` transport Codex uses.
+So seat selection is the pool selector's choice of account; there is no second
+selector and no in-container pool read. An exhausted or dead account is skipped
+exactly as on the host, and an empty or fully-excluded pool still exits `78`
+(`EX_CONFIG`) before any container is touched. A selected seat that is stopped,
+missing the workspace mount, or on an incompatible `session-exec` protocol
+**refuses the step** (named reason, no silent fall back to host dispatch). A
+credential-proxied dispatch is also refused for a seat, because the token must
+travel in the exec's process environment.
+
+**What lives where.**
+
+| | Per-sweep ephemeral (`claude-ephemeral`) | Per-seat session (`claude-session`) |
+|---|---|---|
+| Lifetime | one sweep, then removed | persistent; survives steps, daemon restarts, host reboots |
+| Token | process env, pool re-read inside the container | process env of the `docker exec` only; the pool is never mounted and the token is on no container path |
+| Claude state (config, sessions, transcripts) | clean filesystem per sweep | the seat's own `<seat root>/<name>/home`, mounted at `/home/loom/.claude`; two seats share no directory |
+| Resource limits | per-sweep CPU / memory cgroup payload | none per seat today (a seat is shared by that account's steps) |
+| Operator surface | none (config flag) | `accounts session start`, `stop`, `status` with `--provider claude`; `accounts list --provider claude` |
+
+What each shape costs: ephemeral pays a container create and teardown per sweep
+and gives up cross-step state; a seat pays an idle persistent container per
+enrolled account plus lifecycle operations (start, stop, recreate when the
+image rolls — #14112 will automate that), and its filesystem is **not** clean
+between steps. Which one starts a step sooner is measured, not assumed: a seat
+step's stderr log carries `# LOOM_SEAT_DISPATCH dispatched_at=<RFC 3339>` (the
+instant before `docker exec` is spawned) and `# LOOM_SEAT_FIRST_ACTIVITY
+dispatched_at=<..> first_activity_at=<..> elapsed_ms=<n>` (the first byte the
+worker writes to stderr; `first_activity_at=none` if it never wrote one).
+Stdout is not observable by the supervisor, so first activity is a stderr
+signal, not a first-model-token signal.
+
+**Telemetry.** The `# LOOM_DISPATCH_MODE` marker for a seat step reads
+`containment=claude-session` and adds `container_id=` and `image_digest=`
+(`sha256:…`) of the container instance the step was bound to, so a run record
+names the exact container and image. `accounts list --provider claude` and
+`accounts session status <name> --provider claude` show each seat's runtime,
+containment, container and image.
+
+**The Claude CLI in the image.** The session image does not install Claude
+itself: it is `FROM` the `loom-worker` image at the same release tag, which
+installs the CLI with `claude.ai/install.sh`. The CLI version is therefore the
+one that install served when that base image was built, and the image tag pins
+the pair together; it is **not** separately version-pinned. That follows
+`.github/workflows/harness-pins.yml`, which keeps Claude Code out of the pinned
+harnesses on purpose (the fleet tracks latest). Whether the in-container CLI
+self-updates past the built version is not asserted here.
+
+**Relation to the #7767 soak.** #7767 gates flipping the *fleet default* of
+`runtimes.containment.enabled` (the `claude-ephemeral` shape) on soak evidence.
+Per-seat sessions are opt-in per account, flip no default, and neither consume
+nor count toward those criteria; because the `containment=` value differs,
+soak data for one shape cannot be mistaken for the other. #7767 stays blocked
+on its own evidence.
+
+**Status.** Registration, supervised dispatch, selection, isolation and the
+fake-Docker/image-smoke tests are merged (#14499, #14596). A provider-backed
+Builder step inside a real seat on a fleet host has not been run as part of this
+documentation change.
+
+#### OpenCode per-seat session containers (issue #14370)
+
+The same ruling gives OpenCode a seat. It is a third **opt-in** shape beside
+uncontained dispatch (the default) and `native-ephemeral`, adds no dispatch
+path, and changes no default.
+
+**What a seat is.** A Claude or Codex seat wraps an account another pool
+already holds. OpenCode has no OAuth-account pool — its logins live in
+`$XDG_DATA_HOME/opencode/auth.json`, written by `opencode auth login` inside
+the harness — so an OpenCode seat **is** the account:
+`loom-daemon accounts session start <name> --provider opencode` registers
+`<name>` and starts its container `loom-opencode-session-<name>`; the operator
+logs in once inside it (`docker exec -it loom-opencode-session-<name>
+opencode auth login`, or the tmux attach) and every later step in that seat
+reads the same login. `stop`, `status` and `accounts list --provider opencode`
+work as for Claude; `list` shows registered seats only, since there is no pool
+of unregistered accounts to show beside them. `LOOM_OPENCODE_SEAT_ROOT`
+overrides the seat-state root (default `~/.loom/opencode-seats`; empty
+disables seats).
+
+**The CLI is verified, never installed.** The stock session image is `FROM`
+`loom-worker` and ships no OpenCode CLI; the operator's **derived** image
+carries it ([`docker/session/README.md` § Derived session
+images](https://github.com/2AMLogic/loom/blob/main/docker/session/README.md#derived-session-images-and-extra-read-only-mounts-issue-14019))
+at the version `guardrail-parity-native.md` records as tested, with
+auto-update off (`OPENCODE_DISABLE_AUTOUPDATE=1` is set on the container).
+`start` runs `opencode --version` once in a throwaway container from the image
+and refuses to create a seat from an image whose CLI is missing or outside the
+guarded range, through the same parser the launch-time probe uses
+(`worker_spawn::opencode_version`). Plumbing-side installs would reintroduce
+the host-style drift the one-image rule exists to end. Point
+`accounts.session.image` (or `--image`) at the derived image; the stock image
+is refused with a message saying so.
+
+**What lives where.**
+
+| | Uncontained (default) | Per-sweep ephemeral (`native-ephemeral`) | Per-seat session (`opencode-session`) |
+|---|---|---|---|
+| Lifetime | none | one sweep, then removed | persistent; survives steps, daemon restarts, host reboots |
+| `XDG_DATA_HOME` (session store, `auth.json`) | relocated per launch by the guarded binding | per-launch path in the container's writable layer | the seat's own `<seat root>/<name>/data`, mounted at `/home/loom/.loom-opencode-seat/data`; two seats share no directory |
+| `XDG_CONFIG_HOME` | relocated per launch | per-launch path | the seat's own `<seat root>/<name>/config`, mounted at `/home/loom/.loom-opencode-seat/config` |
+| `XDG_STATE_HOME`, `XDG_CACHE_HOME` | relocated per launch | per-launch path | container-local defaults; shared by the seat's steps, lost at recreate |
+| Login | a `LOOM_NATIVE_AUTH_FILE` snapshot, copied per launch, or an env credential | credential forwarded by name; no login on disk | the seat's `auth.json`; **no** `LOOM_NATIVE_AUTH_FILE` (refused) |
+| API-key credential | process env | `-e NAME` at `docker run` | `--env NAME` on the `docker exec` only |
+| Guarded tool binding | `native_tools::provision`, per launch | the same, inside the container | the same, inside the seat; its plugin tree is per seat |
+| Workspace | host | parity-mounted read-write | parity-mounted read-write, narrowed to registered repositories |
+| Operator surface | none | config flag | `accounts session start`, `stop`, `status` with `--provider opencode`; `accounts list --provider opencode` |
+
+**How a step reaches a seat.** The Claude seat is chosen by the token pool's
+selector; an OpenCode launch has no OAuth account to select, so the
+dispatcher names the seat with the identity pair the Codex path already uses:
+`LOOM_ACCOUNT_PROVIDER=opencode` + `LOOM_ACCOUNT_NAME=<seat>`. With it,
+`spawn-worker` admits the launch and selects its model profile on the host as
+usual, then `exec`s `loom-daemon session-exec opencode-seat`, which runs
+`spawn-worker.sh` inside the seat through the same supervised `docker exec`
+transport Codex and Claude use. The in-container copy re-runs the preflight
+there (the recursion sentinel `LOOM_SPAWN_CONTAINERIZED=1` keeps it from
+routing to the seat again). The profile's credential variables ride as bare
+`--env NAME` entries — the same names the ephemeral shape forwards by name —
+and never as a value on argv. A seat does not support the LLM gateway
+(`LOOM_LLM_GATEWAY_PROFILES`), credential substitution (`credentialProxy`),
+or `LOOM_NATIVE_AUTH_FILE`; each refuses the launch with a message naming it.
+A launch that names a seat which is not registered, or names none while
+`LOOM_ACCOUNT_PROVIDER=opencode` is set, **refuses the step** (`78`) rather
+than falling back to the host. Without the identity pair the launch is
+byte-for-byte what it was.
+
+**Telemetry.** The host writes `# LOOM_SEAT seat=<name>
+container=loom-opencode-session-<name> containment=opencode-session` to the
+launch log; the supervisor writes `# LOOM_SEAT_DISPATCH dispatched_at=<RFC
+3339>` and `# LOOM_SEAT_FIRST_ACTIVITY dispatched_at=<..>
+first_activity_at=<..> elapsed_ms=<n>` (the Claude seat's markers, unchanged),
+and binds the launch record to the inspected instance: `# LOOM_DISPATCH_MODE
+mode=container image=<image> cpus=none memory=none
+containment=opencode-session container_id=<id> image_digest=sha256:…`. A run
+record therefore names the seat, the exact container and the image, and
+carries dispatch and first-activity time, so start time host-against-container
+can be recomputed from run records. First activity is a stderr signal, as for
+Claude.
+
+**Parity with the uncontained native path** is listed in
+[`guardrail-parity-native.md` § OpenCode under a per-seat session
+container](guardrail-parity-native.md#opencode-under-a-per-seat-session-container-issue-14370).
+
+#### Why native harnesses do not reuse Codex's session container by default
+
+Two things are true at once, and the choice between the shapes is made per
+account, not per runtime.
+
+**Why the default is not a session container.** The per-account session
+container was built for exactly one reason: Codex's `CODEX_HOME/auth.json` is
+a **mutable OAuth refresh chain**. A refresh rotates the stored credential in
+place, so the chain needs exactly one owning process — a second concurrent
+owner invalidates the first — and container *persistence* is what gives it
+that owner.
 
 An API-key subscription has no refresh chain. There is no rotating stored
-credential, nothing to own, and therefore nothing for persistence to buy. The
-key is injected as container **env** at `docker run` time (by NAME, `-e VAR`
-with no `=value`, so it is read live from the dispatching process's own
-environment and never appears in the container's argv) and exists nowhere on
-the container's filesystem — not in a profile directory, not in a mounted
-volume, not in a config file.
+credential, nothing to own, and therefore nothing for persistence to buy on
+that score. The key is injected as container **env** at `docker run` time (by
+NAME, `-e VAR` with no `=value`, so it is read live from the dispatching
+process's own environment and never appears in the container's argv) and
+exists nowhere on the container's filesystem — not in a profile directory, not
+in a mounted volume, not in a config file. Reusing the session shape for such
+an account would cost both properties the ephemeral shape gives for free — a
+guaranteed-clean filesystem per sweep and a hard teardown at sweep end — in
+exchange for solving a problem the account does not have. So the default for
+native harnesses stays uncontained, and `native-ephemeral` stays the opt-in
+contained default.
 
-Reusing the session shape here would therefore cost both of the properties the
-ephemeral shape gives for free — a guaranteed-clean filesystem per sweep, and a
-hard teardown at sweep end — in exchange for solving a problem native harnesses
-do not have. The two images differ by **lifetime**, not by which CLI they
-install; see [`docker/native/README.md`](https://github.com/rjwalters/loom/blob/main/docker/native/README.md).
+**Why that argument no longer decides it.** It is an argument about *auth*,
+and it only holds for an account whose credential is a stateless API key. It
+does not hold for an OpenCode OAuth login — `auth.json` written by
+`opencode auth login` is a refresh chain of exactly the Codex kind — and it
+says nothing about the operator's reason for the per-seat shape, which is a
+different property: **one image for every runtime, one login per container**,
+so a new provider becomes a login in a container rather than host setup.
+For an account where that property is worth an idle
+persistent container and lifecycle operations, the seat is the right shape;
+for an API-key account it usually is not. The decision is therefore made per
+account — a launch names a seat with `LOOM_ACCOUNT_PROVIDER=opencode` +
+`LOOM_ACCOUNT_NAME` or it does not — and nothing flips by default. The two
+images still differ by **lifetime** and by which CLI they carry, not by the
+dispatch path; see [`docker/native/README.md`](https://github.com/2AMLogic/loom/blob/main/docker/native/README.md)
+and [`docker/session/README.md`](https://github.com/2AMLogic/loom/blob/main/docker/session/README.md).
+
+**Status.** Registration, supervised dispatch, the image CLI check, routing and
+their unit tests are in place. A `LOOM_RUNTIME=opencode` canary (#8362) inside
+a real seat, the two-seat `docker inspect` comparison and the post-run
+credential scan are out-of-band criteria on #14370 and have not been run as
+part of this change.
 
 ### Native-harness ephemeral containment (issue #8403, epic #6896 Phase 3)
 
@@ -1793,7 +2609,7 @@ purpose. That flag selects the `loom-worker` base image, which ships no Node and
 therefore neither native CLI, so inheriting it would dispatch a native sweep
 into an image that cannot run it. The image resolves
 `LOOM_NATIVE_CONTAINER_IMAGE` env → `runtimes.containment.nativeImage` config →
-`ghcr.io/rjwalters/loom-worker-native:latest`.
+`ghcr.io/2amlogic/loom-worker-native:latest`.
 
 **Mechanism.** The same one `spawn-claude.sh` uses — re-exec the dispatcher
 inside a `docker run`, guarded by the shared `LOOM_SPAWN_CONTAINERIZED=1`
@@ -1917,8 +2733,9 @@ stays env-passthrough even with the flag on.
   Validated at profile-selection time; userinfo, a query and a fragment are
   refused rather than normalised away.
 - `header` — `authorization-bearer` (Claude Code's `ANTHROPIC_AUTH_TOKEN`
-  shape, and most OpenAI-compatible endpoints) or `x-api-key` (Anthropic's
-  native API-key header).
+  shape, and most OpenAI-compatible endpoints), `x-api-key` (Anthropic's
+  native API-key header) or `x-goog-api-key` (the Google Gemini API-key
+  header).
 - `baseUrlEnv` — the environment variables set to the proxy's own base URL.
   Use this when the harness reads its base URL from the environment
   (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, …).
@@ -1930,10 +2747,12 @@ stays env-passthrough even with the flag on.
   the only harness with a config contract this writes, so the field is
   **inert on any other runtime** — dropped from the selection at resolution,
   so a profile may declare it for its OpenCode binding while its other
-  bindings keep launching. It is also refused on an armed **contained**
-  launch: that config is provisioned inside the container, where the
-  host-side launcher cannot patch it, so a contained OpenCode launch is
-  re-pointed with `baseUrlEnv`.
+  bindings keep launching. On an armed **contained** OpenCode launch the
+  config is provisioned inside the container, where the host-side launcher
+  cannot patch it, so the host hands the proxy's container-reachable base
+  URL to the in-container copy as a *required* internal worker argument
+  (`--egress-proxy-base-url`, issue #15527) and that copy applies the same
+  patch after provisioning (see "Contained OpenCode launches" below).
 
 The bundled `zai-flash` profile proxies Z.ai's coding-plan endpoint through
 the OpenCode harness this way (`upstream: https://api.z.ai/api/coding/paas/v4`,
@@ -1943,6 +2762,37 @@ operator turns `credentialProxy` on (issue #11300). That profile also binds
 no `baseUrlEnv`, so with the flag on a `pi` launch of it fails closed —
 arming a proxy the harness would not follow would send the placeholder to
 the real upstream — and with the flag off it launches unchanged.
+
+**Contained OpenCode launches (issue #15527).** With both switches on
+(`runtimes.containment.native = "ephemeral"` and `credentialProxy = true`),
+a contained OpenCode launch of a `baseUrlConfig` profile — the bundled
+`zai-flash` and `zai-full` — is armed on the host like any other proxied
+launch: the real credential is resolved on the host, `docker run` carries
+the same per-launch placeholder under every credential name
+(`ZAI_API_KEY` and `ZHIPU_API_KEY`) and forwards neither by name, and the
+listener stays host-side. The launcher then appends
+`--egress-proxy-base-url <http://host:port>` to the worker argv of the
+contained re-exec. Inside the container, before any prompt expansion or
+harness provisioning, the worker validates the handoff and, once the OpenCode
+config is provisioned (guarded role or free-form launch, with or without a
+provider block in the profile), sets
+`provider.<id>.options.<baseUrlConfig>` on the selected provider to that URL;
+the rest of `OPENCODE_CONFIG_CONTENT` is left alone.
+
+The handoff fails closed (exit 78, before the harness starts) when it is:
+given anywhere but the contained re-exec; given for a runtime other than
+`opencode`, a profile with no `baseUrlConfig`, or a gateway-routed launch;
+not exactly `http://<host>:<port>`; or paired with a credential that is not
+the host's placeholder. **Mixed versions:** the argument is required, not
+advisory. A `loom-daemon` inside the image that predates it rejects the
+unknown option (`unsupported worker option`, exit 78) before it reads a
+credential or builds a harness command, so an old image yields an explicit
+configuration error and never a launch that looks proxied but is not. Rebuild
+or republish the worker image alongside the host when enabling this path.
+Unproxied launches, uncontained proxied launches (loopback-bound, patched by
+the launcher itself) and a `pi` selection of the same profiles behave as
+before; `pi` with the proxy on still refuses, because the bundled profiles
+declare no `baseUrlEnv` for it.
 
 **Uncontained native launches.** The same substitution is available without
 containment, on the same switch and the same per-profile opt-in: a native
@@ -2208,7 +3058,7 @@ adapter (not the `spawn-worker.sh` seam) decides whether "spawn" means
   "runtimes": {
     "containment": {
       "enabled": true,
-      "image": "ghcr.io/rjwalters/loom-worker:latest"
+      "image": "ghcr.io/2amlogic/loom-worker:latest"
     }
   }
 }
@@ -2222,7 +3072,7 @@ adapter (not the `spawn-worker.sh` seam) decides whether "spawn" means
 
 The image is resolved the same way (`LOOM_SWEEP_CONTAINER_IMAGE` env →
 `runtimes.containment.image` config → default
-`ghcr.io/rjwalters/loom-worker:latest`).
+`ghcr.io/2amlogic/loom-worker:latest`).
 
 **Mechanism.** When enabled, `spawn-claude.sh` re-execs *itself* inside
 `docker run <image> <workspace>/.loom/scripts/spawn-claude.sh <original args>`,
@@ -2231,7 +3081,7 @@ re-exec'd copy runs the ordinary (now-"bare-metal-inside-a-box") dispatch
 path straight through — CPU quota (advisory-only, same as any host with no
 reachable `systemd --user` manager), sleep-inhibit, and token selection all
 execute again, this time *inside* the container. This is deliberate, not
-incidental: it is the reason [`docker/worker/MOUNT-CONTRACT.md`](https://github.com/rjwalters/loom/blob/main/docker/worker/MOUNT-CONTRACT.md)
+incidental: it is the reason [`docker/worker/MOUNT-CONTRACT.md`](https://github.com/2AMLogic/loom/blob/main/docker/worker/MOUNT-CONTRACT.md)
 §2 can say a worker container reads a token "via the existing rotation logic
 in `spawn-claude.sh`" — there is only one implementation of that logic, ever.
 Niceness is the one exception: the host-side `LOOM_SWEEP_NICED` sentinel is
@@ -2469,7 +3319,7 @@ container as a **job spec** sent to a host-level executor, over the
 Pointer only — none of this doc's seven contract points change. The seam sits
 *beside* worker dispatch, not inside it: `spawn-worker.sh` still decides what
 a worker is, and a job is something a worker asks for while it runs. Job
-mounts follow the same [`MOUNT-CONTRACT.md`](https://github.com/rjwalters/loom/blob/main/docker/worker/MOUNT-CONTRACT.md)
+mounts follow the same [`MOUNT-CONTRACT.md`](https://github.com/2AMLogic/loom/blob/main/docker/worker/MOUNT-CONTRACT.md)
 §1 path-parity rule containerized dispatch does, and job resource limits
 mirror the per-sweep `--cpus`/`--memory` shape above. Migrating the
 docker-requiring callers (build-gate, sim/build wrappers) onto the seam is
@@ -2483,7 +3333,7 @@ sessions, never persisted) and user-scope `~/.claude/settings.json` entries; the
 project file stays repo-owned, and resync only reports hooks it does not wire
 (`report_unwired_hooks`). A hook that no non-mutating surface can carry is not
 delivered. Conflict, uninstall, malformed-file and upgrade behaviour are in
-[ADR-0026](https://github.com/rjwalters/loom/blob/main/docs/adr/0026-consumer-hook-settings-ownership.md).
+[ADR-0026](https://github.com/2AMLogic/loom/blob/main/docs/adr/0026-consumer-hook-settings-ownership.md).
 
 ## Fork mapping table
 
@@ -2499,7 +3349,7 @@ collaboration:
 | #15 | Codex runner | **1. Spawn** — Codex's `spawn-<runtime>.sh` implementation | **landed** as `defaults/scripts/spawn-codex.sh` (#4468). Ported, not cherry-picked: token-pool auth deferred to Phase 4, `--full-auto`/`-a` replaced (absent on `codex exec` 0.146.0), and the skip-permissions → sandbox mapping deliberately diverges (see the parity doc). |
 | #16 | `.codex/` config | **5. Instruction format** — Codex's config/instruction file set | **landed for the pooled case** (#8672) as `loom-daemon accounts provision`: a pooled `CODEX_HOME` is populated from the operator's own `~/.codex` per a per-provider sharing table (symlink capability/session trees, copy `AGENTS.md`, key-merge `config.toml` under a credential/identity denylist, never touch `auth.json` or per-project trust state), with a `<profile>/.loom-profile.json` ledger so a local edit inside a profile wins forever. See [`codex-profile-provisioning.md`](codex-profile-provisioning.md). Generating a repo's `.codex/` config from single source (the `AGENTS.md` codegen analogue) is still a separate issue. |
 | #20, #40 | `GUARDRAIL-PARITY.md` guardrail parity | **6. Permission / sandbox mapping** — the parity-doc requirement | **landed** as [`guardrail-parity-codex.md`](guardrail-parity-codex.md) (#4468), re-verified against 0.146.0 — several fork claims no longer hold and are corrected there |
-| #8 | `AGENTS.md` codegen | **5. Instruction format** — single-source instruction generation | **landed** (#4479) as a *generator* (`defaults/scripts/generate-agents-md.sh`) that extracts `agents-md:include` ranges from `defaults/.loom/CLAUDE.md` — not the fork's hand-authored static file (that would violate this repo's single-source non-goal). CI `check-agents-md-sync.sh` keeps the checked-in `defaults/.loom/AGENTS.md` in sync; scaffolding installs the root pointer + `.loom/AGENTS.md` full guide. |
+| #8 | `AGENTS.md` codegen | **5. Instruction format** — single-source instruction generation | **landed** (#4479) as a *generator* (`scripts/generate-agents-md.sh`) that extracts `agents-md:include` ranges from `defaults/.loom/CLAUDE.md` — not the fork's hand-authored static file (that would violate this repo's single-source non-goal). CI `check-agents-md-sync.sh` keeps the checked-in `defaults/.loom/AGENTS.md` in sync; scaffolding installs the root pointer + `.loom/AGENTS.md` full guide. |
 | #12, #17 | Provider-aware account pool (per-account provider, waterfall fill, `CODEX_HOME` rotation) | **4. Usage accounting** — provider-aware selection consuming the pool signals | Phase 4. #4468 ships only single-profile `CODEX_HOME` passthrough — no pool, no rotation, no bad-token marking. |
 | #14 | Reusable CI role workflow (`loom-role.yml`) parameterized by runtime | Cross-cutting — the tier-2 CI gate every non-Claude adapter must pass | partially landed: Codex has its own `codex-adapter-smoke` leg in `ci.yml` (#4468); the parameterized reusable workflow is not adopted |
 | #59 | Finding: native Codex agents prohibited for Loom lifecycles | **6/7. Constraint** — encoded in the parity doc + capability matrix | **landed** — recorded as residual gap 9 in the parity doc; `codex.json` declares `subagents: "no"` |
@@ -2531,7 +3381,7 @@ collaboration:
   `defaults/runtimes/aider.json` worked example, and the capability-manifest
   gate this section documents. Adapted from a survey of
   [stablyai/orca](https://github.com/stablyai/orca)
-  ([survey-orca-2026-07-31.md](https://github.com/rjwalters/loom/blob/main/.loom/docs/survey-orca-2026-07-31.md),
+  ([survey-orca-2026-07-31.md](https://github.com/2AMLogic/loom/blob/main/.loom/docs/survey-orca-2026-07-31.md),
   idea 5), filed from #4775.
 - **#8671** — the tier-3 launch shape (`cliBin`, `promptFlag`, `extraArgs`,
   `modelFlag`/`modelEnv`, `effortFlag`/`effortValuePrefix`) moved out of
@@ -2540,9 +3390,9 @@ collaboration:
   `spawn-generic-launch.sh`. Field set seeded from
   [superset-sh/superset](https://github.com/superset-sh/superset)'s
   declarative registry (21 coding CLIs), used as a reference table only.
-- [ADR-0012: Multi-Runtime Worker Support via a Runtime Adapter Contract](https://github.com/rjwalters/loom/blob/main/docs/adr/0012-runtime-adapter-contract.md).
+- [ADR-0012: Multi-Runtime Worker Support via a Runtime Adapter Contract](https://github.com/2AMLogic/loom/blob/main/docs/adr/0012-runtime-adapter-contract.md).
 - Fork: https://github.com/gpeyton/loom · `AGENTS.md` standard: https://agents.md
-- [`docker/worker/MOUNT-CONTRACT.md`](https://github.com/rjwalters/loom/blob/main/docker/worker/MOUNT-CONTRACT.md) —
+- [`docker/worker/MOUNT-CONTRACT.md`](https://github.com/2AMLogic/loom/blob/main/docker/worker/MOUNT-CONTRACT.md) —
   the normative container mount contract (path parity, secrets, uid mapping,
   build-cache placement) for anything that dispatches a worker runtime inside
-  a `ghcr.io/rjwalters/loom-worker`-derived container (epic #6896).
+  a `ghcr.io/2amlogic/loom-worker`-derived container (epic #6896).

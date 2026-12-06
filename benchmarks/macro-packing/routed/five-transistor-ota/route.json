@@ -1,0 +1,74 @@
+{
+  "design_id": "five-transistor-ota",
+  "revision": "efaf65fdd35a7f1ce1eb75e78ac45adec2a7539a",
+  "status": "complete",
+  "placement_sha256": "781c2e132b9dd33fdd2c92925da83f12bb6297281da5806b6b0df05a0cdaf34f",
+  "output_sha256": "1ccef26fbe17a788928d4ac18c0bb2ad4bae1e058aa4c3a92c7780d4ffaad35d",
+  "unrouted_nets": [],
+  "nets": [
+    {
+      "net": "TAIL_A",
+      "pins": [
+        {
+          "block": "tail",
+          "port": "U0_D"
+        },
+        {
+          "block": "diffpair",
+          "port": "Q1_1_S"
+        }
+      ],
+      "status": "routed",
+      "routed": true,
+      "landed_on_block": true
+    },
+    {
+      "net": "TAIL_B",
+      "pins": [
+        {
+          "block": "tail",
+          "port": "U0_D"
+        },
+        {
+          "block": "diffpair",
+          "port": "Q2_1_S"
+        }
+      ],
+      "status": "routed",
+      "routed": true,
+      "landed_on_block": true
+    },
+    {
+      "net": "N1",
+      "pins": [
+        {
+          "block": "diffpair",
+          "port": "Q1_1_D"
+        },
+        {
+          "block": "mirror",
+          "port": "M1_1_S"
+        }
+      ],
+      "status": "routed",
+      "routed": true,
+      "landed_on_block": true
+    },
+    {
+      "net": "VOUT",
+      "pins": [
+        {
+          "block": "diffpair",
+          "port": "Q2_1_D"
+        },
+        {
+          "block": "mirror",
+          "port": "M2_1_S"
+        }
+      ],
+      "status": "routed",
+      "routed": true,
+      "landed_on_block": true
+    }
+  ]
+}

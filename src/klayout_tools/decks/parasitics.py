@@ -19,6 +19,7 @@ The registry/lookup functions that use these types
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 NOMINAL_CORNER = "nominal"
@@ -200,7 +201,7 @@ class ParasiticsDeck:
     high/low metal sheet-resistance corners live on :class:`LayerRC`.
     ``klt power --deck`` defaults a spec via's ``resistance_ohm`` from ``cuts``
     (issue #3400); ``klt extract --resistance-graph`` resolves each landing's
-    per-cut resistance from ``cuts`` and ``poly_contact`` (issue #6917).
+    per-cut resistance from the inter-metal and device contact rows.
 
     ``poly_contact`` (issue #6917) curates the per-cut resistance of the poly
     contact -- the cut joining ``poly`` to ``metals[0]`` (sky130's licon,
@@ -209,9 +210,10 @@ class ParasiticsDeck:
     *metals* of the stack, and poly is not one, so its ``lower_metal_index``
     is unused here. ``None`` (the default, and every deck that has not
     curated one) keeps a poly landing on the ``via_resistance_unknown``
-    diagnostic rather than an assumed value. The diffusion contacts stay
-    uncurated everywhere: diffusion is a terminal, not a landing, in the
-    shipped decks.
+    diagnostic rather than an assumed value. ``diffusion_contacts`` pairs each
+    characterized MOS source/drain role (``nfet_sd`` or ``pfet_sd``) with its
+    contact to ``metals[0]``. These rows are independent of diffusion sheet
+    resistance and junction capacitance.
     """
 
     diffusion: LayerRC | None = None
@@ -222,6 +224,7 @@ class ParasiticsDeck:
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
+    diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
 
 def describe_cut_resistance_gaps(
@@ -258,3 +261,40 @@ class InvalidDeckOptionError(Exception):
     a traceback), the same treatment it already gives
     :class:`UnknownExtractionDeckError`.
     """
+
+
+def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """Device recognition uses its own options independently of RC extraction."""
+    if options is None or "parasitic_corner" not in options:
+        return options
+    return {key: value for key, value in options.items() if key != "parasitic_corner"}
+
+
+def parasitic_corner(name: str, options: Mapping[str, str] | None) -> str:
+    """Validate the requested style for this deck, including provenance-only lookups."""
+    corner = (options or {}).get("parasitic_corner", NOMINAL_CORNER)
+    if corner == NOMINAL_CORNER:
+        return corner
+    available = [NOMINAL_CORNER]
+    if name == "gf180mcu":
+        from .gf180mcu_parasitics import CORNER_STYLES
+
+        available.extend(CORNER_STYLES)
+    if corner not in available:
+        raise InvalidDeckOptionError(
+            f"deck '{name}' has no parasitic_corner={corner} "
+            f"(available: {', '.join(available)})"
+        )
+    return corner
+
+
+def resolve_parasitic_corner(
+    name: str, deck: ParasiticsDeck, options: Mapping[str, str] | None
+) -> ParasiticsDeck:
+    """Select coefficients before any geometry is evaluated."""
+    corner = parasitic_corner(name, options)
+    if corner == NOMINAL_CORNER:
+        return deck
+    from .gf180mcu_parasitics import corner_deck
+
+    return corner_deck(deck, corner)

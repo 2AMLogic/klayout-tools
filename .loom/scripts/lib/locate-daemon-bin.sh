@@ -617,7 +617,7 @@ loom_daemon_exec_checked() {
 # The commands loom-tools serves. Others keep resolving the daemon only.
 loom_tools_serves() {
     case "${1:-}" in
-        strip-ansi|checkpoint) return 0 ;;
+        strip-ansi|checkpoint|resolve-model|resolve-role-model) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -647,6 +647,46 @@ loom_locate_tools_bin() {
         [[ -x "$candidate" ]] && { printf '%s\n' "$candidate"; return 0; }
     done < <(_loom_daemon_repo_candidates "$root")
     return 0
+}
+
+# loom_select_lease_bin <repo_root> -- pick the binary the issue lease chain
+# (sweep-lease-publish.sh, sweep-lease-renew.sh, sweep-lease-fence.sh) calls for
+# `forge may-write|trusted-comments|token|check-branch` and `lease renewer`
+# (#14488). Exports $LOOM_DAEMON_BIN, which all three scripts already read as
+# `${LOOM_DAEMON_BIN:-loom-daemon}`, so one decision at the top keeps every later
+# call, the re-exec through `lease renewer sanitize-exec`, and the detached
+# renewal loop on the same binary. Always returns 0 (a lease is evidence).
+#   1. $LOOM_DAEMON_BIN already set: a caller pinned it. `loom-tools lease
+#      ensure` and `loom-daemon lease ensure` both pin the binary that is
+#      running them, so the whole chain stays on the route that was selected.
+#   2. A `loom-daemon` on PATH and $LOOM_MODE not "session": leave it unset, so
+#      a fleet host keeps resolving exactly what it did before. The wrapper
+#      switch-over (#14398) is what makes the tools binary preferred.
+#   3. Otherwise `loom-tools` (see loom_locate_tools_bin), but only one that
+#      answers `lease renewer --help`: an older loom-tools without the lease
+#      verbs would turn every call into a failure. Not found: left unset.
+loom_select_lease_bin() {
+    local root="${1:-$PWD}" tools=""
+    [[ -z "${LOOM_DAEMON_BIN:-}" ]] || return 0
+    if [[ "${LOOM_MODE:-}" != "session" ]] && command -v loom-daemon > /dev/null 2>&1; then
+        return 0
+    fi
+    tools="$(loom_locate_tools_bin "$root")"
+    if [[ -n "$tools" ]] && "$tools" lease renewer --help > /dev/null 2>&1; then
+        LOOM_DAEMON_BIN="$tools"
+        export LOOM_DAEMON_BIN
+    fi
+    return 0
+}
+
+# Put the tools process's mode gate in front of the lease scripts' GETs.
+# A daemon or older tools binary keeps the script's existing read adapter.
+loom_select_lease_read() {
+    local bin="${LOOM_DAEMON_BIN:-loom-daemon}"
+    if [[ "${bin##*/}" == loom-tools ]] && "$bin" lease read --help > /dev/null 2>&1; then
+        # shellcheck disable=SC2034  # consumed by the three sweep-lease scripts
+        LEASE_READ_API=("$bin" lease read)
+    fi
 }
 
 # loom_tools_daemon_fallback_allowed -- 0 unless explicitly or session-disabled.
@@ -691,6 +731,50 @@ loom_locate_slice_bin() {
         fi
     fi
     return 1
+}
+
+# ---------------------------------------------------------------------------
+# DAEMON FIRST, loom-tools AS THE BACKSTOP (#14476, part of #14397)
+# ---------------------------------------------------------------------------
+#
+# The slice order above is tools-first. `worktree.sh` is not on it, on
+# purpose: it delegates to the same family from `loom-daemon worktree-*` on
+# every host that has a daemon, and making the tools binary preferred there is
+# the wrapper switch-over (#14398), which has its own rollout gate (design
+# §7.4). What a tools-only install needs is narrower — the wrapper must not
+# answer NOTHING there. An empty `$_WT_DAEMON_BIN` means "skip" at each of
+# worktree.sh's call sites, so without a backstop `worktree.sh <N>` succeeded
+# with its claim probe, crash cleanup, branch reuse and lease all silently
+# skipped, and `remove` refused outright. That is the same choice
+# `loom_select_lease_bin` made for the lease chain (#14488): a daemon keeps
+# winning exactly as before; loom-tools answers only when none resolves.
+
+# loom_tools_backstops <subcommand> -- whether a wrapper may run
+# <subcommand> on loom-tools when no loom-daemon resolves. The anchors the
+# callers name: `worktree-lock` for worktree.sh's create path (its first
+# delegated call, and the #14474 family's), and the two `loom_exec_script_helper`
+# verbs of that family. `worktree-wip` is NOT here: the snapshot/stash verbs
+# stay on the daemon (design §13.10), so they keep refusing without one.
+loom_tools_backstops() {
+    case "${1:-}" in
+        worktree-lock|worktree-remove|worktree-check) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# loom_tools_backstop_bin <subcommand> [<repo_root>] -- echo the loom-tools
+# that serves <subcommand>, or nothing and return 1. Resolution is
+# loom_locate_tools_bin's, unchanged ($LOOM_TOOLS_BIN, PATH, the machine-level
+# install, a repo build); the `--help` probe skips a loom-tools predating the
+# family, the way loom_select_lease_bin skips one predating `lease renewer`.
+# Silent by design: on a tools-only host this is the steady state, not a
+# transitional fallback worth a trace line on every call.
+loom_tools_backstop_bin() {
+    local sub="$1" root="${2:-}" bin
+    bin="$(loom_locate_tools_bin "$root")"
+    [[ -n "$bin" ]] || return 1
+    "$bin" "$sub" --help >/dev/null 2>&1 || return 1
+    printf '%s\n' "$bin"
 }
 
 # ---------------------------------------------------------------------------

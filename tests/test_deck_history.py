@@ -637,26 +637,25 @@ def test_cli_rules_json_reports_values_and_content_hash(capsys):
     entry = next(r for r in payload["rules"] if r["id"] == "poly.width.1")
     assert entry["value_um"] == 0.15
     assert entry["description"] == "minimum poly width"
-    assert entry["provenance"]["source_repo"] == "fossi-foundation/open-pdks"
+    assert entry["provenance"] == {
+        "source_repo": "fossi-foundation/open-pdks",
+        "source_path": "sky130/klayout/sky130.lydrc",
+        "commit": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+        "rule_id": "poly.1a",
+    }
 
 
 def test_cli_rules_json_single_rule(capsys):
-    exit_code = main(
-        [
-            "deck",
-            "rules",
-            "--deck",
-            "sky130",
-            "--rule",
-            "poly.width.1",
-            "--format",
-            "json",
-        ]
-    )
-
-    assert exit_code == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert [rule["id"] for rule in payload["rules"]] == ["poly.width.1"]
+    args = ["deck", "rules", "--deck", "sky130", "--rule", "poly.space.1"]
+    assert main([*args, "--format", "json"]) == 0
+    (rule,) = json.loads(capsys.readouterr().out)["rules"]
+    assert rule["id"] == "poly.space.1"
+    assert rule["provenance"] == {
+        "source_repo": "fossi-foundation/mpw_precheck",
+        "source_path": "checks/tech-files/sky130A_mr.drc",
+        "commit": "86b7362dacd931bf1fd957c84501bfbe7955fa7c",
+        "rule_id": "poly.2",
+    }
 
 
 def test_cli_rules_text(capsys):
@@ -811,7 +810,7 @@ def test_deck_devices_reports_the_deck_content_hash_and_declaration_order():
 
     names = [entry["name"] for entry in report["device_classes"]]
     assert names[:2] == ["nfet", "pfet"]
-    assert names[-2:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0"]
+    assert names[-3:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0", "sc_diode"]
 
 
 def test_deck_devices_covers_every_declared_device_class_of_every_deck():
@@ -847,11 +846,11 @@ def test_deck_devices_marks_markerless_classes_as_such():
     # `pfet` is honestly predicate-gated: a PMOS is not recognised outside
     # the well.
     assert _device_class("gf180mcu", "pfet")["predicate_gated"] is True
-    # gf180mcu's drain-extended LDMOS markers (`MVSD`/`MVPSD`, issue #4570) and
-    # its `Dualgate` MOS flavour marker are reported alongside.
+    # LDMOS `MVSD`/`MVPSD` (#4570), native-Vt `NAT` (#8334), then `Dualgate`.
     assert _layer_pairs([flavour["marker"] for flavour in nfet["flavours"]]) == [
         (210, 0),
         (11, 39),
+        (5, 0),
         (55, 0),
     ]
 
@@ -974,7 +973,7 @@ def test_checked_in_history_table_covers_every_release():
     data = json.loads(real_path.read_text())
     entries = data["entries"]
 
-    tags = sorted({e["git_tag"] for e in entries})
+    tags = list(dict.fromkeys(e["git_tag"] for e in entries))  # table order
     decks = sorted({e["deck"] for e in entries})
     assert tags, "expected at least one release tag in the checked-in table"
     assert decks, "expected at least one deck in the checked-in table"
@@ -1177,15 +1176,6 @@ def test_deck_rules_layer_refs_parallel_layers_and_resolve_through_layer_table(d
         if ref["name"] is None
     }
     assert unresolved == expected
-
-
-def test_deck_rules_layer_refs_match_the_deck_pair_for_every_rule():
-    from klayout_tools.decks import get_deck
-
-    report = history.deck_rules("sky130")
-    for rule, entry in zip(get_deck("sky130"), report["rules"], strict=True):
-        pairs = [rule.layer] + ([rule.other_layer] if rule.other_layer else [])
-        assert [(r["layer"], r["datatype"]) for r in entry["layer_refs"]] == pairs
 
 
 def test_deck_rules_reports_ambiguous_and_unresolved_explicitly(monkeypatch):

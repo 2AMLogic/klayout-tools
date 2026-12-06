@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch
+from . import _batch_common, sim_batch, sim_batch_resume_status, sim_batch_shard_map
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -80,31 +80,14 @@ def _entry_index(entry: dict[str, Any]) -> int:
     return int(entry.get("index") or 0)
 
 
-def _entry_unit_ids(
-    entry: dict[str, Any],
-    by_id: dict[str, Any],
-    partition: list[list[Any]],
-) -> list[str] | None:
-    """The ordered corner ids one shard map entry's job ran (issue #5775):
-    from the entry's own recorded ``units``, else -- a map written before
-    #5775 -- the one partition slice whose digest matches its recorded
-    ``units_sha256``. ``None`` when the grouping cannot be recovered."""
-    units = entry.get("units")
-    if isinstance(units, list) and all(
-        isinstance(unit, str) and unit in by_id for unit in units
-    ):
-        return list(units)
-    wanted = entry.get("units_sha256")
-    for points in partition:
-        if points and sim_batch._units_digest(points) == wanted:
-            return [point.corner_id for point in points]
-    return None
-
-
 # A harvest's status probe re-reads an unreadable status this many times,
 # pausing between attempts (zero in tests; #7115).
 _STATUS_READ_ATTEMPTS = 3
 _STATUS_READ_BACKOFF_S = 2.0
+
+#: Map states of a shard whose launch never started: `pending` (id minted,
+#: not even submitted) and `submitted`; neither has a `status.json` to read.
+_UNLAUNCHED_SHARD_STATES = frozenset({"pending", "submitted"})
 
 
 def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] | None:
@@ -137,7 +120,6 @@ def _collect_resume_entry(
     entry: dict[str, Any],
     config: sim_batch.BatchConfig,
     by_id: dict[str, Any],
-    partition: list[list[Any]],
     known: frozenset[str] | set[str],
     *,
     netlist_path: str,
@@ -149,21 +131,22 @@ def _collect_resume_entry(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
-    """One entry's disposition and collection (issues #5775, #7115). ``None``
-    unless the entry is a terminal job whose units are genuinely
-    outstanding: an unrecoverable grouping, units the checkpoint already
-    holds, a never-launched (``submitted``) shard and a non-terminal status
-    all stay untouched for the dispatch, each skip but the deliberate
-    submitted/known ones announced on stderr. A terminal entry is collected
-    through the attach machinery: probe, never wait, never launch."""
-    if entry.get("state") == "submitted":
-        # Never launched: no results exist to harvest, and launching is the
-        # dispatch's decision (`launch_if_unlaunched`), never a harvest's (a
-        # shard the map says was submitted is launched, not re-minted, when
-        # the partition is unchanged).
+    """One entry's disposition and collection (#5775, #7115, #8441). ``None``
+    unless the entry is a terminal job whose units are genuinely outstanding:
+    an unrecoverable grouping, units the checkpoint already holds, a shard
+    never launched (``pending``/``submitted``) and a non-terminal status all
+    stay untouched for the dispatch, each skip but the deliberate
+    never-launched/known ones announced on stderr. A terminal entry is
+    collected through the attach machinery on its probe: never wait or launch."""
+    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
+        # Never launched, so there is no status to read (a `pending` shard
+        # has not even uploaded its job, #8441) and no results to harvest;
+        # launching is the dispatch's decision (`launch_if_unlaunched`), never
+        # a harvest's (a shard the map says was submitted is launched, not
+        # re-minted, when the partition is unchanged).
         return None
-    unit_ids = _entry_unit_ids(entry, by_id, partition)
-    if unit_ids is None:
+    unit_ids = sim_batch_shard_map.recorded_units(entry)
+    if unit_ids is None or any(unit not in by_id for unit in unit_ids):
         _skip_notice(entry, "shard grouping not recoverable")
         return None
     if all(unit in known for unit in unit_ids):
@@ -191,6 +174,7 @@ def _collect_resume_entry(
             explicit_points=points,
             request_dir=request_dir,
             attach=True,
+            runner=sim_batch_resume_status.reusing_status(status, job_id),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
@@ -245,7 +229,7 @@ def _mark_map_collected(
 def harvest_resume_shards(
     *,
     artifacts_dir: str,
-    config: sim_batch.BatchConfig,
+    config: sim_batch.BatchConfig | None = None,
     corner_points: list[sim_batch.CornerPoint],
     request: dict[str, Any],
     netlist_path: str,
@@ -263,11 +247,11 @@ def harvest_resume_shards(
 
     One entry at a time -- probe its remote ``status.json`` (an unreadable
     read is retried, #7115), never wait, never launch (a shard the map
-    records ``submitted`` stays for the dispatch, which launches it under
-    the recorded id when the partition is unchanged). A terminal entry is
-    collected through the plain attach
-    machinery (:func:`sim_batch._run_batch_job` with ``attach=True``) and
-    marked ``collected`` in the map; anything else is left alone. Returns
+    records ``pending``/``submitted`` is never probed and stays for the
+    dispatch, which launches a submitted one under the recorded id when the
+    partition is unchanged). A terminal entry is collected through the plain
+    attach machinery (:func:`sim_batch._run_batch_job` with ``attach=True``)
+    and marked ``collected`` in the map; anything else is left alone. Returns
     ``(corners, engine_version, remote_environment)`` -- the corners
     :func:`_record_batch_checkpoint` filters and records (a terminally
     *failed* shard returns unrun corners, which that filter leaves
@@ -284,8 +268,12 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    if config is None:
+        config = sim_batch.resolve_batch_config(
+            request, corner_count=len(corner_points), timeout_s=timeout_s
+        )
     by_id = {point.corner_id: point for point in corner_points}
-    partition = sim_batch._shard_corner_points(corner_points, hosts)
+    recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
     harvested_indexes: list[int] = []
@@ -296,7 +284,6 @@ def harvest_resume_shards(
             entry,
             config,
             by_id,
-            partition,
             known,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -327,10 +314,14 @@ def harvest_resume_shards(
         if environment is None or not environment.get("client_collected_at"):
             continue
         collected_indexes.append(index)
-    if collected_indexes:
+    if collected_indexes or recovered:
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
-    return corners_out, engine_version, {"fleet": fleet} if fleet else None
+    if not fleet:
+        return corners_out, engine_version, None
+    harvested = {"fleet": fleet}
+    _batch_common.set_shared_launch_limit(harvested, fleet)
+    return corners_out, engine_version, harvested
 
 
 def harvest_resume_shard_map(
@@ -358,12 +349,8 @@ def harvest_resume_shard_map(
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
     """
-    config = sim_batch._resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
-    )
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
-        config=config,
         corner_points=corner_points,
         request=request,
         netlist_path=netlist_path,
@@ -468,6 +455,7 @@ def merge_resume_environment(
         for entry in harvested["fleet"]
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
+    _batch_common.set_shared_launch_limit(result, result["fleet"])
     return result
 
 

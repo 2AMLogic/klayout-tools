@@ -23,9 +23,9 @@ is the whole point, not an implementation detail:
 2. **Batch netlisting exits non-zero on success** (edge #1). ``xschem -n -s -q
    -x`` returns a non-zero status after a *successful* export, so the exit
    status is recorded (``xschem.exit_status``) and explicitly **not** the
-   verdict (``xschem.exit_status_trusted: false``). Success is "the expected
-   output file exists and its mtime is at or after the moment we launched
-   xschem" -- see :func:`_resolve_produced_netlist`.
+   verdict (``xschem.exit_status_trusted: false``). Selecting the export requires
+   a fresh output file and no disk-undo failure in xschem's diagnostics
+   -- see :func:`_resolve_produced_netlist`.
 3. **A committed netlist drifts from its schematics silently** (edge #4). The
    netlist is a generated artifact repos commit (so simulation and CI need no
    schematic-capture tool installed), and nothing told them when it went
@@ -36,9 +36,9 @@ is the whole point, not an implementation detail:
 Because of (1), every run is bounded: xschem is launched in its own process
 group and, on timeout, is sent SIGTERM and then -- since a wedged xschem
 ignores SIGTERM -- escalated to SIGKILL on the whole group (see
-:func:`_terminate_escalating`). A timeout is reported as a
-:class:`NetlistError` naming the bound, the escalation, and the known cause,
-never as a silent empty result.
+:func:`klayout_tools.netlist_xschem._terminate_escalating`). A timeout is
+reported as a :class:`NetlistError` naming the bound, the escalation, and the
+known cause, never as a silent empty result.
 
 Issue #55's two sharp edges the first slice deliberately left out (maintainer
 scope-narrowing comment, 2026-10-01) are both now addressed, via #2680:
@@ -59,680 +59,100 @@ scope-narrowing comment, 2026-10-01) are both now addressed, via #2680:
    compared against it, so a disagreement is surfaced
    (:func:`_pdk_consistency`) rather than silently ignored. The ``xschemrc``
    is still passed through verbatim and never generated.
+
+The module is the orchestrator; the pieces live in sibling modules, each
+re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
+(issue #8678): the xschem subprocess (:mod:`klayout_tools.netlist_xschem`),
+input validation and output (:mod:`klayout_tools.netlist_export`), the
+``--check`` comparison (:mod:`klayout_tools.netlist_diff`) and the SPICE
+content gates (:mod:`klayout_tools.netlist_diagnostics`).
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
-import signal
-import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
 from typing import Any
 
 from . import pdk as pdk_module
-from ._provenance import content_hash_bytes
-from .netlist_diagnostics import diagnostics_block
-from .netlist_diff import MAX_DIFF_LINES, unified_diff  # noqa: F401
+from .netlist_diagnostics import (  # noqa: F401 -- _check_no_unevaluated_expr is re-exported for netlist_batch
+    _check_no_unevaluated_expr,
+    _check_no_unresolved_symbol,
+    _unevaluated_expr_warnings,
+    diagnostics_block,
+)
+from .netlist_diff import (  # noqa: F401 -- the comparison helpers stay importable from here
+    MAX_DIFF_LINES,
+    _check_result,
+    _normalize_layout,
+    _normalize_path_comments,
+    _subckt_card,
+    _subckt_port_order_drift,
+    unified_diff,
+)
+from .netlist_diff import (
+    STATUS_DRIFTED as STATUS_DRIFTED,
+)
+from .netlist_diff import (
+    STATUS_MATCH as STATUS_MATCH,
+)
 from .netlist_export import (
     FRESHNESS_TOLERANCE_S as FRESHNESS_TOLERANCE_S,
 )
 from .netlist_export import (
     NetlistError as NetlistError,
 )
-from .netlist_export import (
+from .netlist_export import (  # noqa: F401 -- _validate_schematic is re-exported for netlist_batch
     _fresh_files,
+    _netlist_block,
     _resolve_produced_netlist,
+    _validate_run_inputs,
+    _validate_schematic,
+    _write_output,
     export_destination,
     publish_split_netlists,
     split_warning,
 )
-from .netlist_inputs import (
-    generation_inputs,
-    inputs_drift,
-    inputs_record_line,
-    split_inputs_record,
-)
+from .netlist_inputs import generation_inputs, inputs_record_line
 from .netlist_instances import instances_payload
-from .netlist_paths import _PATH_COMMENT_RE, fold_continuations, postprocess_netlist
+from .netlist_paths import postprocess_netlist
 from .netlist_pdk import (
-    _pdk_env_note,
     _pdk_root_consistent,
     _pdk_xschem_env,
     _rcfile_pdk_root,
     unestablished_variant_warning,
 )
-from .netlist_port_order import port_order_drift_reason
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_xschem import (
+    DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
+)
+from .netlist_xschem import (
+    DEFAULT_XSCHEM_BINARY as DEFAULT_XSCHEM_BINARY,
+)
+from .netlist_xschem import (
+    FORCED_XSCHEM_FLAGS as FORCED_XSCHEM_FLAGS,
+)
+from .netlist_xschem import (
+    VERSION_PROBE_TIMEOUT_S as VERSION_PROBE_TIMEOUT_S,
+)
+from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported for the tests
+    _build_argv,
+    _launch_xschem,
+    _probe_xschem_version,
+    _timeout_message,
+)
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command).
 SCHEMA_VERSION = 1
 
-#: The flags this wrapper **always** passes, whatever the caller asks for:
-#:
-#: - ``-n`` netlist the given schematic (the reason we are running at all);
-#: - ``-s`` SPICE netlist format (this slice exports SPICE only);
-#: - ``-q`` quit once the command line has been processed;
-#: - ``-x`` do **not** use X -- the load-bearing one (see the module
-#:   docstring: omitting it hangs rather than failing);
-#: - ``-r`` do not use readline, so a batch run can never block on an
-#:   interactive Tcl prompt.
-#:
-#: Order is fixed so ``xschem.argv`` in the payload is stable and diffable.
-FORCED_XSCHEM_FLAGS = ("-n", "-s", "-q", "-x", "-r")
-
-#: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
-#: install, a PATH wrapper, or a test stub -- never to change the flag set.
-DEFAULT_XSCHEM_BINARY = "xschem"
-
-#: Default wall-clock bound on the xschem run, in seconds. A real batch
-#: netlist of a block completes in well under a second (issue #55 measured
-#: ~0.1s with ``-x``); this bound exists for the *hang*, so it is generous
-#: enough never to cut off honest work and short enough that a wedged run
-#: fails inside an agent's attention span rather than after an hour.
-DEFAULT_TIMEOUT_S = 120.0
-
-#: How long to wait after SIGTERM before escalating to SIGKILL. Short on
-#: purpose: a *healthy* xschem never needs it (it has already exited), and the
-#: failure this exists for ignores SIGTERM entirely, so waiting longer only
-#: delays the error.
-SIGTERM_GRACE_S = 2.0
-
 #: ``status`` values. ``"generated"`` is the normal export; ``"match"`` /
-#: ``"drifted"`` are ``--check``'s verdicts, reusing the same vocabulary (and
-#: the same 0/3 exit split) as ``klt drc --check`` and friends.
+#: ``"drifted"`` are ``--check``'s verdicts (:mod:`klayout_tools.netlist_diff`),
+#: reusing the same vocabulary (and the same 0/3 exit split) as
+#: ``klt drc --check`` and friends.
 STATUS_GENERATED = "generated"
-STATUS_MATCH = "match"
-STATUS_DRIFTED = "drifted"
-
-
-def _validate_schematic(schematic: str) -> None:
-    """Fail before launching a subprocess, the same fail-fast order
-    :func:`klayout_tools.drc.run_drc_klayout_engine` uses for its input."""
-    if not os.path.exists(schematic):
-        raise NetlistError(f"schematic not found: {schematic}")
-    if os.path.isdir(schematic):
-        raise NetlistError(f"schematic is a directory, not a file: {schematic}")
-    if not os.access(schematic, os.R_OK):
-        raise NetlistError(f"schematic is not readable: {schematic}")
-
-
-def _signal_group(proc: subprocess.Popen, sig: int) -> None:
-    """Send ``sig`` to ``proc``'s whole process group, falling back to the
-    single process when the group cannot be addressed.
-
-    The group, not the process: xschem's Tk startup can leave helpers behind,
-    and signalling only the parent orphans them (issue #55 observed an
-    xschem orphaned to launchd for over an hour). Never raises -- this is
-    only ever called once a timeout has already been decided, and a signal
-    that fails because the process just exited on its own is not a failure
-    worth reporting over the timeout itself.
-
-    **Never signals our own group.** ``start_new_session=True`` puts the child
-    in its own session, so this cannot normally happen; the guard is here
-    because the consequence if it ever did would be killing the ``klt`` run
-    (and its parent shell) rather than the child.
-    """
-    pgid = None
-    if hasattr(os, "killpg") and hasattr(os, "getpgid"):
-        try:
-            pgid = os.getpgid(proc.pid)
-        except OSError:
-            pgid = None
-        if pgid is not None and pgid == os.getpgrp():
-            pgid = None
-    if pgid is not None:
-        try:
-            os.killpg(pgid, sig)
-            return
-        except OSError:
-            pass
-    try:
-        proc.send_signal(sig)
-    except (OSError, ValueError):
-        pass
-
-
-def _terminate_escalating(proc: subprocess.Popen) -> bool:
-    """SIGTERM ``proc``'s group, then SIGKILL it if it is still alive after
-    :data:`SIGTERM_GRACE_S`. Returns ``True`` if SIGKILL was needed.
-
-    The escalation is not defensive boilerplate: issue #55 documents xschem
-    wedged inside its own re-entered ``sig_handler``, where SIGTERM routes
-    straight back into the wedge and is effectively ignored, so ``kill -9``
-    was the only way to clean up. Treating SIGTERM as sufficient here would
-    leave the hung process behind and report success at having stopped it.
-    """
-    _signal_group(proc, signal.SIGTERM)
-    try:
-        proc.wait(timeout=SIGTERM_GRACE_S)
-        return False
-    except subprocess.TimeoutExpired:
-        pass
-    _signal_group(proc, signal.SIGKILL)
-    try:
-        proc.wait(timeout=SIGTERM_GRACE_S)
-    except subprocess.TimeoutExpired:  # pragma: no cover - SIGKILL is uncatchable
-        pass
-    return True
-
-
-def _build_argv(
-    *,
-    xschem_binary: str,
-    schematic: str,
-    work_dir: str,
-    rcfile: str | None,
-) -> list[str]:
-    """The complete xschem command line, assembled here and nowhere else.
-
-    ``-o work_dir`` always points at a private temp directory, never at the
-    caller's output path: the export is judged (and, under ``check``, diffed)
-    before anything is written where a consumer could read it, so a hung or
-    half-written run can never leave a plausible-looking artifact behind --
-    which is exactly how issue #55's gf180-bandgap netlist went silently
-    stale.
-    """
-    argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
-    if rcfile is not None:
-        argv.extend(["--rcfile", rcfile])
-    argv.extend(["-o", work_dir, schematic])
-    return argv
-
-
-def _launch_xschem(
-    argv: list[str],
-    timeout_s: float,
-    env: dict[str, str] | None = None,
-) -> tuple[int, str, str, float]:
-    """Run ``argv`` under a ``timeout_s`` wall-clock bound.
-
-    ``env`` replaces the child's environment when given; ``None`` inherits
-    klt's own.
-
-    Returns ``(exit_status, stdout, stderr, duration_s)``. The exit status is
-    returned for the record, **not** as a verdict -- see the module docstring's
-    point 2 and :func:`_resolve_produced_netlist`.
-
-    Raises :class:`NetlistError` if the binary is missing, or if the bound is
-    exceeded (after :func:`_terminate_escalating` has cleaned the process up).
-    """
-    started = time.monotonic()
-    try:
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            # The child gets its own session (and therefore its own process group) so
-            # `_signal_group` has a group handle to kill -- see its docstring.
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        raise NetlistError(
-            f"could not launch xschem: {argv[0]!r} not found on PATH. Install "
-            "xschem (https://xschem.sourceforge.io/) or pass "
-            f"--xschem-binary with a path to it. ({exc})"
-        ) from exc
-    except OSError as exc:
-        raise NetlistError(f"could not launch xschem ({argv[0]!r}): {exc}") from exc
-
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired as timeout_exc:
-        killed = _terminate_escalating(proc)
-        # Reap, and collect whatever the child managed to say before wedging.
-        try:
-            stdout, stderr = proc.communicate(timeout=SIGTERM_GRACE_S)
-        except subprocess.TimeoutExpired:  # pragma: no cover - pipes are closed by now
-            stdout, stderr = "", ""
-        raise NetlistError(
-            _timeout_message(argv, timeout_s, killed, stdout, stderr)
-        ) from timeout_exc
-
-    return proc.returncode, stdout or "", stderr or "", time.monotonic() - started
-
-
-def _timeout_message(
-    argv: list[str],
-    timeout_s: float,
-    killed: bool,
-    stdout: str,
-    stderr: str,
-) -> str:
-    """The actionable form of "xschem hung" (issue #55).
-
-    Says the bound, says which signal actually stopped it, and names the one
-    cause that produces this symptom in practice -- a GUI-initialising run
-    stuck in the Tk event loop -- because the failure itself prints nothing
-    and is not discoverable from the process state.
-    """
-    escalation = (
-        "SIGTERM was ignored, so it was SIGKILLed" if killed else "it exited on SIGTERM"
-    )
-    detail = (stdout or stderr or "").strip()
-    suffix = f" xschem's own output before the hang:\n{detail}" if detail else ""
-    return (
-        f"xschem did not complete within {timeout_s}s and was stopped "
-        f"({escalation}); its whole process group was signalled, so nothing "
-        "was left running. A batch netlist normally takes well under a "
-        "second, so this is a hang rather than slow work: xschem wedges "
-        "indefinitely when it initialises its GUI, and can then re-enter its "
-        "own signal handler and stop responding to SIGTERM (issue #55). "
-        f"`klt netlist` always passes {' '.join(FORCED_XSCHEM_FLAGS)}, so a "
-        "missing -x is not the cause here -- check that the schematic's "
-        "xschemrc does not launch anything interactive, then raise "
-        f"--timeout-s if the design genuinely needs longer. No netlist was "
-        f"written. Command: {' '.join(argv)}.{suffix}"
-    )
-
-
-def _netlist_block(path: str | None, data: bytes) -> dict[str, Any]:
-    """Identity of the netlist this run produced.
-
-    ``path`` is ``None`` under ``check=True``: the regenerated copy lives in a
-    temp directory that is removed before returning, so naming it would hand
-    a consumer a path that no longer exists. The ``content_hash`` is the
-    durable identity in that mode, and ``drift`` carries the difference.
-    """
-    return {
-        "path": path,
-        "bytes": len(data),
-        "lines": data.count(b"\n"),
-        "content_hash": content_hash_bytes(data),
-    }
-
-
-def _normalize_path_comments(data: bytes) -> bytes:
-    """``data`` with every xschem ``** sch_path:`` / ``** sym_path:`` comment
-    reduced to the file's basename (issue #3010).
-
-    This is the comparison form ``--check`` uses, so a committed netlist
-    generated in one checkout still matches the same schematic regenerated
-    in another. The basename is kept, rather than the whole line being
-    dropped, so the comparison stays sensitive to *which* file a subcircuit
-    came from; only the directory part, which is host-specific, is ignored.
-    The lines are comments, so ignoring their directories cannot hide an
-    electrical change.
-    """
-
-    def _basename(match: re.Match[bytes]) -> bytes:
-        path = match.group(2).rstrip(b"/\\")
-        base = re.split(rb"[/\\]", path)[-1] if path else path
-        return match.group(1) + base
-
-    return _PATH_COMMENT_RE.sub(_basename, data)
-
-
-def _sort_subckt_comment_ports(line: bytes) -> bytes:
-    """``line`` with the port tokens of a ``**.subckt <name> <ports...>``
-    comment sorted; any other comment is returned unchanged. The comment is
-    informational (the electrical ``.subckt`` card is compared strictly), and
-    different xschem versions list its ports in different orders."""
-    tokens = line.split()
-    if len(tokens) > 2 and tokens[0] == b"**.subckt":
-        return b" ".join(tokens[:2] + sorted(tokens[2:]))
-    return line
-
-
-def _normalize_layout(data: bytes, ignore_comments: bool = False) -> bytes:
-    """``data`` laid out the way ``--check`` compares it (issue #3324): ``+``
-    continuations joined, whitespace runs collapsed -- via
-    :func:`klayout_tools.netlist_paths.fold_continuations`, the helper the
-    writer applies under ``--canonical-wrap`` (issue #5715), so canonical
-    output is a fixed point of this comparison. The compare-only comment
-    behaviours stay here: a ``+`` never joins onto a comment, comments keep
-    their sorted ``**.subckt`` port order (:func:`_sort_subckt_comment_ports`)
-    and lose trailing whitespace (and any CR), and ``ignore_comments=True``
-    (issue #4525) drops comment and blank lines entirely, so a ``+`` folds
-    across a dropped comment onto the card before it.
-    """
-    if ignore_comments:
-        data = b"\n".join(
-            line
-            for line in data.split(b"\n")
-            if line.strip() and not line.lstrip().startswith(b"*")
-        )
-    return b"\n".join(
-        _sort_subckt_comment_ports(line.rstrip())
-        if line.lstrip().startswith(b"*")
-        else line
-        for line in fold_continuations(data).split(b"\n")
-    )
-
-
-def _subckt_card(line: bytes) -> tuple[bytes, list[bytes], list[bytes]] | None:
-    """``(name, ports, params)`` of a normalized ``.subckt`` card, else ``None``.
-    ``name=value`` tokens are parameters, not ports."""
-    tokens = line.split()
-    if len(tokens) < 2 or tokens[0].lower() != b".subckt":
-        return None
-    rest = tokens[2:]
-    return (
-        tokens[1],
-        [t for t in rest if b"=" not in t],
-        [t for t in rest if b"=" in t],
-    )
-
-
-def _subckt_port_order_drift(
-    committed: bytes, fresh: bytes, ignore_comments: bool = False
-) -> list[dict[str, Any]]:
-    """The ``.subckt`` cards whose port set matches but whose port order
-    differs, when that is the *only* difference between the two netlists
-    (issue #4524); ``[]`` for any other kind of drift.
-
-    Both sides are compared after :func:`_normalize_path_comments` and
-    :func:`_normalize_layout` (with ``ignore_comments`` as in
-    :func:`_check_result`, so comment lines never count as a difference
-    beyond the port-order one). Port order is the positional contract of every
-    ``subckt-call`` and LVS reference, so this only *diagnoses* the change --
-    the status stays ``"drifted"``.
-    """
-    old = _normalize_layout(_normalize_path_comments(committed), ignore_comments).split(
-        b"\n"
-    )
-    new = _normalize_layout(_normalize_path_comments(fresh), ignore_comments).split(
-        b"\n"
-    )
-    if len(old) != len(new):
-        return []
-    entries: list[dict[str, Any]] = []
-    for a, b in zip(old, new, strict=True):
-        if a == b:
-            continue
-        card_a, card_b = _subckt_card(a), _subckt_card(b)
-        if card_a is None or card_b is None:
-            return []
-        name_a, ports_a, params_a = card_a
-        name_b, ports_b, params_b = card_b
-        if (
-            name_a != name_b
-            or params_a != params_b
-            or sorted(ports_a) != sorted(ports_b)
-        ):
-            return []
-        entries.append(
-            {
-                "subckt": name_a.decode("utf-8", "replace"),
-                "committed": [t.decode("utf-8", "replace") for t in ports_a],
-                "regenerated": [t.decode("utf-8", "replace") for t in ports_b],
-            }
-        )
-    return entries
-
-
-def _check_result(
-    output: str,
-    fresh_data: bytes,
-    ignore_comments: bool = False,
-    xschem_version: str | None = None,
-    inputs: dict[str, str | None] | None = None,
-    sibling_symbol: str | None = None,
-) -> tuple[str, dict[str, Any]]:
-    """``check=True``'s verdict: does the committed netlist at ``output``
-    still match what the schematics produce?
-
-    A missing committed netlist is ``"drifted"``, not an error: "the committed
-    artifact is not what the schematics produce" is exactly true of a netlist
-    that was never committed, and a CI gate wants the same non-zero exit for
-    both rather than having to distinguish them.
-
-    The comparison ignores the directory part of xschem's ``** sch_path:`` /
-    ``** sym_path:`` comment lines (:func:`_normalize_path_comments`, issue
-    #3010): those name the checkout the netlist was generated in, so without
-    this a committed netlist would report ``"drifted"`` from every checkout
-    path but the one that produced it -- including a batch runner's.
-    ``path_comments_differ`` says when the two files differ *only* there.
-
-    It also ignores ``+`` continuation layout and whitespace runs
-    (:func:`_normalize_layout`, issue #3324); ``layout_differs`` is true when
-    the files match only after that normalization -- which includes a
-    different port order in the ``**.subckt`` comment line only.
-
-    ``ignore_comments=True`` (issue #4525) additionally ignores every SPICE
-    comment line (and blank line) on both sides; ``comments_differ`` is true
-    when the files match only because of that.
-
-    When the only difference is the port order of one or more electrical
-    ``.subckt`` cards, ``subckt_port_order`` names them and ``reason`` says so
-    (issue #4524); the status stays ``"drifted"``. ``xschem_version`` is the
-    local xschem's version and ``sibling_symbol`` the symbol governing a
-    ``--block`` top sheet's port order, both quoted in that reason
-    (:func:`port_order_drift_reason`, issue #5473).
-
-    ``compared_content_hash`` (issue #5743) is the hash of the normalized body
-    both sides reduced to -- ``None`` unless the verdict is ``"match"``; under
-    ``ignore_comments`` it is the comment-stripped body. Unlike
-    ``run_netlist``'s ``netlist.content_hash`` (the raw generator output) it is
-    the same on every checkout that agrees.
-
-    ``inputs`` (issue #4945) are the fresh generation inputs; the committed
-    side's record is the ``** klt-netlist-inputs:`` line :func:`run_netlist`
-    wrote, which is excluded from the comparison. ``drift.inputs`` compares
-    the two and ``reason`` says whether they changed.
-    """
-    if not os.path.isfile(output):
-        return STATUS_DRIFTED, {
-            "committed_present": False,
-            "committed_bytes": None,
-            "committed_content_hash": None,
-            "compared_content_hash": None,
-            "path_comments_differ": False,
-            "layout_differs": False,
-            "comments_differ": False,
-            "subckt_port_order": [],
-            "diff": [],
-            "diff_truncated": False,
-            "reason": "no committed netlist at the output path",
-            "inputs": {"committed": None, "fresh": inputs, "changed": None},
-        }
-
-    with open(output, "rb") as handle:
-        committed_raw = handle.read()
-    committed, record = split_inputs_record(committed_raw)
-    inputs_block, inputs_reason = inputs_drift(record, inputs or {})
-    committed_paths = _normalize_path_comments(committed)
-    fresh_paths = _normalize_path_comments(fresh_data)
-    if _normalize_layout(committed_paths) == _normalize_layout(fresh_paths):
-        return STATUS_MATCH, {
-            "committed_present": True,
-            "committed_bytes": len(committed_raw),
-            "committed_content_hash": content_hash_bytes(committed_raw),
-            "compared_content_hash": content_hash_bytes(
-                _normalize_layout(committed_paths)
-            ),
-            "path_comments_differ": _normalize_layout(committed)
-            != _normalize_layout(fresh_data),
-            "layout_differs": committed_paths != fresh_paths,
-            "comments_differ": False,
-            "subckt_port_order": [],
-            "diff": [],
-            "diff_truncated": False,
-            "reason": None,
-            "inputs": inputs_block,
-        }
-
-    if ignore_comments and _normalize_layout(committed, True) == _normalize_layout(
-        fresh_data, True
-    ):
-        return STATUS_MATCH, {
-            "committed_present": True,
-            "committed_bytes": len(committed_raw),
-            "committed_content_hash": content_hash_bytes(committed_raw),
-            "compared_content_hash": content_hash_bytes(
-                _normalize_layout(committed, True)
-            ),
-            "path_comments_differ": False,
-            "layout_differs": False,
-            "comments_differ": True,
-            "subckt_port_order": [],
-            "diff": [],
-            "diff_truncated": False,
-            "reason": None,
-            "inputs": inputs_block,
-        }
-
-    diff, truncated = unified_diff(committed, fresh_data, output)
-    port_order = _subckt_port_order_drift(committed, fresh_data, ignore_comments)
-    if port_order:
-        reason = port_order_drift_reason(port_order, xschem_version, sibling_symbol)
-        reason += f"; {inputs_reason}"
-    else:
-        reason = (
-            "the committed netlist differs from the one the schematics "
-            "produce now -- re-run without --check to refresh it"
-        )
-        reason += f"; {inputs_reason}"
-    return STATUS_DRIFTED, {
-        "committed_present": True,
-        "committed_bytes": len(committed_raw),
-        "committed_content_hash": content_hash_bytes(committed_raw),
-        "compared_content_hash": None,
-        "path_comments_differ": False,
-        "layout_differs": False,
-        "comments_differ": False,
-        "subckt_port_order": port_order,
-        "diff": diff,
-        "diff_truncated": truncated,
-        "reason": reason,
-        "inputs": inputs_block,
-    }
-
-
-#: Seconds the ``xschem --version`` probe may take. Short on purpose: the probe
-#: is a courtesy, and a version that cannot be read quickly is reported as
-#: ``null`` rather than waited for.
-VERSION_PROBE_TIMEOUT_S = 10.0
-
-#: ``error.code`` of the content gate (:func:`_check_no_unevaluated_expr`).
-UNEVALUATED_EXPR_CODE = "unevaluated_expr"
-
-#: ``error.code`` of the content gate (:func:`_check_no_unresolved_symbol`).
-UNRESOLVED_SYMBOL_CODE = "unresolved_symbol"
-
-#: Oldest xschem reported (issue #3482; not verified against xschem's release
-#: notes) to evaluate a symbol's ``expr()`` attributes while netlisting.
-MIN_EXPR_XSCHEM_VERSION = "3.4.5"
-
-_UNEVALUATED_EXPR_RE = re.compile(rb"\bexpr\s*\(")
-_UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
-_XSCHEM_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
-
-
-def _probe_xschem_version(xschem_binary: str) -> str | None:
-    """xschem's version (``"3.4.7"``), or ``None`` when it cannot be read.
-
-    Runs through :func:`_launch_xschem` (own process group, bounded, SIGKILL
-    escalation) because xschem can hang. Any failure -- missing binary,
-    timeout, unparseable output -- is ``None``, never an error.
-    """
-    try:
-        _, stdout, stderr, _ = _launch_xschem(
-            [xschem_binary, "--version"], VERSION_PROBE_TIMEOUT_S
-        )
-    except NetlistError:
-        return None
-    match = _XSCHEM_VERSION_RE.search(stdout or stderr)
-    return match.group(0) if match else None
-
-
-def _find_unevaluated_expr(data: bytes) -> tuple[int, str] | None:
-    """First ``(line, snippet)`` holding a literal ``expr(...)``, else ``None``.
-
-    Comment lines (``*``) are ignored, and ``\b`` keeps longer identifiers such
-    as ``myexpr(`` from matching.
-    """
-    for number, line in enumerate(data.split(b"\n"), start=1):
-        if line.lstrip().startswith(b"*") or not _UNEVALUATED_EXPR_RE.search(line):
-            continue
-        return number, line.decode("utf-8", errors="replace").strip()
-    return None
-
-
-def _check_no_unevaluated_expr(data: bytes, version: str | None) -> None:
-    """Fail when the netlist still holds a literal ``expr(...)`` (issue #3482).
-
-    xschem releases that do not evaluate a symbol's ``expr()`` attributes
-    still write a "fresh" ``.spice`` file, which ngspice then cannot load.
-    """
-    hit = _find_unevaluated_expr(data)
-    if hit is None:
-        return
-    number, snippet = hit
-    raise NetlistError(
-        f"the netlist has an unevaluated expr(...) at line {number}: "
-        f"{snippet!r}. xschem version: {version or 'unknown'}; releases "
-        f"older than {MIN_EXPR_XSCHEM_VERSION} are reported not to "
-        "evaluate expr() (unverified). ngspice cannot load this netlist, "
-        "so none was written; use a newer xschem.",
-        code=UNEVALUATED_EXPR_CODE,
-    )
-
-
-def _unevaluated_expr_warnings(
-    data: bytes, version: str | None, allow: bool
-) -> list[dict[str, Any]]:
-    """Gate on, or downgrade to a warning, an unevaluated ``expr(...)``.
-
-    Without ``allow`` this raises exactly like
-    :func:`_check_no_unevaluated_expr`; with it (issue #4305) the hit becomes
-    a ``warnings`` entry for the payload instead.
-    """
-    if not allow:
-        _check_no_unevaluated_expr(data, version)
-        return []
-    hit = _find_unevaluated_expr(data)
-    if hit is None:
-        return []
-    return [
-        {
-            "code": UNEVALUATED_EXPR_CODE,
-            "line": hit[0],
-            "snippet": hit[1],
-            "xschem_version": version,
-        }
-    ]
-
-
-def _check_no_unresolved_symbol(
-    data: bytes,
-    rcfile: str | None = None,
-    exported_pdk_env: dict[str, str] | None = None,
-) -> None:
-    """Fail when xschem could not resolve a symbol (issue #3964).
-
-    xschem still writes a "fresh" ``.spice`` for an instance whose symbol does
-    not exist, marking it only with a comment line such as
-    ``*  E1 -  no_such_device  IS MISSING !!!!``. Unlike the expr gate this one
-    must match comment lines: the marker lives in one.
-    """
-    for number, line in enumerate(data.split(b"\n"), start=1):
-        if not _UNRESOLVED_SYMBOL_RE.search(line):
-            continue
-        snippet = line.decode("utf-8", errors="replace").strip()
-        raise NetlistError(
-            f"the netlist has an unresolved symbol at line {number}: "
-            f"{snippet!r}. xschem could not find a symbol an instance refers "
-            "to, so the device is missing from the netlist and none was "
-            f"written. {_pdk_env_note(rcfile, exported_pdk_env)}"
-            "Fix the symbol path or library.",
-            code=UNRESOLVED_SYMBOL_CODE,
-        )
-
-
-def _write_output(output: str, data: bytes) -> None:
-    parent = os.path.dirname(os.path.abspath(output))
-    try:
-        os.makedirs(parent, exist_ok=True)
-        with open(output, "wb") as handle:
-            handle.write(data)
-    except OSError as exc:
-        raise NetlistError(f"could not write netlist to {output}: {exc}") from exc
 
 
 def _pdk_consistency(
@@ -806,22 +226,6 @@ def _resolve_symbol_path(symbol_path: Sequence[str]) -> list[str]:
     return resolved
 
 
-def _validate_run_inputs(
-    schematic: str,
-    check: bool,
-    ignore_comments: bool,
-    timeout_s: float,
-    rcfile: str | None,
-) -> None:
-    _validate_schematic(schematic)
-    if ignore_comments and not check:
-        raise NetlistError("--ignore-comments only applies with --check")
-    if timeout_s <= 0:
-        raise NetlistError(f"--timeout-s must be positive (got {timeout_s})")
-    if rcfile is not None and not os.path.isfile(rcfile):
-        raise NetlistError(f"xschemrc file not found: {rcfile}")
-
-
 def run_netlist(
     schematic: str,
     output: str | None = None,
@@ -879,7 +283,7 @@ def run_netlist(
     Returns the documented payload (see ``docs/cli/netlist.md``). Raises
     :class:`NetlistError` for every failure mode: unreadable schematic,
     missing/unlaunchable xschem, the timeout (after SIGTERM->SIGKILL
-    escalation), no fresh output file, or an unwritable ``output``.
+    escalation), disk-undo failure, no fresh output file, or an unwritable ``output``.
     """
     output = export_destination(
         output, output_dir, check, block, relative_paths, canonical_wrap
@@ -934,7 +338,9 @@ def run_netlist(
                 canonical_wrap=canonical_wrap,
             )
 
-        version = _probe_xschem_version(xschem_binary)
+        version = _probe_xschem_version(
+            xschem_binary, timeout_s=VERSION_PROBE_TIMEOUT_S, launch_fn=_launch_xschem
+        )
 
         def check_content(data: bytes) -> list[dict[str, Any]]:
             result = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)

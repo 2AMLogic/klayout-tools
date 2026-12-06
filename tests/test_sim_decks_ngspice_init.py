@@ -1,4 +1,4 @@
-"""`klt sim` deck path: `options.ngspice_init` (issue #5738).
+"""`klt sim` deck path: `options.ngspice_init` (issues #5738, #9024).
 
 Split out of `tests/test_sim_decks.py` when that file reached its per-file
 size ceiling (scripts/check_file_size_baseline.py, issue #2766); the
@@ -10,13 +10,60 @@ shared deck fixtures come from `test_sim_decks`.
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
-from test_sim_decks import deck_request, run_local
+from klayout_tools.sim import SimError
+from test_sim_decks import (
+    _FakeFleet,
+    _publish_runner,
+    batch_deck_request,
+    deck_request,
+    install_fake_batch,
+    run_local,
+    write_request,
+)
+
+#: The deck-list-scoped registry row (issue #9024): `decks[]` honours
+#: `options.ngspice_init` only from klt 0.10.0 (#5738 first shipped there).
+_DECK_INIT = "decks[] options.ngspice_init"
+_INIT = ["set ngbehavior=hsa"]
+
+
+def _deck_init_request(tmp_path, **overrides) -> dict:
+    """A local deck list carrying `options.ngspice_init`."""
+    request = deck_request(tmp_path)
+    request["options"]["ngspice_init"] = list(_INIT)
+    request.update(overrides)
+    return request
+
+
+def _deck_init_batch_request(tmp_path, **overrides) -> dict:
+    """A batch deck list carrying `options.ngspice_init`."""
+    request = batch_deck_request(tmp_path)
+    request["options"]["ngspice_init"] = list(_INIT)
+    request.update(overrides)
+    return request
+
+
+def _pin_job_runner(tmp_path, monkeypatch, client, runner) -> None:
+    """Pin the client version and leave a job identity file naming `runner`."""
+    monkeypatch.setattr(sb._provenance, "klt_version", lambda: client)
+    if runner is not None:
+        (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
+            json.dumps({"runner_klt_version": runner}), encoding="utf-8"
+        )
+
+
+def _deck_identity(tmp_path, monkeypatch, client, runner, request):
+    """`environment.remote` of a deck job, read from its worker request."""
+    _pin_job_runner(tmp_path, monkeypatch, client, runner)
+    _, worker_request = sd.stage_deck_job(request, request_dir=str(tmp_path))
+    return sb.read_runner_identity(str(tmp_path), worker_request)
 
 
 class TestNgspiceInit:
@@ -141,32 +188,199 @@ class TestNgspiceInit:
         self, tmp_path, monkeypatch
     ):
         # Once the option ships in the worker request (the document the
-        # batch collector hands _read_job_identity), the generic
-        # min-runner registry entry (options.ngspice_init, 0.7.0) gates a
-        # deck job too -- it never fired before issue #5738.
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.9.0")
-        (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
-            json.dumps({"runner_klt_version": "0.6.0"}), encoding="utf-8"
+        # batch collector hands _read_job_identity), the min-runner registry
+        # entries gate a deck job too -- neither fired before issue #5738.
+        fields = _deck_identity(
+            tmp_path, monkeypatch, "0.9.0", "0.6.0", _deck_init_request(tmp_path)
         )
-        request = deck_request(tmp_path)
-        request["options"]["ngspice_init"] = ["set ngbehavior=hsa"]
-        _, worker_request = sd.stage_deck_job(request, request_dir=str(tmp_path))
-        fields = sb._read_runner_identity(str(tmp_path), worker_request)
         features = fields["runner_request_features"]
-        assert "options.ngspice_init" in features["required"]
+        assert features["required"] == ["options.ngspice_init", _DECK_INIT, "decks"]
         assert "options.ngspice_init" in features["missing"]
+        assert _DECK_INIT in features["missing"]
         assert features["status"] == "unsupported"
 
+    @pytest.mark.parametrize("runner", ["0.10.0", "0.10.0.dev5+gabc", "0.10.1"])
     def test_runner_feature_gate_passes_on_supporting_runner(
+        self, tmp_path, monkeypatch, runner
+    ):
+        fields = _deck_identity(
+            tmp_path, monkeypatch, "0.10.0", runner, _deck_init_request(tmp_path)
+        )
+        assert fields["runner_request_features"] == {
+            "required": ["options.ngspice_init", _DECK_INIT, "decks"],
+            "missing": [],
+            "status": "supported",
+        }
+        assert "runner_compatibility_warning" not in fields
+
+
+def test_detector_needs_both_a_deck_list_and_the_option():
+    """The row is a use only when the request is a deck list that sets the option."""
+    deck = {"decks": [{"id": "u"}], "options": {"ngspice_init": ["set x=1"]}}
+    assert sb._request_features(deck) == ["options.ngspice_init", _DECK_INIT]
+    assert sb._request_features({**deck, "decks": []}) == ["options.ngspice_init"]
+    assert sb._request_features({**deck, "options": {"ngspice_init": []}}) == []
+    assert sb._request_features({**deck, "options": {}}) == []
+    assert sb.REQUEST_FEATURE_MIN_RUNNER_VERSION[_DECK_INIT] == "0.10.0"
+
+
+class TestDeckInitRunnerFloor:
+    """The deck-list-scoped `options.ngspice_init` floor (issue #9024). A
+    0.7.0-0.9.x runner honours the corner-path option and knows `decks[]`,
+    so before the scoped row nothing named what the deck job lost."""
+
+    @pytest.mark.parametrize("runner", ["0.9.0", "0.9.2", "0.9.3.dev370+gabc"])
+    def test_pre_0_10_runner_is_unsupported_on_the_matching_minor(
+        self, tmp_path, monkeypatch, runner
+    ):
+        fields = _deck_identity(
+            tmp_path, monkeypatch, "0.9.2", runner, _deck_init_request(tmp_path)
+        )
+        assert fields["runner_compatibility"] == "match"
+        assert fields["runner_request_features"] == {
+            "required": ["options.ngspice_init", _DECK_INIT, "decks"],
+            "missing": [_DECK_INIT],
+            "status": "unsupported",
+        }
+        assert _DECK_INIT in fields["runner_compatibility_warning"]
+        assert fields["request_feature_diagnostic"]["features"] == [_DECK_INIT]
+        assert fields["request_feature_diagnostic"]["source"] == "runner"
+
+    def test_deck_list_without_the_option_needs_only_decks(self, tmp_path, monkeypatch):
+        fields = _deck_identity(
+            tmp_path, monkeypatch, "0.9.0", "0.9.0", deck_request(tmp_path)
+        )
+        assert fields["runner_request_features"] == {
+            "required": ["decks"],
+            "missing": [],
+            "status": "supported",
+        }
+
+    def test_empty_option_is_not_a_use(self, tmp_path, monkeypatch):
+        request = deck_request(tmp_path)
+        request["options"]["ngspice_init"] = []
+        fields = _deck_identity(tmp_path, monkeypatch, "0.9.0", "0.9.0", request)
+        assert fields["runner_request_features"]["required"] == ["decks"]
+
+    @pytest.mark.parametrize("runner", ["0.7.0", "0.8.0", "0.9.2"])
+    def test_corner_request_keeps_the_0_7_0_floor(self, tmp_path, monkeypatch, runner):
+        request = {"options": {"ngspice_init": list(_INIT)}}
+        _pin_job_runner(tmp_path, monkeypatch, "0.7.0", runner)
+        features = sb.read_runner_identity(str(tmp_path), request)[
+            "runner_request_features"
+        ]
+        assert features == {
+            "required": ["options.ngspice_init"],
+            "missing": [],
+            "status": "supported",
+        }
+
+    @pytest.mark.parametrize("runner", [None, "dirty"])
+    def test_unreadable_runner_version_stays_unknown(
+        self, tmp_path, monkeypatch, runner
+    ):
+        fields = _deck_identity(
+            tmp_path, monkeypatch, "0.9.2", runner, _deck_init_request(tmp_path)
+        )
+        features = fields["runner_request_features"]
+        assert features["required"] == ["options.ngspice_init", _DECK_INIT, "decks"]
+        assert features["missing"] is None
+        assert features["status"] == "unknown"
+
+
+def _fake_fleet(monkeypatch, client, *runners):
+    """Pin the client, publish `runners` and install a done-job fake fleet."""
+    monkeypatch.setattr(sb._provenance, "klt_version", lambda: client)
+    _publish_runner(monkeypatch, *runners)
+    return install_fake_batch(
+        monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
+    )
+
+
+class TestDeckInitPreflight:
+    """A deck list carrying `options.ngspice_init` is refused before any
+    upload or launch when every published runner image predates #5738
+    (issue #9024) -- the same pre-launch path as the other registry rows."""
+
+    @pytest.mark.parametrize("runner", ["0.9.0", "0.9.2"])
+    def test_predated_image_is_refused_before_submission(
+        self, tmp_path, monkeypatch, runner
+    ):
+        fleet = _fake_fleet(monkeypatch, "0.9.2", runner)
+        with pytest.raises(SimError) as raised:
+            run_local(tmp_path, _deck_init_batch_request(tmp_path), outdir="out")
+        assert raised.value.code == sb.BATCH_RUNNER_FEATURE_CODE
+        assert _DECK_INIT in str(raised.value)
+        assert fleet.spec is None
+
+    def test_dry_run_refuses_what_the_submit_refuses(self, tmp_path, monkeypatch):
+        _fake_fleet(monkeypatch, "0.9.0", "0.9.0")
+        path = str(write_request(tmp_path, _deck_init_batch_request(tmp_path)))
+        with pytest.raises(SimError) as raised:
+            sim.run_sim(path, backend="batch", dry_run=True)
+        assert raised.value.code == sb.BATCH_RUNNER_FEATURE_CODE
+        assert _DECK_INIT in str(raised.value)
+
+    def test_supporting_image_submits_and_requires_the_row(self, tmp_path, monkeypatch):
+        fleet = _fake_fleet(monkeypatch, "0.10.0", "0.10.0")
+        report = run_local(tmp_path, _deck_init_batch_request(tmp_path), outdir="out")
+        assert report["status"] == "pass"
+        assert fleet.spec is not None
+        features = report["environment"]["remote"]["runner_request_features"]
+        assert features["required"] == ["options.ngspice_init", _DECK_INIT, "decks"]
+
+    def test_deck_list_without_the_option_still_reaches_a_0_9_image(
         self, tmp_path, monkeypatch
     ):
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.9.0")
-        (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
-            json.dumps({"runner_klt_version": "0.8.0"}), encoding="utf-8"
-        )
-        request = deck_request(tmp_path)
-        request["options"]["ngspice_init"] = ["set ngbehavior=hsa"]
-        _, worker_request = sd.stage_deck_job(request, request_dir=str(tmp_path))
-        fields = sb._read_runner_identity(str(tmp_path), worker_request)
-        assert "options.ngspice_init" in fields["runner_request_features"]["required"]
-        assert fields["runner_request_features"]["missing"] == []
+        fleet = _fake_fleet(monkeypatch, "0.9.0", "0.9.0")
+        report = run_local(tmp_path, batch_deck_request(tmp_path), outdir="out")
+        assert report["status"] == "pass"
+        assert fleet.spec is not None
+
+    def test_warn_mode_still_submits(self, tmp_path, monkeypatch):
+        fleet = _fake_fleet(monkeypatch, "0.9.2", "0.9.0")
+        request = _deck_init_batch_request(tmp_path)
+        request["batch"]["runner_version_check"] = "warn"
+        report = run_local(tmp_path, request, outdir="out")
+        assert report["status"] == "pass"
+        assert fleet.spec is not None
+
+
+@pytest.mark.parametrize(
+    ("client", "runner", "reaches_klt_sim"),
+    [("0.9.2", "0.9.0", False), ("0.10.0", "0.10.0", True)],
+)
+def test_runner_shell_gate_carries_the_deck_scoped_name(
+    tmp_path, client, runner, reaches_klt_sim
+):
+    """The row's name holds `[`, `]` and a space: embedded in the runner
+    preflight's double-quoted shell strings it must reach the job's error
+    envelope as data, never as a glob or a second word."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    klt = bin_dir / "klt"
+    klt.write_text(f"#!/bin/sh\necho 'klt {runner}'\n", encoding="utf-8")
+    klt.chmod(0o755)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    script = sb.runner_preflight_script(
+        client, enforce=True, required_features=(_DECK_INIT,)
+    )
+    proc = subprocess.run(
+        ["bash", "-c", script + "echo reached-klt-sim\n"],
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "EDA_OUTPUT_DIR": str(out_dir),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ("reached-klt-sim" in proc.stdout) is reaches_klt_sim
+    if reaches_klt_sim:
+        assert proc.returncode == 0, proc.stderr
+        return
+    assert proc.returncode == sb._BATCH_PREFLIGHT_REJECT_EXIT
+    error = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))["error"]
+    assert error["code"] == sb.BATCH_RUNNER_FEATURE_CODE
+    assert _DECK_INIT in error["message"]

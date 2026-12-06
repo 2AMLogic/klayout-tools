@@ -41,10 +41,10 @@ import os
 from typing import Any
 
 from . import output_lock
-from ._paths import _load_request_json, _reject_unknown_keys, validate_request_shape
+from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._provenance import content_hash
 from .pdk import PdkNotFoundError, find_pdk
-from .pdk_cells import _default_variant_shipping
+from .pdk_cells import default_variant_shipping
 from .place_and_route import (
     _ALLOWED_REQUEST_KEYS,
     _TECH_LEF_CORNERS,
@@ -80,14 +80,14 @@ def _load_merge_request(request_path: str) -> dict[str, Any]:
     the PDK works too, since no stage ever reads the netlist, floorplan or
     seed from here.
     """
-    request = _load_request_json(request_path, PlaceAndRouteError)
+    request = load_request_json(request_path, PlaceAndRouteError)
     request = validate_request_shape(
         request,
         "request file",
         error_cls=PlaceAndRouteError,
         required_fields=("hdl_toplevel", "pdk"),
     )
-    _reject_unknown_keys(
+    reject_unknown_keys(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     _validate_outputs(request, request_path)
@@ -208,7 +208,7 @@ def run_merge_from_def(
     # instead -- the same substitution `resolve_liberty_for_cell_library`
     # applies before the flow's LEF/GDS resolution below, so both entry
     # points always merge from the same install.
-    pdk_info = _default_variant_shipping(cell_library, pdk_info, pdk_variant, pdk_root)
+    pdk_info = default_variant_shipping(cell_library, pdk_info, pdk_variant, pdk_root)
 
     # Same view resolution the full flow performs after `_resolve_liberty`:
     # the LEF pair pinned to the resolved install (interconnect corner

@@ -12,7 +12,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate
@@ -27,12 +27,7 @@ _DUALGATE, _DIODE_MK, _METAL1, _METAL1_PIN = (55, 0), (115, 5), (34, 0), (34, 10
 _NEVER_DRAWN = [(12, 0), (30, 0), (110, 5), (127, 5)]  # DNWELL Poly2 RES_MK DRC_BJT
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

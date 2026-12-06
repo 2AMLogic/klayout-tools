@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import GenError, generate, list_generators
 
 # Each row: (generator, hidden declaration). The two tests below read the
@@ -28,19 +28,19 @@ _HIDDEN_PARAM_CASES = [
     ("mos_array", "voltage_flavor_ring_margin_um"),
     # The per-family geometry floor that leaked into ``--list`` via #1455.
     ("cap_array", "cap_top_via_metal_min_w_um"),
+    # The gf180mcuD separate-plate bank's landing-metal floors (#8882).
+    ("cap_array", "cap_bank_metal_min_w_um"),
+    # ``bjt_array``'s shared base-well margin (#9050).
+    ("bjt_array", "well_margin_um"),
     # ``res_array``'s internal geometry knobs.
     ("res_array", "res_contact_space_um"),  # #3000
     ("res_array", "res_head_len_um"),  # #5704
     ("res_array", "res_poly_heads_only"),  # #2679
+    ("res_array", "res_poly_min_space_um"),  # #8651
 ]
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

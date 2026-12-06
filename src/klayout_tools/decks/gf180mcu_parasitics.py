@@ -27,6 +27,8 @@ unaffected.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
+
 from .parasitics import CutRC, LayerRC, ParasiticsDeck
 
 PARASITICS = ParasiticsDeck(
@@ -38,7 +40,13 @@ PARASITICS = ParasiticsDeck(
     # Poly2 gate/interconnect. sheet from `resist (allpolynonres)/active 7300`
     # (7300 milliohm/sq = 7.3 ohm/sq); area from `defaultareacap` poly2
     # (110.67 aF/um^2).
-    poly=LayerRC(sheet_res_ohm_sq=7.3, cap_area_ff_um2=0.11067, cap_perim_ff_um=0.05),
+    poly=LayerRC(
+        sheet_res_ohm_sq=7.3,
+        cap_area_ff_um2=0.11067,
+        cap_perim_ff_um=0.05,
+        sheet_res_high_ohm_sq=15.0,
+        sheet_res_low_ohm_sq=1.0,
+    ),
     metals=(
         # Metal1. perim from `defaultperimeter` Metal1 (39.431 aF/um).
         LayerRC(
@@ -188,8 +196,15 @@ PARASITICS = ParasiticsDeck(
     # (L3390-3396 / L3439-3445). `lower_metal_index` is the Metal level the
     # cut lands on: m2c = Metal1->Metal2, m3c = Metal2->Metal3, via3 =
     # Metal3->Metal4, via4 = Metal4->Metal5. `mimcc` (MiM cap contact, also
-    # 4.5 ohm) and the diffusion/poly contacts (`ndc` ... `pc`) are not
-    # curated: they are not between two metals of this stack.
+    # 4.5 ohm) is outside the inter-metal stack.
+    # Device contacts from the same nominal/high/low blocks, L3350-3354,
+    # L3399-3403 and L3448-3452. Electrical specifications §5.2 lists
+    # 5.9 ohm typical for salicided Poly2. Magic's nominal extraction uses 8.
+    poly_contact=CutRC("pc", 0, nominal_ohm=8.0, high_ohm=15.0, low_ohm=0.0),
+    diffusion_contacts=(
+        ("nfet_sd", CutRC("ndc", 0, nominal_ohm=6.3, high_ohm=15.0, low_ohm=0.0)),
+        ("pfet_sd", CutRC("pdc", 0, nominal_ohm=5.2, high_ohm=15.0, low_ohm=0.0)),
+    ),
     cuts=(
         CutRC("m2c", 0, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
         CutRC("m3c", 1, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
@@ -197,3 +212,78 @@ PARASITICS = ParasiticsDeck(
         CutRC("via4", 3, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
     ),
 )
+
+
+@dataclass(frozen=True)
+class _Capacitances:
+    # Area and fringe rows start with Poly2, followed by Metal1 through Metal5.
+    area_ff_um2: tuple[float, ...]
+    fringe_ff_um: tuple[float, ...]
+    overlap_ff_um2: tuple[float, ...]
+    sidewall_ff_um: tuple[float, ...]
+
+
+# Resolved gf180mcuD.tech, Ciel f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7.
+# Lines 3361–3458 select resistance, 3663–3835 and 3836–4008 select
+# capacitance. The Magic capacitance rows are converted from aF to fF.
+_HIGH_C = _Capacitances(
+    area_ff_um2=(0.13021, 0.033126, 0.016471, 0.010961, 0.008213, 0.00624),
+    fringe_ff_um=(0.053551, 0.041362, 0.034914, 0.031797, 0.029318, 0.032259),
+    overlap_ff_um2=(0.07363, 0.07363, 0.07363, 0.046417),
+    sidewall_ff_um=(0.029146, 0.047311, 0.052065, 0.064224, 0.12973),
+)
+_LOW_C = _Capacitances(
+    area_ff_um2=(0.096239, 0.026273, 0.013797, 0.009354, 0.007076, 0.005414),
+    fringe_ff_um=(0.048703, 0.038065, 0.032628, 0.029055, 0.027123, 0.029752),
+    overlap_ff_um2=(0.049257, 0.049257, 0.049257, 0.034152),
+    sidewall_ff_um=(0.034592, 0.045876, 0.080787, 0.079719, 0.092462),
+)
+
+CORNER_STYLES = {
+    "hrhc": ("high", _HIGH_C),
+    "hrlc": ("high", _LOW_C),
+    "lrhc": ("low", _HIGH_C),
+    "lrlc": ("low", _LOW_C),
+}
+
+
+def corner_deck(nominal: ParasiticsDeck, corner: str) -> ParasiticsDeck:
+    """Apply the named Magic extraction style to this call's coefficient table."""
+    resistance, caps = CORNER_STYLES[corner]
+
+    def conductor(layer: LayerRC | None, area: float, fringe: float) -> LayerRC:
+        assert layer is not None  # This deck publishes Poly2 and all five metals.
+        sheet = layer.sheet_res(resistance)
+        assert sheet is not None
+        return replace(
+            layer, sheet_res_ohm_sq=sheet, cap_area_ff_um2=area, cap_perim_ff_um=fringe
+        )
+
+    def cut_at_corner(cut: CutRC) -> CutRC:
+        ohms = cut.resistance(resistance)
+        assert ohms is not None  # Zero is a published low-corner value.
+        return replace(cut, nominal_ohm=ohms)
+
+    poly, *metals = (
+        conductor(layer, area, fringe)
+        for layer, area, fringe in zip(
+            (nominal.poly, *nominal.metals),
+            caps.area_ff_um2,
+            caps.fringe_ff_um,
+            strict=True,
+        )
+    )
+    return replace(
+        nominal,
+        poly=poly,
+        metals=tuple(metals),
+        metal_overlaps=caps.overlap_ff_um2,
+        metal_sidewalls=caps.sidewall_ff_um,
+        cuts=tuple(cut_at_corner(cut) for cut in nominal.cuts),
+        poly_contact=cut_at_corner(nominal.poly_contact)
+        if nominal.poly_contact
+        else None,
+        diffusion_contacts=tuple(
+            (role, cut_at_corner(cut)) for role, cut in nominal.diffusion_contacts
+        ),
+    )

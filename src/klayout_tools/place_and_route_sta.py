@@ -12,8 +12,9 @@ stage orchestration stays in ``place_and_route.py``. This module owns Tcl
 generation, subprocess invocation and report parsing for these STA passes.
 Caller-supplied paths and corner names use the shared ``tcl_literal`` helper.
 
-Tcl emitters come from the script module. The run-time hooks for engine
-errors and metrics are resolved from the orchestrator when a run needs them.
+Tcl emitters come from the script module, script/metrics I/O from ``_openroad_io``
+(issue #8051); the engine-failure helpers come from ``place_and_route_stage_output``
+(issue #8224), so this module never loads the orchestrator.
 """
 
 from __future__ import annotations
@@ -25,12 +26,13 @@ from urllib.parse import quote
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
-    _count_violations,
-    _run_openroad,
-    _timing_status,
+    count_violations,
+    run_openroad,
+    timing_status,
     write_sdf_line,
 )
-from ._paths import _count_spef_nets_annotated, _tcl_net_list
+from ._openroad_io import read_metrics, write_script
+from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
 from ._tcl import tcl_literal as _tcl_literal
@@ -53,17 +55,25 @@ from .place_and_route_base import (
     PlaceAndRouteError,
     _require_extract_deck_for_cell_library,
 )
+from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_script import (
-    _clock_lines,
     _design_rule_check_lines,
     _design_rule_constraint_lines,
-    _io_delay_lines,
     _metrics_report_lines,
     _violation_count_lines,
     _wire_rc_lines,
-    _write_script,
 )
+from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
+from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+
+
+def _write_stage_script(script: str, lines: list[str]) -> None:
+    write_script(script, lines, label="place-and-route", error_cls=PlaceAndRouteError)
+
+
+def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
+    return read_metrics(path, label=f"'{stage}' stage", error_cls=PlaceAndRouteError)
 
 
 def _corner_sweep_script_lines(
@@ -71,8 +81,9 @@ def _corner_sweep_script_lines(
     checkpoint_in: str,
     corners: list[dict[str, str]],
     io_spec: dict[str, str],
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clock_port: str | None = None,
+    clock_period_ns: float | None = None,
+    clocks: ClockConstraints | None = None,
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -175,9 +186,10 @@ def _corner_sweep_script_lines(
         f"{_tcl_literal(corner['path'])}"
         for corner in corners
     ]
-    lines += _clock_lines(clock_port, clock_period_ns)
+    clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
+    lines += clocks.declaration_lines()
     # read_db restores no SDC, including the boundary delays (#1865).
-    lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+    lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
     lines += [
         *_wire_rc_lines(io_spec, library),
@@ -215,8 +227,9 @@ def _spef_sta_script_lines(
     *,
     checkpoint_in: str,
     liberty_path: str,
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clock_port: str | None = None,
+    clock_period_ns: float | None = None,
+    clocks: ClockConstraints | None = None,
     spef_path: str,
     net_names: list[str],
     sdf_path: str | None = None,
@@ -255,7 +268,7 @@ def _spef_sta_script_lines(
       driver-only internal nets, as in standalone ``klt sta``):
       how many timed nets the SPEF names; ``annotation_complete`` keys on it.
 
-    Net names are embedded verbatim, not glob-escaped. ``_tcl_net_list``
+    Net names are embedded verbatim, not glob-escaped. ``tcl_net_list``
     wraps each in Tcl braces, and brace-quoting performs no backslash
     substitution -- so a backslash-escaped ``a\\[10\\]`` would reach
     ``get_nets`` still carrying its backslashes and match nothing, while the
@@ -289,17 +302,18 @@ def _spef_sta_script_lines(
         f"read_db {_tcl_literal(checkpoint_in)}",
         f"read_liberty {_tcl_literal(liberty_path)}",
     ]
-    lines += _clock_lines(clock_port, clock_period_ns)
+    clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
+    lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
     )
     # Issue #1865: re-emitted here for the same reason `_clock_lines` above
     # is -- this is a fresh OpenSTA session seeded from a `read_db`, which
     # carries no SDC state of its own.
-    lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+    lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
     lines += [
-        f"set klt_spef_nets [list {_tcl_net_list(net_names)}]",
+        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
         "set klt_spef_annotated 0",
         "foreach klt_spef_net $klt_spef_nets {",
         "    set klt_spef_have($klt_spef_net) 1",
@@ -446,10 +460,10 @@ def _post_route_spef_metrics(
     def_path: str,
     cell_library: str,
     liberty_path: str,
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clocks: ClockConstraints,
     checkpoint_in: str,
     write_sdf: bool = False,
+    sdf_time_unit: str | None = None,
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -488,16 +502,12 @@ def _post_route_spef_metrics(
             "annotation_warning": str | None,
         }
 
-    ``write_sdf`` (``request.post_route_sdf``, issue #1002, survey §4.3):
-    when true, the same OpenSTA session also writes its delays out as an
-    IEEE-1497 SDF file, immediately after ``read_spef`` -- so the emitted
-    cell and interconnect delays are the real ones this session computed
-    from the resolved liberty plus the extracted routed parasitics, never a
-    synthetic or uniform model. The path is reported as ``sdf_path``
-    (``None`` when not requested), mirroring ``spef_path``. It is the
-    artifact ``klt functional-verification``'s ``options.sdf`` block
-    consumes; see :func:`_spef_sta_script_lines` for the two ``write_sdf``
-    flags that make the output consumable by a Verilog simulator at all.
+    ``write_sdf`` (``request.post_route_sdf``, #1002, survey §4.3): this
+    session also writes its real routed delays as an IEEE-1497 SDF right
+    after ``read_spef``, reported as ``sdf_path`` -- what ``klt
+    functional-verification``'s ``options.sdf`` consumes (flags:
+    :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
+    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -600,12 +610,6 @@ def _post_route_spef_metrics(
     :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS` and its call
     sites).
     """
-    from .place_and_route import (
-        _check_multicycle_error,
-        _engine_error_message,
-        _read_metrics,
-    )
-
     extract_deck = _require_extract_deck_for_cell_library(cell_library)
 
     # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
@@ -671,8 +675,7 @@ def _post_route_spef_metrics(
     lines = _spef_sta_script_lines(
         checkpoint_in=checkpoint_in,
         liberty_path=liberty_path,
-        clock_port=clock_port,
-        clock_period_ns=clock_period_ns,
+        clocks=clocks,
         spef_path=spef_path,
         net_names=net_names,
         sdf_path=sdf_path,
@@ -683,9 +686,9 @@ def _post_route_spef_metrics(
         output_delay_ns=output_delay_ns,
         multicycle=multicycle,
     )
-    _write_script(script_path, lines)
+    _write_stage_script(script_path, lines)
 
-    completed = _run_openroad(
+    completed = run_openroad(
         script_path,
         metrics_path,
         error_cls=PlaceAndRouteError,
@@ -711,14 +714,15 @@ def _post_route_spef_metrics(
                 f"success but wrote no SDF file at '{sdf_path}'"
             )
 
-        metrics = _read_metrics(metrics_path, "route_spef_sta")
-    setup_violation_count = _count_violations(
+        unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
+        metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
+    setup_violation_count = count_violations(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
-    hold_violation_count = _count_violations(
+    hold_violation_count = count_violations(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
-    nets_check = _count_spef_nets_annotated(
+    nets_check = count_spef_nets_annotated(
         completed.stdout,
         begin=_SPEF_NET_CHECK_BEGIN,
         end=_SPEF_NET_CHECK_END,
@@ -759,12 +763,13 @@ def _post_route_spef_metrics(
         # Additive (issue #1002): `None` unless `request.post_route_sdf` was
         # `true`, mirroring `spef_path`'s own shape.
         "sdf_path": sdf_path,
+        **unit_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,
         # Additive (issue #1865): whether this block's own `worst_slack_ns`
         # is a measurement or OpenSTA's unconstrained sentinel (`1e+39`) --
         # the same field, computed the same way, as the top-level one.
-        "timing_status": _timing_status((worst_slack,)),
+        "timing_status": timing_status((worst_slack,)),
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         "nets_annotated": nets_annotated,
@@ -781,8 +786,7 @@ def _run_corner_sweep(
     checkpoint_in: str,
     corners: list[dict[str, str]],
     io_spec: dict[str, str],
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clocks: ClockConstraints,
     output_dir: str,
     hdl_toplevel: str,
     max_transition_ns: float | None = None,
@@ -907,12 +911,6 @@ def _run_corner_sweep(
     sweep would undermine the very multi-corner evidence claim they exist
     to support (T1 checklist item 5, ``docs/design-evidence-tiers.md``).
     """
-    from .place_and_route import (
-        _check_multicycle_error,
-        _engine_error_message,
-        _read_metrics,
-    )
-
     reports = prepare_reports(output_dir, hdl_toplevel)
     if not corners:
         return None, None, [], None, None, None, None, None
@@ -925,8 +923,7 @@ def _run_corner_sweep(
         checkpoint_in=checkpoint_in,
         corners=corners,
         io_spec=io_spec,
-        clock_port=clock_port,
-        clock_period_ns=clock_period_ns,
+        clocks=clocks,
         max_transition_ns=max_transition_ns,
         max_capacitance_pf=max_capacitance_pf,
         max_fanout=max_fanout,
@@ -935,9 +932,9 @@ def _run_corner_sweep(
         multicycle=multicycle,
         library=library,
     )
-    _write_script(script_path, lines)
+    _write_stage_script(script_path, lines)
 
-    completed = _run_openroad(
+    completed = run_openroad(
         script_path,
         metrics_path,
         error_cls=PlaceAndRouteError,
@@ -952,7 +949,7 @@ def _run_corner_sweep(
                 _engine_error_message("route (corner sweep)", completed)
             )
 
-        metrics = _read_metrics(metrics_path, "route (corner sweep)")
+        metrics = _read_stage_metrics(metrics_path, "route (corner sweep)")
     worst_setup_raw = metrics.get("timing__setup__ws")
     worst_hold_raw = metrics.get("timing__hold__ws")
     worst_setup = round(worst_setup_raw, 5) if worst_setup_raw is not None else None
@@ -971,12 +968,12 @@ def _run_corner_sweep(
     # swept corner loaded, `report_check_types` reports a pin that violates
     # the limit at *any* of them, the same worst-case-across-loaded-corners
     # semantics `report_worst_slack_metric` above already has.
-    max_transition_violations = _count_violations(
+    max_transition_violations = count_violations(
         completed.stdout,
         _MAX_TRANSITION_VIOLATIONS_BEGIN,
         _MAX_TRANSITION_VIOLATIONS_END,
     )
-    max_capacitance_violations = _count_violations(
+    max_capacitance_violations = count_violations(
         completed.stdout,
         _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
         _MAX_CAPACITANCE_VIOLATIONS_END,
@@ -1001,7 +998,7 @@ def _run_corner_sweep(
                 # Issue #1865: per-corner counterpart of the top-level
                 # `timing_status` -- a corner whose slack pair is OpenSTA's
                 # unconstrained sentinel never looks like a clean corner.
-                "timing_status": _timing_status((worst_setup, worst_hold)),
+                "timing_status": timing_status((worst_setup, worst_hold)),
                 "max_transition_violation_count": max_transition_violations,
                 "max_capacitance_violation_count": max_capacitance_violations,
                 # Issue #2357: this corner's own library-only counterpart.
@@ -1029,8 +1026,7 @@ def _run_corner_sweep(
             checkpoint_in=checkpoint_in,
             corners=[corner],
             io_spec=io_spec,
-            clock_port=clock_port,
-            clock_period_ns=clock_period_ns,
+            clocks=clocks,
             max_transition_ns=max_transition_ns,
             max_capacitance_pf=max_capacitance_pf,
             max_fanout=max_fanout,
@@ -1039,10 +1035,10 @@ def _run_corner_sweep(
             multicycle=multicycle,
             library=library,
         )
-        _write_script(corner_script_path, corner_lines)
+        _write_stage_script(corner_script_path, corner_lines)
 
         corner_stage_name = f"route (corner sweep: {corner_name})"
-        corner_completed = _run_openroad(
+        corner_completed = run_openroad(
             corner_script_path,
             corner_metrics_path,
             error_cls=PlaceAndRouteError,
@@ -1057,7 +1053,7 @@ def _run_corner_sweep(
                     _engine_error_message(corner_stage_name, corner_completed)
                 )
 
-            corner_metrics = _read_metrics(corner_metrics_path, corner_stage_name)
+            corner_metrics = _read_stage_metrics(corner_metrics_path, corner_stage_name)
         corner_setup_raw = corner_metrics.get("timing__setup__ws")
         corner_hold_raw = corner_metrics.get("timing__hold__ws")
         # Issue #1866: this corner's own TNS pair, from this same
@@ -1087,14 +1083,14 @@ def _run_corner_sweep(
                     else None
                 ),
                 # Issue #1865: see the single-corner branch above.
-                "timing_status": _timing_status((corner_setup, corner_hold)),
+                "timing_status": timing_status((corner_setup, corner_hold)),
                 # Per-corner Liberty verdicts in docs/cli/place-and-route.md (#1709).
-                "max_transition_violation_count": _count_violations(
+                "max_transition_violation_count": count_violations(
                     corner_completed.stdout,
                     _MAX_TRANSITION_VIOLATIONS_BEGIN,
                     _MAX_TRANSITION_VIOLATIONS_END,
                 ),
-                "max_capacitance_violation_count": _count_violations(
+                "max_capacitance_violation_count": count_violations(
                     corner_completed.stdout,
                     _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
                     _MAX_CAPACITANCE_VIOLATIONS_END,

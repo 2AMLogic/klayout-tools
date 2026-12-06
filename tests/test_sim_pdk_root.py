@@ -15,6 +15,7 @@ from klayout_tools.cli.sim_pdk_text import _print_pdk
 from test_sim import (
     _isolate_pdk_search,
     _make_pdk_store,
+    _pdk_request,
     _stub_subprocess_run,
     _write_body,
     _write_request,
@@ -67,6 +68,40 @@ def test_sim_json_error_defers_both_pdk_and_init_advisories(
     assert json.loads(completed.out)["provenance"]["pdk"]["name"] == "sky130A"
     assert completed.err.count("2 installs provide PDK variant") == 1
     assert completed.err.count("this run reads the ambient init file") == 1
+
+
+def test_sim_stderr_warnings_never_print_the_expanded_home(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #8975: a consumer commits a run's stderr beside its report, so
+    the ambiguity and init-file warnings name an install under `$HOME` the
+    way their own `resolved_via` labels already do -- `~/.ciel`, not
+    `/home/<user>/.ciel` -- and never the expanded home directory."""
+    home = tmp_path / "fakehome-xyz"
+    _write_body(tmp_path)
+    ciel = _make_pdk_store(home, ".ciel", stamp="open_pdks aaaa111")
+    volare = _make_pdk_store(home, ".volare", stamp="open_pdks bbbb222")
+    (home / ".spiceinit").write_text("set wnflag=1\n")
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    monkeypatch.delenv("PDK", raising=False)
+    # The real search roots are `~`-spelled: the labels stay path-free and
+    # only the roots expand, under $HOME.
+    monkeypatch.setattr(pdk, "STORE_DIRS", ["~/.ciel", "~/.volare"])
+    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+    _stub_subprocess_run(monkeypatch, log_text="clean run\n")
+    monkeypatch.setenv("HOME", str(home))
+
+    main(["sim", str(_pdk_request(tmp_path)), "--backend", "local"])
+
+    err = capsys.readouterr().err
+    assert (
+        "read ~/.ciel (search root: ~/.ciel), "
+        "skipped ~/.volare (search root: ~/.volare)." in err
+    )
+    assert "this run reads the ambient init file ~/.spiceinit " in err
+    assert f"read {ciel}" not in err
+    assert f"skipped {volare}" not in err
+    assert str(home) not in err
 
 
 def test_cli_pdk_root_flag_pins_the_second_install(tmp_path, monkeypatch, capsys):
@@ -254,7 +289,7 @@ def test_print_pdk_warning_line_without_backend_provenance(capsys):
 
 def test_run_sim_dry_run_batch_refuses_host_models_pdk_root(tmp_path, monkeypatch):
     """`models.pdk_root` naming a directory on the *submitting* host is
-    refused by a real submit (issue #4097) from `_resolve_batch_config`,
+    refused by a real submit (issue #4097) from `resolve_batch_config`,
     which a dry run reaches only through `dry_run_runner_check` -- and that
     swallows this code. So the request used to dry-run clean and die on
     submit."""
@@ -375,7 +410,7 @@ def test_cli_host_default_batch_single_unit_keeps_the_default_remedy(
     tmp_path, monkeypatch, capsys
 ):
     """A single-unit run under `$KLT_SIM_BACKEND=batch` yields back to
-    `local` (`_yield_host_default_backend`), so `--pdk-root` /
+    `local` (`yield_host_default_backend`), so `--pdk-root` /
     `models.pdk_root` *are* accepted and *do* silence the warning. Keying the
     remedy on the pre-yield backend named `$PDK_ROOT` as the only pin, which
     is false for that run, and disagreed with the `--format text` line
@@ -421,7 +456,7 @@ def test_cli_host_default_batch_osdi_preload_keeps_the_default_remedy(
     tmp_path, monkeypatch, capsys
 ):
     """The OSDI-preload yield (`sim.py`'s second
-    `_yield_host_default_backend`) is the same class: a host-local `.osdi`
+    `yield_host_default_backend`) is the same class: a host-local `.osdi`
     keeps the run here, so the remedy must stay the default one."""
     request, _ciel, _volare = _two_store_request(tmp_path, monkeypatch)
     osdi = tmp_path / "model.osdi"

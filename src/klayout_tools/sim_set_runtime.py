@@ -9,7 +9,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -24,6 +24,16 @@ NOT_LAUNCHED_CODE = "not_launched"
 
 #: Issue #5324: a member still unfinished when the client was interrupted.
 SET_INTERRUPTED_CODE = "set_interrupted"
+
+
+def _pending_job_advice(job_id: str) -> str:
+    """Recovery text for a job that never launched (issue #8359). A queued
+    job has no instance, so the fleet's cancel verb refuses it and the client
+    cannot withdraw it; name the status read and the attach forms instead."""
+    return (
+        f"check it with klt sim --job-status {job_id}; re-attach it with "
+        f"--attach {job_id}, or --attach <batch-shards.json> for a sharded run"
+    )
 
 
 class _Manifest:
@@ -54,13 +64,27 @@ class _Manifest:
             self._entries[index].update(fields)
             self._flush()
 
-    def finalize(self, index: int, **fields: Any) -> dict[str, Any]:
-        """Freeze a member and return the recorded state at that instant."""
+    def finalize(
+        self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
+    ) -> dict[str, Any]:
+        """Freeze a member and return the recorded state at that instant.
+        ``extra_job_ids`` -- ids seen elsewhere (the shard tracker) but not
+        yet recorded -- are appended before the freeze (issue #8567).
+        Issue #8585: the scalar ``job_id`` is then derived from the final id
+        list, as ``_unfinished_entry`` does for the envelope -- ``_record_job``
+        writes the list and the scalar in two flushed steps, so a freeze
+        between them would otherwise keep a scalar that contradicts
+        ``job_ids``."""
         with self._lock:
-            self._entries[index].update(fields)
+            entry = self._entries[index]
+            entry.update(fields)
+            ids = entry["job_ids"]
+            added = [job_id for job_id in extra_job_ids if job_id not in ids]
+            ids.extend(added)
+            entry["job_id"] = ids[0] if len(ids) == 1 else None
             self._frozen.add(index)
             self._flush()
-            return dict(self._entries[index])
+            return dict(entry)
 
     def job_ids(self, index: int) -> list[str]:
         with self._lock:
@@ -206,8 +230,17 @@ def _unfinished_entry(
     message: str,
 ) -> dict[str, Any]:
     """An ``error`` entry for a member that never produced a report. Its job
-    ids come from the manifest so the caller can cancel or attach them."""
-    member = manifest.finalize(index, status="error", error_code=code)
+    ids come from the manifest -- with every job the tracker saw merged in
+    at the freeze (issue #8567: one sighted before the manifest recorded it
+    would otherwise be dropped while ``shards`` still names it) -- so the
+    caller can check on or re-attach them."""
+    shards = tracker.summary(None)
+    member = manifest.finalize(
+        index,
+        status="error",
+        error_code=code,
+        extra_job_ids=[shard["job_id"] for shard in shards],
+    )
     job_ids = member["job_ids"]
     entry = {
         "index": index,
@@ -218,7 +251,7 @@ def _unfinished_entry(
         "job_ids": job_ids,
         "report": None,
         "error": {"message": message, "code": code},
-        "shards": tracker.summary(None),
+        "shards": shards,
     }
     if code == NOT_LAUNCHED_CODE and job_ids:
         entry["expected_report"] = os.path.join(member["dir"], REPORT_FILENAME)
@@ -267,9 +300,7 @@ class _MemberScheduler:
         self.started.add(index)
         return index
 
-    def _worker(self) -> None:
-        with self.cond:
-            index = self._next_index()
+    def _worker(self, index: int | None) -> None:
         while index is not None:
             try:
                 entry = self.run_member(index, self.trackers[index])
@@ -290,7 +321,13 @@ class _MemberScheduler:
                 index = self._next_index()
 
     def _spawn(self) -> None:
-        threading.Thread(target=self._worker, daemon=True).start()
+        """Start a worker on the next pending member, claimed here under
+        ``cond`` rather than on thread entry, so no scan can take a spawned
+        but not-yet-run worker for an absent one (issue #8567)."""
+        index = self._next_index()
+        if index is None:
+            return
+        threading.Thread(target=self._worker, args=(index,), daemon=True).start()
 
     def _held_job(self) -> str | None:
         """A job of an abandoned member last seen ``pending`` -- fleet
@@ -338,7 +375,7 @@ class _MemberScheduler:
                 f"batch job {job_id} of abandoned member {index} is still "
                 f"pending past its {budget:g}s grace window; "
                 "not submitting the remaining members while it holds fleet "
-                "capacity -- cancel or attach it by job id"
+                f"capacity -- {_pending_job_advice(job_id)}"
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
@@ -360,8 +397,8 @@ class _MemberScheduler:
                 index,
                 NOT_LAUNCHED_CODE,
                 f"batch job {job_id} was accepted but did not launch "
-                f"within {self.launch_budget:g}s (still pending); cancel or "
-                "attach it by job id",
+                f"within {self.launch_budget:g}s (still pending) -- "
+                f"{_pending_job_advice(job_id)}",
             )
             self.abandoned_at[index] = time.monotonic()
             self.replacement_debt += 1
@@ -377,9 +414,9 @@ class _MemberScheduler:
 
     def run(self, workers: int) -> list[dict[str, Any]]:
         try:
-            for _ in range(workers):
-                self._spawn()
             with self.cond:
+                for _ in range(workers):
+                    self._spawn()
                 while any(r is None for r in self.results):
                     self.cond.wait(timeout=self.poll_interval_s)
                     self._scan_stalled()

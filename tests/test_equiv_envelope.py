@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -30,6 +31,18 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 _EQUIV = "equiv.ys"
 _STAGE1 = "equiv_seq_stage1.ys"
 _STAGE2 = "equiv_seq_stage2.ys"
+#: Issue #8185's register-transition stage runs between the two stages; its
+#: analysis script is reached whenever stage 2 is. The fake Yosys writes no
+#: analysis JSON, so the stage always falls back with one warning ahead of
+#: stage 2's own diagnostics. Issue #8204: it is reached after a stage-1
+#: timeout too, with its own full budget, so the same warning follows the
+#: killed stage's diagnostic there.
+_TRANSITION = "equiv_seq_transition_analysis.ys"
+_TRANSITION_FALLBACK = {
+    "severity": "warning",
+    "code": "equiv_transition_inconclusive",
+    "message": ANY,
+}
 
 _STAGES = [
     ("yosys", _EQUIV, "equiv.log"),
@@ -74,6 +87,7 @@ _SEQUENTIAL_KEYS = [
     "induction_depth",
     "counterexample",
     "diagnostics",
+    "transition_check",
     "artifacts",
     "provenance",
 ]
@@ -114,6 +128,16 @@ _TIMEOUT_MESSAGE = {
     "60.0s (process killed)",
     _STAGE2: "yosys (stage 2: bounded counterexample search) did not complete "
     "within 60.0s (process killed)",
+}
+
+#: How each timeout diagnostic ends. The combinational and stage-2 timeouts
+#: end the run, so they state its verdict; a stage-1 timeout does not (the
+#: transition proof still runs after it, issue #8204), so it describes the
+#: stage alone.
+_TIMEOUT_SUFFIX = {
+    _EQUIV: " -- proof is inconclusive, not 'equivalent'",
+    _STAGE1: " -- stage 1 supplies no evidence of equivalence",
+    _STAGE2: " -- proof is inconclusive, not 'equivalent'",
 }
 
 
@@ -198,7 +222,12 @@ def _reaches(script: str, stdout: str) -> dict[str, str]:
     finish every later stage."""
     if script == _EQUIV:
         return {_EQUIV: stdout}
-    return {_STAGE1: _STAGE1_UNPROVEN_TEXT, _STAGE2: _SAT_SUCCESS_TEXT, script: stdout}
+    reached = {
+        _STAGE1: _STAGE1_UNPROVEN_TEXT,
+        _TRANSITION: "",
+        _STAGE2: _SAT_SUCCESS_TEXT,
+    }
+    return {**reached, script: stdout}
 
 
 def _artifacts(tmp_path: Path) -> dict[str, object]:
@@ -247,7 +276,8 @@ def test_absent_netlist_artifact_is_null(tmp_path, monkeypatch):
 )
 def test_sequential_envelope_key_order(tmp_path, monkeypatch, stage2, status, resume):
     stage1 = _STAGE1_UNPROVEN_TEXT if stage2 else _STAGE1_ALL_PROVEN_TEXT
-    stdouts = {_STAGE1: stage1, **({_STAGE2: _SAT_SUCCESS_TEXT} if stage2 else {})}
+    later = {_TRANSITION: "", _STAGE2: _SAT_SUCCESS_TEXT} if stage2 else {}
+    stdouts = {_STAGE1: stage1, **later}
     fake = _FakeYosys(stdouts)
     monkeypatch.setattr(equiv.subprocess, "run", fake)
 
@@ -263,6 +293,9 @@ def test_sequential_envelope_key_order(tmp_path, monkeypatch, stage2, status, re
         "stage2_script_path",
         "stage2_log_path",
         "stage1_blacklist_path",
+        "transition_miter_path",
+        "transition_script_path",
+        "transition_log_path",
     ]
     equiv_dir = tmp_path / ".klt" / "equiv"
     assert report["artifacts"] == {
@@ -272,10 +305,18 @@ def test_sequential_envelope_key_order(tmp_path, monkeypatch, stage2, status, re
         "stage2_script_path": str(equiv_dir / _STAGE2) if stage2 else None,
         "stage2_log_path": str(equiv_dir / "equiv_seq_stage2.log") if stage2 else None,
         "stage1_blacklist_path": None,
+        "transition_miter_path": None,
+        "transition_script_path": None,
+        "transition_log_path": None,
     }
     assert report["status"] == status
     assert report["induction_depth"] == 6
-    assert fake.scripts == [_STAGE1, *([_STAGE2] if stage2 else [])]
+    if stage2:
+        assert fake.scripts == [_STAGE1, _TRANSITION, _STAGE2]
+        assert report["transition_check"]["status"] == "inconclusive"
+    else:
+        assert fake.scripts == [_STAGE1]
+        assert report["transition_check"] is None
     assert report.get("resume") == (
         {"resumed_stage": 0, "record_path": str(equiv_dir / "stage1.commit.json")}
         if resume
@@ -309,20 +350,33 @@ def test_process_timeout_is_inconclusive_with_empty_logs(
 
     assert report["status"] == "inconclusive"
     assert report["counterexample"] is None
-    assert report["diagnostics"] == [
-        {
-            "severity": "error",
-            "code": "process_timeout",
-            "message": _TIMEOUT_MESSAGE[script]
-            + " -- proof is inconclusive, not 'equivalent'",
-        }
-    ]
+    # Stage 2 is reached only through the transition stage, whose own
+    # fallback warning precedes the killed stage's diagnostic. After a
+    # stage-1 timeout (issue #8204) that stage runs next, on its own full
+    # budget, so the same warning follows the diagnostic instead.
+    before = [_TRANSITION_FALLBACK] if script == _STAGE2 else []
+    after = [_TRANSITION_FALLBACK] if script == _STAGE1 else []
+    assert (
+        report["diagnostics"]
+        == before
+        + [
+            {
+                "severity": "error",
+                "code": "process_timeout",
+                "message": _TIMEOUT_MESSAGE[script] + _TIMEOUT_SUFFIX[script],
+            }
+        ]
+        + after
+    )
     equiv_dir = tmp_path / ".klt" / "equiv"
     assert sorted(path.name for path in equiv_dir.glob("*.log")) == sorted(
         {Path(name).with_suffix(".log").name for name in fake.scripts}
     )
     assert (equiv_dir / log).read_text(encoding="utf-8") == ""
     if script == _STAGE1:
+        assert fake.scripts == [_STAGE1, _TRANSITION]
+        assert report["transition_check"]["status"] == "inconclusive"
+        assert report["transition_check"]["elapsed_s"] >= 0.0
         record = json.loads(
             (equiv_dir / "stage1.commit.json").read_text(encoding="utf-8")
         )
@@ -338,8 +392,10 @@ def test_unlaunchable_yosys_is_a_clean_error(tmp_path, monkeypatch, engine, scri
         run_equiv(_request(tmp_path, engine))
 
     equiv_dir = tmp_path / ".klt" / "equiv"
-    assert [path.name for path in equiv_dir.glob("*.log")] == (
-        ["equiv_seq_stage1.log"] if script == _STAGE2 else []
+    assert sorted(path.name for path in equiv_dir.glob("*.log")) == (
+        ["equiv_seq_stage1.log", "equiv_seq_transition_analysis.log"]
+        if script == _STAGE2
+        else []
     )
 
 

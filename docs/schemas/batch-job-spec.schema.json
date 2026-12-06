@@ -35,10 +35,16 @@
       "minimum": 1,
       "description": "Divides the instance's *physical* core count to derive $EDA_JOB_CONCURRENCY. Set to remote_launcher.ASSUMED_THREADS_PER_CORNER -- the same per-corner sizing assumption `remote_launcher.select_instance_type` sizes a `remote` instance from -- so both backends agree about how many corners fit at once on a given box."
     },
+    "max_launch_attempts": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 999999999,
+      "description": "Maximum paid launches for this job ID, including the initial launch and unattended replacements. Omission leaves launches unlimited. Refusals that start no instance consume zero attempts."
+    },
     "timeout_seconds": {
       "type": "integer",
       "minimum": 1,
-      "description": "Per-job wall-clock cap, clamped *down* (never up) by the instance watchdog. Derived as the fully-serial worst case (`options.timeout_s` * corner count) plus startup slack -- see sim_batch._default_batch_job_timeout_s -- or, when the request states `batch.job_timeout_s` (issue #5544), that stated bound itself (see sim_batch_job_timeout.resolve_job_timeout_s); every shard of a split run carries the same value either way. A real run finishes far inside the serial bound (its units run concurrently); it exists so a wedged job is killed rather than billing until the watchdog fires."
+      "description": "Per-job wall-clock cap, clamped *down* (never up) by the instance watchdog. Derived as the fully-serial worst case (`options.timeout_s` * corner count) plus startup slack -- see sim_batch.default_batch_job_timeout_s -- or, when the request states `batch.job_timeout_s` (issue #5544), that stated bound itself (see sim_batch_job_timeout.resolve_job_timeout_s); every shard of a split run carries the same value either way. A real run finishes far inside the serial bound (its units run concurrently); it exists so a wedged job is killed rather than billing until the watchdog fires."
     }
   }
 }

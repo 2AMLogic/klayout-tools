@@ -15,6 +15,7 @@ from typing import Any
 from . import env_provenance
 from ._provenance import sha256_file
 from ._report_verify import hash_check, resolve_committed_path
+from .pdk_root_token import is_pdk_root_token
 
 #: ``hash_check.field`` for a yield citation (issue #5392): its report has no
 #: ``provenance.input``; the compared value is the samples document's sha256.
@@ -36,7 +37,9 @@ def input_not_found_entry(
     not name an existing file (issues #2595, #4795).
 
     - ``path`` -- the path verbatim, as the report recorded it.
-    - ``resolved`` -- the absolute path that was actually looked for.
+    - ``resolved`` -- the absolute path that was actually looked for (a
+      ``$PDK_ROOT/`` token no root could place is echoed as recorded, issue
+      #8493).
     - ``found_relative_to_report`` -- where the input *does* live relative to
       the committed report's directory, or ``None``.
     - ``resolved_against`` -- the directory a relative ``path`` was anchored
@@ -65,7 +68,7 @@ def input_not_found_entry(
     )
     entry = {
         "path": path,
-        "resolved": os.path.abspath(path),
+        "resolved": path if is_pdk_root_token(path) else os.path.abspath(path),
         "found_relative_to_report": found_relative_to_report,
         "resolved_against": None if os.path.isabs(path) else os.getcwd(),
         "hint": hint,
@@ -176,13 +179,16 @@ def input_hash_check(
 
 
 def deck_not_found_entry(
-    recorded: str, name: Any, *, override: bool = False
+    recorded: str, name: Any, *, override: bool = False, resolved: str | None = None
 ) -> dict[str, Any]:
     """The ``deck_not_found`` diagnostic for a ``--engine klayout`` report
     whose deck resolves by no route (issue #5709). Additive key on the
     still-failing ``provenance.deck.content_hash`` check; never a skip.
 
-    - ``recorded`` -- the ``deck`` path the report recorded; ``resolved`` its
+    - ``recorded`` -- the ``deck`` path the report recorded. The entry's
+      ``resolved`` is the ``resolved`` argument when the caller expanded a
+      ``$PDK_ROOT/`` token against a root (issue #8493: the path looked for,
+      or the token itself when no root could place it), else ``recorded``'s
       absolute form (what was looked for first).
     - ``name`` -- ``provenance.deck.name``, the basename looked up among the
       packaged decks (``packaged_dir``); ``None`` when the report has none.
@@ -192,9 +198,10 @@ def deck_not_found_entry(
       ``name`` is ``None`` (no packaged lookup happened) and the hint names
       the flag instead of suggesting it.
     """
+    looked = recorded if resolved is None else resolved
     return {
         "recorded": recorded,
-        "resolved": os.path.abspath(recorded),
+        "resolved": looked if is_pdk_root_token(looked) else os.path.abspath(looked),
         "name": None if override else name,
         "packaged_dir": os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "decks"

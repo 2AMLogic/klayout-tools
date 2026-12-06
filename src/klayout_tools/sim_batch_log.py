@@ -7,17 +7,16 @@ import os
 import re
 
 from . import sim_cause
+from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 
 
 def _late_evidence(log: mmap.mmap, limit: int) -> str:
     """Keep the first occurrence of each diagnostic marker beyond the preview.
 
-    Use the runner's patterns on a read-only mapping. A waveform table or a
+    Use the shared patterns on a read-only mapping. A waveform table or a
     single very long line therefore never becomes a Python string in memory.
     """
-    from .sim import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS, _NGSPICE_FATAL_CODES
-
-    fatal_codes = _NGSPICE_FATAL_CODES | _BIN_RANGE_SUPERSEDERS
+    fatal_codes = sim_cause._NGSPICE_FATAL_CODES | _BIN_RANGE_SUPERSEDERS
     patterns = [
         pattern for code, pattern in _DIAGNOSTIC_PATTERNS if code in fatal_codes
     ]

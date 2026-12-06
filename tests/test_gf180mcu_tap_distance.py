@@ -13,8 +13,8 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.decks import TapDistanceSpec
-from klayout_tools.drc import run_drc
+from klayout_tools.decks import DrcRule, TapDistanceSpec, get_deck
+from klayout_tools.drc import list_deck_rules, run_drc
 
 NWELL_RULE = "comp.tap_distance.nwell.lv.1"
 PSUB_RULE = "comp.tap_distance.psub.lv.1"
@@ -126,12 +126,17 @@ def test_long_active_with_one_end_near_a_tap_is_legal(tmp_path):
     assert _found(report, NWELL_RULE) == []
 
 
-def test_dnwell_only_well_flags_the_pcomp(tmp_path):
-    # Spike D2: DF.13 clips with raw `nwell`, so a DNWELL-only well gives no reach.
-    shapes = [(DNWELL, [-5000, -5000, 80000, 6000])]
+def test_lv_tap_reaches_only_within_its_dnwell_island(tmp_path):
+    shapes = [(DNWELL, [-2000, -2000, 8000, 3000])]
     shapes += _device(PPLUS, 0) + _device(NPLUS, 5000)
     report = _run(tmp_path, shapes)
-    assert len(_found(report, NWELL_RULE)) == 1
+    assert NWELL_RULE in report["coverage"]["rules_checked"]
+    assert _found(report, NWELL_RULE) == []
+
+    # Cut the derived well in two with a full-height LVPWELL stripe.
+    lvpwell = (204, 0)
+    split = _run(tmp_path, shapes + [(lvpwell, [2000, -2000, 3000, 3000])])
+    assert len(_found(split, NWELL_RULE)) == 1
 
 
 def test_resistor_marker_over_the_only_tap_removes_it(tmp_path):
@@ -159,6 +164,32 @@ MV_LAYOUTS = [(NWELL_MV_RULE, _nwell_layout), (PSUB_MV_RULE, _psub_layout)]
 
 def _under_dualgate(shapes):
     return shapes + [(DUALGATE, [-500, -500, 90000, 7000])]
+
+
+def test_mv_drift_pfet_needs_its_dnwell_tap(tmp_path):
+    # Reduced from fd_pv's fet_10v0_asym.gds: one P+ finger and one edge
+    # of its N+ guard ring inside DNWELL, with the LDPMOS markers present.
+    shapes = [
+        (DNWELL, [-3215, -28290, 3585, -18650]),
+        (DUALGATE, [-6575, -31650, 6945, -15290]),
+        ((226, 0), [-6575, -31650, 6945, -15290]),  # LDMOS_XTOR
+        ((11, 39), [-755, -26270, 1125, -20670]),  # MVPSD
+        (COMP, [5, -25470, 365, -21470]),
+        (PPLUS, [-1955, -25700, 2325, -21240]),
+        (COMP, [-2555, -27270, -2195, -19670]),
+    ]
+    tapped = _run(tmp_path, shapes + [(NPLUS, [-2715, -27790, -2035, -19150])])
+    assert NWELL_MV_RULE in tapped["coverage"]["rules_checked"]
+    assert _found(tapped, NWELL_MV_RULE) == []
+
+    untapped = _run(tmp_path, shapes)
+    (violation,) = _found(untapped, NWELL_MV_RULE)
+    assert violation["bbox"] == {
+        "left": 5,
+        "bottom": -25470,
+        "right": 365,
+        "top": -21470,
+    }
 
 
 @pytest.mark.parametrize("rule,build", MV_LAYOUTS)
@@ -217,6 +248,53 @@ def _approximations_for(report, rule):
         for entry in report["coverage"].get("approximated_rules", [])
         if entry["rule"] == rule
     ]
+
+
+def test_drc_rule_preserves_positional_approximations(tmp_path, monkeypatch):
+    rule = next(rule for rule in get_deck("gf180mcu") if rule.id == NWELL_RULE)
+    # Public constructor order through the original approximations argument.
+    legacy_args = (
+        rule.id,
+        rule.description,
+        rule.layer,
+        rule.check,
+        rule.threshold_dbu,
+        rule.other_layer,
+        rule.derived_layer,
+        rule.scope,
+        rule.provenance,
+        rule.area_min_dbu2,
+        rule.area_max_dbu2,
+        rule.density_window_um,
+        rule.density_min,
+        rule.density_max,
+        rule.antenna_ratio_max,
+        rule.grid_um,
+        rule.angle_limit_deg,
+        rule.threshold_max_dbu,
+        rule.voltage_independent,
+        rule.requires_any_layer,
+        rule.require_containment,
+        rule.other_layer_selection,
+        rule.layer_selection,
+        rule.region_spec,
+        rule.net_spec,
+        rule.report_escapes,
+        rule.runset_note,
+        rule.text_exempt,
+        rule.approximations,
+    )
+    assert DrcRule(*legacy_args) == rule
+    positional = DrcRule(*legacy_args, rule.other_layer_subtract)
+    assert positional == rule
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [positional])
+    (listed,) = list_deck_rules("gf180mcu")["rules"]
+    assert "edge_band" not in listed
+    assert "butted_edges" not in listed
+    report = _run(tmp_path, _nwell_layout(10000))
+    assert {entry["class"] for entry in _approximations_for(report, NWELL_RULE)} == (
+        APPROX_CLASSES
+    )
 
 
 @pytest.mark.parametrize("rule,build", LAYOUTS)

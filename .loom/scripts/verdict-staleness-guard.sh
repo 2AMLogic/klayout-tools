@@ -70,7 +70,8 @@
 #  4b. FRESH (operator send-back, #13586) — `loom:changes-requested` only: the
 #                     marker is older than the head, but the latest `labeled`
 #                     timeline event for the label is by a trusted actor, newer
-#                     than the marker, with no commit / force-push after it. A
+#                     than the marker, with no commit / force-push after it, and applied by
+#                     a login other than the marker comment's author (#14516). A
 #                     human's direct label writes no marker of its own. Any
 #                     unreadable or untrusted evidence falls through to 5.
 #   5. STALE        — the newest matching marker's SHA differs from the current
@@ -228,6 +229,27 @@
 # recovery pass) deliberately took out of automated flow; silently re-queueing
 # it for review would undo that decision. Callers must still treat the verdict
 # as untrustworthy: STALE is STALE whether or not it was cleared.
+#
+# ONE hold is not a person's decision, and for it the clear runs (#15867):
+# Champion's OWN hold — `loom:blocked` beside nothing else, with a trusted
+# `champion:hold-state head=<sha>` record standing, on a `loom:pr` whose
+# verdict-sha marker names a gone head. That is the "held for a human, at head
+# A" shape, and a branch refresh to head B used to deadlock it here: the
+# approval was stale, the clear was suppressed, Judge never saw B (the PR
+# stayed `loom:pr`), Champion's own re-bind at the new head (#14833) was never
+# reached, and `merge-pr.sh --release-hold` refused forever on the head
+# mismatch. The guard now retires that approval exactly as on an unheld PR —
+# disarm, `loom:pr` -> `loom:review-requested`, the old/new SHA comment — and
+# never writes `loom:blocked`. The hold is the operator's standing decision and
+# stays; what goes is only an approval that no tree can answer for. Judge's
+# queue serves `loom:review-requested` + `loom:blocked` with a standing hold
+# marker (#11861), so the new head is reviewed with the hold on, and an
+# approval lands back as `loom:pr` + `loom:blocked`. Every other park is
+# untouched: another actor's `loom:blocked` (no Champion record), a person's
+# `loom:operator` / `loom:frozen` beside it, a held rejection (Doctor's round
+# trip), and an approval with no marker at all (#9258) all stay suppressed
+# exactly as before. The other exception, a verified Doctor repair, is the
+# daemon's (`forge doctor-handback --recover-held`), checked first.
 #
 # The #8900 auto-merge disarm is deliberately NOT suppressed by a hold label.
 # Every other write this guard makes could undo an operator's decision; the
@@ -400,20 +422,58 @@ LABELS="$(jq -r '[.labels[].name] | join("\n")' <<<"$PR_JSON" 2>/dev/null || tru
 has_label() { printf '%s\n' "$LABELS" | grep -qx -- "$1"; }
 
 # The explicit-hold labels: a PR an operator (or Champion's capped-PR recovery
-# pass) deliberately took out of automated flow. Echoes the first one present,
-# or nothing. Shared by --clear (step 5) and --anchor (step 3b) so the two
-# write paths can never disagree about what "parked" means. The set is the
-# registry's holds plus the retired names `labels migrate` has not moved yet
-# (#11795; #11843 drops --with-retired). The fallback (missing or older daemon)
-# is pinned by label_literal_guard.rs between the registry's `park` and `hold`
-# properties.
+# pass) deliberately took out of automated flow. The list is the registry's
+# holds plus the retired names `labels migrate` has not moved yet (#11795;
+# #11843 drops --with-retired). The fallback (missing or older daemon) is
+# pinned by label_literal_guard.rs between the registry's `park` and `hold`
+# properties. Read once per run: hold_label() and only_the_blocked_park()
+# must iterate the same names.
+# requires-daemon: labels optional   a missing or older binary takes the fallback list
+hold_list() {
+  if [[ -z "${HOLD_LIST:-}" ]]; then
+    HOLD_LIST="$("${LOOM_DAEMON_BIN:-loom-daemon}" labels list --property hold --with-retired 2>/dev/null || echo loom:blocked loom:operator loom:frozen loom:operator-only loom:operator-decision loom:operator-mechanical loom:operator-blocked loom:needs-capability)"
+  fi
+  # One name per line, whether the registry answered in columns or the
+  # fallback list came back as one space-separated line (label names carry no
+  # whitespace, so the unquoted split is exact).
+  # shellcheck disable=SC2086
+  printf '%s\n' $HOLD_LIST
+}
+
+# Echoes the first hold label present, or nothing.
 hold_label() {
   local held
-  # requires-daemon: labels optional   a missing or older binary takes the fallback list
-  for held in $("${LOOM_DAEMON_BIN:-loom-daemon}" labels list --property hold --with-retired 2>/dev/null || echo loom:blocked loom:operator loom:frozen loom:operator-only loom:operator-decision loom:operator-mechanical loom:operator-blocked loom:needs-capability); do
+  while read -r held; do
+    [[ -n "$held" ]] || continue
     if has_label "$held"; then echo "$held"; return 0; fi
-  done
+  done < <(hold_list)
   echo ""
+}
+
+# Whether `loom:blocked` is the PR's only hold (#15867). Champion's own hold
+# is `loom:blocked` beside nothing else; `loom:operator` (under any name) or
+# `loom:frozen` next to it is a person's hold, and the PR stays suppressed.
+only_the_blocked_park() {
+  local held
+  while read -r held; do
+    if [[ -n "$held" && "$held" != loom:blocked ]] && has_label "$held"; then return 1; fi
+  done < <(hold_list)
+  return 0
+}
+
+# The head a trusted Champion hold records: `<!-- champion:hold-state
+# head=<sha> [auth=<digest>] -->`, the one-line HTML-comment shape the hold
+# templates write and `merge-pr.sh --release-hold` reads back. The newest
+# record wins; empty when no trusted comment carries one. Read from the
+# trusted listing only (#9548), so an untrusted quote of the marker is prose,
+# and `[0-9a-f]+` (not `*`) so the documentation placeholder `head=<sha>` is
+# not a record.
+champion_hold_head() {
+  jq -r '
+    [.[] | select(.body != null and (.body | test("<!-- champion:hold-state head=[0-9a-f]+( auth=[0-9a-f]+)? -->")))
+     | .body | capture("<!-- champion:hold-state head=(?<h>[0-9a-f]+)(?: auth=[0-9a-f]+)? -->").h]
+    | last // empty
+  ' <<<"$COMMENTS_JSON" 2>/dev/null || true
 }
 
 # Which terminal verdict (if any) does this PR carry? `loom:pr` is checked
@@ -503,7 +563,7 @@ COMMENTS_JSON="$(gh api "repos/{owner}/{repo}/issues/$PR/comments" --paginate 2>
 RAW_COMMENTS_JSON="$COMMENTS_JSON"
 COMMENTS_JSON="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge trusted-comments <<<"$COMMENTS_JSON" 2>/dev/null)" && TRUSTED=1 || { COMMENTS_JSON='[]'; TRUSTED=0; }
 
-# One "<created_at>\t<sha>" line per matching marker, oldest first (matches
+# One "<created_at>\t<sha>\t<author login>" line per matching marker, oldest first (matches
 # --paginate's page order). `test(...)` guards `capture(...)` so a non-matching
 # body is filtered out via `select` rather than raising a per-item jq error.
 # A short (abbreviated) SHA is accepted defensively but never emitted by the
@@ -520,7 +580,7 @@ MARKER_CAPTURE="<!-- loom:verdict-sha sha=(?<sha>[0-9a-f]{7,40}) verdict=($VERDI
 MARKER_LINES="$(jq -r --arg t "$MARKER_TEST" --arg c "$MARKER_CAPTURE" '
   .[]
   | select(.body != null and (.body | test($t)))
-  | [.created_at, (.body | capture($c).sha)]
+  | [.created_at, (.body | capture($c).sha), (.user.login // "")]
   | @tsv
 ' <<<"$COMMENTS_JSON" 2>/dev/null || true)"
 
@@ -623,7 +683,7 @@ elif [[ -n "$MARKER_SHA" ]]; then
   fi
 fi
 
-# --- Step 4b: a trusted actor's own send-back at THIS head (#13586) ----------
+# --- Step 4b: a trusted actor's own send-back at THIS head (#13586, #14516) ---
 # A human applying `loom:changes-requested` directly writes no marker, so the
 # newest marker names an OLDER verdict's SHA and step 4 reads the operator's
 # send-back as stale. The evidence that it was applied at the current head is
@@ -633,8 +693,24 @@ fi
 # Fail closed: an unreadable timeline, an untrusted or unverifiable actor, or any
 # missing field leaves FRESH_REASON empty, so the marker-vs-head result stands.
 # Plain `gh` (no cache), like the comment read above.
+#
+# #14516: the timeline cannot, by itself, show WHICH head was present when the
+# label landed. A commit prepared locally BEFORE the verdict and pushed AFTER it
+# (a Doctor fast-forward) is listed by its commit date, i.e. before the label, and
+# GitHub emits no event for a fast-forward push — so "no commit after the label"
+# is true of a head the label never described. post-verdict.sh writes the marker
+# comment and then applies the label under the SAME identity, so a label by the
+# marker's own author is the verdict writer's label, not a send-back: it carries
+# no evidence about the head beyond the marker's SHA, and the exact-head comparison
+# (step 4) stands. A send-back is therefore recognised only when the label actor
+# is a DIFFERENT login from the newest marker's author. An operator who sends a PR
+# back while signed in as the very identity that wrote the marker cannot be told
+# apart from a verdict write using this data; that case reads STALE (one redundant
+# re-review, never a stale rejection standing). To retain such a send-back, post a
+# marker for the current head (post-verdict.sh) rather than a bare label.
 if [[ -z "$FRESH_REASON" && -n "$MARKER_SHA" && "$VERDICT_TOKEN" == changes-requested ]]; then
   MARKER_AT="$(tail -n 1 <<<"$MARKER_LINES" | cut -f1)"
+  MARKER_AUTHOR="$(tail -n 1 <<<"$MARKER_LINES" | cut -f3)"
   TIMELINE_JSON="$(gh api "repos/{owner}/{repo}/issues/$PR/timeline" --paginate 2>/dev/null)" || TIMELINE_JSON=""
   # Chronological array; take the latest matching `labeled` event, then check no
   # head-moving event follows it (by position, not by commit date, which can
@@ -649,7 +725,10 @@ if [[ -z "$FRESH_REASON" && -n "$MARKER_SHA" && "$VERDICT_TOKEN" == changes-requ
   ' <<<"$TIMELINE_JSON" 2>/dev/null || true)"
   if [[ -n "$LABEL_EVT" ]]; then
     IFS=$'\t' read -r LABEL_ACTOR LABEL_AT LABEL_MOVED <<<"$LABEL_EVT"
-    if [[ -n "$LABEL_ACTOR" && -n "$LABEL_AT" && "$LABEL_MOVED" == 0 && -n "$MARKER_AT" && "$LABEL_AT" > "$MARKER_AT" ]]; then
+    # Both logins must be known and different (case-insensitive); a missing marker
+    # author is insufficient evidence and falls through to the exact-head result.
+    if [[ -n "$LABEL_ACTOR" && -n "$LABEL_AT" && "$LABEL_MOVED" == 0 && -n "$MARKER_AT" && "$LABEL_AT" > "$MARKER_AT" \
+          && -n "$MARKER_AUTHOR" && "${LABEL_ACTOR,,}" != "${MARKER_AUTHOR,,}" ]]; then
       # Trust is the daemon's predicate (#9548), fed a one-item listing. A
       # timeline event carries no author_association, so a repo insider is
       # proved by write+ permission on the repo.
@@ -701,9 +780,44 @@ if [[ "$CLEAR" -eq 1 ]]; then
   AUTO_MERGE_DISARMED="$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" >/dev/null 2>&1 && "${LOOM_DAEMON_BIN:-loom-daemon}" forge disable-auto-merge "$PR" --audit-comment --hold "$HOLD_LABEL" | sed -n 's/^DISARMED=//p')"
   REASON="$REASON; auto-merge DISARMED=${AUTO_MERGE_DISARMED:-FAILED (could not resolve loom-daemon, or the disarm itself failed — a queued merge may still be armed; disarm it by hand)}"
 
+  # #15867: whether --clear may retire this stale approval and re-queue the PR
+  # (the block below), and whether a Champion hold is kept while it does.
+  REQUEUE=0; HOLD_KEPT=0; CHAMPION_HOLD_HEAD=""
   if [[ -n "$HOLD_LABEL" ]]; then
-    REASON="$REASON; clear suppressed — PR is on an explicit $HOLD_LABEL hold"
+    HELD_REVIEW=""
+    if [[ "$HOLD_LABEL" == loom:blocked && "$VERDICT_LABEL" == loom:pr && -n "$MARKER_SHA" ]]; then
+      # requires-daemon: forge optional   Older installations leave the
+      # hold unchanged. The daemon alone may recover a verified held repair.
+      HELD_REVIEW="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge doctor-handback "$PR" \
+        --repo "$WRITE_REPO" --expected-head-sha "$HEAD_SHA" --recover-held --deadline-secs 45 2>/dev/null)" || HELD_REVIEW=""
+      # #15867: Champion's own hold — `loom:blocked` beside nothing else, with
+      # a trusted `champion:hold-state` record standing. Its approval went
+      # stale because the branch was refreshed after the hold, and suppressing
+      # the clear here deadlocked it: Judge never saw the new head (the PR
+      # stayed `loom:pr`), so Champion never reached its own hold re-bind
+      # (#14833) and `merge-pr.sh --release-hold` refused forever on the head
+      # mismatch. The approval is retired exactly as on an unheld PR and the
+      # hold label is never written; Judge's queue serves a
+      # `loom:review-requested` + `loom:blocked` PR with a standing hold
+      # marker (#11861), so the new head is reviewed. Anything else parked on
+      # the PR — another actor's `loom:blocked`, a person's `loom:operator` /
+      # `loom:frozen` — stays suppressed exactly as before.
+      if [[ "$HELD_REVIEW" != "LOOM-DOCTOR-HANDBACK HELD-REVIEW "* ]] && only_the_blocked_park; then
+        CHAMPION_HOLD_HEAD="$(champion_hold_head)"
+        [[ -n "$CHAMPION_HOLD_HEAD" ]] && REQUEUE=1 HOLD_KEPT=1
+      fi
+    fi
+    if [[ "$HELD_REVIEW" == "LOOM-DOCTOR-HANDBACK HELD-REVIEW "* ]]; then
+      CLEARED=1
+      REASON="$REASON; verified held repair returned to Judge with the hold intact"
+    elif [[ "$REQUEUE" -eq 0 ]]; then
+      REASON="$REASON; clear suppressed — PR is on an explicit $HOLD_LABEL hold"
+    fi
   else
+    REQUEUE=1
+  fi
+
+  if [[ "$REQUEUE" -eq 1 ]]; then
     # Idempotency: if this exact old->new transition was already announced,
     # don't post a second comment (a Judge pass and the daemon backstop can
     # both notice the same move). The label writes below are idempotent on
@@ -737,6 +851,9 @@ if [[ "$CLEAR" -eq 1 ]]; then
     if gh pr edit "$PR" --repo "$WRITE_REPO" "${EDIT_ARGS[@]}" >/dev/null 2>"$GH_STDERR"; then
       CLEARED=1
       REASON="$REASON; cleared and re-queued as loom:review-requested"
+    if [[ "$HOLD_KEPT" -eq 1 ]]; then
+      REASON="$REASON; Champion's own hold kept — loom:blocked stays on (hold-state head=$CHAMPION_HOLD_HEAD), Judge re-reviews the current head"
+    fi
     if [[ "${ALREADY_ANNOUNCED:-0}" -eq 0 ]]; then
       # #9709: the notice is rendered by the daemon's own template (`forge
       # verdict-stale-notice`), so the two stale-clear paths cannot drift. It is
@@ -747,6 +864,11 @@ if [[ "$CLEAR" -eq 1 ]]; then
       STALE_BODY="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge verdict-stale-notice --label "$VERDICT_LABEL" --marker-sha "$MARKER_SHA" --head-sha "$HEAD_SHA" <<<"$RAW_COMMENTS_JSON" 2>/dev/null)"
       [[ "$STALE_BODY" == "$STALE_MARKER"* ]] || STALE_BODY="$STALE_MARKER
 **${STALE_TITLE:-Stale review verdict cleared — head SHA moved}**: \`$VERDICT_LABEL\` was rendered against \`${MARKER_SHA:-no recorded tree}\`, head is now \`$HEAD_SHA\`; returned to \`loom:review-requested\`. *Automated by verdict-staleness-guard.sh (#5686)*"
+      if [[ "$HOLD_KEPT" -eq 1 ]]; then
+        STALE_BODY="$STALE_BODY
+
+**Champion's hold stays.** \`loom:blocked\` is Champion's own hold — a trusted \`champion:hold-state head=$CHAMPION_HOLD_HEAD\` record stands — so it is left in place: only the stale approval was retired. Judge re-reviews the current head with the hold on; Champion then records its hold at the head Judge approved, or releases it (#15867)."
+      fi
       if ! gh pr comment "$PR" --repo "$WRITE_REPO" --body "$STALE_BODY" >/dev/null 2>"$GH_STDERR"; then
         # The flip already happened and the label state is the source of truth:
         # report it, do not revert (#10601).

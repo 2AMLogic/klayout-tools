@@ -45,7 +45,6 @@ def resolve_obs_regions(
     origin_y_dbu: int,
     width_dbu: int,
     height_dbu: int,
-    dbu_um: float,
     obs_mode: str = "detailed",
 ) -> dict[str, Any]:
     """Build the obstruction regions: every shape drawn on a GDS layer that

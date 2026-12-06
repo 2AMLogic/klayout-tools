@@ -50,7 +50,7 @@ def _derive_envelope(min_limit: float = 0.20, **flags: bool) -> dict:
         else []
     )
     sim_derive.validate_grid(
-        specs, sim._expand_corners(corners_spec, exclude), {"corners": corners_spec}
+        specs, sim.expand_corners(corners_spec, exclude), {"corners": corners_spec}
     )
     values = {1.0: (0.80, 1.00, 1.15), 2.0: (1.80, 2.00, 2.30)}
     corners = [
@@ -75,11 +75,11 @@ def _derive_envelope(min_limit: float = 0.20, **flags: bool) -> dict:
         if not (exclude and supply == 1.0 and code == 128)
     ]
     measurements = sim._rollup_measurements(specs, corners)
-    coverage = sim._build_coverage(specs, corners)
+    coverage = sim._build_coverage(measurements, corners)
     failed = sum(c["status"] == "fail" for c in corners)
     return {
         **SIM_PASS_ENVELOPE,
-        "status": sim._grade_corners(corners, measurements, coverage)["status"],
+        "status": sim.grade_corners(corners, measurements, coverage)["status"],
         "corner_count": len(corners),
         "passed": len(corners) - failed,
         "failed": failed,

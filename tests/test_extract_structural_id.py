@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import klayout.db as kdb
 import pytest
@@ -13,6 +14,8 @@ from test_extract import (
     _DIGEST_FIXTURE_SHA256,
     _digest_fixture,
     _make_series_nmos_layout,
+    _ref_anonymous_net_name_map,
+    _ref_net_attachment_key,
     _write_gds,
     _write_report,
     rerun_extract_report,
@@ -148,15 +151,15 @@ def test_normalized_netlist_hash_ignores_structural_id_field(tmp_path):
     `nets[]` entries with `structural_id` leaves
     `netlist_normalized_sha256` byte-identical -- the field is stripped
     alongside `net_id` before the digest is serialized."""
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     report = _circuit_report()
     legacy = [
         {k: v for k, v in n.items() if k != "structural_id"} for n in report["nets"]
     ]
-    assert _normalized_netlist_sha256(
+    assert normalized_netlist_sha256(
         report["devices"], report["nets"]
-    ) == _normalized_netlist_sha256(report["devices"], legacy)
+    ) == normalized_netlist_sha256(report["devices"], legacy)
 
     # Golden-digest pin across the field's introduction: the annotated
     # `_digest_fixture` (which carries floating nets, non-dict entries and
@@ -167,7 +170,7 @@ def test_normalized_netlist_hash_ignores_structural_id_field(tmp_path):
         if isinstance(entry, dict):
             entry["structural_id"] = "$anon<ignored.by.digest>"
     assert (
-        _normalized_netlist_sha256(fixture_devices, fixture_nets)
+        normalized_netlist_sha256(fixture_devices, fixture_nets)
         == _DIGEST_FIXTURE_SHA256
     )
 
@@ -315,3 +318,144 @@ def test_numbered_label_belongs_to_the_serialized_net(
     assert net is not None and net.pin_count() == 0
     found = numbered_label_net_ids(restored, circuit, labels)
     assert (net.cluster_id in found) is expected
+
+
+# Issue #8477: the `nets[]` re-sort key recomputed a name's attachment key
+# once per *entry*, so a report whose `nets[]` repeats a name across many
+# entries (un-strapped per-leaf `VPWR`/`VGND`/... labels, the #765/#811
+# case) was quadratic in net count while every distinct-name report was linear.
+
+
+def _repeated_name_fixture(n_leaves: int = 120) -> tuple[list[Any], list[Any]]:
+    """Connectivity shaped like a flat extraction of un-strapped inverter
+    leaves (issue #8477's fixture): every leaf contributes two devices and six
+    same-named `nets[]` entries, so 6 * n_leaves entries share 6 names, plus
+    the anonymous / floating / non-dict entries of `_digest_fixture`."""
+    devices: list[Any] = []
+    nets: list[Any] = [{"name": "vsubs", "net_id": 0, "pin": False}]
+    for i in range(n_leaves):
+        devices.append(
+            {
+                "name": f"$ {i}",
+                "type": "nmos",
+                "nets": {"s": "VGND", "g": "A", "d": "Y", "b": "vsubs"},
+            }
+        )
+        devices.append(
+            {
+                "name": f"$ {i + 1}",
+                "type": "pmos",
+                "nets": {"s": "VPWR", "g": "A", "d": "Y", "b": "VPB"},
+            }
+        )
+        for k, net_name in enumerate(("Y", "Y", "A", "VGND", "VPWR", "VPB")):
+            nets.append({"name": net_name, "net_id": 100 * i + k + 1, "pin": True})
+    devices.append({"name": "Mx", "nets": {"D": "\\$3", "S": "\\$31"}})
+    devices.append("not-a-device")
+    devices.append({"name": "Mnone", "nets": None})
+    nets.append({"name": "\\$3", "net_id": 5000})
+    nets.append({"name": "\\$9999", "net_id": 5002})  # floating: no attachments
+    nets.append("not-a-net")
+    nets.append({"net_id": 5004})
+    return devices, nets
+
+
+# Digest computed with the pre-#8477 implementation (one attachment-key
+# computation per `nets[]` entry).
+_REPEATED_NAME_FIXTURE_SHA256 = (
+    "e085939f37554b9a4d528f82f5147c4ce66e7fa40bf25868aa15f1c007a337ff"
+)
+
+
+def test_normalized_netlist_hash_repeated_names_golden_digest_unchanged():
+    from klayout_tools.extract import normalized_netlist_sha256
+
+    devices, nets = _repeated_name_fixture()
+    assert len(nets) > 700
+    assert len({entry.get("name") for entry in nets if isinstance(entry, dict)}) < 10
+    assert normalized_netlist_sha256(devices, nets) == _REPEATED_NAME_FIXTURE_SHA256
+
+
+def test_canonicalize_repeated_net_names_matches_reference_for_shuffled_reports():
+    import random
+
+    from klayout_tools.extract import (
+        _canonicalize_extract_report_for_rerun_diff,
+        _strip_net_id_and_rewrite_names,
+    )
+
+    rng = random.Random(8477)
+    for _ in range(5):
+        devices, nets = _repeated_name_fixture(60)
+        rng.shuffle(devices)
+        rng.shuffle(nets)
+        report = {"devices": devices, "nets": nets}
+        got = _canonicalize_extract_report_for_rerun_diff(report)
+
+        expected = _strip_net_id_and_rewrite_names(
+            report, _ref_anonymous_net_name_map(report)
+        )
+        expected["nets"] = sorted(
+            expected["nets"],
+            key=lambda entry: (
+                (
+                    entry.get("name", ""),
+                    _ref_net_attachment_key(entry.get("name", ""), expected["devices"]),
+                )
+                if isinstance(entry, dict)
+                else ("", "")
+            ),
+        )
+        assert got == expected
+
+
+def test_canonicalize_attachment_key_computed_once_per_distinct_net_name(monkeypatch):
+    import klayout_tools.extract_report_canonicalize as canonicalize
+    from klayout_tools.extract import _canonicalize_extract_report_for_rerun_diff
+
+    devices, nets = _repeated_name_fixture(50)
+    names = {entry.get("name", "") for entry in nets if isinstance(entry, dict)}
+    calls: list[Any] = []
+    original = canonicalize._net_attachment_key
+
+    def counting(net_name, devices, index=None):
+        calls.append(net_name)
+        return original(net_name, devices, index)
+
+    monkeypatch.setattr(canonicalize, "_net_attachment_key", counting)
+    _canonicalize_extract_report_for_rerun_diff({"devices": devices, "nets": nets})
+    # 300 entries share 6 names: one attachment key per distinct name, not one
+    # per entry. (The anonymous-name pass and the sort pass see anonymous nets
+    # under their raw and rewritten spellings, so allow both.)
+    repeated = ("Y", "A", "VGND", "VPWR", "VPB")
+    assert {name: calls.count(name) for name in repeated} == dict.fromkeys(repeated, 1)
+    assert len(calls) <= 2 * len(names), (len(calls), len(names))
+
+
+def test_canonicalize_non_string_net_names_sort_by_name_alone():
+    from klayout_tools.extract import _canonicalize_extract_report_for_rerun_diff
+
+    devices = [{"name": "M", "nets": {"D": "x"}}]
+    nets = [{"name": 7, "net_id": 1}, {"name": 3, "net_id": 2}]
+    canonical = _canonicalize_extract_report_for_rerun_diff(
+        {"devices": devices, "nets": nets}
+    )
+    assert canonical["nets"] == [{"name": 3}, {"name": 7}]
+
+
+def test_normalized_netlist_hash_repeated_names_scales_roughly_linearly():
+    import time
+
+    from klayout_tools.extract import normalized_netlist_sha256
+
+    def timed(n_leaves: int) -> float:
+        devices, nets = _repeated_name_fixture(n_leaves)
+        start = time.perf_counter()
+        normalized_netlist_sha256(devices, nets)
+        return time.perf_counter() - start
+
+    small = min(timed(1000) for _ in range(5))
+    large = min(timed(4000) for _ in range(5))
+    # 4x the entries: ~4x when linear, ~16x when quadratic. Same bound as the
+    # distinct-name case in test_extract.py (issue #3610).
+    assert large < small * 12, (small, large)

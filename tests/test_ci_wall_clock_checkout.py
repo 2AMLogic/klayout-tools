@@ -38,8 +38,7 @@ EXIT_BREACH = 1
 
 
 def _env() -> dict[str, str]:
-    # Never inherit a real GITHUB_STEP_SUMMARY (these tests can themselves
-    # run inside GitHub Actions).
+    # These tests can themselves run inside GitHub Actions.
     return {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
 
 
@@ -121,14 +120,16 @@ def _budget(tmp_path: Path, **overrides) -> Path:
     return _write(tmp_path / "budget.json", budget)
 
 
-def _args(tmp_path: Path, job: dict, *extra: str) -> list[str]:
+def _args(
+    tmp_path: Path, job: dict, *extra: str, budget: Path | None = None
+) -> list[str]:
     return [
         "--jobs-json",
         str(_write(tmp_path / "jobs.json", {"total_count": 1, "jobs": [job]})),
         "--run-json",
         str(_write(tmp_path / "run.json", {"run_started_at": job["started_at"]})),
         "--budget",
-        str(_budget(tmp_path)),
+        str(budget or _budget(tmp_path)),
         *extra,
     ]
 

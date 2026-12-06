@@ -16,30 +16,21 @@ def strap_splits_warning(group_id: str) -> str:
     )
 
 
-def strap_declined_warning(
-    group_id: str, unit_w: float | None, splits: float, min_w_um: float
+def _strap_decline_reason(
+    unit_w: float | None, gate_contact: bool, family: str | None
 ) -> str:
-    """The ``warnings[]`` entry for a plan whose width cannot fit the strap.
+    from .gen_diff_pair_strap import DIFF_PAIR_STRAP_FAMILIES, STRAP_CHANNEL_MIN_W_UM
 
-    Declining the strap keeps today's unstrapped, sub-instance-level
-    binding, which leaves ``splits - 1`` sub-instances per device floating --
-    exactly the failure mode issue #5557 exists to remove -- so the
-    deviation must never be silent."""
-    width = (
-        f"the resolved unit w_um ({unit_w})"
-        if unit_w is not None
-        else "the unit w_um (unset: no usable netlist W and no params.w_um, "
-        "so the generator default applies)"
-    )
-    return (
-        f"device_groups (id '{group_id}'): params.strap_splits was NOT "
-        f"derived although the resolved splits is {splits} -- {width} is "
-        f"below the strap's width floor STRAP_MIN_W_UM ({min_w_um}). The "
-        f"group keeps the unstrapped sub-instance-level ports, so "
-        f"{int(splits) - 1} of the {int(splits)} sub-instances per device "
-        "stay unbound and floating (issue #5557); raise the unit w_um to at "
-        "least the floor, or set params.strap_splits explicitly to opt out"
-    )
+    if unit_w is not None and unit_w < STRAP_CHANNEL_MIN_W_UM:
+        return (
+            f"the resolved unit w_um ({unit_w}) is below the strap's width floor "
+            f"STRAP_CHANNEL_MIN_W_UM ({STRAP_CHANNEL_MIN_W_UM})"
+        )
+    if not gate_contact:
+        return "the strap requires params.gate_contact=true"
+    if family not in DIFF_PAIR_STRAP_FAMILIES:
+        return f"strapping is unsupported on PDK family '{family}'"
+    return ""
 
 
 def apply_strap_splits(
@@ -47,38 +38,19 @@ def apply_strap_splits(
     derived: dict[str, Any],
     group: dict[str, Any],
     overrides: dict[str, Any],
+    family: str | None,
 ) -> list[str]:
-    """Set ``strap_splits=true`` on a ``diff_pair`` group whose resolved
-    ``splits`` is > 1 *and* whose resolved unit ``w_um`` can actually fit
-    the strap (issue #5557); return any warning. The derived value is
-    recorded in ``derived`` too, so a diverging explicit
-    ``params.strap_splits`` override still gets the generic override-
-    divergence ``warnings[]`` entry when the caller layers overrides on.
+    """Derive strapping for eligible split pairs and explain implicit choices.
 
-    ``splits`` resolves the same way the unit-``w_um`` division below does
-    -- an explicit ``params.splits`` override or the generator default ``2``
-    -- and a non-numeric/non-positive one derives nothing (the generator's
-    own validator rejects it instead). The width check mirrors
-    ``_diff_pair_validate``'s own floor (``STRAP_MIN_W_UM``: the four S/D
-    strap tracks must fit the pads), applied to the *unit* width the plan
-    will actually draw -- netlist-derived ``w_um`` divided by the resolved
-    ``splits``, or the explicit override's value taken as already-unit. A
-    plan whose width cannot fit the strap derives nothing and keeps
-    today's unstrapped behaviour (sub-instance-level ports, k-th-device
-    binding), never a rejected request the caller did not ask for -- but it
-    says so in a ``warnings[]`` entry (:func:`strap_declined_warning`),
-    because that behaviour leaves all but one sub-instance per device
-    floating. A caller who wants the strap regardless sets
-    ``params.strap_splits`` explicitly and hears about it from the
-    generator's own validation; an explicit ``params.strap_splits`` of any
-    value is already a deliberate choice, so it draws no extra warning."""
+    Use the generator's family and width limits and the effective gate-contact
+    setting. Record a derived value so the executor can report a diverging
+    override. Explicit strap requests go through normal generator validation.
+    """
     if group["generator"] != "diff_pair":
         return []
     splits = overrides.get("splits", 2)
     if not (is_number(splits) and splits > 1):
         return []
-    from .gen_diff_pair_strap import STRAP_MIN_W_UM
-
     # The two `w_um` sources are in different units: an explicit
     # `params.w_um` override is already the per-unit PCell param
     # (`apply_diff_pair_unit_w_um` deliberately leaves it alone), while the
@@ -96,16 +68,24 @@ def apply_strap_splits(
         whole_w = derived.get("w_um")
         if whole_w is None:
             # No netlist W and no override: the PCell's own default
-            # (0.42 um) applies, which is under the floor.
+            # (0.42 um) applies -- exactly the strap's floor, so it fits.
             unit_w = None
         elif is_number(whole_w) and whole_w > 0:
             unit_w = whole_w / splits
         else:
             return []
-    if unit_w is None or unit_w < STRAP_MIN_W_UM:
+    gate_contact = overrides.get("gate_contact", resolved.get("gate_contact", False))
+    reason = _strap_decline_reason(unit_w, gate_contact, family)
+    if reason:
         if "strap_splits" in overrides:
             return []
-        return [strap_declined_warning(group["id"], unit_w, splits, STRAP_MIN_W_UM)]
+        return [
+            f"device_groups (id '{group['id']}'): params.strap_splits was NOT "
+            f"derived although the resolved splits is {splits} -- {reason}. "
+            f"The group keeps the unstrapped sub-instance-level ports, so "
+            f"{int(splits) - 1} of the {int(splits)} sub-instances per device "
+            "stay unbound and floating (issue #5557)"
+        ]
     derived["strap_splits"] = True
     resolved["strap_splits"] = True
     if "strap_splits" in overrides:

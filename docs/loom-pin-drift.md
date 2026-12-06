@@ -12,6 +12,79 @@ Tracking issue: #2501. The curator/judge/doctor pins (#668) were retired by
 #1966: their frozen-timeline protection now lives in the pinned
 `scripts/claim-staleness.sh`. This page does not cover them.
 
+## Resync on a shared worker
+
+On a shared dispatch worker, use `--output` for both the preview and the
+staged apply. Both commands skip dispatcher and Claude skill provisioning.
+They also skip cleanup of retired operator-presence settings in
+`~/.claude/settings.json`. Use a plain clone of the target Loom version for
+`/path/to/loom` in the examples below.
+
+```bash
+# 1) Preview.
+./.loom/scripts/resync-installed.sh --dry-run --output /tmp/loom-resync-preview --source /path/to/loom
+
+# 2) Apply, staged the same way.
+./.loom/scripts/resync-installed.sh --output /tmp/loom-resync-apply --source /path/to/loom
+```
+
+Neither `--output` path may exist yet, and the two must differ: each run
+creates its own staging worktree at the path it is given, and the script
+refuses a path that already exists. A preview removes its worktree before
+exiting; an apply keeps it, prints the commands to commit from, and leaves
+its removal to you. On a shared host, add the issue number to both paths so a
+concurrent sweep's apply cannot occupy them.
+
+**When provisioning runs, and when to opt out.** After syncing the
+repository's installed files, a real run also provisions Loom at user scope
+from the source checkout (#10238). The step runs only when all of these hold:
+
+- the run is not `--dry-run`;
+- the run has no output directory, so it is not a staged apply (`--output` or
+  `LOOM_RESYNC_OUTPUT`, #15518);
+- `LOOM_RESYNC_SKIP_USER_SCOPE` is unset or set to a value other than `1`;
+- the source checkout is a plain clone, where `.git` is a directory;
+- that clone carries `scripts/install/provision-dispatcher.sh` and
+  `scripts/install/provision-skills.sh`, both readable.
+
+The preview skips the step at the first condition and the staged apply at the
+second, so neither command above provisions the dispatcher or the Claude
+skills, and a staged apply needs no opt-out.
+
+For a direct apply on a shared worker, set `LOOM_RESYNC_SKIP_USER_SCOPE=1`
+on the command to skip dispatcher and Claude skill provisioning.
+
+```bash
+LOOM_RESYNC_SKIP_USER_SCOPE=1 ./.loom/scripts/resync-installed.sh --source /path/to/loom
+```
+
+Even with this opt-out, a direct apply can remove retired `presence-beat.sh`
+hooks and the `LOOM_OPERATOR_PRESENCE=1` entry from `~/.claude/settings.json`.
+Use the staged `--output` example above to skip both provisioning and cleanup.
+
+Without the opt-out, a direct apply can still install `~/.local/bin/loom`
+and, under `~/.claude/`, create the `commands/loom` and `commands/star.md`
+links and one `agents/loom-<role>.md` link per role. The opt-out covers that
+step, and Loom documents it in `.loom/docs/machine-dispatcher.md`
+("Daemonless machines").
+
+None of that is part of a shared worker's provisioned state, and the
+user-scope copies take precedence over each repository's own
+`.claude/commands/loom/` and agents. While they exist, every new session on
+the host resolves `/loom:*` and `loom-*` through those links instead of the
+repository's copies. The first occurrence, and its cleanup, are recorded in
+#7984.
+
+**Why this note lives here.** This section and the pointers to it in
+`CLAUDE.md` and `AGENTS.md` sit in repository-owned text, which a resync does
+not rewrite: it never regenerates either root file (it only deletes a
+leftover Loom version header from `CLAUDE.md`), and `docs/` is not a
+Loom-installed surface. The installed Builder prompt is resynced, so the same
+guidance added there would not survive. That is the rule in its
+[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
+section: upstream the change to Loom, or pin the file. The matching change to
+the Builder prompt belongs upstream, not in the installed copy.
+
 ## Pin audit 2026-11-23 (#7601)
 
 Keep the four groups of pins at the recorded install, `v0.19.1306`

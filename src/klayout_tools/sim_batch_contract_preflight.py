@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     pass
 
 
-def _runner_preflight_script(
+def runner_preflight_script(
     client_version: str,
     *,
     enforce: bool,
@@ -137,9 +137,7 @@ def _runner_preflight_script(
     lines.append(f"""printf '{identity_format}\\n' "$rj"{step_arg} >{identity_path}""")
     if mandatory:
         lines.append(
-            _mandatory_feature_gate_shell(
-                mandatory, report_path=report_path
-            ).removesuffix("; ")
+            _mandatory_feature_gate_shell(report_path=report_path).removesuffix("; ")
         )
     if capture:
         # Issue #2834: the worker capture rides the same preflight, *before*
@@ -159,9 +157,7 @@ def _runner_preflight_script(
     return "; ".join(lines) + "; "
 
 
-def _mandatory_feature_gate_shell(
-    features: tuple[str, ...], *, report_path: str | None = None
-) -> str:
+def _mandatory_feature_gate_shell(*, report_path: str | None = None) -> str:
     """Shell that rejects a runner not known to support a
     :data:`_MANDATORY_RUNNER_FEATURES` entry (issue #2924); needs ``$rv``.
     Unlike the version gate and :func:`_feature_gate_shell` it is not relaxed
@@ -206,7 +202,7 @@ def remote_feature_preflight(request: dict[str, Any]) -> str:
         "rv=$(klt --version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+ -'"
         " | cut -c1-80); rv=${rv#klt }; rv=${rv# }; "
         + _mandatory_feature_probe_shell(features)
-        + _mandatory_feature_gate_shell(features)
+        + _mandatory_feature_gate_shell()
     )
 
 

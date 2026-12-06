@@ -21,8 +21,11 @@ vector, ``time``, comes along automatically). So:
 - only the reduced array crosses an off-host boundary: a ``remote``/``batch``
   worker runs the same corner code, and its report carries the series inline,
   with ``options.keep_artifacts: false`` and no waveform artifact at all;
-- the rawfile lives in the corner's own working directory and is removed with
-  it when artifacts are not kept.
+- the rawfile lives in the corner's own working directory only until its
+  series is extracted (issue #8412), whatever ``options.keep_artifacts`` is,
+  so a kept corner carries no whole-waveform dump per ``crossings`` entry. A
+  rawfile whose extraction failed stays, as the evidence behind that
+  measurement's diagnostic.
 
 Crossing times are **linearly interpolated** between the two samples that
 bracket the level -- nearest-sample extraction would report the simulator's
@@ -46,6 +49,8 @@ extracted -- the same "new optional member, absent when not applicable" rule
 
 from __future__ import annotations
 
+import contextlib
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -99,17 +104,13 @@ def crossings_measurements(
 def validate_crossings_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].crossings`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'crossings' must be an object, e.g. "
-            '{"signal": "v(out)", "level": 0.9, "edge": "rise"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown crossings key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="crossings",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"signal": "v(out)", "level": 0.9, "edge": "rise"}',
+    )
     _validate_signal(name, body.get("signal"))
     _validate_crossings_level(name, body.get("level"))
     edge = body.get("edge", "rise")
@@ -319,6 +320,11 @@ class CrossingsOutcome:
             return self.selected_value
         return self.times[0] if self.sweep_axis else self.total
 
+    @property
+    def value(self) -> float:
+        """:meth:`graded_value`, read-only, for the shared scalar builder (#8825)."""
+        return self.graded_value()
+
     def report(self) -> dict[str, Any]:
         """The response's ``crossings`` object for this measurement."""
         out: dict[str, Any] = {
@@ -405,10 +411,17 @@ def extract_corner_crossings(
     of one finished corner (``supply_v``: its supply map, which a
     supply-relative ``level`` is resolved against), read from the rawfiles
     :func:`control_lines` asked ngspice to write. Never raises: an unreadable
-    or missing rawfile becomes that measurement's own ``error``."""
+    or missing rawfile becomes that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8412); one whose extraction failed stays."""
 
     def extract(spec: dict[str, Any], raw_path: str) -> CrossingsOutcome:
-        return _extract_one(spec, raw_path, supply_v, kind)
+        outcome = _extract_one(spec, raw_path, supply_v, kind)
+        if outcome.error is None:
+            # The series is in hand; a failed unlink is never the measurement's
+            # business (read-only corner directory, file already gone).
+            with contextlib.suppress(OSError):
+                os.remove(raw_path)
+        return outcome
 
     return sim_measurement_kind.extract_indexed(
         measurements_spec,

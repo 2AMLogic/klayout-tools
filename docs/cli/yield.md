@@ -331,7 +331,7 @@ and a statement of which process corners the MC was combined with. The report
 carries these itself, so the committed artifact `klt signoff` cites states
 them ([#2840](https://github.com/2AMLogic/klayout-tools/issues/2840)).
 
-A sample-set document may carry an optional run-level **`provenance`** object
+A sample-set document or sim report may carry an optional run-level **`provenance`** object
 (deliberately not named `campaign`: `klt yield-campaign` already emits a
 differently-shaped top-level `campaign` object). It is echoed verbatim
 (unknown keys included) into the report's `source.provenance`; only the types
@@ -340,10 +340,14 @@ are validated, nothing is graded:
 | Field | Type | Description |
 | --- | --- | --- |
 | `seed` | integer | RNG seed of the draw (`0` is valid). |
+| `request_seeds` | object | Maps request names (typically `corner_matrix` entries) to integer RNG seeds, e.g. `{"tt": 101, "ss": 102}`. An empty object is valid. |
 | `rng` | string | Simulator / generator identity. |
 | `draws_per_population` | positive integer | Draws in each population (nominal, negative control). |
 | `common_random_numbers` | boolean | Whether the same draws were reused across populations. |
 | `corner_matrix` | array\<string\> | The process corners the MC was combined with (may be empty). |
+
+For a multi-request campaign, `request_seeds` records the actual seed used by
+each request. Use `seed` for the campaign's base seed if it has one, or omit it.
 
 A malformed field (`seed: "abc"`, `corner_matrix: "tt"`) is a `YieldError`:
 exit `1`, JSON error envelope.
@@ -1389,8 +1393,7 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 
 ## Why Rust
 
-The statistics core is the third Rust component in klayout-tools (after
-`native/mom/` and `native/congestion/`), following
+The statistics core follows
 [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md)'s "Where Rust code lives"
 convention. It is dependency-free numerics: `erfc` (Cody's rational
 Chebyshev approximations), the inverse normal CDF (Acklam + a Halley

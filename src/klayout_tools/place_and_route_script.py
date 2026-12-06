@@ -4,7 +4,7 @@ Split out of ``place_and_route.py`` (issue #3904, following #1808/#3699) as a
 self-contained subsystem: the near-pure ``*_lines(...) -> list[str]`` OpenROAD
 Tcl emitters and the per-stage script assembly (:func:`_stage_script_lines`).
 The orchestration (``run_place_and_route``) stays in ``place_and_route.py``,
-which re-exports every name here so
+which re-exports the still-referenced helpers so
 ``klayout_tools.place_and_route.<name>`` keeps resolving.
 """
 
@@ -14,9 +14,8 @@ import os
 import re
 from typing import Any
 
-from . import place_and_route_clock as _vclk
 from ._dont_use import effective_patterns
-from ._openroad_engine import _timing_violation_report_lines
+from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import (
@@ -41,14 +40,18 @@ from .place_and_route_cell_libraries import (
     _ROW_RAIL_STRAP,
     _TAPCELL_CELLS,
 )
+from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import _clock_lines as _clock_lines
+from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
-from .place_and_route_pins import pin_constraint_lines
 from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
     resizer_pass_lines,
@@ -58,32 +61,6 @@ from .place_and_route_unconstrained import (
 # --------------------------------------------------------------------------- #
 # Tcl script generation
 # --------------------------------------------------------------------------- #
-
-
-def _write_script(script_path: str, lines: list[str]) -> None:
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not write place-and-route script '{script_path}': {exc}"
-        ) from exc
-
-
-# Pins command units to ns / pF so the unit-less constraint numbers below and
-# the metric procs read back are Liberty-``time_unit``-independent (#4089).
-_UNIT_PIN_LINE = "set_cmd_units -time ns -capacitance pF"
-
-
-def _clock_lines(clock_port: str | None, clock_period_ns: float | None) -> list[str]:
-    """Create a clock after link_design/read_db resolves [get_ports] (#425)."""
-    if clock_port is None:
-        return _vclk.virtual_clock_lines(clock_period_ns, _UNIT_PIN_LINE)  # issue #4913
-    return [
-        _UNIT_PIN_LINE,
-        f"create_clock -name {_tcl_literal(clock_port)} "
-        f"-period {clock_period_ns} [get_ports {_tcl_literal(clock_port)}]",
-    ]
 
 
 def _design_rule_constraint_lines(
@@ -129,62 +106,6 @@ def _pdn_instances_arg(instance: str) -> str:
     """
     glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
     return glob_escaped.replace("\\", "\\\\")
-
-
-def _io_delay_lines(
-    clock_port: str | None,
-    input_delay_ns: float | None,
-    output_delay_ns: float | None,
-) -> list[str]:
-    """``set_input_delay``/``set_output_delay`` -- issue #1865's
-    ``request.constraints.input_delay_ns``/``.output_delay_ns``.
-
-    Without these, a design whose only timing paths run *input port ->
-    register* and *register -> output port* (a pipeline stage, a registered
-    interface adapter, an IO/boundary block, the first slice of any design
-    built bottom-up) has no constrained startpoint or endpoint at all: every
-    slack field in this command's response degrades to OpenSTA's own
-    unconstrained sentinel (``1e+39``), which is a *positive* number and so
-    reads to a naive pass/fail gate as "timing closed with enormous margin"
-    on a design that was never timed. ``create_clock`` alone -- the only
-    constraint surface this command had before #1865 -- is enough only for a
-    design whose paths are all register-to-register.
-
-    A scalar applies to *every* port on that side of the design, which is
-    the overwhelmingly common case for a boundary block (per-port maps are
-    deliberately out of scope here -- see the issue). The non-clock input
-    set is computed with the same plain-Tcl ``lsearch`` idiom
-    OpenROAD-flow-scripts' own ``constraint.sdc`` templates use, rather than
-    a ``remove_from_collection`` this repo has not verified against the
-    OpenSTA builds it targets: ``all_inputs`` includes the clock port
-    itself, and an arrival time on the clock port is not what a caller
-    asking for "input delay" means.
-
-    Mirrors :func:`_clock_lines`/:func:`_design_rule_constraint_lines`'s
-    shape exactly: threaded through the same call sites, emitted
-    immediately after them, and each field emits its own line(s) only when
-    given -- a request with neither field set produces Tcl byte-identical
-    to before this function existed. ``clock_port`` is never ``None`` when
-    either delay is set (:func:`_validate_constraints` rejects that
-    combination); with no port, the delays use the virtual clock (#4913).
-    """
-    if clock_port is None:
-        return _vclk.virtual_io_delay_lines(input_delay_ns, output_delay_ns)
-    lines: list[str] = []
-    if input_delay_ns is not None:
-        lines += [
-            f"set klt_clock_port [get_ports {_tcl_literal(clock_port)}]",
-            "set klt_non_clock_inputs "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-            f"set_input_delay {input_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} $klt_non_clock_inputs",
-        ]
-    if output_delay_ns is not None:
-        lines.append(
-            f"set_output_delay {output_delay_ns} "
-            f"-clock {_tcl_literal(clock_port)} [all_outputs]"
-        )
-    return lines
 
 
 def _floorplan_init_lines(floorplan: dict[str, Any]) -> list[str]:
@@ -250,7 +171,7 @@ def _violation_count_lines() -> list[str]:
     re-time).
 
     Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine._timing_violation_report_lines`
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
     (issue #2741): the setup side counts data setup + recovery + clock-gating
     setup and the hold side data hold + removal + clock-gating hold -- the
     same populations ``report_worst_slack_metric``/``report_tns_metric``
@@ -259,7 +180,7 @@ def _violation_count_lines() -> list[str]:
     ``-format end`` row per endpoint per path group), not enumerated paths.
     """
 
-    return _timing_violation_report_lines(
+    return timing_violation_report_lines(
         setup_begin=_SETUP_VIOLATIONS_BEGIN,
         setup_end=_SETUP_VIOLATIONS_END,
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
@@ -285,7 +206,7 @@ def _design_rule_check_lines(
     tool three steps later.
 
     Two separately-delimited ``report_check_types ... -violators`` blocks
-    (rather than one combined call) so :func:`_count_violations` can attribute
+    (rather than one combined call) so :func:`count_violations` can attribute
     a violation to the limit it actually broke -- the same marker convention
     :func:`_violation_count_lines` already uses to split its own
     ``-max_delay`` block from its ``-min_delay`` one, and counted by the same
@@ -943,8 +864,9 @@ def _stage_script_lines(
     io_spec: dict[str, Any] | None,
     macros: list[dict[str, Any]],
     power: dict[str, Any] | None,
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clock_port: str | None = None,
+    clock_period_ns: float | None = None,
+    clocks: ClockConstraints | None = None,
     max_transition_ns: float | None,
     max_capacitance_pf: float | None,
     max_fanout: float | None,
@@ -963,9 +885,11 @@ def _stage_script_lines(
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    timing_margins: TimingRepairMargins | None = None,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
+    clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     # Issue #2635: `request.macros[].lib`, resolved to this run's own
     # corner. Read immediately after the standard-cell `read_liberty` in
     # *every* stage (the floorplan stage's own load, and every later stage's
@@ -995,11 +919,11 @@ def _stage_script_lines(
             f"read_verilog {_tcl_literal(netlist_path)}",
             f"link_design {_tcl_literal(hdl_toplevel)}",
         ]
-        lines += _clock_lines(clock_port, clock_period_ns)
+        lines += clocks.declaration_lines()
         lines += _design_rule_constraint_lines(
             max_transition_ns, max_capacitance_pf, max_fanout
         )
-        lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+        lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
         lines += multicycle_lines(multicycle, mode="validate")
         lines += _floorplan_init_lines(floorplan)
         # Fix the caller's macro locations after linking and floorplan initialization.
@@ -1021,10 +945,10 @@ def _stage_script_lines(
         if power is not None:
             lines += _power_delivery_lines(power, cell_library, library, macros)
         lines += placement_fence_lines(instance_groups)
+        lines += clocks.inventory_lines()
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
         return lines
-
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
@@ -1035,23 +959,20 @@ def _stage_script_lines(
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)
-    lines += _clock_lines(clock_port, clock_period_ns)
+    lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
     )
-    lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+    lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
-    unconstrained = run_is_unconstrained(clock_port, clock_period_ns)
-
+    unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
-        lines += pin_constraint_lines(io_spec.get("pin_constraints", []))
+        lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
-            f"place_pins -hor_layers {io_spec['layer_h']} "
-            f"-ver_layers {io_spec['layer_v']}",
             *_wire_rc_lines(io_spec, library),
             _global_placement_call(
                 placement_density,
@@ -1060,24 +981,24 @@ def _stage_script_lines(
                 unconstrained=unconstrained,
             ),
             "estimate_parasitics -placement",
+            *resizer_pass_lines(unconstrained, timing_margins),
+            "detailed_placement",
         ]
-        lines += resizer_pass_lines(unconstrained)
-        lines += ["detailed_placement"]
     elif stage == "cts":
         assert io_spec is not None
-        wire_rc = _wire_rc_lines(io_spec, library)
-        # Request validation guarantees clock_port or clock_period_ns here
-        # whenever `unconstrained` is false; the `route` branch below already
-        # resolves per-PDK tables on clockless runs, so `buf_cell`/`cts_clock`
-        # are safe to resolve eagerly (both unused when unconstrained).
         buf_cell = (
             library["cts_buffer"]
             if library is not None and "cts_buffer" in library
             else _CTS_BUFFER_CELLS[cell_library]
         )
-        cts_clock = clock_port if clock_port is not None else _vclk.VIRTUAL_CLOCK_NAME
         lines += cts_stage_lines(
-            unconstrained, buf_cell, cts_clock, wire_rc, output_dir, hdl_toplevel
+            unconstrained,
+            buf_cell,
+            clocks.ports,
+            _wire_rc_lines(io_spec, library),
+            output_dir,
+            hdl_toplevel,
+            timing_margins,
         )
     else:  # stage == "route"
         routing_range = (
@@ -1202,9 +1123,7 @@ def _stage_script_lines(
             filler_masters = " ".join(_filler_masters(cell_library, library))
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
         lines += ["estimate_parasitics -global_routing"]
-
     lines += check_fixed
-
     # Apply any requested switching activity before reporting power (#4914).
     lines += power_activity_lines(power_activity)
     lines += _metrics_report_lines(
@@ -1216,8 +1135,8 @@ def _stage_script_lines(
         # tree (#783).
         include_clock_skew=stage in ("cts", "route"),
     )
+    lines += clocks.inventory_lines()
     lines += _violation_count_lines()
-
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
@@ -1302,26 +1221,8 @@ def _stage_script_lines(
             write_verilog_call += f" -remove_cells {{{removed}}}"
         lines += [f"write_def {_tcl_literal(def_path)}", write_verilog_call]
     elif stage == "place":
-        # A placement-only DEF, written as a side artifact alongside the
-        # `write_db` checkpoint below. Originally added purely so an
-        # out-of-band caller -- the FLUTE/RUDY-family congestion pre-check
-        # (`klayout_tools.congestion`, issue #785, Epic #700 Phase 1 §3.6)
-        # -- could read real post-placement cell/pin geometry via
-        # `klayout.db`'s DEF parser (mirroring `_merge_def_to_gds`'s own use
-        # of it) without needing the far more expensive `route` stage to
-        # have run first; #785 deliberately kept this path internal-only
-        # (not part of the public request/response contract). Issue #1826
-        # reverses that scoping decision: `run_place_and_route` now surfaces
-        # this same deterministic path as `unrouted_def_path` whenever
-        # `target_stage` is `"place"` itself -- see that function's own
-        # comment for why -- so a caller can get a pre-route, SDC-driven
-        # `klt sta` result (via `klt sta`'s own `geometry_source` request
-        # field) without a full route. The path itself
-        # (`<output_dir>/<hdl_toplevel>.place.def`) is unchanged, so any
-        # out-of-band caller that already located it directly (as #785
-        # intended) keeps working unmodified.
+        # Expose the placed DEF as unrouted_def_path for pre-route STA (#1826).
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
         lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
-
     lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
     return lines

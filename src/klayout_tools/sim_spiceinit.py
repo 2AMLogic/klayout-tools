@@ -10,8 +10,10 @@ was the one input that changes numbers and was absent from the report.
 ``environment.ngspice_init``: ``{source, lines, sha256}``. ``source`` is a
 path-free label on purpose -- the block is committed evidence and an absolute
 ``$HOME`` path names the resolving machine's home directory (the same rule
-``provenance.pdk.ambiguous_sources`` follows). The path is named only in the
-stderr warnings from :func:`warn`.
+``provenance.pdk.ambiguous_sources`` follows). The path is named only in
+the stderr warnings from :func:`warn`, and there as ``~/.spiceinit`` (issue
+#8975) -- never as the expanded ``$HOME``, which would put the same user name
+on a channel consumers commit beside the report.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ from collections.abc import Iterable
 from typing import Any
 
 from . import _warn
+from ._home_path import home_relative
 from .sim_batch_hints import is_model_selection_abort
+from .sim_errors import SimError
 
 #: ``source`` values. ``runner`` is for off-host backends: the init file is
 #: resolved by the worker, which this client cannot observe.
@@ -31,6 +35,45 @@ SOURCES = ("request", "thread_pin", "home", "none", "runner")
 
 BATCH_INIT_UNVERIFIED = "batch_ngspice_init_unverified"
 MODEL_SELECTION_INIT_HINT = "ngspice_model_selection_init_hint"
+
+
+def validate_ngspice_init(value: Any) -> tuple[str, ...]:
+    """Preserve the order, whitespace and duplicates in requested init lines."""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise SimError(
+            "options.ngspice_init must be an array of ngspice .spiceinit "
+            'line strings (e.g. ["set ngbehavior=hsa"])'
+        )
+    lines: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise SimError(
+                "options.ngspice_init entries must be non-empty ngspice "
+                "init-line strings"
+            )
+        lines.append(entry)
+    return tuple(lines)
+
+
+def _serialize_lines(lines: Iterable[str]) -> bytes:
+    return "".join(line + "\n" for line in lines).encode("utf-8")
+
+
+def write_spiceinit(run_dir: str, ngspice_init: tuple[str, ...]) -> None:
+    """Write the init file ngspice reads from its working directory.
+
+    An empty request removes a stale file left by a previous run that kept
+    artifacts in the same directory, restoring ngspice's home-file lookup.
+    """
+    spiceinit_path = os.path.join(run_dir, ".spiceinit")
+    if not ngspice_init:
+        if os.path.isfile(spiceinit_path):
+            os.remove(spiceinit_path)
+        return
+    with open(spiceinit_path, "wb") as handle:
+        handle.write(_serialize_lines(ngspice_init))
 
 
 def home_spiceinit_path() -> str:
@@ -52,7 +95,7 @@ def _digest(data: bytes) -> str:
 
 
 def _lines_digest(lines: tuple[str, ...] | list[str]) -> str:
-    return _digest("".join(line + "\n" for line in lines).encode("utf-8"))
+    return _digest(_serialize_lines(lines))
 
 
 def with_thread_pin(
@@ -101,12 +144,13 @@ def effective_init(
     return {"source": "home", "lines": None, "sha256": _digest(home)}
 
 
-def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
+def warning_for(block: dict[str, Any] | None) -> str | None:
     """The stderr warning for ``block``, or ``None`` when no
-    ``$HOME/.spiceinit`` is in play (the ordinary case)."""
+    ``$HOME/.spiceinit`` is in play (the ordinary case). The ambient file is
+    named as ``~/.spiceinit`` (issue #8975), never by its expanded path."""
     if not block or block["source"] in ("runner", "none"):
         return None
-    path = home_spiceinit_path()
+    path = home_relative(home_spiceinit_path())
     if block["source"] == "home":
         return (
             f"klt: warning: this run reads the ambient init file {path} "
@@ -124,8 +168,8 @@ def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
     )
 
 
-def warn(block: dict[str, Any] | None, *, declared: bool) -> None:
-    message = warning_for(block, declared=declared)
+def warn(block: dict[str, Any] | None) -> None:
+    message = warning_for(block)
     if message is not None:
         _warn.warn(message)
 
@@ -143,7 +187,7 @@ def record(
         engine=engine,
         offhost=offhost,
     )
-    warn(block, declared=bool(declared))
+    warn(block)
     return block
 
 

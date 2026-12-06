@@ -50,13 +50,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import env_provenance
 from ._jsongz import READ_ERRORS, open_text
 from ._report_verify_diff import diff_verdict_fields
 from ._report_verify_exclude import LIST_ITEM
+from .pdk_root_token import host_pdk_roots, is_pdk_root_token, resolve_pdk_root_token
 
 #: The `provenance` fields every verb's own docstring documents as
 #: legitimately varying between two runs of the identical inputs -- the tool
@@ -86,6 +87,10 @@ VOLATILE_PROVENANCE_PATHS: frozenset[tuple[str, ...]] = frozenset(
         # Issue #5863: how the PDK was resolved (search roots vs $PDK_ROOT
         # vs --pdk-root) -- resolution provenance, not evidence.
         ("provenance", "pdk", "source"),
+        # Issue #8007: what placed the PDK tree and where this host keeps it
+        # -- how the install was come by, like ``source``.
+        ("provenance", "pdk", "install"),
+        ("provenance", "pdk", "store_layout"),
     }
 )
 
@@ -147,7 +152,11 @@ def load_committed_report(path: str, error_cls: type[Exception]) -> dict[str, An
 
 
 def resolve_committed_path(
-    value: Any, *, report_path: str | None, override: str | None = None
+    value: Any,
+    *,
+    report_path: str | None = None,
+    override: str | None = None,
+    pdk_roots: Iterable[str] = (),
 ) -> str | None:
     """The filesystem path a committed report's own echoed input-path field
     names, resolved **from this checkout** -- ``None`` when the recorded
@@ -190,9 +199,20 @@ def resolve_committed_path(
     an escape hatch when the grading clone is laid out differently; a file
     that disagrees with the recorded hash is reported as ``drifted``, never
     silently accepted.
+
+    A ``$PDK_ROOT/<relative>`` token (issue #8493: the ``deck``/``deck_file`` a
+    ``klt drc --engine klayout`` or ``klt lvs --engine klayout-runset`` report
+    writes for a deck inside the resolved PDK root) expands against
+    ``pdk_roots`` -- the roots the caller knows, a rerun's ``--pdk-root``
+    first -- and then the host's own (``$PDK_ROOT``, the store install of the
+    variant the token names): the first expansion that exists, else the first
+    one looked for, so the caller's not-found diagnostic names a real path. A
+    token no root can place comes back as given.
     """
     if override:
         return override
+    if is_pdk_root_token(value):
+        return resolve_pdk_root_token(value, (*pdk_roots, *host_pdk_roots(value)))
     if isinstance(value, str):
         return value or None
     if isinstance(value, Mapping):

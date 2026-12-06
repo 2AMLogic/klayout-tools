@@ -109,8 +109,20 @@ def isolation_missing(
 
 
 def _short_finding(
-    a: str, b: str, body_key: tuple[str, str], info: dict[str, Any]
+    a: str,
+    b: str,
+    body_key: tuple[str, str],
+    info: dict[str, Any],
+    declared_ties: set[str],
 ) -> dict[str, Any]:
+    """One substrate-path ``erc.supply_short`` finding.
+
+    ``body.ties`` names only the body's ties whose ``net`` is a declared
+    ``nets[]`` name (``declared_ties``): a live tie on an undeclared net
+    reaches the body and is listed in ``provenance.substrate_bodies``, but it
+    is never a supply, so declaring it leaves every finding as it was
+    (issue #9068).
+    """
     from .erc import _bbox_dict, _finding
 
     finding = _finding(
@@ -152,7 +164,7 @@ def _short_finding(
     finding["body"] = {
         "kind": body_key[0],
         "id": body_key[1],
-        "ties": sorted(info["ties"]),
+        "ties": sorted(t for t in info["ties"] if t in declared_ties),
         # Issue #5745: name the tap sites that performed the merge, per side.
         "joins": deduped,
     }
@@ -179,12 +191,23 @@ def substrate_supply_shorts(
     measured body list for ``provenance.substrate_bodies``, and every sorted
     declared-name pair that shares a body-merged group (what satisfies a
     ``same_net_as`` declaration through the substrate path).
+
+    A body's ``ties`` (issue #9068) name every live tie whose own net
+    reaches it, whether or not ``nets[]`` declares that net. The supply
+    grouping, ``joined``, the shorts and a finding's ``body.ties`` read
+    declared names only, so an undeclared tie net is never a supply and
+    never changes a finding.
     """
     import klayout.db as kdb
 
     kind_by_name = {decl["name"]: decl["kind"] for decl in nets_decl}
     supplies = {name for name, kind in kind_by_name.items() if kind == "supply"}
     names_by_cluster = _cluster_names(tie_circuit, set(kind_by_name))
+    live_ties = [tie for tie in tie_layers if tie["name"] not in degenerate_ties]
+    tie_names_by_cluster = _cluster_names(
+        tie_circuit, set(kind_by_name) | {tie["net"] for tie in live_ties}
+    )
+    declared_ties = {tie["name"] for tie in live_ties if tie["net"] in kind_by_name}
     # Issue #5745: every drawn-well tie's well region, in one place. Taps
     # inside them tap the well, never the substrate, whatever a substrate
     # assertion asserts over that area.
@@ -198,7 +221,7 @@ def substrate_supply_shorts(
         tie_layers,
         degenerate_ties,
         islands,
-        names_by_cluster,
+        tie_names_by_cluster,
         box_region,
         wells,
         layout,
@@ -225,7 +248,11 @@ def substrate_supply_shorts(
                 k for k in group_keys if bodies[k]["clusters"] & a_clusters
             ) or sorted(group_keys)
             if adjacent:
-                findings.append(_short_finding(a, b, adjacent[0], bodies[adjacent[0]]))
+                findings.append(
+                    _short_finding(
+                        a, b, adjacent[0], bodies[adjacent[0]], declared_ties
+                    )
+                )
 
     body_report = [
         {"kind": key[0], "id": key[1], "ties": sorted(info["ties"])}

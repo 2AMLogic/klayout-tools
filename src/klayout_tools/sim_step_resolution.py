@@ -27,6 +27,9 @@ writes after the analysis::
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers and only
 the reduced values leave the corner.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Every (linearly interpolated) crossing of ``level`` is located with
 :func:`klayout_tools.sim_crossings.find_crossings`. For each crossing at time
@@ -114,17 +117,13 @@ def _seconds(name: Any, body: dict[str, Any], key: str) -> float | None:
 def validate_step_resolution_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].step_resolution`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'step_resolution' must be an object, e.g. "
-            '{"signal": "v(sw)", "level": 2.5, "window": "10n"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown step_resolution key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="step_resolution",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"signal": "v(sw)", "level": 2.5, "window": "10n"}',
+    )
     sim_crossings._validate_signal(name, body.get("signal"))
     sim_crossings._validate_level(name, body.get("level"))
     edge = body.get("edge", "either")
@@ -297,13 +296,14 @@ def extract_corner_step_resolutions(
 ) -> dict[int, StepResolutionOutcome]:
     """``{position in measurements_spec: outcome}`` for every entry of one
     finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_step_resolution,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

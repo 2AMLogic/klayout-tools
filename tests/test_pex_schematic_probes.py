@@ -135,6 +135,18 @@ def test_refuses_unsupported_selection_before_simulation(tmp_path):
         run_pex(layout, [str(request)], "sky130")
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_loads_all_requests_before_checking_probe_sides(tmp_path, dry_run):
+    from klayout_tools.pex_dry_run import run_pex_dry_run
+
+    layout, invalid_probe = _inputs(tmp_path, sides="extracted")
+    invalid_json = tmp_path / "broken.json"
+    invalid_json.write_text("{not json")
+    run = run_pex_dry_run if dry_run else run_pex
+    with pytest.raises(PexError, match=r"broken\.json.*not valid JSON"):
+        run(str(layout), [str(invalid_probe), str(invalid_json)], "sky130")
+
+
 @pytest.mark.parametrize("stepped", [False, True])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_schematic_intermediate_refused_before_extraction(

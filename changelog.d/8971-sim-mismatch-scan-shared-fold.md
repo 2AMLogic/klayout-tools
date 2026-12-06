@@ -1,0 +1,1 @@
+- refactor(sim): the `monte_carlo.mismatch_scale` library scan folds `+` continuation lines with the shared `_spice_text.fold_spice_continuations` instead of a private copy, continuing the fold consolidation of #1741 and #3703. A continuation's surrounding whitespace is now dropped there as in every other netlist reader; which mismatch sigmas are found does not change (#8971).

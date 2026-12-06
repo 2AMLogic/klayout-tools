@@ -21,11 +21,55 @@ Helpers take the declaration object and the ``klayout.db`` module as plain
 factory's lazy-import discipline is preserved and the dynamic ``param`` /
 ``Type*`` attributes add no ``attr-defined`` diagnostics -- the same convention
 ``esd_device``'s own ``_declare_flavor_mark_params`` established.
+
+:class:`DynamicPCellAttrs` (issue #8418) is the static-typing half of that
+convention for a factory's own ``PCellDeclarationHelper`` subclass body, where
+``self.<param>`` and ``self.Type*`` are read directly: mix it in ahead of the
+KLayout base and declare each param as a class-body annotation, so ``mypy``
+resolves them without a ``type: ignore`` or ``getattr(self, ...)`` detour while
+still rejecting misspelled attributes, at zero runtime cost.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
+
+
+class DynamicPCellAttrs:
+    """Static-typing mixin for the factories' ``kdb.PCellDeclarationHelper``
+    subclasses (issue #8418); an empty class at runtime.
+
+    KLayout attaches the ``TypeInt``/``TypeDouble``/... constants onto
+    ``PCellDeclarationHelper`` with a runtime ``setattr`` loop, and every
+    ``self.param(name, ...)`` call installs its ``name`` descriptor onto
+    ``type(self)`` the same way. Neither is visible to ``mypy``. This mixin
+    declares the eight ``Type*`` constants once, under ``TYPE_CHECKING``
+    only, so the class compiles to ``pass`` and nothing changes at runtime,
+    KLayout PCell registration and the ``kdb.PCellDeclarationHelper`` base
+    included. Each factory declares its own dynamic params as class-body
+    annotations (``rows: int``).
+
+    List it before the KLayout base::
+
+        class _XPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper): ...
+
+    There is deliberately **no** ``__getattr__`` fallback: a misspelled
+    attribute (``self.layotu``, ``self.rowz``) is still an ``attr-defined``
+    error. A new ``self.param("x", ...)`` therefore needs a matching
+    ``x: <type>`` annotation before ``self.x`` can be read.
+    """
+
+    if TYPE_CHECKING:
+        # The ``Type*`` constants KLayout installs onto the base at import
+        # time (``PCellDeclarationHelper.TypeInt`` etc.); the stubs omit them.
+        TypeInt: ClassVar[Any]
+        TypeDouble: ClassVar[Any]
+        TypeString: ClassVar[Any]
+        TypeBoolean: ClassVar[Any]
+        TypeList: ClassVar[Any]
+        TypeLayer: ClassVar[Any]
+        TypeShape: ClassVar[Any]
+        TypeNone: ClassVar[Any]
 
 
 def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
@@ -47,7 +91,7 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
         hidden=True,
     )
     # Fixed drawn side of every cut on contact_layer (issue #2585) --
-    # harness-computed by `_cut_fixed_size_um` from the resolved PDK
+    # harness-computed by `cut_fixed_size_um` from the resolved PDK
     # family and layer. `0.0` (no upper size bound) leaves the cuts
     # exactly as laid out; see `gen._clamp_cut_boxes`.
     pcell.param(
@@ -65,6 +109,17 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
         "Manufacturing grid (um) every cut on contact_layer is "
         "snapped onto (issue #2648) -- 0.0 leaves cut positions "
         "unchanged",
+        default=0.0,
+        hidden=True,
+    )
+
+
+def declare_ring_gap_contact_enclosure(pcell: Any) -> None:
+    """Declare the standalone ring's required Comp enclosure at a cut face."""
+    pcell.param(
+        "gap_contact_enclosure_um",
+        pcell.TypeDouble,
+        "Harness-resolved minimum Comp enclosure of contacts at the cut",
         default=0.0,
         hidden=True,
     )
@@ -339,8 +394,8 @@ def declare_guard_ring_voltage_flavor_params(pcell: Any, kdb: Any) -> None:
         "over the ring's well tie (needs add_well on a PDK family that "
         "checks a well): '' (default, no marker) or a name the resolved "
         "PDK family's role-layer table recognises (e.g. 'hvi' on "
-        "sky130). A name the family doesn't recognise draws nothing and "
-        "is reported via drc_hints.notes, never silently dropped",
+        "sky130). An unrecognised name on a family with a flavour table "
+        "fails with GenError listing the accepted names",
         default="",
     )
     pcell.param(

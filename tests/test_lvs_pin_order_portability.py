@@ -153,3 +153,55 @@ def test_portable_replay_identifies_unlocatable_explicit_pin_order_file(
         LvsError, match=r"reference_conversion\.pin_order_files\[0\].*external"
     ):
         rerun_lvs_report(base._commit_report(repo, report))
+
+
+def test_pdk_rooted_library_include_is_pinned_under_the_portable_token(
+    tmp_path, capsys
+):
+    """Issue #8306: a file a PDK-rooted library includes is hashed and recorded
+    as ``$PDK_ROOT/<rel>`` like the library itself, so no host path leaks and
+    ``--check`` still names it when it is edited or deleted."""
+    (tmp_path / ".git").mkdir()
+    root = base._make_fake_macro_pdk(tmp_path)
+    spice_dir = Path(root) / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "spice"
+    extra = spice_dir / "extra.spice"
+    extra.write_text("* extra models\n", encoding="utf-8")
+    library = spice_dir / "sky130_fd_sc_hd.spice"
+    library.write_text(
+        library.read_text(encoding="utf-8") + "\n.include extra.spice\n",
+        encoding="utf-8",
+    )
+    report = run_lvs(
+        base._macro_request(
+            tmp_path,
+            {
+                "library": ["sky130_fd_sc_hd", "sky130_sram_macros"],
+                "pdk": "sky130A",
+                "pdk_root": root,
+            },
+        )
+    )
+    (entry,) = [
+        e
+        for e in report["provenance"]["pin_order_sources"]
+        if e["library"] == "sky130_fd_sc_hd"
+    ]
+    token = "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/spice/extra.spice"
+    assert [i["path"] for i in entry["includes"]] == [token]
+    assert all(i["sha256"] for i in entry["includes"])
+    saved = tmp_path / "saved.json"
+    saved.write_text(json.dumps(report), encoding="utf-8")
+    args = ["lvs", "--check", str(saved), "--format", "json"]
+
+    def failing() -> list[str]:
+        checks = json.loads(capsys.readouterr().out)["checks"]
+        return [c["file"] for c in checks if not c["match"]]
+
+    assert main(args) == 0
+    capsys.readouterr()
+    extra.write_text("* edited\n", encoding="utf-8")
+    assert main(args) == 3 and failing() == [token]
+    extra.unlink()
+    assert main(args) == 4 and failing() == [token]
+    extra.write_text("* extra models\n", encoding="utf-8")
+    assert main(args) == 0

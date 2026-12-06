@@ -4,7 +4,7 @@ Split out of :mod:`klayout_tools.signoff_attest` (file-size ratchet). Item 8
 documents ``citations`` as paths to *evidence envelopes*, so each cited file is
 checked to be one: it must parse as JSON and be accepted by the same
 recogniser ``--manifest`` grading applies to a citation
-(:func:`klayout_tools.signoff._classify`), so the two agree on what "evidence
+(:func:`klayout_tools.signoff_classify._classify`), so the two agree on what "evidence
 envelope" means. Recognition only -- the envelope's own verdict and any kind
 restriction stay with the caller's ``envelope_checks`` command.
 
@@ -41,9 +41,9 @@ from typing import Any
 
 from . import signoff_attest_gaprows as gaprows
 from ._jsonnum import is_finite_number, is_number
-from .signoff import _classify, _classify_failure_reason
 from .signoff_attest_pins import json_node
 from .signoff_base import AttestationError, SignoffError, _read_envelope
+from .signoff_classify import _classify, _classify_failure_reason
 from .signoff_drc_crosscheck import crosscheck_project
 
 #: Item 8's accepted inventory keys (``signoff_attest._ITEM_KEYS[8]``).
@@ -87,7 +87,7 @@ def _recognition(root: str, path: str) -> tuple[str | None, str | None]:
     (not an object, matches no shape, or malformed for one) or
     ``"envelope_version_skew"`` (a response from an older klt -- the remedy is
     to re-run the check, not to cite another file), via the same
-    :func:`klayout_tools.signoff._classify_failure_reason`. It is ``None`` for
+    :func:`klayout_tools.signoff_classify._classify_failure_reason`. It is ``None`` for
     a recognised envelope and for an unreadable one, which stays reasonless.
 
     Issue #6809: a cross-check envelope is projected to its single-engine

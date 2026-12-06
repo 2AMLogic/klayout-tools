@@ -22,6 +22,10 @@ def input_verified_statement(citation: dict) -> str | None:
     verified = citation.get("input_verified")
     if verified is None and citation.get("content_hash") is None:
         return None
+    closure = citation.get("sim_closure") or {}
+    if closure.get("status") == "stale":
+        paths = ", ".join(row.get("path") or "(unnamed)" for row in closure["stale"])
+        return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
     basis = citation.get("content_hash_basis")
     if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
         return (
@@ -197,3 +201,23 @@ def _print_structural_rows(item: dict) -> None:
             f"          artifact: {row['artifact']['file']} "
             f"(content_hash={row['artifact']['content_hash']})"
         )
+
+
+def print_unverified_graded_citations(item: dict) -> None:
+    """One line per list member whose input no longer verifies (issue #8341).
+
+    The ``cite:``/``input:`` lines describe only the item's primary
+    citation, so an ``input_verified: false`` on any other
+    ``citations_graded[]`` entry was reachable only through the JSON. Every
+    ``False`` member is listed here, the primary included when it is one, so
+    the count does not depend on manifest order. ``True`` and ``None``
+    members print nothing, and an item without the list prints nothing.
+    Disclosure only: no grade reads this.
+    """
+    graded = item.get("citations_graded") or []
+    for position, entry in enumerate(graded, start=1):
+        if entry.get("input_verified") is False:
+            print(
+                f"        input CHANGED (member {position} of {len(graded)}): "
+                f"{entry.get('citation')} -- recorded hash no longer matches"
+            )

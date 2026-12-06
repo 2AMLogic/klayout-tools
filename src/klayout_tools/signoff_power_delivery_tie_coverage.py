@@ -141,15 +141,18 @@ def _erc_ties_checked_by_well_assertion(envelope: dict[str, Any]) -> list[str]:
       because no drawn layer separates the tub's two bias classes.
 
     Carried into a ``"met"`` item 11 citation beside
-    ``erc_ties_checked_by_assertion``'s tap-side list, and deliberately
+    ``erc_ties_checked_by_assertion``'s tap-or-net list, and deliberately
     **not** merged into it, because the two state different things about the
-    same verdict. A ``tap_boxes`` assertion says which of the drawn tap
-    geometry counts as the tap; the well is still drawn, and still measured.
-    This list says the *well* side was the caller's word -- the weaker of the
-    two claims, and the one a grader is most likely to want to see stated
-    explicitly. A purely marker-layer selection
-    (``well_requires``/``well_excludes``) is not in it: the stream draws its
-    own partition, so that is an ordinary geometrically-derived pass.
+    same verdict. A tie lands in that list for an assertion about its tap
+    region or its net: a ``tap_boxes`` assertion says which of the drawn tap
+    geometry counts as the tap (the well is still drawn, and still
+    measured), and an ``anchor`` (issue #9067) says which conductor is the
+    net; neither names the well. This list says the *well* side was the
+    caller's word -- the weaker of the two claims, and the one a grader is
+    most likely to want to see stated explicitly. A purely marker-layer
+    selection (``well_requires``/``well_excludes``) is not in it: the stream
+    draws its own partition, so that is an ordinary geometrically-derived
+    pass.
 
     It does not change the verdict: item 11 is ``"met"`` on either asserted
     form exactly as on a drawn-well one. It can be, because both are

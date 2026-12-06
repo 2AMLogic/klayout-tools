@@ -1,207 +1,13 @@
-"""``klt pex``: extract a parasitic-annotated netlist from a routed layout,
-re-run the schematic testbenches against it per corner, and report a
-per-corner, per-spec-row schematic-vs-extracted delta -- Phase 1a of Epic
-#709 ("PEX-aware post-layout sim flow for klt").
+"""Post-layout extraction and comparison for ``klt pex``.
 
-Pure library: :func:`run_pex` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``extract.py`` /
-``sim.py``. Serialisation and human-readable formatting live in the CLI
-command module (``cli/pex_cmd.py``).
+:func:`run_pex` accepts a routed layout, an extraction deck or runset, and
+the measurement inputs for the selected mode. Pass ``klt sim`` testbench
+requests or a measurement command and reference netlist to compare schematic
+and extracted results. Extraction-only mode produces an extraction report.
 
-## What this productizes
-
-`.claude/skills/design-extraction/SKILL.md`'s "Post-layout re-verification
-workflow" and ``docs/cli/sim.md``'s "Post-layout verification
-(``netlist_source``)" section already document a *manual* two-step version
-of this workflow: run ``klt extract`` on the layout, then re-run the same
-``klt sim`` testbench request against the extracted netlist with
-``netlist_source: "extracted"``, and diff the two runs' ``measurements[]``
-by hand. ``klt pex`` is that workflow productized into one command: given a
-routed layout and one or more of those existing testbench requests, it
-drives extraction itself (:func:`~klayout_tools.extract.run_extract` with
-``parasitics=True``), re-runs each testbench twice (schematic netlist, then
-extracted netlist) via :func:`~klayout_tools.sim.run_sim`, and emits a
-per-corner, per-spec-row delta report -- no new testbench format, no
-hand-diffing.
-
-## Reusing the existing testbench convention -- the DUT ``.include`` swap
-
-A ``klt sim`` request's ``netlist`` field is a single file (see
-``sim.py``'s "Netlist convention" docstring section): it does not separate
-"the DUT" from "the stimulus". ``docs/cli/extract.md``'s "Verified
-compatible with ``klt sim``'s netlist convention" section documents the
-resolution already in use: an extracted netlist is a bare DUT with no
-stimulus, so *"a thin testbench ``.include``s the extracted file,
-instantiates the ``.subckt``, and adds the sources, and that testbench is
-the ``klt sim`` ``netlist``"* -- verified end to end by
-``tests/test_extract.py``'s ``test_extracted_netlist_feeds_klt_sim_
-unmodified``. This module leans on that same convention for the
-*schematic* side too: a testbench request's ``netlist`` file is expected to
-``.include``/``.inc`` a separate schematic-equivalent DUT file (hand-written
-or generator-produced, sharing the extracted netlist's
-``.SUBCKT <top> <pins...> ... .ENDS <top>`` interface) rather than inlining
-the DUT's own devices directly. ``klt pex`` re-runs each testbench schematic-
-side completely unmodified (reusing the existing testbench file exactly as
-authored -- the literal AC #2 requirement: "reusing the existing testbench
-conventions, no parallel testbench format"), and for the extracted side,
-rewrites *only* that one ``.include``/``.inc`` line to point at the
-extraction's own written netlist -- every source, load, and measurement
-card in the testbench is untouched. See :func:`_find_dut_include` /
-:func:`_rewrite_dut_include`. A testbench with no ``.include``/``.inc``
-directive at all cannot be re-pointed this way and is refused up front
-(:class:`PexError`); so is a testbench with *more than one* such directive,
-since which of them is "the DUT" is not inferable and swapping the first
-one silently re-points the wrong file (issue #1030) -- see those functions'
-docstrings for the extraction mechanics.
-
-## The other half of that convention: one shared pin list
-
-Because the testbench's own ``X...`` instantiation line is reused
-byte-identically on both sides, the schematic DUT's
-``.SUBCKT <top> <pins...>`` interface and the extracted netlist's must
-declare the *same number of pins*. When they do not -- e.g. a deck whose
-extraction promotes a device-body/substrate-tap net to a top-level pin that
-a hand-written schematic subcircuit never declares -- a strict-enough
-ngspice refuses the extracted-side deck with
-``Too few parameters for subcircuit type "<name>"`` (or ``Too many ...``)
-and no measurement comes back; a laxer one (e.g. ngspice 42) can silently
-accept the mismatched deck instead and simulate to completion with the
-extra/missing terminals left dangling. :func:`run_pex` detects this
-statically and pre-flight, comparing the two ``.SUBCKT`` headers for the
-specific subcircuit ``klt extract`` wrapped its output in *before* either
-side ever simulates (issue #1041) -- engine-independent, so behaviour is
-identical on every ngspice version -- and reports it as a named, structured
-``pin_count_mismatch`` block in its own JSON report (both sides' pin lists
-and counts, plus ngspice's own line when the reactive fallback below found
-it instead). A reactive fallback (issue #1030) -- inferring the mismatch
-from ngspice's own refusal once an extracted-side run already came back
-with nothing measured -- remains for mismatches the static header
-comparison cannot see, e.g. a subcircuit name only one side declares, or an
-unreadable header, rather than leaving those buried in a per-corner
-``ngspice.log`` artifact -- see :func:`_pin_count_mismatch` and
-``docs/cli/pex.md``. Bridging a genuine interface mismatch (a
-caller-supplied pin map, a wrapper subcircuit) is deliberately *not* in
-scope here: this reports the mismatch, it does not paper over it.
-
-## Envelope shape: matches the provisional shape #871 already wired into `klt signoff`
-
-Issue #871 (Phase 2b of epic #706, merged before this issue) taught ``klt
-signoff``'s ``_classify``/``_check_passed``/``_detail``
-(``signoff.py``) to recognise a *provisional*, Curator-proposed ``pex``
-envelope shape -- a top-level ``delta`` list (per-corner, per-spec-row
-schematic-vs-extracted comparisons) plus a ``reference_netlist`` field --
-before this module existed, because Epic #706's own post-layout T1 item
-(item 7) needed something to grade against. This module's real
-:func:`run_pex` output matches that shape exactly (``delta[]`` entries
-carry ``spec_row``/``corner_id``/``schematic_value``/``extracted_value``/
-``delta_pct``/``status``; ``status`` is ``"pass"`` only when every ``delta``
-row passed), so ``signoff.py``'s existing recognition logic needs no
-change -- see ``docs/cli/pex.md`` for the full, ratified contract and
-``docs/cli/signoff.md``'s "Item 7 is kind-restricted" section for the
-now-reconciled note.
-
-**Scope-mismatch note (Curator-flagged, issue #801):** the provisional
-shape's own worked examples (``docs/design-evidence-tiers.md``,
-``docs/cli/signoff.md``) invoke ``klt pex extracted.spice schematic.spice
---format json`` -- i.e. *two already-produced netlists* as input. This
-issue's own Acceptance Criteria (and Epic #709's Phase 1a goal) instead
-take a **routed layout plus a testbench set** as input, since ``klt pex``
-must run extraction itself as part of the command, not merely diff two
-netlists someone else already produced and simulated. This module follows
-the AC (layout + testbenches in), per the issue's explicit resolution of
-that discrepancy -- see the issue's PR description for the full note.
-
-## Measuring with a caller-supplied command instead of a `klt sim` request
-
-Everything above describes this module's original (and still default) input
-contract: a routed layout plus one or more `klt sim` request JSON
-testbenches. That contract composes badly with one specific, real class of
-block (issue #2478). A `klt sim` request's ``measurements[]`` entries are
-*verbatim `.meas` cards* (``docs/cli/sim.md``), so a spec row whose figure
-is not expressible as a single `.meas` card cannot be driven through
-:func:`run_pex` at all. Measurement shapes that are generic to analog
-blocks, not to any one design, and that `.meas` cannot express:
-
-- a threshold crossing that has to be *located* by a rule the caller
-  applies across sample points or across separate runs (first crossing
-  after a named edge, sign-corrected per sweep point, "unresolved" as a
-  first-class outcome) rather than by one `.meas ... WHEN` card;
-- a statistic computed **across** a Monte Carlo family and then rescaled by
-  a gain fitted from a calibration sweep run alongside it;
-- a measurement taken on a **derived** netlist -- e.g. a loop-broken
-  sub-model assembled from a subset of the DUT's own device lines to make a
-  small-signal analysis well-posed. This one is doubly blocked by the
-  testbench contract: the derived file does not exist until the harness
-  builds it, so no `.include` swap can re-point at it;
-- an injection-based measurement whose stimulus sources are placed at nodes
-  derived from the DUT's own device lines, then inverted by an estimator
-  the caller owns.
-
-Because ``docs/cli/signoff.md``'s T1 item 7 ("Post-layout verification")
-accepts only a ``pex``-kind envelope for an analog partition (issue #871),
-such a block could not cite item 7 *at all* -- no matter how much real,
-committed, reproducible post-layout evidence it had. The invariant issue
-#871 established is "item 7 requires a real, disclosed
-schematic-vs-extracted comparison", not "item 7 requires that the
-comparison was measured by `klt sim`".
-
-``measure_command`` (``klt pex --measure-command``) closes that without
-weakening the invariant. Instead of a testbench set, the caller supplies
-**one command**, which this module runs **twice** -- once against the
-schematic reference netlist (``reference_netlist``, then required
-explicitly, since there is no testbench `.include` to derive it from) and
-once against the netlist this command extracted itself. Each invocation
-receives the netlist path as its final argument, plus ``KLT_PEX_SIDE`` /
-``KLT_PEX_NETLIST`` / ``KLT_PEX_ARTIFACTS_DIR`` in its environment, and
-prints a *measurement document* on stdout (see
-:func:`_normalize_measurement_document` for the shape and its validation
-rules). Everything else is unchanged: this command still drives extraction
-itself, still owns both legs of the comparison, still computes every
-``delta[]`` row by the same :func:`_build_delta_rows`, and still emits the
-same envelope with the ``extraction.model``/``body_bias`` disclosures that
-give item 7 its teeth.
-
-What is deliberately **not** weakened:
-
-- The caller supplies the *measurement*, never the comparison. `klt pex`
-  picks both netlists, runs the command against each, and diffs the two
-  results itself -- a caller cannot hand it a finished ``delta[]``.
-- Extraction is still this command's own (:func:`~klayout_tools.extract.run_extract`
-  with ``parasitics=True``), so ``extraction``/``body_bias``/``provenance``
-  are derived from a real extraction of the caller's real layout, exactly as
-  in testbench mode.
-- The mode is **disclosed** in the envelope: ``measurement.mode`` is
-  ``"command"``, ``measurement.command`` echoes the argv verbatim, and
-  ``measurement.sides`` records each leg's netlist, exit status and
-  measured rows -- so a reader of the evidence can tell a `klt sim`-measured
-  record from an externally-measured one, and reproduce the latter.
-
-Three testbench-swap diagnostics are inapplicable here and are reported as
-``null``: ``pin_count_mismatch``, ``flat_dut_mismatch`` and
-``pin_order_mismatch`` (issue #2890) all exist
-because testbench mode reuses the testbench's own unmodified ``X...``
-instantiation line against both netlists, which a caller-supplied command
-does not do (it builds each side's deck itself). ``model_mismatch`` is
-computed exactly as in testbench mode -- it compares the two netlists' own
-device cards and is independent of how either side was measured.
-
-## What ``--parasitics`` does and does not model, inherited unchanged
-
-``klt pex`` always extracts with ``parasitics=True`` (first-order lumped
-RC -- one series R per net terminal plus one ground C per net, from the
-deck's curated sheet-resistance/capacitance table; see
-``extract.py``'s ``PARASITIC_MODEL_SCOPE``). It inherits that model's scope
-and limits unchanged: quasi-static only, and by default a single lumped
-element per net (issue #760's vertical-overlap coupling is always included;
-issue #976's ``--critical-net`` lateral coupling and issue #977's
-``--distributed-rc`` multi-segment ladder are both opt-in, forwarded
-straight through to ``klt extract`` -- see this function's own
-``critical_nets``/``distributed_rc`` docstring paragraphs). Neither opt-in
-is on by default, so an unmodified caller sees the exact same model as
-before either existed. ``result["extraction"]["model"]`` echoes
-``PARASITIC_MODEL_SCOPE`` verbatim so a reader of the delta report does not
-have to cross-reference ``extract.py`` to know what the "extracted" side of
-each row's comparison does and does not account for.
+The library selects the netlists, computes the measurement deltas, and returns
+a JSON-serializable dictionary. The CLI formats that report. See
+``docs/cli/pex.md`` for the modes, options, and report fields.
 """
 
 from __future__ import annotations
@@ -210,11 +16,8 @@ import collections
 import contextlib
 import copy
 import json
-import math
 import os
 import re
-import shlex
-import subprocess
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -226,8 +29,8 @@ from . import (
     pex_runset,
     pex_sim_evidence,
 )
-from ._jsonnum import is_finite_number, is_number
-from ._paths import _resolve_relative
+from ._jsonnum import is_finite_number
+from ._paths import resolve_relative
 from ._provenance import content_hash, sha256_file
 from ._text import read_text as _read_text
 from .coverage import (
@@ -237,10 +40,9 @@ from .coverage import (
     rollup_status,
     work_id,
 )
-from .extract import SPICE_GLOBAL_GROUND_NODE, ExtractError, run_extract
+from .extract import ExtractError, run_extract
 from .pex_asap7 import (
     adapt_leg_netlists,
-    netlist_adaptation_for_deck,
     with_fidelity_warnings,
 )
 from .pex_body_bias import (  # noqa: F401 -- re-exported, see pex_body_bias
@@ -251,11 +53,21 @@ from .pex_body_bias import (  # noqa: F401 -- re-exported, see pex_body_bias
     _body_bias_report,
 )
 from .pex_errors import PexError as PexError
+from .pex_measure_command import run_measure_command
+from .pex_multi_top import (
+    _first_firing,
+    _per_top_preflight,
+    _pex_work_dir,
+    extract_every_top,
+)
+from .pex_multi_top_flags import resolve_tops
+from .pex_multi_top_report import _extraction_block, _tops_block
 from .pex_netlist_text import (
     _device_model_counts,
     _dut_declares_a_circuit,
     _expand_reference_includes,
     _has_include_card,
+    _instance_params_not_carried,
     _instantiated_model_counts,
     _logical_cards,
     _reference_is_hierarchical,
@@ -264,7 +76,9 @@ from .pex_netlist_text import (
 from .pex_resistance_graph import (
     _reject_resistance_graph_with_distributed_rc,
     _reject_resistance_network_without_graph,
-    _resistance_graph_echo,
+)
+from .pex_resistance_graph import (
+    _resistance_graph_echo as _resistance_graph_echo,
 )
 from .sim import SimError, load_request, run_sim
 from .sim_osdi_pin import rebase_osdi_preload
@@ -319,8 +133,8 @@ _PIN_COUNT_MISMATCH_RE = re.compile(
 #:   sim` request JSON testbenches, re-run schematic-side unmodified and
 #:   extracted-side with only their `.include`/`.inc` DUT line re-pointed.
 #: - ``"command"``: a caller-supplied command, run once per side with that
-#:   side's netlist path, printing a measurement document on stdout. See this
-#:   module's "Measuring with a caller-supplied command" docstring section.
+#:   side's netlist path, printing a measurement document on stdout. See
+#:   `docs/cli/pex.md`'s "Measuring with a caller-supplied command" section.
 MEASUREMENT_MODE_TESTBENCH = "testbench"
 MEASUREMENT_MODE_COMMAND = "command"
 MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
@@ -334,11 +148,6 @@ MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
 #: Override per run with ``measure_timeout_s`` (``klt pex
 #: --measure-timeout-s``).
 MEASURE_COMMAND_TIMEOUT_S = 1800.0
-
-#: A measurement document row's permitted ``status`` values -- the same three
-#: a ``delta[]`` row itself uses, and the same three `klt sim` reports per
-#: measurement, so :func:`_row_status` needs no command-mode special case.
-_MEASUREMENT_STATUSES = ("pass", "fail", "error")
 
 
 def _validate_tie_nets(
@@ -422,56 +231,6 @@ def _tie_nets_in_legs(
         _apply_tie_nets(device_only_netlist_path, ties)
 
 
-def _substrate_tie_fields(parasitics: Mapping[str, Any]) -> dict[str, Any]:
-    tie = parasitics.get("substrate_dc_tie")
-    if tie is None:
-        return {}
-    return {"substrate_dc_tie": {**tie, "reference_node": SPICE_GLOBAL_GROUND_NODE}}
-
-
-def _parasitic_integrity_report(
-    parasitics: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    """The ``extraction.parasitic_integrity`` block (issue #2764):
-    propagate the extraction's own per-net parasitic RC network integrity
-    diagnostics into this command's summary.
-
-    ``klt pex`` re-simulates the netlist the extraction wrote, so a broken
-    emitted network (a ladder split into islands, a shorted pair, a
-    NaN-valued resistor) is exactly the kind of defect that would otherwise
-    surface only as a confusing ``delta[]`` row. ``klt extract --parasitics``
-    already checks the network it emits and reports per-net status values;
-    `klt pex` carries them through so a committed pex record is
-    self-describing about the health of the network its numbers were
-    measured on.
-
-    ``None`` when the extraction report carries no ``integrity`` summary
-    (never for this command's own runs -- extraction always runs with
-    ``--parasitics`` here -- but kept for a caller-supplied report from an
-    older build). The per-net entries are re-attached from the extraction's
-    ``parasitics.nets[]`` entries (where ``run_extract`` inlines them, so
-    rerun canonicalization re-sorts them together) in that same order,
-    verbatim, under the summary's ``nets`` key -- byte-identical payloads to
-    ``klt extract``'s own inline blocks. This block is reported, never
-    folded into ``status``: like ``body_bias`` above, grading on it is a
-    policy decision for the evidence consumer, not one this command makes.
-    """
-    summary = parasitics.get("integrity")
-    if not isinstance(summary, dict):
-        return None
-    nets = [
-        {
-            "net": entry.get("net"),
-            "net_id": entry.get("net_id"),
-            "rc_model": entry.get("rc_model"),
-            "integrity": entry.get("integrity"),
-        }
-        for entry in parasitics.get("nets") or []
-        if isinstance(entry, dict) and entry.get("integrity") is not None
-    ]
-    return {**summary, "nets": nets}
-
-
 def _strip_quotes(token: str) -> str:
     if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
         return token[1:-1]
@@ -539,7 +298,7 @@ def _find_dut_include(body_text: str, body_dir: str) -> tuple[int, str]:
         )
     if matches:
         index, _text, target = matches[0]
-        return index, _resolve_relative(target, body_dir)
+        return index, resolve_relative(target, body_dir)
 
     raise PexError(
         "testbench netlist has no `.include`/`.inc` directive -- klt pex "
@@ -1250,9 +1009,9 @@ def _side_error(
     code: str | None = None,
     measurement: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Describe why a delta row errored (#3062). Read the corner's first
-    error diagnostic, falling back to its first diagnostic. A caller-supplied
-    failure can supply the message and code directly. Include the side's
+    """Describe why a delta row errored (#3062). Select the diagnostic
+    explaining the row's failure, including a confirmed measurement window miss.
+    A caller can supply the message and code directly. Include the side's
     remote job metadata when available. A measurement-harness message alone
     is an execute-stage error (#4555)."""
     remote = None
@@ -1262,10 +1021,8 @@ def _side_error(
             for corner in sim_report.get("corners", []):
                 if corner.get("corner_id") != corner_id:
                     continue
-                diagnostics = corner.get("diagnostics") or []
-                chosen = next(
-                    (d for d in diagnostics if d.get("severity") == "error"),
-                    diagnostics[0] if diagnostics else None,
+                chosen = pex_sim_evidence.explaining_diagnostic(
+                    corner.get("diagnostics") or [], measurement
                 )
                 if chosen is not None:
                     message = chosen.get("message") or chosen.get("code")
@@ -1511,290 +1268,6 @@ def _status_from_coverage(
     return rollup_status(rollup, success="pass", failure="fail", errored="error")
 
 
-def _measurement_number(raw: Any) -> float | None:
-    """``raw`` as a finite float, or ``None`` when it is JSON ``null`` --
-    :class:`ValueError` for anything else (a bool, a string, a NaN/Infinity a
-    lenient JSON parser let through).
-
-    ``bool`` is rejected explicitly: it is an ``int`` subclass in Python, so
-    ``{"value": true}`` would otherwise silently become ``1.0`` and be diffed
-    as a real measured number.
-    """
-    if raw is None:
-        return None
-    if not is_number(raw):
-        raise ValueError("must be a number or null")
-    if not math.isfinite(value := float(raw)):
-        raise ValueError("must be a finite number (not NaN or Infinity)")
-    return value
-
-
-def _normalize_measurement_document(
-    document: Any, *, side: str, command_label: str
-) -> dict[str, Any]:
-    """Validate one side's **measurement document** (issue #2478 --
-    ``--measure-command``'s stdout) and reduce it to the same per-corner
-    shape :func:`_build_delta_rows` already consumes from a `klt sim`
-    response.
-
-    The document is a JSON object with one required key:
-
-    .. code-block:: json
-
-       {
-         "corners": [
-           {
-             "corner_id": "tt/1.800V/27C",
-             "measurements": [
-               {"name": "t_cross", "value": 1.24e-9, "status": "pass", "unit": "s"}
-             ]
-           }
-         ]
-       }
-
-    That is deliberately a **subset of `klt sim`'s own response shape**
-    (``corners[].corner_id``, ``corners[].measurements[].name``/``value``/
-    ``status``), not a new vocabulary: a harness that can already produce the
-    rows with `klt sim` can pipe that response straight through, and a
-    harness that cannot still only has to emit the four fields a delta row is
-    computed from. Every other key -- at any level -- is ignored, so a real
-    `klt sim` response (with its ``schema_version``, ``provenance``,
-    ``artifacts`` and the rest) validates unchanged.
-
-    Rules, all of them hard errors (:class:`PexError`) rather than a silently
-    degraded row, because a malformed document from *one* side would
-    otherwise render as ordinary ``"error"`` delta rows indistinguishable
-    from a real measurement failure:
-
-    - ``corners`` must be a non-empty list of objects.
-    - ``corner_id`` must be a non-empty string, unique within the document.
-    - ``measurements`` must be a non-empty list of objects.
-    - ``name`` must be a non-empty string, unique within its corner.
-    - ``value`` must be a finite number, or ``null`` for "this row produced no
-      trustworthy value" (the caller's own "unresolved" outcome -- see this
-      module's docstring). ``null`` renders an ``"error"`` delta row, never a
-      fabricated pass.
-    - ``status``, when present, must be one of ``"pass"``/``"fail"``/
-      ``"error"``. When absent it is derived: ``"error"`` for a ``null``
-      value, ``"pass"`` otherwise. A caller that owns its own limits states
-      them; a caller that has none gets the same "measured, therefore
-      comparable" default `klt sim` gives an unlimited measurement.
-
-    Returns ``{"corners": [...], "corner_count": int, "measurement_names":
-    [...]}`` -- ``corners`` carrying exactly the normalised ``corner_id``/
-    ``measurements`` keys, so every downstream consumer here is shared with
-    testbench mode rather than forked.
-    """
-
-    def fail(detail: str) -> PexError:
-        return PexError(
-            f"--measure-command `{command_label}` ({side} side): its stdout "
-            f"is not a valid measurement document -- {detail}. See "
-            'docs/cli/pex.md\'s "Measuring with a caller-supplied command" '
-            "section for the required shape"
-        )
-
-    if not isinstance(document, dict):
-        raise fail("the document must be a JSON object")
-    corners = document.get("corners")
-    if not isinstance(corners, list) or not corners:
-        raise fail("`corners` must be a non-empty list")
-
-    normalized: list[dict[str, Any]] = []
-    seen_corners: set[str] = set()
-    measurement_names: list[str] = []
-    for corner_index, corner in enumerate(corners):
-        corner_id, rows = _normalize_measurement_corner(
-            corner, where=f"corners[{corner_index}]", fail=fail
-        )
-        if corner_id in seen_corners:
-            raise fail(
-                f"corners[{corner_index}].corner_id {corner_id!r} is declared twice"
-            )
-        seen_corners.add(corner_id)
-        for row in rows:
-            if row["name"] not in measurement_names:
-                measurement_names.append(row["name"])
-        normalized.append({"corner_id": corner_id, "measurements": rows})
-
-    return {
-        "corners": normalized,
-        "corner_count": len(normalized),
-        "measurement_names": measurement_names,
-    }
-
-
-def _normalize_measurement_corner(
-    corner: Any, *, where: str, fail: Any
-) -> tuple[str, list[dict[str, Any]]]:
-    """One ``corners[]`` entry of a measurement document, validated and
-    reduced to ``(corner_id, [normalised measurement row, ...])`` -- the
-    per-corner half of :func:`_normalize_measurement_document`, split out
-    only so each half stays independently readable.
-
-    ``fail`` is that function's own error factory, so every message here
-    carries the same "which command, which side" prefix.
-    """
-    if not isinstance(corner, dict):
-        raise fail(f"{where} must be an object")
-    corner_id = corner.get("corner_id")
-    if not isinstance(corner_id, str) or not corner_id.strip():
-        raise fail(f"{where}.corner_id must be a non-empty string")
-
-    measurements = corner.get("measurements")
-    if not isinstance(measurements, list) or not measurements:
-        raise fail(f"{where}.measurements must be a non-empty list")
-
-    rows: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for row_index, row in enumerate(measurements):
-        normalized_row = _normalize_measurement_row(
-            row, where=f"{where}.measurements[{row_index}]", fail=fail
-        )
-        name = normalized_row["name"]
-        if name in seen_names:
-            raise fail(
-                f"{where}.measurements[{row_index}].name {name!r} is "
-                f"declared twice in {corner_id}"
-            )
-        seen_names.add(name)
-        rows.append(normalized_row)
-    return corner_id, rows
-
-
-def _normalize_measurement_row(row: Any, *, where: str, fail: Any) -> dict[str, Any]:
-    """One ``measurements[]`` entry of a measurement document, validated and
-    reduced to ``{"name", "value", "status"}`` -- see
-    :func:`_normalize_measurement_document` for the rules this enforces."""
-    if not isinstance(row, dict):
-        raise fail(f"{where} must be an object")
-    name = row.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise fail(f"{where}.name must be a non-empty string")
-
-    try:
-        value = _measurement_number(row.get("value"))
-    except ValueError as exc:
-        raise fail(f"{where}.value {exc}") from exc
-
-    status = row.get("status")
-    if status is None:
-        status = "error" if value is None else "pass"
-    elif status not in _MEASUREMENT_STATUSES:
-        raise fail(
-            f"{where}.status must be one of "
-            f"{', '.join(_MEASUREMENT_STATUSES)} (got {status!r})"
-        )
-    normalized = {"name": name, "value": value, "status": status}
-    if "message" in row:
-        # Issue #4555: optional free-text reason a harness gives for a
-        # value-less measurement; surfaced only via ``delta[].error``.
-        message = row["message"]
-        if not isinstance(message, str) or not message.strip():
-            raise fail(f"{where}.message must be a non-empty string")
-        normalized["message"] = message
-    return normalized
-
-
-def _run_measure_command(
-    command: Sequence[str],
-    *,
-    side: str,
-    netlist_path: str,
-    artifacts_dir: str,
-    timeout_s: float,
-    backend: str | None = None,
-) -> tuple[dict[str, Any], int]:
-    """Run the caller-supplied measurement command (issue #2478) once, for
-    one side, and return ``(normalized measurement document, exit status)``.
-
-    The netlist under measurement is passed **two ways**, so a harness can
-    read it whichever is more convenient and neither spelling is load-bearing
-    on the other:
-
-    - as the command's **final positional argument**, appended to the argv
-      the caller gave (``--measure-command``'s own words are never rewritten
-      -- no placeholder substitution, no shell);
-    - as ``$KLT_PEX_NETLIST`` in the child's environment, alongside
-      ``$KLT_PEX_SIDE`` (``"schematic"`` or ``"extracted"``) and
-      ``$KLT_PEX_ARTIFACTS_DIR`` (a per-side directory under this run's own
-      ``--outdir``, created before the command runs, for whatever decks/logs/
-      raw files the harness wants to keep).
-
-    When ``backend`` is given (``klt pex --backend``), it is also exported as
-    ``$KLT_PEX_BACKEND`` and ``$KLT_SIM_BACKEND`` so a child ``klt sim`` obeys
-    it (``--backend`` beats the inherited env, as in `klt sim` itself). When
-    it is ``None`` neither is set and the inherited environment applies.
-
-    Run with :func:`subprocess.run` and an argv **list** -- never
-    ``shell=True`` -- the same way `klt signoff` runs a command-backed
-    evidence entry (``signoff.py``'s :func:`_resolve_evidence`), so no shell
-    metacharacter in a netlist path can change what executes.
-
-    A non-zero exit, a command that cannot be executed at all, a timeout, or
-    stdout that does not parse as JSON is a :class:`PexError` (exit 1), never
-    a silently-empty side: an unmeasured side would otherwise render as
-    ordinary ``"error"`` delta rows, hiding a broken harness inside a report
-    that still looks like a real comparison.
-    """
-    argv = [*command, netlist_path]
-    command_label = shlex.join(command)
-    os.makedirs(artifacts_dir, exist_ok=True)
-    env = dict(os.environ)
-    env["KLT_PEX_SIDE"] = side
-    env["KLT_PEX_NETLIST"] = netlist_path
-    env["KLT_PEX_ARTIFACTS_DIR"] = artifacts_dir
-    if backend is not None:
-        env["KLT_PEX_BACKEND"] = backend
-        env["KLT_SIM_BACKEND"] = backend
-    # The parent holds the pex root locked while blocked here; let a nested
-    # `klt sim` under that root (its default `.klt/sim` beside a request in
-    # $KLT_PEX_ARTIFACTS_DIR) proceed instead of tripping outdir_locked (#3291).
-    env[output_lock.INHERIT_ENV] = output_lock.canonical_dir(artifacts_dir)
-
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) did not "
-            f"finish within {timeout_s:g}s -- raise the cap with "
-            "`--measure-timeout-s` if the harness is genuinely this slow"
-        ) from exc
-    except OSError as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) could not be "
-            f"executed: {exc}"
-        ) from exc
-
-    if completed.returncode != 0:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) exited "
-            f"{completed.returncode}{_stderr_tail(completed.stderr)}"
-        )
-
-    try:
-        document = json.loads(completed.stdout)
-    except ValueError as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) exited 0 but "
-            f"its stdout is not valid JSON: {exc}"
-            f"{_stderr_tail(completed.stderr)}"
-        ) from exc
-
-    return (
-        _normalize_measurement_document(
-            document, side=side, command_label=command_label
-        ),
-        completed.returncode,
-    )
-
-
 def _reject_extract_only_conflicts(conflicts: Sequence[tuple[bool, str]]) -> None:
     """Raise :class:`PexError` naming the first ``--extract-only`` conflict
     (issue #3739): ``conflicts`` is ``(present, flag-description)`` pairs."""
@@ -1809,21 +1282,23 @@ def _reject_extract_only_conflicts(conflicts: Sequence[tuple[bool, str]]) -> Non
 
 def _resolve_reference_netlist_path(
     extract_only: bool,
-    measured_reference_netlist: str | None,
+    reference_netlist: str | None,
     dut_paths: Sequence[str],
 ) -> str:
     """The one ``reference_netlist`` for the run: the caller's own
     ``--reference-netlist`` whenever one was given (``--measure-command``
-    mode, issue #2478, and ``--extract-only`` mode, issue #5477), ``""`` for
-    a bare ``--extract-only`` (no schematic side at all; every consumer of
-    the path is skipped and ``env_provenance.repo_relative_path`` /
-    :func:`content_hash` read it as ``null``), else the testbenches' own
-    single ``.include``d DUT. A non-empty path in ``--extract-only`` mode
-    feeds :func:`_model_mismatch` alone, not a schematic leg -- every
-    measurement-leg consumer stays gated on ``extract_only`` at its own call
-    site; see :func:`run_pex`."""
-    if measured_reference_netlist is not None:
-        return measured_reference_netlist
+    mode, issue #2478, and ``--extract-only`` mode, issue #5477) -- validated
+    by :func:`_resolve_measured_reference` first, so a missing or
+    circuit-less file is refused wherever this is called, the dry run
+    included (issue #8156) -- ``""`` for a bare ``--extract-only`` (no
+    schematic side at all; every consumer of the path is skipped and
+    ``env_provenance.repo_relative_path`` / :func:`content_hash` read it as
+    ``null``), else the testbenches' own single ``.include``d DUT. A
+    non-empty path in ``--extract-only`` mode feeds :func:`_model_mismatch`
+    alone, not a schematic leg -- every measurement-leg consumer stays gated
+    on ``extract_only`` at its own call site; see :func:`run_pex`."""
+    if reference_netlist is not None:
+        return _resolve_measured_reference(reference_netlist)
     if extract_only:
         return ""
     return dut_paths[0]
@@ -1978,7 +1453,7 @@ def _measure_both_sides(
     if device_only_netlist is not None:
         legs.append(("device-only", device_only_netlist))
     for side, side_netlist in legs:
-        side_report, exit_status = _run_measure_command(
+        side_report, exit_status = run_measure_command(
             command,
             side=side,
             netlist_path=side_netlist,
@@ -2043,23 +1518,6 @@ def _measurement_block(
         "timeout_s": _measure_timeout(measure_timeout_s),
         "sides": sides,
     }
-
-
-def _stderr_tail(stderr: str | None, *, lines: int = 10) -> str:
-    """The last ``lines`` non-blank lines of a failed measurement command's
-    stderr, formatted for appending to a :class:`PexError` message -- or the
-    empty string when it wrote nothing.
-
-    Bounded on purpose: a harness that dies mid-simulation can emit megabytes
-    of engine chatter, and the error envelope this ends up in
-    (``docs/json-contract.md``) is meant to be read, not to carry a log.
-    """
-    if not stderr:
-        return ""
-    tail = [line for line in stderr.splitlines() if line.strip()][-lines:]
-    if not tail:
-        return ""
-    return " -- stderr tail:\n" + "\n".join(tail)
 
 
 def _bound_testbenches(
@@ -2148,7 +1606,7 @@ def _prepare_dut_swapped_request(
     A ``models`` block that *does* carry ``pdk``/``pdk_root`` is copied
     through **unmodified** (issue #1395): in that shape a relative ``lib``
     is PDK-variant-relative, not request-dir-relative -- see
-    :func:`~klayout_tools.sim._resolve_models_lib`, the resolution both a
+    :func:`~klayout_tools.sim.resolve_models_lib`, the resolution both a
     standalone ``klt sim`` run and this command's own schematic-side leg
     use. Eagerly joining it against ``request_dir`` here produced a bogus
     ``<request-dir>/libs.tech/.../sky130.lib.spice`` absolute path (which,
@@ -2159,7 +1617,7 @@ def _prepare_dut_swapped_request(
     request = load_request(testbench_path)
     request_dir = os.path.dirname(os.path.abspath(testbench_path))
 
-    schematic_body_path = _resolve_relative(request["netlist"], request_dir)
+    schematic_body_path = resolve_relative(request["netlist"], request_dir)
     body_text = bound_body
     if body_text is None:
         with open(schematic_body_path, encoding="utf-8") as handle:
@@ -2184,7 +1642,7 @@ def _prepare_dut_swapped_request(
         and models.get("pdk_root") is None
     ):
         models = dict(models)
-        models["lib"] = _resolve_relative(models["lib"], request_dir)
+        models["lib"] = resolve_relative(models["lib"], request_dir)
         swapped_request["models"] = models
     swapped_request["netlist"] = swapped_body_path
     if side in ("extracted", "device-only"):
@@ -2478,19 +1936,37 @@ def _device_only_result_fields(
     }
 
 
-def _load_testbench_request(
-    testbench_path: str, timeout_s: float | None = None
-) -> dict[str, Any]:
-    """``load_request`` with a :class:`SimError` re-raised as a
-    :class:`PexError` naming the testbench."""
-    try:
-        request = load_request(testbench_path)
-        refuse_corner_only_flags(
-            request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
-        )
-        return request
-    except SimError as exc:
-        raise PexError(f"testbench '{testbench_path}': {exc}", code=exc.code) from exc
+def _load_testbench_requests(
+    testbench_paths: Sequence[str],
+    timeout_s: float | None,
+) -> tuple[list[dict[str, Any]], list[tuple[str, ...]]]:
+    """Load every request before validating any per-side probe selectors."""
+    requests = []
+    for path in testbench_paths:
+        try:
+            request = load_request(path)
+            refuse_corner_only_flags(
+                request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
+            )
+        except SimError as exc:
+            raise PexError(f"testbench '{path}': {exc}", code=exc.code) from exc
+        requests.append(request)
+    return requests, [pex_sim_evidence.schematic_probes(req) for req in requests]
+
+
+def _resolve_testbench_body(
+    testbench_path: str, request: Mapping[str, Any]
+) -> tuple[str, str]:
+    """Locate the schematic testbench and confirm its single include names a circuit."""
+    body_path = resolve_relative(
+        request["netlist"], os.path.dirname(os.path.abspath(testbench_path))
+    )
+    if not os.path.isfile(body_path):
+        raise PexError(f"testbench '{testbench_path}': netlist not found: {body_path}")
+    with open(body_path, encoding="utf-8") as handle:
+        _, dut_path = _find_dut_include(handle.read(), os.path.dirname(body_path))
+    _check_dut_declares_a_circuit(testbench_path, dut_path)
+    return body_path, dut_path
 
 
 def _require_single_dut(dut_paths: Sequence[str]) -> None:
@@ -2511,7 +1987,7 @@ def run_pex(
     deck_name: str | None,
     *,
     output: str | None = None,
-    top: str | None = None,
+    top: str | Sequence[str] | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     artifacts_dir: str | None = None,
@@ -2557,257 +2033,83 @@ def run_pex(
     runset: pex_runset.PexRunset | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
-    """Extract ``layout_path`` (with lumped-RC parasitics) and re-run every
-    testbench in ``testbench_paths`` against both the schematic DUT it
-    already references and the newly-extracted one, producing a per-corner,
-    per-spec-row delta report.
+    """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
+    against extracted, and return a per-corner, per-spec-row delta report as
+    a JSON-serializable dict.
 
-    ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output`` are passed
-    through to :func:`~klayout_tools.extract.run_extract` (``parasitics``
-    is always ``True`` here -- ``klt pex`` has no schematic-equivalent-only
-    mode; use `klt extract` directly for that). ``deck_options`` (``klt pex
-    --deck-option <key>=<value>``, repeatable) and ``declared_pins`` (``klt
-    pex --pins <a,b,...>``), issue #1558, are likewise passed straight
-    through -- the two ``klt extract`` flags this command had no
-    passthrough for until then. Without ``deck_options`` a design that
-    commits to a non-default deck flavour (e.g. gf180mcu's ``poly_res``/
-    ``mim_cap`` axes, where one drawn geometry has several PDK-offered
-    interpretations) silently extracted against the *deck's* default
-    flavour instead, with no warning -- and every ``delta[]`` row was then
-    computed from the wrong parasitics. ``declared_pins`` is the same
-    per-net demotion ``klt extract --pins`` performs, which is also how a
-    caller resolves a ``pin_count_mismatch`` caused by flat extraction
-    promoting more top-level pins than the schematic DUT declares. ``None``
-    for both (the default) resolves the deck and promotes pins exactly as
-    before this feature existed. ``rename_declared_pins`` (``klt pex
-    --rename-declared-pins``, issue #2854) is likewise passed straight
-    through to :func:`~klayout_tools.extract.run_extract` -- it renames each
-    surviving promoted pin net whose component labels contain exactly one
-    ``declared_pins`` name to that name, so the extracted DUT's ``.SUBCKT``
-    header carries the canonical interface names the schematic DUT declares
-    even when a boundary net carries extra drawn labels (the same rename
-    ``klt extract --rename-declared-pins`` performs; see ``run_extract``'s
-    own ``rename_declared_pins`` docstring paragraph). The effective value
-    is echoed as ``extraction.rename_declared_pins`` (``False`` when the
-    flag was never given -- the extraction is then byte-identical to before
-    this parameter existed). ``label_layers`` (``klt pex --label-layer
-    <role>=<layer>/<datatype>``, repeatable, issue #2686) is likewise passed
-    straight through to :func:`~klayout_tools.extract.run_extract` -- it
-    redirects which GDS purpose extraction reads net/pin name text from, per
-    label role, for a layout whose names sit on a text purpose the curated
-    deck does not read (see ``run_extract``'s own ``label_layers`` docstring
-    paragraph, issue #2656). Without it such a layout extracts with no
-    promoted top-level pins and the extracted-side testbench cannot bind the
-    DUT. The applied mapping is echoed as ``extraction.label_layers`` (``None``
-    when no override was given -- the extraction is then byte-identical to
-    before this parameter existed). ``critical_nets`` (``klt
-    pex --critical-net``, repeatable, issue #976, Epic #709 Phase 2a) is
-    also passed straight through to :func:`~klayout_tools.extract.run_extract`
-    -- extracts lateral (same-layer, sidewall) coupling capacitance for any
-    same-layer net pair naming one of these nets, in addition to Phase 1's
-    always-on vertical-overlap coupling (issue #760), so the re-simulated
-    extracted-side testbench (and the resulting `delta[]` rows) reflect it.
-    ``None``/empty (the default) skips it entirely -- byte-identical to
-    before this feature existed.
+    The full contract -- every option and report field -- is
+    ``docs/cli/pex.md``; where this docstring and that guide disagree, the
+    guide (and the code) win.
 
-    ``resistance_graph`` selects the extracted graph resistance or legacy
-    fallback per net. Its report echoes terminals, pair resistances, fallback
-    reasons and the optional per-cut resistance. Explicit caps are echoed
-    with all four effective limits. ``resistance_network`` requires the graph
-    and writes a Kron-reduced network for each solved net with three or more
-    terminals. The graph is incompatible with the distributed RC ladder.
+    **Exactly one of three input modes** (``measurement.mode`` names the one
+    that ran):
 
-    ``critical_net_patterns``/``critical_net_all``/``critical_net_excludes`` (``klt pex
-    --critical-net-pattern``/``--critical-net-all``/``--critical-net-exclude``,
-    issue #2974) are the glob / all-nets forms of ``critical_nets``, passed
-    straight through; ``extraction.critical_nets`` then echoes the resolved
-    concrete names. ``distributed_rc`` (``klt pex
-    --distributed-rc``, issue #977, Epic #709 Phase 2b) is also passed
-    straight through to :func:`~klayout_tools.extract.run_extract` --
-    replaces the single-lumped-element star model with a distributed,
-    multi-segment RC ladder for every ``critical_nets``-named net (requires
-    ``critical_nets`` to be non-empty), so the re-simulated extracted-side
-    testbench (and the resulting `delta[]` rows) reflect the finer-grained
-    model. ``False`` (the default) skips it entirely -- byte-identical to
-    before this feature existed. ``mom_rlc_net``/``mom_rlc_resistance_ohm``/
-    ``mom_rlc_capacitance_ff``/``mom_rlc_inductance_nh`` (``klt pex
-    --mom-rlc-net <net> --mom-rlc-resistance-ohm <r>
-    --mom-rlc-capacitance-ff <c> [--mom-rlc-inductance-nh <l>]``, issue
-    #988, Epic #709 Phase 3a) are also passed straight through to
-    :func:`~klayout_tools.extract.run_extract` -- substitutes a
-    caller-supplied, directly-solved R/L/C for one named net (e.g. from a
-    separate ``klt mom`` run against that net's real geometry) in place of
-    this extraction's own Phase 1/2 lumped-RC/coupling-C value for that net,
-    so the re-simulated extracted-side testbench (and the resulting
-    `delta[]` rows) reflect a MoM-grade parasitic on exactly the net a
-    caller has singled out as critical. See ``run_extract``'s own
-    ``mom_rlc_net`` docstring paragraph for the full substitution/validation
-    rules. All four default to ``None``, which disables substitution.
-    Each testbench simulation receives ``backend`` and the optional per-corner
-    ``timeout_s`` override. See ``docs/cli/sim.md``, "Execution backends".
-    Each side shards its own grid with ``max_units_per_job``, ``max_concurrent_jobs``,
-    ``hosts``, ``resume`` and ``capacity_wait_s``, and attaches using its own
-    ``batch-shards.json``. Omitted overrides preserve the request's batch settings.
-    ``artifacts_dir`` defaults to ``.klt/pex/`` beside ``layout_path``. It holds
-    the generated testbench/request copies (see :func:`_prepare_extracted_request`)
-    and each simulation's ``options.keep_artifacts`` output under
-    ``<artifacts_dir>/<testbench label>/schematic|extracted/``.
+    * **Testbench mode** (the default): ``testbench_paths`` are `klt sim`
+      request JSON files, run as authored for the schematic leg and with
+      the DUT swapped for the extracted netlist on the extracted leg. Any
+      of these raises :class:`PexError` before anything simulates: a
+      testbench body without exactly one ``.include``/``.inc``, an include
+      that does not plausibly name a DUT, or testbenches naming different
+      DUTs. The one shared DUT is reported as ``reference_netlist``, so
+      passing it here is refused, as is ``measure_timeout_s``.
+    * **Measurement-command mode**: ``measure_command`` (an argv, never a
+      shell string) replaces the testbench set, so ``testbench_paths``
+      must be empty and ``reference_netlist`` is required. The command
+      runs once per side with that side's netlist path as its final
+      argument and prints a measurement document on stdout; extraction and
+      the ``delta[]`` rows are still computed here. ``measure_timeout_s``
+      caps one invocation (:data:`MEASURE_COMMAND_TIMEOUT_S` by default).
+      ``device_only_leg`` is accepted: the command then runs a third time,
+      on the parasitic-free netlist, with ``$KLT_PEX_SIDE=device-only``
+      (issue #4293). Contract: ``docs/cli/pex.md``, "Measuring with a
+      caller-supplied command".
+    * **Extraction-only mode**: ``extract_only`` extracts and reports
+      without measuring: ``testbenches`` and ``delta`` are empty and
+      ``status`` is ``"not_checked"``. Testbenches, ``measure_command``,
+      ``measure_timeout_s``, ``device_only_leg`` and ``flatten_schematic``
+      raise :class:`PexError`; ``reference_netlist`` is the one accepted
+      extra, since ``model_mismatch`` and ``instance_params_not_carried``
+      compare the two netlists' text and need no measurement leg.
 
-    The schematic leg passes the original testbench file to `run_sim`. The
-    extracted leg redirects its DUT include to the extracted netlist and sets
-    `netlist_source: "extracted"` (see :func:`_prepare_extracted_request`).
+    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
+    and the extraction options (``deck_options`` through
+    ``mom_rlc_inductance_nh``, except ``tie_nets``) go to
+    :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
+    unless ``runset`` selects the runset engine
+    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
+    multi-top mode (:mod:`klayout_tools.pex_multi_top`). ``tie_nets`` is
+    applied to the extracted netlists after extraction, before any leg
+    runs. ``backend``, ``timeout_s`` and the batch sharding flags reach
+    every :func:`~klayout_tools.sim.run_sim` call.
+    ``submit_only``/``attach`` handle every leg asynchronously
+    (:mod:`klayout_tools.pex_async`) and are refused with
+    ``measure_command``, ``extract_only`` and ``device_only_leg``;
+    ``submit_only`` returns a ``"submitted"`` payload, not a report.
+    ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``)
+    receives the generated testbench copies and the simulations' artifacts.
 
-    Every testbench must `.include`/`.inc` the *same* resolved schematic DUT
-    file -- `klt pex` reports one `reference_netlist` for the whole run, not
-    per testbench; testbenches for the same block conventionally all
-    `.include` the same schematic netlist. Raises :class:`PexError` if they
-    disagree.
+    **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
+    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds
+    one row per ``(corner_id, measurement name)``, and ``coverage`` says
+    how much of the requested comparison actually ran
+    (``docs/coverage-contract.md``). ``extraction``, ``body_bias`` and
+    ``provenance`` describe the extraction. ``device_only_leg`` adds a
+    parasitic-free third leg and ``flatten_schematic`` runs the schematic
+    leg on a flattened DUT; the guide documents the fields each adds. The
+    remaining fields are diagnostics, reported rather than raised:
+    ``pin_count_mismatch``, ``flat_dut_mismatch`` and
+    ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
+    measurement-command and extraction-only mode, since all three
+    diagnose the testbench ``X...``-line reuse contract neither mode uses;
+    ``model_mismatch`` and ``instance_params_not_carried`` never change
+    ``status``; ``backend_failure`` and ``unfinished`` record an extracted
+    leg that failed or lost shards.
 
-    Each testbench body must carry **exactly one** `.include`/`.inc`
-    directive -- none (nothing to swap) and more than one (no way to tell
-    which one is the DUT) are both refused up front with a
-    :class:`PexError`, before any simulation runs (issue #1030; see
-    :func:`_find_dut_include`). That single `.include`/`.inc` target must
-    also itself plausibly *be* a DUT -- a shared corner/parameter file with
-    no `.SUBCKT` and no circuit element of its own is likewise refused up
-    front with a :class:`PexError`, rather than silently swapped in for a
-    vacuous `status: "pass"` (issue #1255, Gap 1; see
-    :func:`_check_dut_declares_a_circuit`).
-
-    A schematic/extracted top-level *pin-list* mismatch -- the extracted
-    netlist declaring a different number of `.SUBCKT` pins than the
-    schematic DUT for the specific subcircuit `klt extract` wrapped its
-    output in -- is **not** an abort: the report is still emitted, with
-    per-corner `delta[]` rows carrying a `null` `extracted_value` and the
-    named `pin_count_mismatch` block naming both sides' pin lists. Detected
-    proactively by default, from the two netlists' own `.SUBCKT` headers
-    alone, before either side simulates (issue #1041) -- engine-independent,
-    so it fires identically on every ngspice version rather than only on the
-    versions strict enough to reject the mismatched deck outright with `Too
-    few/many parameters for subcircuit type` (older ngspice, e.g. 42, can
-    silently accept a mismatched deck instead). The reactive check ngspice's
-    own refusal drives (issue #1030) remains as a fallback for mismatches
-    the static comparison cannot see -- e.g. a subcircuit name only one side
-    declares, or an unreadable header (see :func:`_pin_count_mismatch`,
-    :func:`_pin_count_mismatch_from_report`,
-    :func:`_pin_count_mismatch_from_message`).
-
-    A schematic DUT netlisted **flat** (no `.SUBCKT`/`.ENDS` wrapper at
-    all) against `klt extract`'s always-`.SUBCKT`-wrapped output is also
-    not an abort, and is detected proactively -- before either side
-    simulates, rather than reactively from a failed/empty simulation
-    attempt -- since a flat-vs-wrapped mismatch does not reliably fail
-    loudly. The report still emits, with per-corner `delta[]` rows carrying
-    a `null` `extracted_value` (the extracted side is never even attempted)
-    and the named `flat_dut_mismatch` block (issue #1255, Gap 2; see
-    :func:`_flat_dut_mismatch`).
-
-    ``coverage`` preserves the legacy counters alongside common checked-work
-    v1 identities, skips, applicability and unknown execution. Known zero
-    actual checks produces ``not_checked`` unless a real failure/error wins.
-    See :func:`_build_coverage` and ``docs/coverage-contract.md``.
-
-    **``measure_command`` (issue #2478) replaces the testbench set, not the
-    comparison.** When it is given (``klt pex --measure-command``),
-    ``testbench_paths`` must be empty and ``reference_netlist`` is required:
-    there is no testbench `.include` line to derive the schematic DUT from,
-    so the caller names it. The command is then run **twice** -- once with
-    ``reference_netlist``, once with the netlist this call extracted -- and
-    each invocation's stdout is parsed as a *measurement document*
-    (:func:`_normalize_measurement_document`). Every ``delta[]`` row is still
-    computed here, by the same :func:`_build_delta_rows`, from the two
-    documents; the caller supplies measurements, never a finished
-    comparison. ``measure_timeout_s`` caps one invocation
-    (:data:`MEASURE_COMMAND_TIMEOUT_S` by default). The whole mode is
-    disclosed in the report's ``measurement`` block. ``pin_count_mismatch``,
-    ``flat_dut_mismatch`` and ``pin_order_mismatch`` are always ``null`` in
-    this mode -- all diagnose the testbench-`X...`-line-reuse contract, which a
-    caller-supplied command does not use -- while ``model_mismatch``,
-    ``extraction``, ``body_bias`` and ``provenance`` are computed exactly as
-    in testbench mode. See this module's "Measuring with a caller-supplied
-    command" docstring section.
-
-
-    **``flatten_schematic`` (issue #2889) flattens the schematic leg.**
-    ``klt extract``'s curated-engine output is flat while a schematic DUT
-    is normally hierarchical (a ``--engine klayout-runset`` extraction may
-    not be), which makes ``model_mismatch`` fire on hierarchy alone and can
-    leave the two legs incomparable. With ``flatten_schematic``
-    (``klt pex --flatten-schematic``) the one resolved schematic DUT is
-    flattened to PDK leaf devices once (:func:`_flatten_schematic_dut`,
-    written to ``<artifacts root>/schematic-dut.flat.spice``), every
-    schematic-side ``run_sim`` call runs a DUT-swapped copy of its testbench
-    (:func:`_prepare_schematic_request`) -- or, in ``--measure-command``
-    mode, the command is handed the flattened netlist -- and
-    ``flat_dut_mismatch``/``pin_count_mismatch``/``model_mismatch`` compare
-    the flattened netlist against the extraction. ``reference_netlist`` and
-    ``testbenches[].schematic_netlist`` (and their digests) still name the
-    caller's original DUT; the flattened file's path, digest and inlining
-    summary are reported in ``schematic_flatten``. ``False`` (the default)
-    leaves every schematic-side run exactly as before this parameter
-    existed: ``flatten_schematic: false``, ``schematic_flatten: null``.
-
-    **``extract_only`` (issue #3739)** is a third, mutually exclusive input
-    mode: extract and report, measure nothing. ``extraction``, ``body_bias``
-    and ``provenance`` come from the same ``run_extract`` call as a graded
-    run; ``testbenches`` and ``delta`` are empty, ``reference_netlist`` is
-    ``{"path": null, ...}`` with a ``null`` digest, the netlist diagnostics
-    are ``null``, ``measurement.mode`` is ``"extract-only"`` and ``status`` is
-    ``"not_checked"`` (``coverage.reasons`` ``no_delta_rows``) -- nothing was
-    compared. Combining it with testbenches, ``measure_command``,
-    ``measure_timeout_s``, ``device_only_leg`` or ``flatten_schematic``
-    raises :class:`PexError`.
-
-    **``extract_only`` with ``reference_netlist`` (issue #5477)** is the one
-    exception to that list. ``model_mismatch`` compares what the two
-    netlists *contain* -- the per-model ``M``/``X``/``Q``/``D`` instance
-    multiset (:func:`_model_mismatch`) -- so it is well-defined with no
-    measurement leg at all, and it is the only deck-agnostic signal that an
-    extraction is missing a whole device family: a curated deck that
-    declares no class for a family whose recognition region the PDK
-    *derives* (rather than drawing a marker layer for) leaves
-    ``extraction.unsupported_devices`` empty and the devices simply absent
-    from the netlist. Supplying the schematic netlist makes that divergence
-    nameable -- ``kind: "model_set"``, the missing model in
-    ``reference_only`` -- in an envelope whose ``delta[]`` is not yet
-    runnable. ``reference_netlist``/``reference_netlist_sha256`` then report
-    the caller's file; ``measurement.mode`` stays ``"extract-only"``,
-    ``delta`` stays ``[]``, ``status`` stays ``"not_checked"``, and
-    ``flat_dut_mismatch``/``pin_count_mismatch``/``pin_order_mismatch`` stay
-    ``null`` -- all three describe a measurement leg's testbench
-    ``X...``-line reuse, which this mode does not do. Without a
-    ``reference_netlist`` the envelope is byte-identical to before.
-
-    **``device_only_leg`` (issue #3298)** adds a third, parasitic-free leg:
-    the same layout is extracted again with ``parasitics=False`` (no star
-    nodes, no ``R``/``C`` cards -- no text stripping, so nothing depends on
-    the ``<net>__tN`` naming), written beside the extracted netlist as
-    ``<name>.device-only<ext>``, and every testbench is re-run against it.
-    Each ``delta[]`` row then also carries ``device_only_value``,
-    ``representation_delta_pct`` (device-only vs schematic) and
-    ``parasitic_delta_pct`` (extracted vs device-only), separating
-    device-representation effects (fingers/units, AS/AD/PS/PD, dummies) from
-    parasitics; the result adds ``device_only_netlist``,
-    ``device_only_netlist_sha256``, ``device_card_count`` and
-    ``device_cards_match``. Without it the report is byte-identical.
-    Incompatible with ``measure_command`` (:class:`PexError`).
-
-    **``runset`` (issues #6559/#6606)** swaps the curated-deck extraction for
-    ``klt extract --engine klayout-runset``: no parasitics when ``deck_name`` is
-    ``None``, else that curated deck's parasitics attached by net correspondence;
-    ``extraction.engine``/``parasitics_carried`` say which (see :mod:`.pex_runset`).
-    ``None`` -- the curated route -- leaves the envelope byte-identical.
-
-    **Output-directory ownership (issue #2770).** The run owns its artifact
-    root (``artifacts_dir``, default ``.klt/pex/`` beside the layout) for its
-    whole lifetime through :func:`klayout_tools.output_lock.hold_output_dir`,
-    taken before anything is created: a competing cooperating run raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. The per-testbench
-    ``run_sim`` calls on ``<root>/<label>/schematic|extracted`` inherit that
-    ownership (they never re-acquire it), and a separate cooperating
-    ``run_sim``/``run_pex`` on one of those child directories is refused
-    while this run holds the root. ``_ownership`` is internal: the exit
-    stack that releases the lock when the run ends.
+    **Output-directory ownership.** The run holds ``artifacts_dir`` for its
+    whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
+    competing cooperating run raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
+    ``run_sim`` calls inherit that ownership. ``_ownership`` is internal.
     """
     # Issue #4619: refuse unrepresentable async combinations before any I/O.
     pex_async.validate_async_flags(
@@ -2838,6 +2140,24 @@ def run_pex(
     )
     command_mode = command is not None
     _reject_resistance_graph_with_distributed_rc(resistance_graph, distributed_rc)
+    # Issue #5494: two or more `--top` values put this run in multi-top mode
+    # (`pex_multi_top`), refusing up front what that mode does not define.
+    tops = resolve_tops(
+        top,
+        flatten_schematic=flatten_schematic,
+        device_only_leg=device_only_leg,
+        tie_nets=tie_nets,
+        tie_declared_pins=tie_declared_pins,
+        mom_rlc_net=mom_rlc_net,
+        measure_command=measure_command,
+        extract_only=extract_only,
+        submit_only=submit_only,
+        attach=attach,
+        resume=resume,
+        schematic_top=schematic_top,
+        runset_engine=runset is not None,
+    )
+    multi_top = len(tops) > 1
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
     pex_runset.refuse_unsupported(
         runset,
@@ -2857,14 +2177,13 @@ def run_pex(
     )
 
     # Validate side selectors on every testbench before running extraction.
-    requests = [_load_testbench_request(path, timeout_s) for path in testbench_paths]
-    probe_names = [pex_sim_evidence.schematic_probes(request) for request in requests]
+    requests, probe_names = _load_testbench_requests(testbench_paths, timeout_s)
 
     # Issue #7818: the 24 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
     # the public contract and stays unchanged.
     options = pex_runset.PexExtractOptions(
-        top=top,
+        top=tops[0] if tops else None,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         deck_options=deck_options,
@@ -2889,19 +2208,15 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
-    try:
-        # Issue #6559/#6606: the engine dispatch (curated / runset / the
-        # `--deck`-under-runset merged route) and the option mapping live in
-        # `pex_runset.run_extract_leg` -- the module that owns them.
-        extract_report = pex_runset.run_extract_leg(
-            layout_path,
-            deck_name,
-            runset=runset,
-            output=output,
-            options=options,
-        )
-    except ExtractError as exc:
-        raise PexError(f"extraction failed: {exc}") from exc
+    extract_report, per_top_reports = extract_every_top(
+        layout_path,
+        deck_name,
+        tops,
+        output=output,
+        artifacts_dir=artifacts_dir,
+        runset=runset,
+        options=options,
+    )
 
     # Use an absolute DUT include: each swapped bench runs in a corner workdir.
     # The report's scoped paths are produced separately from these engine paths.
@@ -2929,11 +2244,7 @@ def run_pex(
         else extract_report["netlist_sha256"]
     )
 
-    work_dir = (
-        os.path.abspath(artifacts_dir)
-        if artifacts_dir
-        else os.path.join(os.path.dirname(os.path.abspath(layout_path)), ".klt", "pex")
-    )
+    work_dir = _pex_work_dir(artifacts_dir, layout_path)
     os.makedirs(work_dir, exist_ok=True)
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
@@ -2958,17 +2269,8 @@ def run_pex(
     single_testbench = len(testbench_paths) == 1
     labels: list[str] = []
     dut_paths: list[str] = []
-    # Issue #2875: per-testbench content identities of the schematic-side
-    # inputs, taken at the resolution points below -- before either side
-    # simulates -- so the digests describe the files this run used.
+    # Capture the resolved schematic inputs before either side simulates (#2875).
     input_identity: list[dict[str, Any]] = []
-
-    # Command and extraction-only modes can supply a schematic DUT directly.
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if reference_netlist is not None
-        else None
-    )
 
     # Check every DUT include before simulation. A missing include or testbenches
     # pointing at different DUTs must fail before launching any measurement leg.
@@ -2976,34 +2278,18 @@ def run_pex(
         label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
         labels.append(label)
 
-        request = requests[index]
-        request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = _resolve_relative(request["netlist"], request_dir)
-        if not os.path.isfile(schematic_body_path):
-            raise PexError(
-                f"testbench '{testbench_path}': netlist not found: "
-                f"{schematic_body_path}"
-            )
-        with open(schematic_body_path, encoding="utf-8") as handle:
-            body_text = handle.read()
+        schematic_body_path, dut_path = _resolve_testbench_body(
+            testbench_path, requests[index]
+        )
+        dut_paths.append(dut_path)
         input_identity.append(
             {
                 "request_sha256": content_hash(testbench_path),
                 "netlist": schematic_body_path,
                 "netlist_sha256": content_hash(schematic_body_path),
+                "schematic_netlist_sha256": content_hash(dut_path),
             }
         )
-        _include_line, dut_path = _find_dut_include(
-            body_text, os.path.dirname(schematic_body_path)
-        )
-        # Gap 1 (issue #1255): the single `.include`/`.inc` target must
-        # itself plausibly be a DUT -- a shared corner/parameter file with
-        # no circuit content of its own used to be silently swapped in as
-        # if it were the DUT.
-        _check_dut_declares_a_circuit(testbench_path, dut_path)
-        dut_paths.append(dut_path)
-        input_identity[-1]["schematic_netlist_sha256"] = content_hash(dut_path)
-
     _require_single_dut(dut_paths)
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
@@ -3022,7 +2308,7 @@ def run_pex(
     # reference netlist is `None` and the three netlist diagnostics below
     # have nothing to compare, so they are skipped rather than faked.
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     # Issue #2875: hashed at the resolution point, before either side runs
@@ -3054,10 +2340,17 @@ def run_pex(
             ),
         )
 
-    # The testbench expects a callable DUT. An unwrapped schematic fragment
-    # leaves the fixture disconnected unless flattening produced a wrapper.
+    per_top_preflight = _per_top_preflight(
+        tops,
+        schematic_netlist=schematic_netlist_path,
+        reference_netlist=reference_netlist_path,
+        extracted_netlist=extracted_netlist_path,
+    )
+
     flat_dut_mismatch = (
-        None
+        _first_firing(per_top_preflight, "flat_dut_mismatch")
+        if multi_top
+        else None
         if command_mode or extract_only
         else _flat_dut_mismatch(
             reference_netlist=schematic_netlist_path,
@@ -3066,29 +2359,21 @@ def run_pex(
         )
     )
 
-    # Issue #2402: a device model/`.subckt` divergence (e.g. a MOS
-    # voltage-flavour mismatch) is orthogonal to both diagnostics above --
-    # it can fire (or not) independently of whether the top-level pin lists
-    # agree -- so it is computed unconditionally, once, from the same two
-    # netlists' own text, before either side simulates. See
-    # `_model_mismatch`'s own docstring. Computed in `--measure-command` mode
-    # too (issue #2478): unlike the two pin-list diagnostics, it compares
-    # what the two netlists *contain*, which is independent of how either
-    # side was measured.
-    # Issue #5477: computed in `--extract-only` mode too whenever the caller
-    # supplied a `--reference-netlist` -- comparing the two netlists' text
-    # needs no measurement leg at all, and there it is reported, not enforced
-    # (`status` stays `not_checked`, the exit code stays 4). `run_pex` states
-    # why once.
-    model_mismatch = (
-        None
-        if not schematic_netlist_path
-        else _model_mismatch(
-            reference_netlist=schematic_netlist_path,
-            extracted_netlist=extracted_netlist_path,
-            extracted_top=extract_report["top"],
-        )
+    # Issues #2402, #5477 and #8196: the reference-vs-extracted netlist-text
+    # diagnostics are orthogonal to the two pin-list ones above and to every
+    # measurement leg, so both are computed unconditionally, once, from the
+    # same two files' own text, before either side simulates -- in
+    # `--measure-command` mode (issue #2478) and in `--extract-only` mode
+    # with a `--reference-netlist` too, where they are reported, not
+    # enforced (`status` stays `not_checked`, the exit code stays 4). See
+    # each function's own docstring; `run_pex` states why once.
+    netlist_pair = dict(
+        reference_netlist=schematic_netlist_path,
+        extracted_netlist=extracted_netlist_path,
+        extracted_top=extract_report["top"],
     )
+    model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
+    instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
 
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
@@ -3102,7 +2387,9 @@ def run_pex(
     backend_failure: dict[str, Any] | None = None
     # Issue #5282: legs that lost shards (partial result, resumable).
     unfinished: list[dict[str, Any]] = []
-    if not command_mode and not extract_only and flat_dut_mismatch is None:
+    if multi_top:
+        pin_count_mismatch = _first_firing(per_top_preflight, "pin_count_mismatch")
+    elif not command_mode and not extract_only and flat_dut_mismatch is None:
         pin_count_mismatch = _pin_count_mismatch(
             reference_netlist=schematic_netlist_path,
             extracted_netlist=extracted_netlist_path,
@@ -3115,14 +2402,18 @@ def run_pex(
     # and the schematic must declare the subcircuit), and `None` in
     # `--measure-command` mode for the same reason. It skips the extracted
     # leg and yields `status: "error"` / exit 4, like its siblings.
-    pin_order_mismatch = _pin_order_preflight(
-        command_mode,
-        (flat_dut_mismatch, pin_count_mismatch),
-        extract_only=extract_only,
-        reference_netlist=reference_netlist_path,
-        extracted_netlist=extracted_netlist_path,
-        schematic_top=schematic_top,
-        top_cell=extract_report["top"],
+    pin_order_mismatch = (
+        _first_firing(per_top_preflight, "pin_order_mismatch")
+        if multi_top
+        else _pin_order_preflight(
+            command_mode,
+            (flat_dut_mismatch, pin_count_mismatch),
+            extract_only=extract_only,
+            reference_netlist=reference_netlist_path,
+            extracted_netlist=extracted_netlist_path,
+            top_cell=extract_report["top"],
+            schematic_top=schematic_top,
+        )
     )
 
     # Issue #4696: a static pre-flight diagnostic skips the extracted leg, so
@@ -3397,7 +2688,6 @@ def run_pex(
     # failures and errors retain precedence over coverage qualification.
     status = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
 
-    parasitics = extract_report.get("parasitics") or {}
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -3414,81 +2704,27 @@ def run_pex(
         # Additive field (issue #2875): content identity of the schematic
         # DUT / `--reference-netlist` the schematic leg used.
         "reference_netlist_sha256": reference_netlist_sha256,
-        "extraction": {
-            "deck": deck_name,
-            "netlist_adaptation": netlist_adaptation_for_deck(deck_name),
-            "device_count": extract_report["device_count"],
-            "net_count": extract_report["net_count"],
-            "netlist_sha256": extracted_netlist_sha256,
-            "model": parasitics.get("model"),
-            # Preserve the extraction defaults for older reports (#976, #977).
-            "critical_nets": parasitics.get("critical_nets") or [],
-            "distributed_rc": bool(parasitics.get("distributed_rc")),
-            # Echo the extractor's MOM substitution report when requested (#988).
-            "mom_rlc_override": parasitics.get("mom_rlc_override"),
-            # Additive field (issue #2686): `klt extract`'s own
-            # `label_layers` echo for this run's extraction -- the applied
-            # `--label-layer` mapping as `{role: [layer, datatype] | null}`,
-            # or `None` when the flag was never given.
-            "label_layers": extract_report.get("label_layers"),
-            # Additive field (issue #4234): `klt extract`'s `device_models`
-            # echo -- the applied `--device-model` mapping, or `None`.
-            "device_models": extract_report.get("device_models"),
-            # Additive fields (issue #5477): `klt extract`'s own device
-            # coverage disclosure -- `device_classes` (issue #221, what the
-            # resolved deck can recognise) and `unsupported_devices` (issue
-            # #2919, the deck-declared "cannot extract this yet" marker
-            # geometry the layout draws) -- forwarded verbatim in every mode,
-            # so a committed envelope carries the same limit statement the
-            # extraction it cites published, instead of making a reader
-            # re-run `klt extract`. Neither sees a family the deck declares
-            # no class for *and* that draws no marker layer (e.g. `pnpMPA` on
-            # sg13cmos5l); see `run_pex` on `model_mismatch` for that gap.
-            "device_classes": extract_report.get("device_classes"),
-            "unsupported_devices": extract_report.get("unsupported_devices"),
-            # Additive field (issue #2854): echoes the effective
-            # `--rename-declared-pins` value back -- `False` when the flag
-            # was never given, byte-identical to before this feature
-            # existed. The renames themselves are `klt extract`'s own
-            # `pin_renames` report, visible here through the extraction's
-            # written netlist (`.SUBCKT` header) rather than re-embedded.
-            "rename_declared_pins": bool(extract_report.get("rename_declared_pins")),
-            "tie_declared_pins": "pin_ties" in extract_report,
-            # Additive field (issue #4383): the PDK install this extraction
-            # actually read -- `klt extract`'s own `pdk` block (`variant`,
-            # `root` as `{path, scope}`, `version`), `None` without `--pdk`.
-            "pdk": extract_report.get("pdk"),
-            **_substrate_tie_fields(parasitics),
-            # Additive fields (issue #6559): present only for a runset leg.
-            **pex_runset.extraction_fields(extract_report),
-            # Additive field (issue #2764): the extraction's own
-            # per-net parasitic RC network integrity diagnostics --
-            # threshold/tolerances, aggregate counts, and one entry per net
-            # (verbatim per-net payloads, `parasitics.nets[]` order). See
-            # `_parasitic_integrity_report`.
-            "parasitic_integrity": _parasitic_integrity_report(parasitics),
-            # Additive field (issue #3056): echoes `--parasitic-variant`
-            # back so a variant run is attributable -- present only when
-            # the flag was given, byte-identical to before otherwise.
-            **(
-                {"parasitic_variant": parasitics["parasitic_variant"]}
-                if "parasitic_variant" in parasitics
-                else {}
-            ),
-            # Additive field (issue #4037): present only with
-            # `--resistance-graph`.
-            **(
-                {
-                    "resistance_graph": _resistance_graph_echo(
-                        parasitics,
-                        resistance_graph_r_cut_ohm,
-                        resistance_graph_caps,
-                    )
-                }
-                if resistance_graph
-                else {}
-            ),
-        },
+        "extraction": _extraction_block(
+            extract_report,
+            deck_name=deck_name,
+            netlist_sha256=extracted_netlist_sha256,
+            resistance_graph=resistance_graph,
+            resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
+            resistance_graph_caps=resistance_graph_caps,
+        ),
+        # Additive field (issue #5494): `None` on a zero/one-`--top` run;
+        # otherwise one block per `--top`, where per-top attribution lives.
+        # See `pex_multi_top._tops_block`.
+        "tops": _tops_block(
+            per_top_reports,
+            per_top_preflight,
+            multi_top=multi_top,
+            deck_name=deck_name,
+            resistance_graph=resistance_graph,
+            resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
+            resistance_graph_caps=resistance_graph_caps,
+            repo_root=repo_root,
+        ),
         # Additive field (issue #1983): whether the extracted netlist this
         # run re-simulated has a DC bias path for every device body, reduced
         # from the extraction's own `unbiased_pmos_body_nets[]` (issue #555).
@@ -3568,6 +2804,10 @@ def run_pex(
         # mismatch`/`flat_dut_mismatch`, it never skips the extracted-side
         # simulation and never changes `status` -- see `_model_mismatch`.
         "model_mismatch": model_mismatch,
+        # Additive field (issue #8196): per shared leaf model, the call-site
+        # parameter names the reference sets and the extracted cards do not
+        # (`null` without a reference, `{}` when all are carried); never enforced.
+        "instance_params_not_carried": instance_params_not_carried,
         # Additive fields (issue #2889): echo of `--flatten-schematic`
         # (`false` when not given) and, when given, the flattened schematic
         # DUT the schematic leg ran -- path, sha256 and inlining summary

@@ -68,7 +68,8 @@ BASE_VERSION_RE = re.compile(r'(?m)^base-version\s*=\s*"([^"]+)"')
 
 def _git(root: str, *args: str, timeout: float = _GIT_TIMEOUT_S) -> str | None:
     """Stripped stdout of ``git -C <root> <args>``, or ``None`` on any
-    failure (git missing, not a repo, non-zero exit, timeout)."""
+    failure (git missing, not a repo, non-zero exit, timeout). Never raises:
+    an identity probe must not be able to break ``klt --version``."""
     try:
         completed = subprocess.run(
             ["git", "-C", root, *args],

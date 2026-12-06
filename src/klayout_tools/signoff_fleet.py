@@ -10,8 +10,8 @@ T1-T4 item skeleton into one roll-up (:func:`build_fleet_report`).
 
 The rest of the subsystem moved out with it and is re-imported here *by
 name* so this module stays the subsystem's single import point (and
-``signoff.py`` re-exports every name from one place, exactly as it did
-before the split): ``signoff_fleet_reduction.py`` owns the per-block
+``signoff.py`` re-exports the public entry points and still-referenced
+helpers from one place): ``signoff_fleet_reduction.py`` owns the per-block
 blocker/coverage reduction ``build_fleet_report`` folds into the roll-up,
 and ``signoff_fleet_check.py`` owns the ``--check`` drift comparison of a
 committed report against a fresh one (issue #2249).
@@ -38,20 +38,14 @@ from .signoff_base import (
     _read_json_source,
 )
 
-# The per-block blocker reduction and the ``--check`` drift comparison
-# live in the sibling modules below; both are re-imported here *by name*
-# so this module stays the subsystem's single import point and
-# ``signoff.py`` re-exports every fleet name from one place.
+# The roll-up uses the per-block reduction helpers here. The signoff runner
+# also imports its fleet report and drift-check entry points from this module.
 from .signoff_fleet_check import DOC_PROSE_REPORT_PATHS as DOC_PROSE_REPORT_PATHS
 from .signoff_fleet_check import RUN_IDENTITY_REPORT_PATHS as RUN_IDENTITY_REPORT_PATHS
 from .signoff_fleet_check import VOLATILE_REPORT_PATHS as VOLATILE_REPORT_PATHS
 from .signoff_fleet_check import _check_signoff_report as _check_signoff_report
-from .signoff_fleet_check import (
-    _load_committed_signoff_report as _load_committed_signoff_report,
-)
 from .signoff_fleet_check import check_fleet_report as check_fleet_report
 from .signoff_fleet_check import check_tier_report as check_tier_report
-from .signoff_fleet_reduction import _blocking_item_view as _blocking_item_view
 from .signoff_fleet_reduction import (
     _blocking_t1_item,
     _drc_coverage_rows,
@@ -187,18 +181,15 @@ def build_fleet_report(
         }
 
     ``blocking_item`` is the one T1 item this roll-up names as the block's
-    blocker, or ``None`` when ``tier == "T1"``. Candidates are taken in the
-    order :func:`build_tier_report` renders items (item id, then partition
-    for a mixed-signal block), ranked in three classes
-    (:func:`_blocking_t1_item`, issues #2178 and #2203):
-
-    1. an unmet item **this build has no grading rules for**
-       (``graded_by_build: False``) wins outright -- the roll-up could not
-       evaluate it at all, which no other explanation outranks and which no
-       manifest edit can clear;
-    2. otherwise the first unmet item that has a check behind it;
-    3. otherwise the first unmet **structurally ungradeable** item (items 1,
-       2, 9 and 10, which have no `klt` verb at all).
+    blocker, or ``None`` when ``tier == "T1"``: among the block's unmet T1
+    items, taken in the order :func:`build_tier_report` renders them (item
+    id, then partition for a mixed-signal block), the first one **this build
+    has no grading rules for** (``graded_by_build: False``), else the first
+    with a check behind it, else the first **structurally ungradeable** one
+    (items 1, 2, 9 and 10). Why an ungradeable-by-build item wins outright
+    and a structurally ungradeable one is only the fallback is argued in
+    ``docs/cli/signoff.md``'s "Which unmet item the blocker names" (issues
+    #2178 and #2203); the reduction is :func:`_blocking_t1_item`.
 
     It is deliberately a single item, not the full unmet list: the roll-up's
     job is "what is the next thing to fix", not a re-rendering of the
@@ -214,8 +205,9 @@ def build_fleet_report(
     No evidence is read or graded here beyond what :func:`build_tier_report`
     already did -- this function only reduces its output, so a block's
     roll-up row and its full tier report can never disagree about *why* it
-    isn't T1 yet, and every T1 item (the ungradeable four included) still has
-    to be ``"met"`` for ``tier == "T1"``.
+    isn't T1 yet, and ``tier == "T1"`` still needs every T1 item (the
+    ungradeable four included) satisfied: ``"met"``, or item 6's
+    ``"not_applicable"``.
 
     ``drc_coverage`` (issue #2002) is the same kind of reduction over that
     per-block report's ``drc``-kind citations: what deck coverage each

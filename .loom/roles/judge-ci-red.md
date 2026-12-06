@@ -1,4 +1,7 @@
-# Judge: CI Is Red — Finished Run, Named Test, Recorded Flake Rerun (#12011)
+---
+disable-model-invocation: true
+---
+# Judge: CI Is Red — Readable Job Log, Named Test, Recorded Flake Rerun (#12011)
 
 **Load when**: `loom-daemon forge wait-checks` printed `LOOM-CHECKS-RED`, or
 `post-verdict.sh … approved` exited 6, and a CI-failing verdict is next.
@@ -7,40 +10,79 @@
 
 On PR #11974 (YAML and docs only) a Judge posted `changes-requested` +
 `loom:ci-failure` because one leg, `Rust Unit Tests (2/3)`, was red while other
-jobs still ran. `wait-checks` reports RED as soon as one check fails, and
-`gh run view --log-failed` cannot read a log until the whole run completes, so
-the verdict named no test. The test was a tracked flake (#11073); attempt 2 was
-green minutes later. This file prevents three things: a CI verdict on a
-partial run, a CI verdict that names no test, and a changes-requested for a
-known flake.
+jobs still ran, and the verdict named no test: `gh run view --log-failed`
+cannot read a log until the whole run completes. The test was a tracked flake
+(#11073); attempt 2 was green minutes later. This file prevents two things: a
+CI verdict that names no test, and a changes-requested for a known flake.
 
-## 1. The run must be finished
+A run still in progress **does** carry a verdict once one of its jobs has
+completed `failure` (operator ruling 2026-11-30, #15946): that job's log is
+readable through the API while `gh run view` still refuses, so `wait-checks
+--settle-red` reports `RED` on it at once instead of one empty Judge step per
+re-dispatch until an hour-long sibling job ends. The verdict names the failing
+test or step from that log, exactly as for a finished run. A run where
+nothing has failed yet is still pending ("When CI is Pending" in judge.md).
+
+## 1. Take the settled snapshot
+
+Reuse a settled snapshot and its stderr from the same head when available.
+If you came here from a raw RED or an approval refusal without that evidence,
+take one bounded snapshot:
 
 ```bash
 err="$(mktemp)"; first="$(loom-daemon forge wait-checks <number> --timeout 20 --settle-red 2>"$err" | head -n1)"
 ```
 
+Treat a snapshot stamped for a different head as `LOOM-CHECKS-HEAD-MOVED`.
+
 | First line | Action |
 |---|---|
-| `LOOM-CHECKS-TIMEOUT*` / `-HEAD-MOVED*` | The run has not finished. Follow judge.md "When CI is Pending". No CI-failing verdict on a partial run. In single-PR mode you may instead wait in the foreground with `--timeout 1800 --settle-red`. |
+| `LOOM-CHECKS-HEAD-MOVED*` | Hand back per judge.md "When CI is Pending" so a later Judge reviews the new head. |
+| `LOOM-CHECKS-TIMEOUT*` | CI is pending: nothing has failed yet, or the only failure is a check no Actions read can address (the stderr `--settle-red: already failing` note names it; such a check waits for every check to settle, #12011). A CI-failing verdict requires a failing job whose log is readable. Hand back per judge.md "When CI is Pending" in a daemon Judge step (`step-judge-*` sweep id) or a batch. Only an attended/manual single-PR invocation without a `step-judge-*` sweep id may instead wait in the foreground with `--timeout 1800 --settle-red`. |
 | `LOOM-CHECKS-GREEN*` / `-NONE*` | The red was superseded. Continue the review. |
-| `LOOM-CHECKS-RED*` | Finished red. `$err` holds `<name>\t<url>\t<run_id>` per failing check. Go to step 2. |
+| `LOOM-CHECKS-RED*` | Red: every failing job has completed, whether or not its run has. `$err` holds `<name>\t<url>\t<run_id>` per failing check. Go to step 2. |
 | `-ERROR*` or empty (older binary without `--settle-red`, or Gitea) | Run `gh pr checks <number>` once. If any check is still pending, treat it as TIMEOUT. |
 
 ## 2. Name the failing test or step
 
-For each `run_id`, read the finished log:
+For each `run_id`, read its failed jobs' logs. Ask first whether the run has
+finished — `gh run view` refuses mid-run, the REST API does not (measured
+2026-11-30):
 
 ```bash
-gh run view <run_id> --json attempt,jobs -q '{attempt, failed: [.jobs[] | select(.conclusion=="failure") | {name, url, steps: [.steps[] | select(.conclusion=="failure") | .name]}]}'
-gh run view <run_id> --log-failed | grep -E 'FAILED|FAIL |panicked|^failures:|error(\[|:)' | head -40
+gh api repos/{owner}/{repo}/actions/runs/<run_id> --jq '{status, attempt: .run_attempt}'
+gh api repos/{owner}/{repo}/actions/runs/<run_id>/jobs --jq '.jobs[] | select(.conclusion=="failure") | {id, name, url: .html_url, steps: [.steps[] | select(.conclusion=="failure") | .name]}'
 ```
+
+- **Run `completed`**:
+  ```bash
+  gh run view <run_id> --json attempt,jobs -q '{attempt, failed: [.jobs[] | select(.conclusion=="failure") | {name, url, steps: [.steps[] | select(.conclusion=="failure") | .name]}]}'
+  gh run view <run_id> --log-failed | grep -E 'FAILED|FAIL |panicked|^failures:|error(\[|:)' | head -40
+  ```
+- **Run `in_progress`** (operator ruling 2026-11-30, #15946): `attempt` is the
+  first command's; for each failed job `id` the second lists,
+  ```bash
+  gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs | grep -E 'FAILED|FAIL |panicked|^failures:|error(\[|:)' | head -40
+  ```
+  `--allow-escape-sequences` is required: a runner log carries ANSI color
+  codes, and without it `gh api` exits 1 printing nothing (measured). A `gh`
+  too old for the flag rejects it (`unknown flag`): run the same command
+  without it, as `ci_telemetry` falls back to.
 
 Write down the failing **test** (full path, e.g.
 `observability::sender::tests::a_batch_is_cut_at_the_byte_budget_and_never_below_one_envelope`).
 If the failure is not a test (clippy, fmt, a `check-*.sh` gate, a build), name
-the **step**. "A job failed" is not a name. A check with `run_id` `-` (not an
-Actions run) has no log here: name the check and its URL, then go to step 5.
+the **step** — the failed step's `name` is in the jobs listing above. "A job
+failed" is not a name. A check with `run_id` `-` (not an Actions run) has no
+log here: name the check and its URL, then go to step 5.
+
+**Fail closed on an in-progress run (#12011 still holds):** there, a
+non-zero exit, an empty log, or a jobs listing that cannot be read means
+**no verdict**: hand back per judge.md "When CI is Pending", never a verdict
+that names no test. So does a log that names neither a test nor a step — the
+verdict names one of the two, never "a job failed". A daemon step is drawn
+again after its cooldown, and once the run completes the `completed` recipe
+applies, so the hand-back is bounded by the run's duration.
 
 ## 3. Flake or regression?
 
@@ -69,15 +111,29 @@ the normal verdict, and the tracker comment keeps attempt 1 on record.
 
 ## 4. Flake route: record, then rerun once
 
-1. **Record it** (#7789: a retry records, it does not hide). If an open
-   tracker exists, comment on it: the test, the PR, the head SHA, the run and
-   job URLs, and "attempt 1, rerun requested by Judge". Otherwise (none, or
-   only closed ones, which you link) file one:
+1. **Record it** (#7789: a retry records, it does not hide) — once per head.
+   If an open tracker exists, comment on it: the test, the PR, the head SHA,
+   the run and job URLs, and "attempt 1, rerun requested by Judge". Otherwise
+   (none, or only closed ones, which you link) file one:
    `./.loom/scripts/create-issue.sh --title "test flake: <test> fails on <job>" --label loom:triage --body-file <scratch file>`
-   with the same facts plus why the diff cannot reach it.
-2. **Rerun**: `loom-daemon forge rerun <run_id> --failed`, and branch on its
-   sentinel as `ci-refusals-reference.md` shows. On `LOOM-RERUN-DENIED …` or
-   `ERROR`, go to step 5 and quote the refusal in the verdict.
+   with the same facts plus why the diff cannot reach it. A comment on that
+   tracker already naming this head (an earlier pass left it while the run
+   was in progress) is the record: add nothing.
+2. **Rerun — only once the failing run is `completed`.** While it is still
+   `in_progress`, do not rerun: both `forge rerun <run_id> --failed` and
+   `forge rerun --job <job_id>` are refused (`HTTP 403 … This workflow … is
+   already running`, measured 2026-11-30). The flake is recorded above, so
+   hand back per judge.md "When CI is Pending" with no verdict, exactly as
+   after a successful rerun below. The spawn gate admits a mid-run red, so a
+   daemon Judge step is drawn again after its cooldown: while the run is
+   still going, each such pass ends here the same way, with nothing new
+   recorded; once the run has completed, that pass goes straight to the
+   rerun. On a `completed` run:
+   `loom-daemon forge rerun <run_id> --failed`, and branch on its sentinel as
+   `ci-refusals-reference.md` shows. On `LOOM-RERUN-DENIED …` or `ERROR`, go
+   to step 5 and quote the refusal in the verdict — unless the refusal says
+   the run is still running: that is the hand-back above, never a
+   `changes-requested` for a tracked flake.
 3. **On `LOOM-RERUN-OK`**: post a PR comment naming the test, the tracker and
    the rerun, with this body (the last line is required: `post-verdict.sh`'s
    stale-read gate counts a marker-less same-user comment as a human comment
@@ -89,10 +145,11 @@ the normal verdict, and the tracker comment keeps attempt 1 on record.
    <!-- loom:ci-flake-note -->
    ```
 
-   Add no end-state label and no `loom:ci-failure`. Release the claim
-   exactly as "When CI is Pending" does
-   (`gh pr edit <number> --remove-label "loom:reviewing"`; `loom:review-requested` stays).
-   In single-PR mode you may instead wait for the rerun with
+   Add no end-state label and no `loom:ci-failure`. In a daemon Judge step
+   (`step-judge-*` sweep id) or a batch, hand back per judge.md "When CI is
+   Pending", leaving `loom:review-requested` in place and releasing the claim.
+   Only an attended/manual single-PR invocation without a `step-judge-*`
+   sweep id may instead wait for the rerun with
    `wait-checks --settle-red --timeout 1800` and continue from step 1.
 
 ## 5. The CI-failing verdict
@@ -105,7 +162,7 @@ not the Doctor.
 ./.loom/scripts/post-verdict.sh <number> changes-requested "$VERDICT_SHA" --body "$(cat <<'EOF'
 ❌ **Changes Requested - CI Failing**
 
-Run <run_id> (attempt <N>) finished red:
+Run <run_id> (attempt <N>) is red — <the run finished | the job completed while the run was still in progress>:
 
 - `<check name>`: test `<test path>` (or step `<step name>`) — <one-line error from the log> — <job url>
 

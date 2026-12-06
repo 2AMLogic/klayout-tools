@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import deck_fleet_read
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
@@ -1101,21 +1102,17 @@ class TestRemoteDispatch:
 
 
 class _FakeFleet:
-    """Stands in for the batch transport primitives ``_run_decks_batch``
-    uses: submit captures the job spec, poll returns a canned status, and
-    collect *executes* the captured worker request locally into the
-    collected tree (report.json plus the artifacts/ subtree), exactly what
-    the real harness's outputs/ upload carries back."""
+    """Store submitted specs, return canned status and execute the worker locally."""
 
     def __init__(self, status: dict, *, fail_collect: bool = False):
         self.status = status
         self.spec: sb.BatchJobSpec | None = None
-        self.job_id = "batch-fake-0001"
+        self.specs: dict[str, sb.BatchJobSpec] = {}
         self.fail_collect = fail_collect
 
     def submit(self, config, job_id, spec, **kwargs):
         self.spec = spec
-        self.job_id = job_id
+        self.specs[job_id] = spec
 
     def launch(self, config, job_id, **kwargs):
         pass
@@ -1153,6 +1150,9 @@ class _FakeFleet:
 
 
 def install_fake_batch(monkeypatch, fleet: _FakeFleet) -> _FakeFleet:
+    monkeypatch.setattr(
+        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
+    )
     monkeypatch.setattr(sb, "submit_job", fleet.submit)
     monkeypatch.setattr(sb, "launch_job", fleet.launch)
     monkeypatch.setattr(sb, "poll_status", fleet.poll)
@@ -1509,7 +1509,7 @@ class TestBatchAsync:
         assert result["status"] == "submitted"
         assert result["job_id"].startswith("klt-sim-")
         assert result["unit_count"] == 2
-        assert result["job_ceiling"] is None
+        assert result["job_ceiling"]["job_bound_s"] == 30 + 120 + 120
         assert len(result["request_sha256"]) == 64
         assert result["bucket"] == "fake-bucket"
         assert {"job_uri", "launched_at", "region"} <= set(result)
@@ -2028,7 +2028,7 @@ def _run_deck_preflight(tmp_path: Path, version: str):
     klt.chmod(0o755)
     outdir = tmp_path / "eda-out"
     outdir.mkdir(exist_ok=True)
-    script = sb._runner_preflight_script("0.7.1.dev500", enforce=False)
+    script = sb.runner_preflight_script("0.7.1.dev500", enforce=False)
     script += sb._deck_preflight_lines() + "echo reached-klt-sim\n"
     result = subprocess.run(
         ["bash", "-c", script],
@@ -2068,7 +2068,7 @@ class TestRunnerDecksGate:
     def test_known_old_runner_is_refused_before_any_submit(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.0")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2080,7 +2080,7 @@ class TestRunnerDecksGate:
     def test_refused_even_under_warn(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.0")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2096,7 +2096,7 @@ class TestRunnerDecksGate:
     ):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.1.dev500+gabc")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2217,12 +2217,12 @@ class TestDecksRequestFeatureReport:
 
     @staticmethod
     def _identity(tmp_path, monkeypatch, runner, request):
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         if runner is not None:
             (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
                 json.dumps({"runner_klt_version": runner}), encoding="utf-8"
             )
-        return sb._read_runner_identity(str(tmp_path), request)
+        return sb.read_runner_identity(str(tmp_path), request)
 
     def test_old_runner_is_unsupported_though_compatibility_matches(
         self, tmp_path, monkeypatch

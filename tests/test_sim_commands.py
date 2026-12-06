@@ -16,7 +16,7 @@ import pytest
 
 from helpers.fake_s3_batch import FakeS3BatchRunner as _FakeRunner
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import _provenance, netlist_batch, sim, sim_batch, sim_commands
+from klayout_tools import _batch_tree, _provenance, sim, sim_batch, sim_commands
 from klayout_tools.sim import SimError, run_sim
 
 FAKE_BUCKET = "fake-batch-jobs-000000000000"
@@ -180,6 +180,17 @@ def test_missing_approvals_is_refused_with_stable_code(tmp_path):
     assert exc.value.code == sim_commands.CODE_APPROVALS_MISSING
 
 
+@pytest.mark.parametrize("name", [r"\inputs\tb.txt", "stdout.bin"])
+def test_invalid_bound_input_name_reports_approval_error(tmp_path, name):
+    entry = {"id": "test", "interpreter": "vvp", "bound_inputs": {name: _sha("tb")}}
+    path = _write(
+        tmp_path / "approvals.json", {"schema_version": 1, "approvals": [entry]}
+    )
+    with pytest.raises(SimError, match=r"approvals\[0\]\.bound_inputs") as exc:
+        sim_commands.load_approvals(path)
+    assert exc.value.code == sim_commands.CODE_APPROVALS_INVALID
+
+
 def test_approvals_may_come_from_the_environment(tmp_path, monkeypatch):
     monkeypatch.setenv(sim_commands.APPROVALS_ENV, _approvals(tmp_path))
     assert run_sim(_request(tmp_path), backend="local")["status"] == "pass"
@@ -308,7 +319,7 @@ def fake(tmp_path, monkeypatch) -> _FakeRunner:
     monkeypatch.setenv(sim_batch.REGION_ENV, "us-east-1")
     monkeypatch.delenv(sim_batch.PROFILE_ENV, raising=False)
     monkeypatch.delenv(sim_batch.MAX_JOB_SECONDS_ENV, raising=False)
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: CLIENT_VERSION)
+    monkeypatch.setattr(_provenance, "klt_version", lambda: CLIENT_VERSION)
     keep = tmp_path / "uploads"
     keep.mkdir()
     runner = _FakeRunner(keep, job_id="klt-commands-fake", tool="commands")
@@ -412,14 +423,14 @@ def test_batch_tree_over_the_cap_is_refused_before_upload(
     tmp_path, fake, no_local_run, monkeypatch
 ):
     (tmp_path / "tb.txt").write_text("0123456789")
-    monkeypatch.setattr(netlist_batch, "MAX_BATCH_TREE_BYTES", 5)
+    monkeypatch.setattr(_batch_tree, "MAX_BATCH_TREE_BYTES", 5)
     with pytest.raises(SimError) as exc:
         run_sim(
             _request(tmp_path, inputs=["tb.txt"]),
             backend="batch",
             command_approvals=_approvals(tmp_path, tb="0123456789"),
         )
-    assert exc.value.code == netlist_batch.BATCH_INPUT_TOO_LARGE_CODE
+    assert exc.value.code == _batch_tree.BATCH_INPUT_TOO_LARGE_CODE
     assert fake.submissions() == []
 
 

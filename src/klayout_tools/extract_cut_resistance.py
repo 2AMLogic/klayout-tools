@@ -6,10 +6,8 @@ landing type resolves to, in this order:
 
 1. ``--resistance-graph-r-cut`` when given -- one uniform value for every
    landing, ``0.0`` included (an ideal via; the flag's existing semantics);
-2. otherwise the deck's *nominal* per-cut value for that landing type --
-   ``poly`` -> ``metal0`` from :attr:`ParasiticsDeck.poly_contact` (sky130's
-   licon), ``metal{i}`` -> ``metal{i + 1}`` from :attr:`ParasiticsDeck.cuts`
-   (``--parasitics`` has no corner axis, so nominal only);
+2. otherwise the deck's selected corner (nominal by default), from its
+   poly contact, MOS source/drain contacts and adjacent inter-metal cuts;
 3. ``None`` -- the deck curates nothing for that landing type, and the graph
    reports ``via_resistance_unknown`` / ``unsupported`` rather than assuming
    an ideal via.
@@ -35,25 +33,16 @@ def cut_resistance_resolver(
 ) -> CutResistanceResolver:
     """The resolver for one ``--resistance-graph`` request: the explicit
     ``override_ohm`` (``--resistance-graph-r-cut``) uniformly when given,
-    otherwise ``deck``'s nominal value per landing type. The landing roles
-    are the join keys ``_graph_landings_and_ports`` stamps: ``diffusion`` /
-    ``poly`` / ``metal{i}`` below, ``metal{j}`` above."""
+    otherwise the selected deck coefficient for that pair of conductor roles."""
     if override_ohm is not None:
         return lambda _lower, _upper: override_ohm
-    inter_metal = (
-        {cut.lower_metal_index: cut.nominal_ohm for cut in deck.cuts} if deck else {}
-    )
-    poly_contact = deck.poly_contact.nominal_ohm if deck and deck.poly_contact else None
-
-    def resolve(lower_role: str, upper_role: str) -> float | None:
-        if not upper_role.startswith("metal"):
-            return None
-        if lower_role == "poly":
-            return poly_contact if upper_role == "metal0" else None
-        if lower_role.startswith("metal"):
-            i = int(lower_role[len("metal") :])
-            if int(upper_role[len("metal") :]) == i + 1:
-                return inter_metal.get(i)
-        return None
-
-    return resolve
+    values: dict[tuple[str, str], float] = {}
+    if deck is not None:
+        for cut in deck.cuts:
+            i = cut.lower_metal_index
+            values[f"metal{i}", f"metal{i + 1}"] = cut.nominal_ohm
+        if deck.poly_contact is not None:
+            values["poly", "metal0"] = deck.poly_contact.nominal_ohm
+        for role, cut in deck.diffusion_contacts:
+            values[role, "metal0"] = cut.nominal_ohm
+    return lambda lower, upper: values.get((lower, upper))

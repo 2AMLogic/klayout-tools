@@ -11,15 +11,37 @@ import gzip
 import os
 import re
 import zlib
+from collections.abc import Iterator
 
 from ._spice_text import fold_spice_continuations
 
-_SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(\S+)", re.IGNORECASE)
+# KLayout reads a quoted word or a bare name before parsing header arguments.
+# In particular, gate(rail) declares GATE with a port (RAIL), while
+# "gate(rail)" declares GATE(RAIL).
+_QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_SUBCKT_RE = re.compile(
+    rf"^\s*\.subckt\s+({_QUOTED}|[a-zA-Z0-9_.:,!+$/&\\#\[\]|<>]+)\s*(.*)$",
+    re.IGNORECASE | re.ASCII,
+)
 _INCLUDE_LINE_RE = re.compile(r"^(\s*\.(?:include|inc)\s+)(\S.*?)\s*$", re.IGNORECASE)
-_LIB_LINE_RE = re.compile(r"^\s*\.lib\s+(.+?)\s*$", re.IGNORECASE)
-# A `.lib` argument is a bare token or a single-/double-quoted string.
-_LIB_ARGUMENT_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+_LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
+_LIB_LINE_RE = re.compile(
+    rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
+)
 _ENDL_RE = re.compile(r"^\s*\.endl(?:\s|$)", re.IGNORECASE)
+
+
+def spice_name_key(name: str) -> str:
+    """KLayout's case-insensitive identifier key (e.g. Maß → MAß, été → ÉTÉ)."""
+    if name.isascii():
+        return name.upper()
+    # The SPICE reader uses KLayout's Unicode case table. Bind the name as
+    # data so quotes and backslashes in it are preserved.
+    from klayout.tl import ExpressionContext
+
+    context = ExpressionContext()
+    context.var("name", name)
+    return str(context.eval("upcase(name)"))
 
 
 def defined_subckt_names(text: str) -> set[str]:
@@ -40,7 +62,8 @@ def _include_path(base_dir: str, target: str) -> str:
 
 def _unquote(target: str) -> str:
     if len(target) >= 2 and target[0] == target[-1] and target[0] in "\"'":
-        return target[1:-1]
+        # A relocated SPICE include escapes literal backslashes and quotes.
+        return re.sub(r"""\\([\\'"])""", r"\1", target[1:-1])
     return target
 
 
@@ -55,109 +78,115 @@ def _lib_arguments(line: str) -> list[str] | None:
     match = _LIB_LINE_RE.match(line)
     if match is None:
         return None
-    return [
-        double or single or bare
-        for double, single, bare in _LIB_ARGUMENT_RE.findall(match.group(1))
-    ]
+    return [_unquote(arg) for arg in match.groups() if arg is not None]
 
 
-def _scan_recovery_file(
-    text: str, source_path: str, section: str | None = None
-) -> tuple[set[str], list[tuple[str, str | None]]]:
-    """Deck class names defined in ``text`` and the directives to follow.
+# (path, selected library section, read cards outside named sections).
+_HeaderSource = tuple[str, str | None, bool]
 
-    With ``section`` set -- this file was reached through a two-argument
-    ``.lib <file> <section>`` line -- only the named section's ``.SUBCKT``
-    names are collected (matched case-insensitively, like KLayout) and only
-    directives inside that section are followed, because KLayout reads
-    nothing else from a selected file. Without one -- the top-level file or
-    a plain include -- every ``.lib <name> ... .endl`` region is skipped:
-    an unselected section's definitions are not read that way either.
 
-    Each followed directive is returned as ``(path, section)`` with the
-    section the *target* is to be read in, ``None`` for a plain include.
+def _scan_subckt_headers(
+    text: str,
+    source_path: str,
+    section: str | None = None,
+    read_unsectioned: bool = True,
+) -> tuple[list[tuple[str, str]], list[_HeaderSource]]:
+    """Active subcircuit headers in ``text`` and the directives to follow.
+
+    A library reference reads only its selected section. A plain include
+    inherits the current library selection and also reads unsectioned cards.
     """
     base_dir = os.path.dirname(source_path)
-    names: set[str] = set()
-    children: list[tuple[str, str | None]] = []
-    in_library_section = False
-    inside_selected = False
-    wanted = section.upper() if section is not None else None
+    headers: list[tuple[str, str]] = []
+    children: list[_HeaderSource] = []
+    enclosing: list[bool] = []
+    active = read_unsectioned
     for line in fold_spice_continuations(text.splitlines()):
         arguments = _lib_arguments(line)
         if arguments is not None and len(arguments) == 1:
-            # One argument opens a named section. In a section-selected
-            # scan only the wanted section's region is active; in a plain
-            # scan every section's region is skipped.
-            in_library_section = True
-            inside_selected = arguments[0].upper() == wanted
+            enclosing.append(active)
+            active = spice_name_key(arguments[0]) == section
         elif _ENDL_RE.match(line):
-            in_library_section = False
-            inside_selected = False
-        elif not (inside_selected or (wanted is None and not in_library_section)):
-            # A selected scan reads nothing outside its section; a plain
-            # scan reads nothing inside any (unselected) section. Both
-            # match what KLayout's own reader does with the file.
+            active = enclosing.pop() if enclosing else read_unsectioned
+        elif not active:
             continue
         elif match := _SUBCKT_RE.match(line):
-            names.add(match.group(1).upper())
+            headers.append((match[1], match[2]))
         elif match := _INCLUDE_LINE_RE.match(line):
-            target = match.group(2)
-            if target[0] == target[-1] and target[0] in "\"'":
-                target = target[1:-1]
-            children.append((_include_path(base_dir, target), None))
+            target = _unquote(match.group(2))
+            children.append((_include_path(base_dir, target), section, True))
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
             children.append(
-                (_include_path(base_dir, _unquote(arguments[0])), arguments[1])
+                (
+                    _include_path(base_dir, arguments[0]),
+                    spice_name_key(arguments[1]),
+                    False,
+                )
             )
-    return names, children
+    return headers, children
 
 
-def _read_include(path: str) -> str:
+def _read_spice_text(path: str) -> str | None:
     # Like KLayout, recognize a gzip stream by its magic bytes.
-    with open(path, "rb") as stream:
-        if stream.peek(2).startswith(b"\x1f\x8b"):
-            with gzip.GzipFile(fileobj=stream) as compressed:
-                return compressed.read().decode("utf-8", errors="replace")
-        return stream.read().decode("utf-8", errors="replace")
+    try:
+        with open(path, "rb") as stream:
+            if stream.peek(2).startswith(b"\x1f\x8b"):
+                with gzip.GzipFile(fileobj=stream) as compressed:
+                    return compressed.read().decode("utf-8", errors="replace")
+            return stream.read().decode("utf-8", errors="replace")
+    except (OSError, EOFError, zlib.error):
+        return None
 
 
-def recovery_subckt_names(
-    text: str, source_path: str, candidates: set[str]
-) -> set[str]:
-    """Deck class names defined as circuits in this netlist or its includes.
+def read_subckt_headers(path: str) -> Iterator[tuple[str, str]]:
+    """Scan the same root file and relative includes as the SPICE reader."""
+    text = _read_spice_text(path)
+    if text is not None:
+        yield from iter_subckt_headers(text, path)
 
-    Start with the text and path passed to KLayout (possibly a converted
-    reference). Follow ``.include``/``.inc`` and corner-selected
-    ``.lib <file> <section>`` directives alike. Leave missing or unreadable
-    include diagnostics to its reader.
+
+def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]]:
+    """Yield each active header's source name and arguments, including those
+    reached through relative includes and selected library sections.
     """
-    if not candidates:
-        return set()
     # KLayout anchors nested paths at the real file, including through symlinks.
     source_path = os.path.realpath(source_path)
-    names, pending = _scan_recovery_file(text, source_path)
-    defined = names & candidates
-    seen: set[tuple[str, str | None]] = {(source_path, None)}
-    while pending and defined != candidates:
-        path, section = pending.pop()
+    headers, pending = _scan_subckt_headers(text, source_path)
+    yield from headers
+    seen: set[_HeaderSource] = {(source_path, None, True)}
+    while pending:
+        path, section, read_unsectioned = pending.pop()
         if not os.path.isfile(path):
             continue
         # One file selected for two different sections is read twice -- the
         # sections define different circuits -- so the visited key carries
         # the selection.
         real_path = os.path.realpath(path)
-        if (real_path, section) in seen:
+        source = (real_path, section, read_unsectioned)
+        if source in seen:
             continue
-        seen.add((real_path, section))
-        try:
-            included = _read_include(real_path)
-        except (OSError, EOFError, zlib.error):
+        seen.add(source)
+        included = _read_spice_text(real_path)
+        if included is None:
             continue
-        names, children = _scan_recovery_file(included, real_path, section)
-        defined.update(names & candidates)
+        headers, children = _scan_subckt_headers(included, *source)
+        yield from headers
         pending.extend(children)
+
+
+def recovery_subckt_names(
+    text: str, source_path: str, candidates: set[str]
+) -> set[str]:
+    """Deck class names defined in this netlist or its active includes."""
+    defined: set[str] = set()
+    if candidates:
+        for token, _ in iter_subckt_headers(text, source_path):
+            name = token.upper()
+            if name in candidates:
+                defined.add(name)
+                if defined == candidates:
+                    break
     return defined
 
 
@@ -209,7 +238,7 @@ def detect_subckt_call_devices(text: str) -> list[str]:
     evidence of the simulation form. Only ``klt extract --pdk`` emits MOS
     ``X`` cards (issue #2972).
     """
-    from .netlist_normalize import _split_params, _tokenize, known_device_subckt_names
+    from .netlist_normalize import known_device_subckt_names, split_params, tokenize
 
     known = known_device_subckt_names()
     defined: set[str] = set()
@@ -229,8 +258,8 @@ def detect_subckt_call_devices(text: str) -> list[str]:
         first = stripped.split(None, 1)[0]
         if not first or first[0] not in "Xx":
             continue
-        tokens = _tokenize(line)
-        positional, _params = _split_params(tokens[1:])
+        tokens = tokenize(line)
+        positional, _params = split_params(tokens[1:])
         if not positional:
             continue
         subckt_name = positional[-1]

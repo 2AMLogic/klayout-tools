@@ -13,7 +13,7 @@ tool's own rollup code instead of leaving every consumer to re-implement it:
   counters, ``metrics``, ``diagnostic_counts`` and the report ``status`` are
   *recomputed* over that union by the helpers :func:`klayout_tools.sim.run_sim`
   itself uses (``_rollup_measurements``, ``_build_coverage``,
-  ``_grade_corners``, ``_diagnostic_counts``) -- ``coverage.checked`` ids
+  ``grade_corners``, ``_diagnostic_counts``) -- ``coverage.checked`` ids
   carry corner indices local to one report, so the recomputation re-bases
   them;
 * fields that describe one report (``environment.netlist_sha256``,
@@ -36,7 +36,7 @@ import json
 import os
 from typing import Any
 
-from . import sim
+from . import sim_report_rollup
 from ._provenance import sha256_file
 
 MERGE_SCHEMA_VERSION = 1
@@ -387,9 +387,9 @@ def _merge(manifest: dict[str, Any], reports: list[dict[str, Any]]) -> dict[str,
     corners = [copy.deepcopy(c) for r in reports for c in r["corners"]]
     specs = _measurement_specs(reports[0])
 
-    measurements = sim._rollup_measurements(specs, corners, None)
-    coverage = sim._build_coverage(specs, corners)
-    graded = sim._grade_corners(corners, measurements, coverage)
+    measurements = sim_report_rollup.rollup_measurements(specs, corners, None)
+    coverage = sim_report_rollup.build_coverage(measurements, corners)
+    graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
 
     merged: dict[str, Any] = copy.deepcopy(reports[0])
     merged.update(
@@ -400,14 +400,8 @@ def _merge(manifest: dict[str, Any], reports: list[dict[str, Any]]) -> dict[str,
             "failed": graded["failed"],
             "errored": graded["errored"],
             "inconclusive": graded["inconclusive"],
-            "diagnostic_counts": sim._diagnostic_counts(corners),
-            "metrics": {
-                sim._CORNER_COUNT_METRIC_NAME: len(corners),
-                sim._CORNER_PASSED_COUNT_METRIC_NAME: graded["passed"],
-                sim._CORNER_FAILED_COUNT_METRIC_NAME: graded["failed"],
-                sim._CORNER_ERRORED_COUNT_METRIC_NAME: graded["errored"],
-                sim._CORNER_INCONCLUSIVE_COUNT_METRIC_NAME: graded["inconclusive"],
-            },
+            "diagnostic_counts": sim_report_rollup.diagnostic_counts(corners),
+            "metrics": sim_report_rollup.corner_metrics(len(corners), graded),
             "environment": _union_blocks(
                 [r.get("environment") or {} for r in reports],
                 per_report=_PER_REPORT_ENVIRONMENT,

@@ -28,7 +28,7 @@ already-tested implementation rather than reimplementing any of it:
 1. **Seed management.** If the spec omits ``monte_carlo.seed``, one is
    derived deterministically from the spec's own sampling-relevant content
    (:func:`_default_campaign_seed`, reusing :mod:`sim`'s own
-   :func:`sim._derive_mc_seed` -- the same SHA-256-based, never-``hash()``
+   :func:`sim.derive_mc_seed` -- the same SHA-256-based, never-``hash()``
    derivation :func:`sim._expand_monte_carlo` already uses, so this module
    adds no second hashing scheme). The exact same campaign spec file,
    re-run any number of times, therefore reproduces the exact same sample
@@ -69,7 +69,7 @@ from typing import Any
 
 from . import sim
 from ._jsonnum import is_int
-from ._paths import _load_request_json, _resolve_relative, validate_request_shape
+from ._paths import load_request_json, resolve_relative, validate_request_shape
 from .yield_analysis import YieldError, derive_sample_set, run_yield
 
 #: A campaign spec is a `klt sim` request with a mandatory `monte_carlo`
@@ -124,7 +124,7 @@ class CampaignError(Exception):
 
 
 def _load_spec(spec_path: str) -> dict[str, Any]:
-    data = _load_request_json(spec_path, CampaignError)
+    data = load_request_json(spec_path, CampaignError)
     return validate_request_shape(
         data,
         f"campaign spec '{spec_path}'",
@@ -175,13 +175,11 @@ def _default_campaign_seed(spec: dict[str, Any]) -> int:
     sampling-relevant content, so a campaign spec that never declares its
     own seed still reproduces the exact same sample set on every re-run.
 
-    Reuses :func:`sim._derive_mc_seed` (private, same convention
-    :mod:`remote_fleet` already uses to reuse :mod:`remote_launcher`'s own
-    private helpers rather than duplicating them) -- the same SHA-256-based
-    derivation :func:`sim._expand_monte_carlo` itself uses for every
-    per-sample seed, so this module introduces no second hashing scheme.
+    Reuses :func:`sim.derive_mc_seed` -- the same SHA-256-based derivation
+    :func:`sim._expand_monte_carlo` itself uses for every per-sample seed,
+    so this module introduces no second hashing scheme.
     """
-    return sim._derive_mc_seed(0, "yield-campaign", _campaign_identity_json(spec))
+    return sim.derive_mc_seed(0, "yield-campaign", _campaign_identity_json(spec))
 
 
 def _merge_overrides(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -245,7 +243,7 @@ def _resolve_control_request(
     else:
         identity = dict(request)
         identity["monte_carlo"] = {k: v for k, v in merged_mc.items() if k != "seed"}
-        seed = sim._derive_mc_seed(
+        seed = sim.derive_mc_seed(
             0,
             "yield-campaign-negative-control",
             json.dumps(identity, sort_keys=True, default=str),
@@ -263,7 +261,7 @@ def _resolve_control_request(
 
 def _absolutize_paths(request: dict[str, Any], spec_dir: str) -> dict[str, Any]:
     """Rewrite ``netlist`` (and, when it will be resolved as a literal path
-    rather than through a PDK variant -- see ``sim._resolve_models_lib``)
+    rather than through a PDK variant -- see ``sim.resolve_models_lib``)
     ``models.lib``, to absolute paths anchored at ``spec_dir`` -- the
     campaign spec's own directory.
 
@@ -273,12 +271,12 @@ def _absolutize_paths(request: dict[str, Any], spec_dir: str) -> dict[str, Any]:
     *its own* file's directory, so a spec's relative ``netlist``/``models.lib``
     would silently break the moment it is written out anywhere else. Already-
     absolute paths, and env-var/``~`` paths, are passed through unchanged
-    (:func:`~klayout_tools._paths._resolve_relative` is a no-op for those).
+    (:func:`~klayout_tools._paths.resolve_relative` is a no-op for those).
     """
     request = dict(request)
     netlist = request.get("netlist")
     if isinstance(netlist, str):
-        request["netlist"] = _resolve_relative(netlist, spec_dir)
+        request["netlist"] = resolve_relative(netlist, spec_dir)
 
     models = request.get("models")
     if (
@@ -288,7 +286,7 @@ def _absolutize_paths(request: dict[str, Any], spec_dir: str) -> dict[str, Any]:
     ):
         lib = models.get("lib")
         if isinstance(lib, str):
-            request["models"] = {**models, "lib": _resolve_relative(lib, spec_dir)}
+            request["models"] = {**models, "lib": resolve_relative(lib, spec_dir)}
 
     return request
 

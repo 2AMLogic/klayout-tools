@@ -4,10 +4,12 @@ Translate the extracted parasitic report into a SPEF file, reconcile its
 names with the routed DEF, and append warnings to the extraction report.
 Return the output path when the caller requests SPEF.
 
-The helpers
-it calls that still live in ``extract.py`` are imported inside the function
-body: ``extract.py`` imports this module at its top level, so a module-level
-``from .extract import ...`` would be a circular import. (It lives beside
+This module never imports ``extract.py``: the dependency runs one way, with
+``extract.py`` importing this module at its top level. The DEF connection
+remapping and the ``--spef`` warning rules live here beside
+``write_spef_block``, their only production caller. The dotted-net rename
+itself (``_rewrite_dotted_net_names``) stays on the extraction path, which
+passes this module its ``(circuit, before, after)`` triples. (It lives beside
 ``extract_spef.py`` rather than in it because that module deliberately never
 reaches back into ``extract.py``.)
 """
@@ -15,11 +17,15 @@ reaches back into ``extract.py``.)
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
-from .extract_spef import _unescape_spice_safe_net_name
+from .extract_spef import (
+    DefNetConnections,
+    _renamed_def_name,
+    _unescape_spice_safe_net_name,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -91,6 +97,90 @@ def _spef_missing_conn_warnings(
     ]
 
 
+def _remap_def_net_connections(
+    def_net_connections: Mapping[str, Sequence[tuple[str, str]]] | None,
+    renames: list[tuple[str, str, str]],
+) -> Mapping[str, Sequence[tuple[str, str]]] | None:
+    """Re-key ``def_net_connections`` through the extractor's own dotted-net
+    rename (issue #2903).
+
+    :func:`_rewrite_dotted_net_names` renames ``a.b`` to ``a_b`` (or a
+    collision-suffixed ``a_b_1``) on the live net, so the SPEF writer sees the
+    renamed spelling while the DEF's own keys stay dotted. Using the rename's
+    actual ``before -> after`` triples (not a context-free ``.`` -> ``_``)
+    keeps collision outcomes identical. ``None`` / no renames return the
+    input unchanged, so dot-free runs are byte-identical.
+    """
+    if not def_net_connections or not renames:
+        return def_net_connections
+    after_by_before: dict[str, str] = {}
+    for _circuit, before, after in renames:
+        after_by_before.setdefault(before, after)
+    targets = set(after_by_before.values())
+
+    def remap_key(key: str) -> str:
+        return (
+            _renamed_def_name(after_by_before[key], key)
+            if key in after_by_before
+            else key
+        )
+
+    # Keep the observed net's DEF spelling, instance pins and port pins together.
+    # An absent DEF net with the same normalized spelling has no layout island.
+    remapped = {
+        remap_key(key): pins
+        for key, pins in def_net_connections.items()
+        if key in after_by_before or key not in targets
+    }
+    port_pins = getattr(def_net_connections, "port_pins", None)
+    if port_pins is None:
+        return remapped
+    return DefNetConnections(
+        {net: tuple(pins) for net, pins in remapped.items()},
+        {
+            remap_key(key): pins
+            for key, pins in port_pins.items()
+            if key in after_by_before or key not in targets
+        },
+    )
+
+
+def _spef_warnings(
+    def_net_connections: Any,
+    def_pins: Any,
+    declared_pins: Any,
+    skipped_nets: Sequence[str],
+) -> list[str]:
+    """Warnings for the ``--spef`` writer (issue #3257 gaps A and C)."""
+    out: list[str] = []
+    # Gap A: DEF connectivity without a declared-port set leaves every
+    # labelled net a bare-name port; whether OpenSTA attaches it is
+    # layout-dependent. A warning only -- the SPEF bytes are unchanged.
+    if def_net_connections and def_pins is None and declared_pins is None:
+        out.append(
+            "--def-net-connections without --def-pins/--pins: every "
+            "labelled net is written as a top-level port, so whether "
+            "OpenSTA read_spef attaches the nets is layout-dependent "
+            "(bare-name port hubs, STA-1656), not a stable signature. "
+            "Pass --def-pins <routed.def> (or --pins) to declare only "
+            "the real ports."
+        )
+    # Gap C: same-named floating nets omitted from the SPEF.
+    if skipped_nets:
+        shown = ", ".join(skipped_nets[:5])
+        more = len(skipped_nets) - 5
+        out.append(
+            f"--spef: omitted *D_NET blocks for {len(skipped_nets)} "
+            "net(s) the DEF does not know (duplicate-named, unlabelled ($N), "
+            "sub-cell label nets, floating cell outputs / unrouted supplies): "
+            f"{shown}"
+            + (f", ... (+{more} more)" if more > 0 else "")
+            + ". Such *D_NET blocks are rejected by OpenSTA "
+            "(STA-1650) and attach to no driver."
+        )
+    return out
+
+
 def write_spef_block(
     *,
     circuit: kdb.Circuit | None,
@@ -106,11 +196,7 @@ def write_spef_block(
 ) -> str | None:
     import os
 
-    from ._provenance import _klt_version
-    from .extract import (
-        _remap_def_net_connections,
-        _spef_warnings,
-    )
+    from ._provenance import klt_version
     from .extract_spef import ExtractError, _write_spef
 
     # `--spef` (issue #948): translate the just-built `parasitics_report`
@@ -135,7 +221,7 @@ def write_spef_block(
         spef_skipped_nets = _write_spef(
             spef_path,
             design_name=top_cell_name,
-            klt_version=_klt_version(),
+            klt_version=klt_version(),
             parasitics_report=parasitics_report,
             port_names=(entry["name"] for entry in nets if entry["pin"]),
             # Issue #961: real cell-instance `*CONN`/`*RES` correlation from

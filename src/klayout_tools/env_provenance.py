@@ -363,11 +363,11 @@ def scan_files(paths: Iterable[str]) -> dict[str, Any]:
 #: emitted once per :func:`lint_envelope_files` payload so a consumer reading
 #: only the JSON still gets the remedy, not just the complaint.
 ENVELOPE_LINT_RECOMMENDATION = (
-    "for a klt-produced envelope, re-run with request.portable_paths: true so "
-    "the writer rewrites absolute host paths to a committable form; otherwise "
-    "replace each with a repo-relative reference or a content hash -- an absolute "
-    "path is not reproducible on another checkout. Declare a genuinely machine-wide "
-    "PDK/tool install prefix with --allow-prefix if it must appear."
+    "for a klt lvs, klt drc or klt place-and-route envelope, re-run with "
+    "request.portable_paths: true so the writer rewrites absolute host paths to a "
+    "committable form; otherwise replace each with a repo-relative reference or a "
+    "content hash -- an absolute path is not reproducible on another checkout. Declare "
+    "a genuinely machine-wide PDK/tool prefix with --allow-prefix if it must appear."
 )
 
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
@@ -435,7 +435,7 @@ def _is_allowed_prefix(match: str, allow_prefixes: tuple[str, ...]) -> bool:
     return False
 
 
-def _absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
+def absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
     """Every absolute host path in ``text`` not covered by ``allow_prefixes``,
     in order of appearance (empty list when clean).
 
@@ -487,7 +487,7 @@ def find_absolute_path_fields(
     prefixes = tuple(allow_prefixes)
     findings: list[dict[str, Any]] = []
     for field, text in walk_lintable_string_fields(payload):
-        for match in _absolute_paths_in(text, prefixes):
+        for match in absolute_paths_in(text, prefixes):
             findings.append({"field": field, "match": match})
     return findings
 
@@ -602,6 +602,8 @@ def environment_provenance(
     contains any local identifier or home-shaped path -- the mechanism that
     makes the hygiene rule enforceable rather than merely documented.
     """
+    from ._provenance import klayout_version, klt_version
+
     if repo_root is None:
         repo_root = find_repo_root()
 
@@ -619,28 +621,16 @@ def environment_provenance(
             "machine": platform.machine() or None,
         },
         "python_version": platform.python_version(),
-        "klt_version": _klt_version(),
-        "klayout_version": _klayout_version(),
+        "klt_version": klt_version(),
+        "klayout_version": klayout_version(),
         "paths": normalised_paths,
     }
 
-    _assert_no_leaks(report)
+    assert_no_leaks(report)
     return report
 
 
-def _klt_version() -> str | None:
-    from ._provenance import _klt_version as resolve
-
-    return resolve()
-
-
-def _klayout_version() -> str | None:
-    from ._provenance import _klayout_version as resolve
-
-    return resolve()
-
-
-def _assert_no_leaks(report: Mapping[str, Any]) -> None:
+def assert_no_leaks(report: Mapping[str, Any]) -> None:
     identifiers = _local_identifiers()
     # Unlike the old ``_string_values`` walk, ``walk_string_fields`` skips
     # non-``str`` keys; safe here (JSON keys are strings, docs/json-contract.md).

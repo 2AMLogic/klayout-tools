@@ -34,9 +34,7 @@ in the tables above is hand-verified, never guessed.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
-import re
 import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
@@ -50,24 +48,12 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
 from ._openroad_engine import (
-    _count_violations,
-    _openroad_version,
-    _OpenRoadResult,
-    _run_openroad,
-    _timing_status,
-    container_runtime_hint,
+    count_violations,
+    openroad_version,
+    run_openroad,
 )
-from ._openroad_mount_hint import mount_namespace_hint
-from ._paths import _count_spef_nets_annotated as _count_spef_nets_annotated
-from ._paths import _load_request_json, _reject_unknown_keys, validate_request_shape
-from ._paths import _tcl_net_list as _tcl_net_list
-
-# `_count_spef_nets_annotated`/`_tcl_net_list` are `_paths.py`-hosted helpers
-# that only the STA subsystem calls after the issue #1808 split; they are
-# imported here purely so `klayout_tools.place_and_route.<name>` keeps
-# resolving for callers that reach them by that path (the test suite does).
-# Same intent -- and same redundant `X as X` alias form -- as the
-# `place_and_route_sta` re-export block below.
+from ._openroad_io import read_metrics, write_script
+from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from ._report_verify import (
@@ -149,11 +135,7 @@ from .place_and_route_fences import checked_fence_reports, fence_failure_context
 from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
-from .place_and_route_gds_merge import (
-    _SINGLE_PIN_NET_MARKER_HALF_DBU as _SINGLE_PIN_NET_MARKER_HALF_DBU,
-)
 from .place_and_route_gds_merge import _merge_def_to_gds as _merge_def_to_gds
-from .place_and_route_hints import grt_hint, null_unconstrained_fmax
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -172,7 +154,6 @@ from .place_and_route_pins import (
     pin_abutment,
     read_def_instance_groups,
     read_def_pins,
-    slot_shortage_hint,
 )
 from .place_and_route_portable import portable_response
 
@@ -192,7 +173,6 @@ from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
     parse_global_route_congestion,
-    parse_placement_routability,
     parse_routing_completeness,
     route_metrics_object,
     write_route_metrics,
@@ -204,18 +184,15 @@ from .place_and_route_reports import (
 # The request-validation subsystem (issue #3699 split) lives in
 # `place_and_route_request.py`: the pure validators/resolvers that take a request
 # dict and return validated values or raise `PlaceAndRouteError`, plus that
-# exception and the validation-only tables. Everything is re-exported (redundant
-# `X as X` aliases, same convention as the blocks above and below) so
-# `klayout_tools.place_and_route.<name>` keeps resolving for the CLI, `eval`, the
-# batch backend and the test suite.
+# exception and the validation-only tables. Still-referenced helpers are
+# re-exported (redundant `X as X` aliases, same convention as the blocks above
+# and below) so `klayout_tools.place_and_route.<name>` keeps resolving for the
+# CLI, `eval`, the batch backend and the test suite.
 from .place_and_route_request import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
 from .place_and_route_request import (
     PlaceAndRouteError as PlaceAndRouteError,
-)
-from .place_and_route_request import (
-    _blank_verilog_comments as _blank_verilog_comments,
 )
 from .place_and_route_request import (
     _effective_tapcell_distance as _effective_tapcell_distance,
@@ -239,64 +216,25 @@ from .place_and_route_request import (
     _resolve_netlist as _resolve_netlist,
 )
 from .place_and_route_request import (
-    _resolve_pdn_preset as _resolve_pdn_preset,
-)
-from .place_and_route_request import (
-    _validate_constraints as _validate_constraints,
-)
-from .place_and_route_request import (
     _validate_floorplan as _validate_floorplan,
-)
-from .place_and_route_request import (
-    _validate_instance_groups as _validate_instance_groups,
 )
 from .place_and_route_request import (
     _validate_io as _validate_io,
 )
 from .place_and_route_request import (
-    _validate_library as _validate_library,
-)
-from .place_and_route_request import (
     _validate_macros as _validate_macros,
-)
-from .place_and_route_request import (
-    _validate_max_antenna_repair_iterations as _validate_max_antenna_repair_iterations,
-)
-from .place_and_route_request import (
-    _validate_output_dbu_um as _validate_output_dbu_um,
-)
-from .place_and_route_request import (
-    _validate_placement_density as _validate_placement_density,
 )
 from .place_and_route_request import (
     _validate_portable_paths as _validate_portable_paths,
 )
 from .place_and_route_request import (
-    _validate_post_route_sdf as _validate_post_route_sdf,
-)
-from .place_and_route_request import (
-    _validate_post_route_spef as _validate_post_route_spef,
-)
-from .place_and_route_request import (
     _validate_power as _validate_power,
 )
 from .place_and_route_request import (
-    _validate_route_allow_congestion as _validate_route_allow_congestion,
-)
-from .place_and_route_request import (
-    _validate_route_congestion_iterations as _validate_route_congestion_iterations,
-)
-from .place_and_route_request import (
-    _validate_route_critical_nets_percentage as _validate_route_critical_nets_percentage,  # noqa: E501
-)
-from .place_and_route_request import (
-    _validate_seed as _validate_seed,
-)
-from .place_and_route_request import (
-    _validate_sweep_corners as _validate_sweep_corners,
-)
-from .place_and_route_request import (
     _validate_target_stage as _validate_target_stage,
+)
+from .place_and_route_request import (
+    blank_verilog_comments as blank_verilog_comments,
 )
 from .place_and_route_request import (
     validate_tech_lef_track_offsets as validate_tech_lef_track_offsets,
@@ -308,9 +246,6 @@ from .place_and_route_request_checks import (
 # Keep the split script emitters importable here for existing callers (#3904).
 from .place_and_route_script import (
     _antenna_check_lines as _antenna_check_lines,
-)
-from .place_and_route_script import (
-    _antenna_diode_absent as _antenna_diode_absent,
 )
 from .place_and_route_script import (
     _clock_lines as _clock_lines,
@@ -334,28 +269,13 @@ from .place_and_route_script import (
     _io_delay_lines as _io_delay_lines,
 )
 from .place_and_route_script import (
-    _macro_blockage_lines as _macro_blockage_lines,
-)
-from .place_and_route_script import (
     _macro_pdn_grid_lines as _macro_pdn_grid_lines,
-)
-from .place_and_route_script import (
-    _metrics_report_lines as _metrics_report_lines,
-)
-from .place_and_route_script import (
-    _pdn_connect_spec as _pdn_connect_spec,
 )
 from .place_and_route_script import (
     _pdn_connects_applied as _pdn_connects_applied,
 )
 from .place_and_route_script import (
     _power_delivery_lines as _power_delivery_lines,
-)
-from .place_and_route_script import (
-    _power_physical_only_masters as _power_physical_only_masters,
-)
-from .place_and_route_script import (
-    _row_rail_lines as _row_rail_lines,
 )
 from .place_and_route_script import (
     _stage_script_lines as _stage_script_lines,
@@ -368,12 +288,6 @@ from .place_and_route_script import (
 )
 from .place_and_route_script import (
     _violation_count_lines as _violation_count_lines,
-)
-from .place_and_route_script import (
-    _wire_rc_lines as _wire_rc_lines,
-)
-from .place_and_route_script import (
-    _write_script as _write_script,
 )
 
 # The post-route multi-corner sweep + SPEF-annotated STA subsystem (issues
@@ -392,6 +306,22 @@ from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_me
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
 from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_lines
 from .place_and_route_sta import def_pin_names as def_pin_names
+
+# The OpenROAD stage-output subsystem (issue #8224 split) lives in
+# `place_and_route_stage_output.py`: the per-stage engine-failure message and
+# multicycle check, the antenna-violation count, the placement-routability
+# carry-forward and the `stages[]` entry builder. The five names below are the
+# ones `run_place_and_route` calls itself; they are imported (not called via a
+# qualified `place_and_route_stage_output.<name>`) so
+# `klayout_tools.place_and_route.<name>` keeps resolving for the test suite,
+# same convention as the blocks above and below.
+from .place_and_route_stage_output import (
+    _check_multicycle_error,
+    _count_antenna_violations,
+    _engine_error_message,
+    _extract_stage_metrics,
+    _placement_routability_after,
+)
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_unconstrained import unconstrained_warnings
 from .place_and_route_warnings import (
@@ -400,7 +330,6 @@ from .place_and_route_warnings import (
 from .place_and_route_warnings import (
     _response_warnings as _response_warnings,
 )
-from .post_route_sta_multicycle import multicycle_request_error
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -420,20 +349,6 @@ SUPPORTED_ENGINES = ("openroad",)
 #: :func:`_resolve_liberty`-style file-existence resolution needs to
 #: enumerate.
 _TECH_LEF_CORNERS = frozenset({"min", "nom", "max"})
-
-
-#: Matches `check_antennas`'s own stdout summary line, e.g.
-#: ``"[INFO ANT-0002] Found 3 net violations."`` -- see
-#: :func:`_count_antenna_violations`.
-_ANTENNA_VIOLATION_COUNT_RE = re.compile(r"Found (\d+) net violations")
-
-#: Matches TritonRoute's own constant-tie rejection, e.g. ``"[ERROR
-#: DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute.
-#: Move to special nets."`` -- see :func:`_constant_tie_diagnosis` (#854).
-_DRT_CONSTANT_NET_RE = re.compile(
-    r"\[ERROR DRT-0305\][^\n]*?Net (?P<net>\S+) of signal type "
-    r"(?P<sig_type>\S+)[^\n]*"
-)
 
 
 def _coverage_declaration():
@@ -534,7 +449,7 @@ _TOP_LEVEL_METRIC_KEYS = (
     # Additive (issue #1865): `"constrained"` / `"unconstrained"` / `null` --
     # whether the slack fields above are measurements at all, or OpenSTA's
     # own unconstrained-design sentinel (`1e+39`) restated. See
-    # `_extract_stage_metrics` and `_timing_status`.
+    # `_extract_stage_metrics` and `timing_status`.
     "timing_status",
 )
 
@@ -563,6 +478,7 @@ _ALLOWED_REQUEST_KEYS = (
     "library",
     "post_route_spef",
     "post_route_sdf",
+    "post_route_sdf_time_unit",
     "portable_paths",
     "output_dbu_um",
     "backend",
@@ -576,7 +492,7 @@ def load_request(
     request_path: str, *, threads: int | str | None = None
 ) -> dict[str, Any]:
     """Validate the request envelope and apply an optional CLI thread override."""
-    request = _load_request_json(request_path, PlaceAndRouteError)
+    request = load_request_json(request_path, PlaceAndRouteError)
     request = validate_request_shape(
         request,
         "request file",
@@ -585,7 +501,7 @@ def load_request(
     )
     # Issue #4230: a misspelt or foreign top-level key used to be dropped in
     # silence (same hole `klt synthesize` closed in #3466). Reject it.
-    _reject_unknown_keys(
+    reject_unknown_keys(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
@@ -605,7 +521,7 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
     outputs = request["outputs"]
     if not isinstance(outputs, dict):
         raise PlaceAndRouteError("request.outputs must be an object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
     )
     if "dir" in outputs:
@@ -939,21 +855,19 @@ def _validate_stage_prerequisites(
     stage_index: int,
     target_stage: str,
     cell_library: str,
-    clock_port: str | None,
     io_spec: dict[str, Any] | None,
     power: dict[str, Any] | None,
     library: dict[str, Any] | None = None,
     tech_lef: str | None = None,
-    clock_period_ns: float | None = None,
 ) -> None:
     """Fail with a clear request error when ``target_stage`` (or
     ``request.power``) needs inputs or per-library tables this request lacks
     (extracted from :func:`_run_single_corner`, issue #3507, to keep its
     cyclomatic complexity from growing)."""
-    # No clock is not an error (issue #5672): a missing `clock_period_ns` (and
-    # `clock_port`) is an unconstrained run -- the timing-driven passes are
-    # skipped and `timing_status` reads "unconstrained" -- so a timing-free
-    # (structural) Liberty can still reach place/route.
+    # No clock is not an error (issue #5672): a request without a clock is an
+    # unconstrained run -- the timing-driven passes are skipped and
+    # `timing_status` reads "unconstrained" -- so a timing-free (structural)
+    # Liberty can still reach place/route.
     if stage_index >= STAGE_ORDER.index("place") and io_spec is None:
         raise PlaceAndRouteError(
             f"request.io.layer_h/layer_v are required to reach target_stage "
@@ -1043,9 +957,7 @@ def _run_single_corner(
     # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
     repo_root = find_repo_root(request_dir)
 
-    # Issue #7538: every corner-independent validation, extracted verbatim
-    # into `_validate_request_level` so `_run_rebuild_corners` can enforce
-    # the same request-level contract once, before any unit starts.
+    # Issue #7538: every corner-independent validation, in one shared place.
     (
         threads,
         engine,
@@ -1061,8 +973,7 @@ def _run_single_corner(
         macros,
         groups,
         power,
-        clock_port,
-        clock_period_ns,
+        clocks,
         max_transition_ns,
         max_capacitance_pf,
         max_fanout,
@@ -1081,6 +992,8 @@ def _run_single_corner(
         output_dbu_um,
         post_route_sdf,
         multicycle,
+        post_route_sdf_time_unit,
+        timing_margins,
     ) = _validate_request_level(request, request_dir, corner_override=corner_override)
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -1124,12 +1037,10 @@ def _run_single_corner(
         stage_index=stage_index,
         target_stage=target_stage,
         cell_library=cell_library,
-        clock_port=clock_port,
         io_spec=io_spec,
         power=power,
         library=library,
         tech_lef=tech_lef,
-        clock_period_ns=clock_period_ns,
     )
 
     output_dir = _stage_root(request_dir, request)
@@ -1172,14 +1083,14 @@ def _run_single_corner(
             io_spec=io_spec,
             macros=macros,
             power=power,
-            clock_port=clock_port,
-            clock_period_ns=clock_period_ns,
+            clocks=clocks,
             max_transition_ns=max_transition_ns,
             max_capacitance_pf=max_capacitance_pf,
             max_fanout=max_fanout,
             input_delay_ns=input_delay_ns,
             output_delay_ns=output_delay_ns,
             multicycle=multicycle,
+            timing_margins=timing_margins,
             power_activity=power_activity,
             cell_library=cell_library,
             seed=seed,
@@ -1192,7 +1103,9 @@ def _run_single_corner(
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
-        _write_script(script_path, lines)
+        write_script(
+            script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
+        )
 
         # Issue #4411: reuse a committed stage under `--resume`; always drop
         # a stale record before (re)running so a crash mid-stage leaves none.
@@ -1221,6 +1134,7 @@ def _run_single_corner(
         if record is not None:
             stages.append(record["stage_entry"])
             stages[-1].setdefault("threads", 1)
+            stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
             # Issue #7411: a resumed stage never runs here, so its own
             # Liberty read survives only in its retained logs.
@@ -1235,7 +1149,7 @@ def _run_single_corner(
         logs_before = len(engine_logs)
         _route_overflow.clear_congestion_report(stage, output_dir, hdl_toplevel)
 
-        completed = _run_openroad(
+        completed = run_openroad(
             script_path,
             metrics_path,
             error_cls=PlaceAndRouteError,
@@ -1265,7 +1179,13 @@ def _run_single_corner(
                 )
 
             actual_threads = observed_threads(completed.stdout, threads)
-            metrics = _read_metrics(metrics_path, stage)
+            metrics = read_metrics(
+                metrics_path,
+                label=f"'{stage}' stage",
+                error_cls=PlaceAndRouteError,
+                object_pairs_hook=route_metrics_object if stage == "route" else dict,
+            )
+            clock_roots = clocks.inventory(metrics)
         # Issue #7411: this stage's own Liberty read (every stage script
         # runs one) -- deduped against the stages already run.
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
@@ -1273,10 +1193,10 @@ def _run_single_corner(
         )
         setup_count, hold_count = (None, None)
         if stage != "floorplan":
-            setup_count = _count_violations(
+            setup_count = count_violations(
                 completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
             )
-            hold_count = _count_violations(
+            hold_count = count_violations(
                 completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
             )
         placement_routability = _placement_routability_after(
@@ -1341,8 +1261,7 @@ def _run_single_corner(
                 checkpoint_in=next_checkpoint,
                 corners=corners,
                 io_spec=io_spec,
-                clock_port=clock_port,
-                clock_period_ns=clock_period_ns,
+                clocks=clocks,
                 max_transition_ns=max_transition_ns,
                 max_capacitance_pf=max_capacitance_pf,
                 max_fanout=max_fanout,
@@ -1379,6 +1298,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
+        stages[-1]["clock_roots"] = clock_roots
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1444,8 +1364,7 @@ def _run_single_corner(
                     def_path=def_path,
                     cell_library=cell_library,
                     liberty_path=liberty_path,
-                    clock_port=clock_port,
-                    clock_period_ns=clock_period_ns,
+                    clocks=clocks,
                     max_transition_ns=max_transition_ns,
                     max_capacitance_pf=max_capacitance_pf,
                     max_fanout=max_fanout,
@@ -1453,9 +1372,9 @@ def _run_single_corner(
                     output_delay_ns=output_delay_ns,
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
-                    # Issue #1002: `write_sdf` inside that same session, right
-                    # after its `read_spef` -- see `_validate_post_route_sdf`.
+                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
+                    sdf_time_unit=post_route_sdf_time_unit,
                     repo_root=repo_root,
                 )
     else:
@@ -1651,7 +1570,7 @@ def _run_single_corner(
         row_rail_layer=row_rail_info["layer"],
     )
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(unconstrained_warnings(target_stage, clock_port, clock_period_ns))
+    warnings.extend(unconstrained_warnings(target_stage, clocks.port, clocks.period_ns))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(deck_warnings(cell_library, power, power_info))
     # Additive producer (issue #7411): one entry when any stage's Liberty
@@ -1664,7 +1583,7 @@ def _run_single_corner(
     last_stage = stages[-1]
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
-    engine_version = _openroad_version()
+    engine_version = openroad_version()
     # Input naming follows the resolved Liberty corner.
     deck_name = f"{cell_library}__{corner}"
     provenance = build_provenance(
@@ -1683,6 +1602,7 @@ def _run_single_corner(
     )
 
     response: dict[str, Any] = {
+        "clock_roots": last_stage["clock_roots"],
         **exclusions,
         **_multicycle.response_fields(multicycle),
         "schema_version": SCHEMA_VERSION,
@@ -1703,6 +1623,8 @@ def _run_single_corner(
         # Additive field (issue #4914): what `estimated_power_mw` was
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
+        # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
+        "timing_repair": timing_margins.response_block(target_stage),
         # Additive field (issue #4716): the resolved global-placement /
         # global-route knobs actually applied (defaults included).
         "applied": {
@@ -1825,11 +1747,9 @@ def _run_single_corner(
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `request.post_route_spef`
         # was `true` *and* `stage_reached` is `"route"` -- the real-parasitics
-        # A/B counterpart to the top-level (`estimate_parasitics
-        # -global_routing`-derived) `worst_slack_ns`/etc. fields above. See
-        # `_post_route_spef_metrics`'s docstring for the field list. Its own
-        # `sdf_path` member (issue #1002) is `null` in turn unless
-        # `request.post_route_sdf` was also `true`.
+        # A/B counterpart to the top-level `estimate_parasitics`-derived
+        # `worst_slack_ns`/etc.; field list in `_post_route_spef_metrics`. Its
+        # `sdf_path` (#1002) and `sdf_time_unit` members (#8332) are opt-in.
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
@@ -1940,9 +1860,7 @@ def _run_rebuild_corners(
         raise PlaceAndRouteError("request.pdk.cell_library is required")
 
     # Issue #7538: one request-level defect, one raised error -- never N
-    # identical `corner_runs[].error` entries. The per-corner calls inside
-    # `_run_single_corner` re-run these cheap validations; the values are
-    # deliberately not threaded through.
+    # identical `corner_runs[].error` entries.
     _validate_request_level(request, request_dir)
 
     deck_hashes: dict[str, str | None] = {}
@@ -1984,7 +1902,7 @@ def _run_rebuild_corners(
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
-        "engine_version": _openroad_version(),
+        "engine_version": openroad_version(),
         "hdl_toplevel": request.get("hdl_toplevel"),
         "status": "failed" if failed else "ok",
         "target_stage": request.get("target_stage", "route"),
@@ -1998,376 +1916,6 @@ def _run_rebuild_corners(
         portable=_validate_portable_paths(request.get("portable_paths")),
         request_dir=request_dir,
     )
-
-
-# --------------------------------------------------------------------------- #
-# Request validation
-# --------------------------------------------------------------------------- #
-
-
-def _check_multicycle_error(completed: _OpenRoadResult) -> None:
-    if completed.returncode and (message := multicycle_request_error(completed.stdout)):
-        with completed.diagnostics(_multicycle.MulticycleConstraintError):
-            raise _multicycle.MulticycleConstraintError(message)
-
-
-def _engine_error_message(
-    stage: str,
-    completed: _OpenRoadResult,
-    *,
-    pdk_info: dict[str, Any] | None = None,
-    pin_constraints: list[dict[str, Any]] | None = None,
-    top_ports: list[str] | None = None,
-) -> str:
-    """Build an actionable error message from a failed per-stage OpenROAD
-    run.
-
-    Prefers a bracketed ``[ERROR ...]`` diagnostic OpenROAD itself printed
-    -- on either stream, first occurrence -- over a bare ``Error:`` trailer
-    line (just ``<script>.tcl, <line> <code>``, no message text) that
-    reliably follows it on a Tcl-level failure at ``-exit`` (issue #1079).
-    Only when no bracketed diagnostic is present do we fall back to the last
-    bare ``Error:`` line, on either stream (mirrors ``synthesize.py``'s
-    ``_synthesis_error_message``).
-
-    ``DRT-0305`` (a constant-tie net reaching TritonRoute) is additionally
-    *diagnosed* rather than passed through -- see
-    :func:`_constant_tie_diagnosis`.
-
-    ``pdk_info`` -- when the caller has one (``run_place_and_route`` always
-    does, once liberty/LEF resolution has happened) -- feeds
-    :func:`~klayout_tools._openroad_mount_hint.mount_namespace_hint`, appended
-    as a further ``--`` clause when
-    the failure looks like the container-wrapper mount gap issue #1868
-    describes: ``openroad`` couldn't read a file this process just resolved
-    and can itself still read. ``pdk_info`` is ``None`` in the existing
-    ``DRT-0305``/bracket/trailer unit tests, which keep their pre-#1868
-    messages unchanged.
-    """
-    diagnosis = _constant_tie_diagnosis(completed)
-    if diagnosis is not None:
-        error_line, hint = diagnosis
-        return f"openroad '{stage}' stage failed: {error_line} -- {hint}"
-
-    bracket_lines: list[str] = []
-    bare_error_lines: list[str] = []
-    for stream in (completed.stdout or "", completed.stderr or ""):
-        for line in stream.splitlines():
-            stripped = line.strip()
-            if "[ERROR" in stripped:
-                bracket_lines.append(stripped)
-            elif stripped.startswith("Error:"):
-                bare_error_lines.append(stripped)
-
-    if bracket_lines:
-        message = f"openroad '{stage}' stage failed: {bracket_lines[0]}"
-    elif bare_error_lines:
-        message = f"openroad '{stage}' stage failed: {bare_error_lines[-1]}"
-    else:
-        tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
-        tail = " ".join(tail_source[-3:]) if tail_source else "no output captured"
-        message = (
-            f"openroad '{stage}' stage exited with code {completed.returncode}: {tail}"
-        )
-
-    # Each recognized-hint helper appends a further `--` clause. Issue
-    # #2635: `ORD-2013` is what a hard macro with no `request.macros` entry
-    # looks like, and the raw diagnostic says nothing about which request
-    # field would have supplied its physical view.
-    streams = f"{completed.stdout or ''}\n{completed.stderr or ''}"
-    hints = (
-        mount_namespace_hint(completed, pdk_info),
-        container_runtime_hint(completed),
-        macro_spec.missing_lef_master_hint(streams),
-        slot_shortage_hint(streams, pin_constraints, top_ports),
-        grt_hint(stage, streams, completed.stdout or ""),
-    )
-    message += "".join(f" -- {hint}" for hint in hints if hint is not None)
-    return message
-
-
-def _constant_tie_diagnosis(
-    completed: _OpenRoadResult,
-) -> tuple[str, str] | None:
-    """``(error_line, hint)`` when a failed run hit ``DRT-0305``, else
-    ``None`` (issue #854).
-
-    ``DRT-0305`` is the one OpenROAD error this module translates rather
-    than echoes, because its default surface is actively unhelpful: the
-    informative line goes to **stdout** (utl's logger) while the
-    uninformative Tcl summary -- ``Error: pnr_<top>_route.tcl, 6 DRT-0305``
-    -- goes to **stderr**, which :func:`_engine_error_message`'s stderr-first
-    preference would otherwise pick. So a caller saw a script line number
-    and nothing else.
-
-    What it actually means: OpenSTA's Verilog reader materialises one net
-    per constant *value* it reads in a netlist (conventionally ``zero_`` and
-    ``one_``), OpenROAD types those nets ``GROUND``/``POWER``, and
-    TritonRoute refuses to route a power/ground-typed net as signal. The fix
-    is upstream, in synthesis: map constants onto real tie cells so no bare
-    constant literal ever reaches place-and-route -- which ``klt synthesize``
-    now does for every ``cell_library`` in its own tie-cell table (#854).
-
-    **Coverage correction (issue #1973).** Until #1973, the hint below said
-    ``hilomap`` alone covered this -- which was only true for concrete
-    ``1'b0``/``1'b1`` literals. ``hilomap`` does not recognise an ``x`` bit
-    as a constant to map at all, so an ``x``-valued literal (a Verilog
-    ``function``'s dangling argument wire is the usual source) survived
-    synthesis and produced this exact ``DRT-0305`` anyway. ``klt synthesize``
-    now runs ``setundef -zero`` **before** ``hilomap``, resolving every
-    ``x`` bit to a concrete ``0`` that ``hilomap`` then tie-cell-maps
-    identically to a literal constant -- so the hint's claim now holds for
-    ``x`` too, for any ``cell_library`` in the tie-cell table. A
-    ``cell_library`` *not* in that table still gets neither pass, which is
-    why the hint keeps its "for every standard-cell library in its tie-cell
-    table" qualifier and its hand-edit fallback.
-
-    Reaching this diagnosis at all now implies the netlist did **not** come
-    from a tie-cell-table ``klt synthesize`` run: a bare constant of either
-    kind in a caller-supplied netlist is rejected up front by
-    :func:`_reject_unsupported_netlist_constructs` (the ``x`` case) or was
-    already mapped (the ``0``/``1`` case). This stays as the last line of
-    defense for the cases neither covers -- an unmapped ``1'b0``/``1'b1``
-    literal, or a constant OpenROAD materialises from something other than a
-    literal in the Verilog text.
-    """
-    combined = f"{completed.stdout or ''}\n{completed.stderr or ''}"
-    match = _DRT_CONSTANT_NET_RE.search(combined)
-    if match is None:
-        return None
-    net, sig_type = match.group("net"), match.group("sig_type")
-    return (
-        match.group(0).strip(),
-        f"net '{net}' is a constant tie, not a real signal: a bare 1'b0/1'b1 "
-        f"literal in the netlist becomes a net OpenROAD types {sig_type}, and "
-        f"TritonRoute will not route one. Re-synthesize the netlist so its "
-        f"constants are driven by real tie cells -- `klt synthesize` does this "
-        f"via yosys's `setundef -zero` + `hilomap` passes (which together "
-        f"cover x-valued bits as well as 1'b0/1'b1 literals) for every "
-        f"standard-cell library in its tie-cell table -- or hand-edit the "
-        f"netlist to instantiate tie-high/tie-low cells before "
-        f"place-and-route.",
-    )
-
-
-def _count_antenna_violations(stdout: str) -> int | None:
-    """Parse the post-repair antenna-*violating-net* count from
-    `check_antennas`'s own stdout, isolated between the
-    ``_ANTENNA_VIOLATIONS_BEGIN``/``_END`` markers -- same marker-scrape
-    convention as :func:`_count_violations`, but `check_antennas` prints one
-    summary count line (``"Found N net violations."``, verified live against
-    a real ``openroad/orfs:latest`` run) rather than one line per violation,
-    so this parses that count directly instead of counting lines. Returns
-    ``None`` (never ``0`` defensively) when the markers or the expected
-    message aren't found -- should not happen for a successful ``"route"``
-    stage run, and keeps a genuinely missing signal distinguishable from a
-    confirmed-zero violation count."""
-    try:
-        start_idx = stdout.index(_ANTENNA_VIOLATIONS_BEGIN) + len(
-            _ANTENNA_VIOLATIONS_BEGIN
-        )
-        stop_idx = stdout.index(_ANTENNA_VIOLATIONS_END, start_idx)
-    except ValueError:
-        return None
-    match = _ANTENNA_VIOLATION_COUNT_RE.search(stdout[start_idx:stop_idx])
-    return int(match.group(1)) if match else None
-
-
-def _read_metrics(metrics_path: str, stage: str) -> dict[str, Any]:
-    if not os.path.isfile(metrics_path):
-        raise PlaceAndRouteError(
-            f"openroad exited successfully but did not produce the expected "
-            f"'{stage}' stage metrics file '{metrics_path}'"
-        )
-    try:
-        with open(metrics_path, encoding="utf-8") as handle:
-            data = json.load(
-                handle,
-                object_pairs_hook=route_metrics_object if stage == "route" else dict,
-            )
-    except (OSError, UnicodeDecodeError) as exc:
-        raise PlaceAndRouteError(
-            f"could not read '{stage}' stage metrics '{metrics_path}': {exc}"
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise PlaceAndRouteError(
-            f"'{stage}' stage metrics '{metrics_path}' is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(data, dict):
-        raise PlaceAndRouteError(
-            f"'{stage}' stage metrics '{metrics_path}' must contain a JSON object"
-        )
-    return data
-
-
-def _placement_routability_after(
-    stage: str, stdout: str, previous: dict[str, Any]
-) -> dict[str, Any]:
-    """Issue #2994: the routability-driven placement figures to carry forward
-    once ``stage`` has run -- parsed fresh from the ``place`` stage's log,
-    unchanged for every other stage."""
-    return parse_placement_routability(stdout) if stage == "place" else previous
-
-
-def _congestion_entry(congestion: dict[str, Any] | None) -> dict[str, Any]:
-    """Issue #2994: the route-stage-only ``congestion`` key for a stage entry
-    (empty when the stage produced no congestion block)."""
-    return {} if congestion is None else {"congestion": congestion}
-
-
-def _extract_stage_metrics(
-    stage: str,
-    metrics: dict[str, Any],
-    setup_violation_count: int | None,
-    hold_violation_count: int | None,
-    antenna_violation_count: int | None = None,
-    route_drc_violation_count: int | None = None,
-    worst_setup_slack_ns: float | None = None,
-    worst_hold_slack_ns: float | None = None,
-    corners: list[dict[str, Any]] | None = None,
-    max_transition_violation_count: int | None = None,
-    max_capacitance_violation_count: int | None = None,
-    max_transition_violation_count_vs_library: int | None = None,
-    max_capacitance_violation_count_vs_library: int | None = None,
-    library_limit_report_path: str | None = None,
-    congestion: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Map one stage's raw OpenROAD ``-metrics`` JSON dump onto this
-    contract's field names. See "Stage granularity and invocation shape"
-    in ``docs/cli/place-and-route.md`` for how each stage produces the dump.
-    This function defines the key mapping and includes only the keys that
-    the stage's reports populate (contract spike section 5: "each with whatever
-    subset of the top-level metric fields that stage's own OpenROAD reports
-    provide")."""
-    entry: dict[str, Any] = {"name": stage}
-
-    die_area = metrics.get("design__die__area")
-    if die_area is not None:
-        entry["die_area_um2"] = round(die_area, 4)
-    core_area = metrics.get("design__core__area")
-    if core_area is not None:
-        entry["core_area_um2"] = round(core_area, 4)
-    utilization = metrics.get("design__instance__utilization")
-    if utilization is not None:
-        entry["utilization_pct"] = round(utilization * 100, 4)
-    worst_slack = metrics.get("timing__setup__ws")
-    if worst_slack is not None:
-        entry["worst_slack_ns"] = round(worst_slack, 5)
-    tns = metrics.get("timing__setup__tns")
-    if tns is not None:
-        entry["total_negative_slack_ns"] = round(tns, 5)
-
-    if stage != "floorplan":
-        wirelength = metrics.get(
-            "route__wirelength", metrics.get("route__wirelength__estimated")
-        )
-        if wirelength is not None:
-            entry["wirelength_um"] = round(wirelength, 4)
-        fmax_hz = metrics.get("timing__fmax")
-        if fmax_hz is not None:
-            entry["fmax_mhz"] = round(fmax_hz / 1e6, 4)
-        power_w = metrics.get("power__total")
-        if power_w is not None:
-            entry["estimated_power_mw"] = round(power_w * 1000, 4)
-        # Only the `"cts"`/`"route"` stages' own generated Tcl runs
-        # `report_clock_skew_metric` (see `_stage_script_lines`), so this
-        # key is simply absent -- never present-but-zero -- on the other
-        # stages; `.get` degrades that to `None` the same way every other
-        # field above does (#783).
-        clock_skew = metrics.get("clock__skew__setup")
-        if clock_skew is not None:
-            entry["clock_skew_ns"] = round(clock_skew, 5)
-        if setup_violation_count is not None:
-            entry["setup_violation_count"] = setup_violation_count
-        if hold_violation_count is not None:
-            entry["hold_violation_count"] = hold_violation_count
-        # Issue #1826: the single, nominal-corner hold WNS, populated from
-        # the same `"place"` stage onward as `hold_violation_count` above --
-        # a real slack-in-ns margin, not just the pass/fail count that field
-        # already provides. Named `nominal_hold_slack_ns` (not
-        # `worst_hold_slack_ns`) to avoid colliding with that existing,
-        # `"route"`-stage-only, corner-swept aggregate (issue #949) a few
-        # lines below -- this field never replaces it, the same way
-        # `worst_slack_ns` above is untouched by `worst_setup_slack_ns`.
-        nominal_hold_slack = metrics.get("timing__hold__ws")
-        if nominal_hold_slack is not None:
-            entry["nominal_hold_slack_ns"] = round(nominal_hold_slack, 5)
-        if antenna_violation_count is not None:
-            entry["antenna_violation_count"] = antenna_violation_count
-        if route_drc_violation_count is not None:
-            entry["route_drc_violation_count"] = route_drc_violation_count
-        # Issue #949: the corner-swept worst-case setup/hold slack, from the
-        # post-route corner sweep (`_run_corner_sweep`) -- absent (never
-        # present-but-null) on every stage but `"route"`, the same
-        # `.get`-degrades-to-absent convention every other route-only field
-        # above follows.
-        if worst_setup_slack_ns is not None:
-            entry["worst_setup_slack_ns"] = worst_setup_slack_ns
-        if worst_hold_slack_ns is not None:
-            entry["worst_hold_slack_ns"] = worst_hold_slack_ns
-        # Issue #1092: the per-corner setup/hold slack breakdown backing the
-        # two aggregates above -- `is not None` (not truthiness) so an
-        # explicit `request.pdk.sweep_corners: []` (sweep zero corners)
-        # reports `corners: []`, distinct from the `None`/absent value every
-        # pre-`"route"` stage reports.
-        if corners is not None:
-            entry["corners"] = corners
-            entry["library_limit_report_path"] = library_limit_report_path
-        # Issue #1709: the design-rule-check verdict at those same swept
-        # corners -- absent (never present-but-null) on every stage but
-        # `"route"`, exactly like the two slack aggregates above, since the
-        # corner-sweep invocation is the only session that loads the swept
-        # decks' own max-transition/max-capacitance limits. `is not None`
-        # (not truthiness) so a genuinely clean run reports an explicit `0`
-        # rather than dropping the field, the same way
-        # `route_drc_violation_count` already does.
-        if max_transition_violation_count is not None:
-            entry["max_transition_violation_count"] = max_transition_violation_count
-        if max_capacitance_violation_count is not None:
-            entry["max_capacitance_violation_count"] = max_capacitance_violation_count
-        # Issue #2357: the library-only counterpart of the two fields above
-        # -- checked against whatever the loaded liberty decks declare on
-        # their own, *before* any `request.constraints.max_transition_ns`/
-        # `.max_capacitance_pf` override is applied to the same session.
-        # Same absent-before-`"route"`/present-but-zero-when-clean gating.
-        # Reading this pair alongside the two above lets a caller tell a
-        # guard-band overrun (this pair `0`, the effective pair nonzero)
-        # apart from a genuine library violation (both pairs nonzero)
-        # without opening the retained OpenROAD `stdout.log`.
-        if max_transition_violation_count_vs_library is not None:
-            entry["max_transition_violation_count_vs_library"] = (
-                max_transition_violation_count_vs_library
-            )
-        if max_capacitance_violation_count_vs_library is not None:
-            entry["max_capacitance_violation_count_vs_library"] = (
-                max_capacitance_violation_count_vs_library
-            )
-        # Issue #2994: route-stage-only, absent elsewhere like the fields above.
-        entry.update(_congestion_entry(congestion))
-
-    # Issue #1865: whether the slack fields above are measurements at all.
-    # OpenSTA reports the worst slack of a design with no constrained
-    # startpoint/endpoint as `1e+39` -- a *positive* number, which a naive
-    # `worst_slack_ns >= 0` gate reads as "timing closed with enormous
-    # margin" on a design that was never timed. This field states the
-    # difference mechanically, so no consumer has to special-case `1e+39` by
-    # value. Computed over every slack field this stage actually reported
-    # (TNS is excluded deliberately: an unconstrained run reports `0` there,
-    # which is indistinguishable by value from a genuinely clean one).
-    entry["timing_status"] = _timing_status(
-        (
-            entry.get("worst_slack_ns"),
-            entry.get("nominal_hold_slack_ns"),
-            entry.get("worst_setup_slack_ns"),
-            entry.get("worst_hold_slack_ns"),
-        )
-    )
-    # Issue #4914: `timing__fmax` derives from the same unconstrained design
-    # and is not backed by any timed path then; null it (keeping the key's
-    # `number | null` type) so it cannot be read as an achievable clock.
-    null_unconstrained_fmax(entry)
-
-    return entry
 
 
 __all__ = [

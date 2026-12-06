@@ -9,8 +9,9 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from . import _provenance
 from ._provenance import sha256_file
-from .signoff_base import input_set_digest
+from .signoff_input_set import member_set_digest
 
 
 def normalized_description(source: Mapping[str, Any]) -> str | None:
@@ -61,6 +62,27 @@ def attestation_block(
     return block
 
 
+def attestation_provenance(
+    klt_version: str, klayout_version: str | None, binding: Any
+) -> dict[str, Any]:
+    """The ``provenance`` block both ``--attest`` producers write.
+
+    ``klt_git_commit`` / ``klt_reinstall_spec`` (issue #8347) come from the
+    same ``klt_build_handle()`` every report envelope uses, in the same key
+    order, so an attestation names its build exactly like ``klt drc`` does:
+    ``None`` when the helper recovers none, never fabricated."""
+    git_commit, reinstall_spec = _provenance.klt_build_handle()
+    return {
+        "klt_version": klt_version,
+        "klt_git_commit": git_commit,
+        "klt_reinstall_spec": reinstall_spec,
+        "klayout_version": klayout_version,
+        "pdk": None,
+        "deck": None,
+        "input": binding,
+    }
+
+
 def input_binding(
     item: int,
     root: str,
@@ -72,9 +94,10 @@ def input_binding(
 
     Item 1 binds the whole input set (every source, every derived file and the
     inventory itself) through ``provenance.input.paths`` so editing any member
-    makes the manifest row ``stale_evidence``. A member that cannot be read is
-    left out: its ``present`` check already fails the attestation. Other items
-    bind the inventory alone."""
+    makes the manifest row ``stale_evidence``. An unreadable local file is
+    omitted. Git members bind their declared digest even when their blob
+    cannot be read. In either case the presence check fails at mint time.
+    Other items bind the inventory alone."""
     if item != 1:
         return (
             {
@@ -88,17 +111,20 @@ def input_binding(
         *(entry["path"] for entry in normalized["derived"]),
         inventory_rel,
     }
-    members: list[tuple[str, str]] = []
+    members: list[tuple[dict[str, str], str]] = []
     for path in sorted(member_paths, key=lambda value: value.encode("utf-8")):
         digest = sha256_file(os.path.join(root, path))
         if digest is not None:
-            members.append((path, f"sha256:{digest}"))
-    combined = input_set_digest(members)
+            members.append(({"path": path, "scope": "repo"}, f"sha256:{digest}"))
+    members.extend(
+        (location.binding(), f"sha256:{expected}")
+        for location, expected in sorted(normalized["git_sources"].items())
+    )
+    combined = member_set_digest(members)
     return (
         {
             "paths": [
-                {"path": {"path": path, "scope": "repo"}, "content_hash": digest}
-                for path, digest in members
+                {"path": path, "content_hash": digest} for path, digest in members
             ],
             "content_hash": combined,
         },

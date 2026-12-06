@@ -12,12 +12,13 @@ from datetime import datetime
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import _stub_subprocess_run, fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
     _capture,
+    _Clock,
     _FakeRunner,
     _install_fake_batch_transport,
     _launches,
@@ -30,12 +31,41 @@ from test_sim_batch import (
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
+_CAPACITY_WAIT_S = [None, 600]
+_PROVENANCE = {
+    "request": {"resolved": "batch", "source": "request", "requested": "batch"},
+    "env": {"resolved": "batch", "source": "env", "requested": "batch"},
+}
+_LOG = "  Measurements for Transient Analysis\n\nv                 =  1.00000e+00\n"
 
-def _harvest_run_fixture(tmp_path, monkeypatch, *, fail_second_shard):
-    """A run_sim-level sharded batch run over 4 units / 2 hosts against the
-    fake S3 transport, sharing one artifacts dir. The second shard's job
-    reports terminally failed when `fail_second_shard` (exit code 1), so the
-    first run ends partial: shard 0 collected, shard 1's units unrun."""
+
+def _must_not_dispatch(backend: str):
+    def guard(*args, **kwargs):
+        raise AssertionError(f"the {backend} backend must not be reached")
+
+    return guard
+
+
+def _harvest_run_fixture(
+    tmp_path,
+    monkeypatch,
+    *,
+    fail_second_shard,
+    max_launch_attempts=None,
+    host_default=False,
+    supplies=(1.6, 1.8, 2.0, 2.2),
+    hosts=2,
+):
+    """A run_sim-level sharded batch run over `len(supplies)` units / `hosts`
+    shards against the fake S3 transport, sharing one artifacts dir. The
+    second shard's job reports terminally failed when `fail_second_shard`
+    (exit code 1), so the first run ends partial: the other shards are
+    collected and that shard's units are unrun.
+
+    `host_default` (issue #8915) leaves the request with no `backend` field,
+    so only `$KLT_SIM_BACKEND=batch` selects the backend on both runs, and
+    swaps the `local` backend for a guard, so no corner runs on this host.
+    `run(outdir=...)` sends one run to another output directory."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -53,6 +83,8 @@ def _harvest_run_fixture(tmp_path, monkeypatch, *, fail_second_shard):
         return inner(argv, timeout_s)
 
     def _register_shard_report(argv, timeout_s):
+        if "launch" in argv and "--apply" not in argv:
+            return fake_completed(f"launch attempts: 0 of {max_launch_attempts}")
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
@@ -74,26 +106,47 @@ def _harvest_run_fixture(tmp_path, monkeypatch, *, fail_second_shard):
     _write_body(tmp_path)
     request = _batch_request(
         tmp_path,
-        corners={"supply_v": {"vdd": [1.6, 1.8, 2.0, 2.2]}, "temperature_c": [27]},
+        corners={"supply_v": {"vdd": list(supplies)}, "temperature_c": [27]},
     )
+    if max_launch_attempts is not None:
+        request["batch"]["max_launch_attempts"] = max_launch_attempts
+    if host_default:
+        del request["backend"]
+        monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+        monkeypatch.setitem(sim._BACKENDS, "local", _must_not_dispatch("local"))
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
 
-    def run(**kwargs):
-        return sim.run_sim(str(path), artifacts_dir=str(artifacts), hosts=2, **kwargs)
+    def run(outdir=None, **kwargs):
+        return sim.run_sim(
+            str(path), artifacts_dir=str(outdir or artifacts), hosts=hosts, **kwargs
+        )
 
     return runner, run, submitted, artifacts
 
 
-def test_run_sim_resume_harvests_a_retained_shard_map(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("capacity_wait_s", _CAPACITY_WAIT_S, ids=["plain", "capacity"])
+@pytest.mark.parametrize("host_default", [False, True], ids=["request", "env"])
+def test_run_sim_resume_harvests_a_retained_shard_map(
+    tmp_path, monkeypatch, capsys, host_default, capacity_wait_s
+):
     """Issue #5775 end to end: a partial sharded run without `--resume`
     writes no checkpoint, so the `--resume` rerun must harvest the retained
     shard map -- reusing the collected shard's units, submitting only the
-    outstanding ones, and merging the full matrix back in order."""
+    outstanding ones, and merging the full matrix back in order.
+
+    With `host_default` only `$KLT_SIM_BACKEND` names the backend on both
+    runs (issue #8915): the retained map keeps the resume on `batch`, with
+    or without `--wait-for-capacity`, instead of stepping back to `local`."""
     runner, run, submitted, artifacts = _harvest_run_fixture(
-        tmp_path, monkeypatch, fail_second_shard=True
+        tmp_path,
+        monkeypatch,
+        fail_second_shard=True,
+        max_launch_attempts=2,
+        host_default=host_default,
     )
-    first = run()
+    source = "env" if host_default else "request"
+    first = run(capacity_wait_s=capacity_wait_s)
     ids = [c["corner_id"] for c in first["corners"]]
     lost_ids = sorted(c["corner_id"] for c in first["corners"] if c["status"] != "pass")
     assert first["status"] == "error"
@@ -113,8 +166,10 @@ def test_run_sim_resume_harvests_a_retained_shard_map(tmp_path, monkeypatch, cap
     submitted.clear()
     launches_before = len(_launches(runner))
 
-    second = run(resume=True)
+    second = run(resume=True, capacity_wait_s=capacity_wait_s)
 
+    assert first["environment"]["backend"] == _PROVENANCE[source]
+    assert second["environment"]["backend"] == _PROVENANCE[source]
     # Only the two outstanding (unrun) units were submitted, as one 1-unit
     # shard each under hosts=2; the collected shard's job was never
     # re-submitted or re-launched.
@@ -126,6 +181,10 @@ def test_run_sim_resume_harvests_a_retained_shard_map(tmp_path, monkeypatch, cap
     assert second["environment"]["resume"]["resumed_corners"] == 2
     assert second["environment"]["models_lib_sha256_scope"] == "client"
     fleet = second["environment"]["remote"]["fleet"]
+    # The fake serves a legacy uncapped contract for the recovered job.
+    assert "max_launch_attempts" not in fleet[0]
+    assert [entry["max_launch_attempts"] for entry in fleet[1:]] == [2, 2]
+    assert "max_launch_attempts" not in second["environment"]["remote"]
     summary = second["environment"]["remote"]["run"]
     assert summary["declared_hosts"] == 2
     assert summary["rounds"] == 2
@@ -153,25 +212,39 @@ def test_run_sim_resume_harvests_a_retained_shard_map(tmp_path, monkeypatch, cap
     assert not (artifacts / "checkpoint.json").exists()
 
 
+@pytest.mark.parametrize("capacity_wait_s", _CAPACITY_WAIT_S, ids=["plain", "capacity"])
+@pytest.mark.parametrize("host_default", [False, True], ids=["request", "env"])
 def test_run_sim_resume_with_every_shard_done_dispatches_nothing(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, host_default, capacity_wait_s
 ):
     """The all-done edge of the harvest (issue #5775): the first run ended
     partial with the map retained, and by the time `--resume` runs every
     recorded job is terminal -- so the harvest covers the whole matrix, the
-    dispatch set is empty, and the rerun is equivalent to a plain attach."""
+    dispatch set is empty, and the rerun is equivalent to a plain attach.
+
+    Under the host default alone (issue #8915) an empty dispatch set is the
+    single-unit case too, and the fully harvested map still launches nothing."""
     runner, run, submitted, artifacts = _harvest_run_fixture(
-        tmp_path, monkeypatch, fail_second_shard=True
+        tmp_path,
+        monkeypatch,
+        fail_second_shard=True,
+        max_launch_attempts=2,
+        host_default=host_default,
     )
-    first = run()
+    source = "env" if host_default else "request"
+    first = run(capacity_wait_s=capacity_wait_s)
     ids = [c["corner_id"] for c in first["corners"]]
     lost_ids = {c["corner_id"] for c in first["corners"] if c["status"] != "pass"}
     assert len(lost_ids) == 2
     manifest_path = artifacts / sb.BATCH_SHARDS_FILENAME
+    shards = json.loads(manifest_path.read_text())["shards"]
+    for shard in shards:
+        runner.queue(
+            f"/{shard['job_id']}/job.json -",
+            fake_completed(json.dumps({"cmd": "true", "max_launch_attempts": 2})),
+        )
     failed_job = next(
-        entry["job_id"]
-        for entry in json.loads(manifest_path.read_text())["shards"]
-        if entry["state"] != "collected"
+        entry["job_id"] for entry in shards if entry["state"] != "collected"
     )
     # The interrupted shard's job later finished on the fleet (the fleet has
     # no cancel): its status now reads done, persistently.
@@ -187,8 +260,9 @@ def test_run_sim_resume_with_every_shard_done_dispatches_nothing(
     submitted.clear()
     launches_before = len(_launches(runner))
 
-    second = run(resume=True)
+    second = run(resume=True, capacity_wait_s=capacity_wait_s)
 
+    assert second["environment"]["backend"] == _PROVENANCE[source]
     summary = second["environment"]["remote"]["run"]
     assert summary["rounds"] == 2 and summary["observed_launched_jobs"] == 2
     assert summary["complete"] and summary["completed_units"] == 4
@@ -203,6 +277,8 @@ def test_run_sim_resume_with_every_shard_done_dispatches_nothing(
     assert second["environment"]["resume"]["resumed_corners"] == 4
     assert second["environment"]["models_lib_sha256_scope"] == "client"
     fleet = second["environment"]["remote"]["fleet"]
+    assert [entry["max_launch_attempts"] for entry in fleet] == [2, 2]
+    assert second["environment"]["remote"]["max_launch_attempts"] == 2
     assert [entry["job_id"] for entry in fleet] == [
         entry["job_id"] for entry in first["environment"]["remote"]["fleet"]
     ]
@@ -220,6 +296,95 @@ def test_run_sim_resume_with_every_shard_done_dispatches_nothing(
     )
     assert not manifest_path.exists()
     assert not (artifacts / "checkpoint.json").exists()
+
+
+@pytest.mark.parametrize("capacity_wait_s", _CAPACITY_WAIT_S, ids=["plain", "capacity"])
+def test_env_selected_resume_keeps_a_single_outstanding_unit_on_batch(
+    tmp_path, monkeypatch, capsys, capacity_wait_s
+):
+    """Issue #8915, the yield after the harvest: one unit does not repay a
+    Spot boot for a *fresh* run, but the last unit of a batch run is still
+    dispatched on `batch` -- the host default must not pull it back onto the
+    submitting host once the retained map has identified the recovery path.
+    Three 1-unit shards; the failed one leaves exactly one unit outstanding."""
+    runner, run, submitted, artifacts = _harvest_run_fixture(
+        tmp_path,
+        monkeypatch,
+        fail_second_shard=True,
+        host_default=True,
+        supplies=(1.6, 1.8, 2.0),
+        hosts=3,
+    )
+    first = run(capacity_wait_s=capacity_wait_s)
+    lost_ids = sorted(c["corner_id"] for c in first["corners"] if c["status"] != "pass")
+    assert len(lost_ids) == 1
+    assert (artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+    submitted.clear()
+    launches_before = len(_launches(runner))
+
+    second = run(resume=True, capacity_wait_s=capacity_wait_s)
+
+    assert second["environment"]["backend"] == _PROVENANCE["env"]
+    assert submitted == [lost_ids]  # one 1-unit job, submitted to the fleet
+    assert len(_launches(runner)) == launches_before + 1
+    assert [c["corner_id"] for c in second["corners"]] == [
+        c["corner_id"] for c in first["corners"]
+    ]
+    assert all(c["status"] == "pass" for c in second["corners"])
+    assert second["environment"]["resume"]["resumed_corners"] == 2
+    assert "harvested 2 already-completed unit(s) from 2 shard(s)" in (
+        capsys.readouterr().err
+    )
+
+
+def test_checkpoint_only_resume_stays_local_under_a_batch_host_default(
+    tmp_path, monkeypatch
+):
+    """Issue #8915's control: only retained *batch* state selects the batch
+    recovery path. An output directory that holds a local checkpoint and no
+    shard map, receipt or completion record resumes on this host, where its
+    checkpointed corners were computed. The setup run names `local` itself:
+    with nothing to resume yet, `options.resume` alone goes to `batch`
+    (issue #8949)."""
+    monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+    monkeypatch.setitem(sim._BACKENDS, "batch", _must_not_dispatch("batch"))
+    _write_body(tmp_path)
+    path = _write_request(
+        tmp_path,
+        {
+            "netlist": "body.spice",
+            "corners": {"temperature_c": [-40, 27, 125]},
+            "analysis": {"kind": "tran", "args": "1n 1u"},
+            "measurements": [{"name": "v", "spice": ".meas tran v FIND v(out) AT=1u"}],
+            "options": {"resume": True, "wall_clock_budget_s": 1},
+        },
+    )
+    _stub_subprocess_run(monkeypatch, log_text=_LOG)
+    stub_run = sim.subprocess.run
+    clock = _Clock()
+    monkeypatch.setattr(sim, "time", clock)
+
+    def timed_run(cmd, **kwargs):
+        result = stub_run(cmd, **kwargs)
+        if "-o" in cmd:
+            clock.sleep(2)  # The first corner finishes after the budget expires.
+        return result
+
+    monkeypatch.setattr(sim.subprocess, "run", timed_run)
+    artifacts = tmp_path / "artifacts"
+    first = sim.run_sim(str(path), artifacts_dir=str(artifacts), backend="local")
+    assert [c["status"] for c in first["corners"]] == ["pass", "error", "error"]
+    assert [entry.name for entry in artifacts.iterdir()] == ["checkpoint.json"]
+
+    second = sim.run_sim(str(path), artifacts_dir=str(artifacts), budget_s=3600)
+
+    assert second["environment"]["backend"] == {
+        "resolved": "local",
+        "source": "env",
+        "requested": "batch",
+    }
+    assert second["environment"]["resume"]["resumed_corners"] == 1
+    assert [c["status"] for c in second["corners"]] == ["pass", "pass", "pass"]
 
 
 @pytest.mark.parametrize("legacy", ["missing", "malformed"])

@@ -152,6 +152,7 @@ from ..signoff_generator_batch import (
     GeneratorExecution,
     resolve_execution,
 )
+from ..signoff_git_source import member_label
 from ..signoff_grouped_citations import print_group_coverage as _print_group_coverage
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
@@ -176,11 +177,10 @@ from .signoff_tier_text import (
     _print_partition_boundary,
     _print_structural_rows,
     input_verified_statement,
+    print_unverified_graded_citations,
     print_upstream_source,
 )
-from .signoff_tier_text import (
-    status_marker as _status_marker,
-)
+from .signoff_tier_text import status_marker as _status_marker
 
 EXIT_PASS = 0
 EXIT_FAIL = 3
@@ -489,9 +489,7 @@ def _print_binding_members(members: list[dict] | None) -> None:
     """Print each member of a set-bound generic citation (issue #3044) with
     its verification status, so a drifted member is named on the row."""
     for member in members or []:
-        path = member.get("path")
-        if isinstance(path, dict):
-            path = path.get("path")
+        path = member_label(member.get("path"))
         print(f"        member {path}: {member.get('status')}")
 
 
@@ -678,6 +676,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
         _print_justified_gaps(item)
         _print_structural_rows(item)
         _print_group_coverage(item)
+        print_unverified_graded_citations(item)
         print_corner_box(item)
         citation = item["citation"]
         if citation:

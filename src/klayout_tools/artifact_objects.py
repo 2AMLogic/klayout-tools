@@ -97,6 +97,7 @@ from .artifact_verify import RATE_LIMIT_TOTAL_WAIT_S as RATE_LIMIT_TOTAL_WAIT_S
 from .artifact_verify import URI_SCHEME as URI_SCHEME
 from .artifact_verify import Presigned as Presigned
 from .artifact_verify import entry_problems as entry_problems
+from .artifact_verify import progress_to_stderr as progress_to_stderr
 from .artifact_verify import resolve_broker as resolve_broker
 from .artifact_verify import target_for_entry as target_for_entry
 from .artifact_verify import verify_manifest as verify_manifest
@@ -363,6 +364,8 @@ def fetch_to(
     directory = (
         os.path.dirname(os.path.abspath(output)) if isinstance(output, str) else None
     )
+    if directory is not None:
+        os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".klt-artifact-", suffix=".part", dir=directory)
     try:
         with os.fdopen(fd, "wb") as handle:

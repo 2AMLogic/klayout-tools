@@ -26,6 +26,9 @@ example ``v = -v(a)*i(vs)*1e12`` to keep femtowatt hold power above
 ``vntol``) can make ngspice abort at the *initial* timepoint ("Timestep too
 small; initial timepoint: trouble with node ..."), which this form cannot
 trigger.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Sign convention and integration method
 --------------------------------------
@@ -95,17 +98,13 @@ def energy_measurements(
 def validate_energy_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].energy`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'energy' must be an object, e.g. "
-            '{"source": "vdd", "voltage": "v(a)"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown energy key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="energy",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"source": "vdd", "voltage": "v(a)"}',
+    )
     source = body.get("source")
     if not isinstance(source, str) or not _SOURCE_RE.match(source):
         raise SimError(
@@ -229,22 +228,11 @@ def integrate_energy(
     trapezoidal rule described in the module docstring. Requires ``scale``
     ascending with at least two samples and a window inside it."""
     count = min(len(scale), len(voltage), len(current))
-    if count < 2:
-        return EnergyOutcome(error="fewer than two samples")
-    lo = scale[0] if start is None else start
-    hi = scale[count - 1] if stop is None else stop
-    slack = sim_window.EDGE_TOLERANCE * max(
-        abs(scale[count - 1] - scale[0]), abs(hi), 1e-30
+    lo, hi, error = sim_window.resolve_sample_window(
+        scale, count, start=start, stop=stop
     )
-    if lo < scale[0] - slack or hi > scale[count - 1] + slack:
-        return EnergyOutcome(
-            error=(
-                f"window [{lo!r}, {hi!r}] s is outside the saved samples "
-                f"[{scale[0]!r}, {scale[count - 1]!r}] s"
-            )
-        )
-    if not hi > lo:
-        return EnergyOutcome(error=f"window [{lo!r}, {hi!r}] s is empty")
+    if error is not None:
+        return EnergyOutcome(error=error)
     outcome = EnergyOutcome(start=lo, stop=hi)
     for index in range(1, count):
         t0, t1 = scale[index - 1], scale[index]
@@ -294,13 +282,14 @@ def extract_corner_energy(
     """``{position in measurements_spec: outcome}`` for every energy entry of
     one finished corner, read from the rawfiles :func:`control_lines` asked
     ngspice to write. Never raises: an unreadable or missing rawfile becomes
-    that measurement's own ``error``."""
+    that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_energy,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

@@ -563,3 +563,53 @@ per-shuttle triage, and job provenance. Report campaign spend from the fleet
 billing records alongside these outputs. Script wall seconds exclude instance
 startup. Cross-reference existing tool defects such as #5893 when reviewing
 the triage drafts.
+
+#### Campaign record, November 25–26, 2026
+
+The first campaign ran the catalogue as five shards (`--count 5`, shard
+arguments `run I/5 --timeout-s 300`) rather than the four in the example
+above. With four, two shards plan to the full 7200 seconds; with five, each
+plans to at most 6000. Every job allowed one paid launch. Spot reclaimed
+two of the five original jobs before they wrote output. Each had used its
+one paid launch, so both shards were resubmitted under new group IDs from
+the same commit and source archive. Seven paid launches produced all 216
+stage records. The outcomes,
+per-design durations, provenance, cost estimates and defect links are in
+[`docs/reports/tt-gf180mcu-corpus-run.md`](../../docs/reports/tt-gf180mcu-corpus-run.md).
+
+## Tiny Tapeout synthesis benchmark (Epic #520 Phases 2 and 3)
+
+The Phase 2 data and its attribution are checked in here. They are digests
+and counts, not vendored design source.
+
+- `tt06_sky130_sample.json` pins the four `tt06` sky130A designs and the
+  clock rate the shuttle index records for each.
+- `tt06_sky130_attribution.json` records each design's title and author.
+- `tt_sky130_baseline.json` records the baseline instance counts, cell
+  areas, worst setup slack where the indexed clock gives one, and the tool
+  pins.
+- `tt_sky130_optimized.json` records the proof-gated result of one ABC
+  configuration per design, or the reason the design is excluded, with
+  the setup slack beside the area.
+- `tt_sky130_wide_sample.json` is the wide sample of issue #8183: the 40
+  designs a seeded draw (`klt-tt-wide-v1`) takes from the pinned `tt06` and
+  `tt07` indexes, each with its shuttle, repository, pinned commit, title,
+  author, tiles and analog pins, plus the draw rule and index hashes.
+- `tt_sky130_wide_baseline.json` records the wide baseline: instance count,
+  area, source digest and license per measured design, the exclusion reason
+  per excluded design, the distribution of count and area, and the tool pins.
+- `tt_sky130_authors.json` records each design's authors' submitted
+  synthesis figures beside klt's default result, with the signed
+  differences, or the reason the design is excluded.
+- `synth_recipes/` records the recipe set the sweep compares: a manifest
+  with one ABC script file and its SHA-256 per recipe, plus the default
+  flow, which carries no script. Recipe one is the configuration of
+  `tt_sky130_optimized.json`.
+- `tt_sky130_recipes.json` records the proof-gated result of every recorded
+  recipe per design and the recipe with the smallest proven mapped area.
+
+[`docs/guides/tinytapeout-benchmark.md`](../../docs/guides/tinytapeout-benchmark.md)
+is the harness README: the exact commands, pins and tool versions that
+reproduce a reported number, the attribution of every design, and the status
+of the upstream offers. `tests/test_tt_benchmark_attribution.py` keeps that
+page and these files in agreement.

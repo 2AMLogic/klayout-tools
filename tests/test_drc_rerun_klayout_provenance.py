@@ -51,7 +51,7 @@ def _stub_klayout(monkeypatch) -> None:
     """``klayout -v`` answers a version; any other call is a deck launch that
     writes a finding-free report."""
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         report = next(a for a in cmd if a.startswith("report=")).split("=", 1)[1]
@@ -108,7 +108,7 @@ def test_fresh_report_carries_the_fields_this_test_depends_on(
     """Guard against the regression tests below passing vacuously: the report
     must actually carry the two newly populated surfaces."""
     _, report = _committed_report(tmp_path, monkeypatch, capsys)
-    assert report["environment"].keys() == {"klayout_binary"}
+    assert report["environment"].keys() == {"klayout_binary", "klayout_binary_sha256"}
     assert "klayout_module_version" in report["provenance"]
 
 
@@ -140,9 +140,9 @@ def _divergent_host(monkeypatch) -> None:
     and only the *application* agrees with the build."""
     from klayout_tools import _provenance, build_identity
 
-    monkeypatch.setattr(_provenance, "_klayout_version", lambda: "0.30.13")
+    monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.13")
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.12"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.12"
     )
 
 

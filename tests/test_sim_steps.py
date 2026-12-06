@@ -1113,7 +1113,7 @@ def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch):
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
     analysis, specs = _resolve(request)
-    points = sim._expand_corners(request["corners"], [])
+    points = sim.expand_corners(request["corners"], [])
     fingerprint = sim._checkpoint_fingerprint(
         netlist_path=str(body),
         models_lib=None,
@@ -1296,41 +1296,44 @@ def test_optional_true_is_refused_in_step_and_derived_measurements():
 _NOISE_BODY = "V1 in 0 dc 0 ac 1\nR1 in out 1k\nR2 out 0 2k\n"
 
 
-def _noise_request(**overrides) -> dict:
-    """Two `noise` solves with a different `R2`, one spectrum point of each
-    plus a derived ratio -- the thermal noise of the divider differs."""
-    step = {
+def _nz(name: str, qty: str = "onoise", **kw) -> dict:
+    return {"name": name, "noise": {"quantity": qty, **kw}}
+
+
+def _noise_request(**kw) -> dict:
+    """Two `noise` solves with different `R2` values and spectrum reads."""
+    s = {
         "analysis": {"kind": "noise", "args": "v(out) V1 dec 3 10 1e5"},
         "measurements": [{"name": "tot", "expr": "onoise_total"}],
     }
-    request = {
-        "netlist": "body.spice",
-        "analysis_steps": [
-            {"name": "a", "alter": {"R2": 2000}, **copy.deepcopy(step)},
-            {"name": "b", "alter": {"R2": 8000}, **copy.deepcopy(step)},
-        ],
-        "measurements": [
-            {"name": "a_spot", "expr": "a.spectrum.onoise_spectrum[1]"},
-            {"name": "b_spot", "expr": "b.spectrum.onoise_spectrum[1]"},
-        ],
-    }
-    request.update(overrides)
-    return request
+    a, b = (
+        {"name": "a", "alter": {"R2": 2000}, **copy.deepcopy(s)},
+        {"name": "b", "alter": {"R2": 8000}, **copy.deepcopy(s)},
+    )
+    m = [
+        {"name": "a_spot", "expr": "a.spectrum.onoise_spectrum[1]"},
+        {"name": "b_spot", "expr": "b.spectrum.onoise_spectrum[1]"},
+    ]
+    return {"netlist": "body.spice", "analysis_steps": [a, b], "measurements": m, **kw}
 
 
 def test_spectrum_reference_rewrites_to_the_steps_own_spectrum_plot():
-    analysis, specs = _resolve(_noise_request())
-    a_spot = next(s for s in specs if s["name"] == "a_spot")
-    b_spot = next(s for s in specs if s["name"] == "b_spot")
-    assert a_spot["deck_lines"][0] == (
-        "let a_spot = {$klt_plot_0_spectrum}.onoise_spectrum[1]"
+    req = _noise_request()
+    req["analysis_steps"][0]["measurements"].append(
+        _nz("ib", "inoise", band_hz=[100, 1000])
     )
-    assert b_spot["deck_lines"][0] == (
-        "let b_spot = {$klt_plot_1_spectrum}.onoise_spectrum[1]"
-    )
-    assert a_spot["spectrum_steps"] == ["a"]
-    # Provenance fields are unchanged: a spectrum read is not a step result.
-    assert sim_steps.measurement_provenance(a_spot) == {"derived_from": []}
+    req["measurements"].append({"name": "af", "expr": "a.spectrum.frequency[1]"})
+    analysis, specs = _resolve(req)
+    by = {s["name"]: s for s in specs}
+    p0, p1 = "{$klt_plot_0_spectrum}", "{$klt_plot_1_spectrum}"
+    assert by["a_spot"]["deck_lines"][0] == f"let a_spot = {p0}.onoise_spectrum[1]"
+    assert by["b_spot"]["deck_lines"][0] == f"let b_spot = {p1}.onoise_spectrum[1]"
+    assert by["af"]["deck_lines"][0] == f"let af = {p0}.frequency[1]"
+    ib = by["a.ib"]["deck_lines"]
+    assert any(f"{p0}.frequency" in ln for ln in ib[:-3])
+    assert ib[-2:] == ["let a__ib = ib", "print a__ib"]
+    assert by["a_spot"]["spectrum_steps"] == ["a"]
+    assert sim_steps.measurement_provenance(by["a_spot"]) == {"derived_from": []}
     lines = sim_steps.control_lines(analysis, specs)
     assert lines.count("set klt_plot_0_spectrum = $klt_pa0") == 1
     assert lines.count("set klt_plot_1_spectrum = $klt_pa1") == 1
@@ -1339,22 +1342,20 @@ def test_spectrum_reference_rewrites_to_the_steps_own_spectrum_plot():
     )
 
 
-def test_spectrum_capture_only_for_referenced_noise_steps():
-    request = _noise_request()
-    request["measurements"] = [request["measurements"][1]]
-    analysis, specs = _resolve(request)
-    lines = sim_steps.control_lines(analysis, specs)
+def test_spectrum_capture_follows_referenced_and_local_noise_consumers():
+    only_b = [{"name": "s", "expr": "b.spectrum.inoise_spectrum[0]"}]
+    _, specs = _resolve(_noise_request(measurements=only_b))
+    assert specs[-1]["spectrum_steps"] == ["b"]
+    lines = sim_steps.control_lines(*_resolve(_noise_request(measurements=only_b)))
     assert "set klt_plot_1_spectrum = $klt_pa1" in lines
     assert not any("klt_plot_0_spectrum" in line for line in lines)
-
-
-def test_decks_without_spectrum_references_are_unchanged():
-    request = _noise_request()
-    request["measurements"] = [{"name": "t", "expr": "a.tot - b.tot"}]
-    analysis, specs = _resolve(request)
-    assert not any(
-        "spectrum" in line for line in sim_steps.control_lines(analysis, specs)
-    )
+    local = _noise_request(measurements=[])
+    local["analysis_steps"][0]["measurements"] = [_nz("vn", "inoise", at_hz=100.0)]
+    lines = sim_steps.control_lines(*_resolve(local))
+    assert "set klt_plot_0_spectrum = $klt_pa0" in lines
+    assert not any("klt_plot_1_spectrum" in line for line in lines)
+    plain = _noise_request(measurements=[{"name": "t", "expr": "a.tot - b.tot"}])
+    assert not any("spectrum" in ln for ln in sim_steps.control_lines(*_resolve(plain)))
 
 
 def test_step_named_spectrum_and_measurement_named_spectrum_do_not_collide():
@@ -1373,24 +1374,19 @@ def test_step_named_spectrum_and_measurement_named_spectrum_do_not_collide():
     "expr, match",
     [
         ("lo.spectrum.onoise_spectrum[1]", r"step 'lo' runs 'op', not 'noise'"),
-        ("a.spectrum.vout[1]", r"'vout' is not a noise spectrum vector of step 'a'"),
+        ("a.spectrum.vout[1]", r"'vout' is not a noise spectrum vector.*frequency"),
         ("a.other.onoise_spectrum[1]", r"only three-part step reference"),
-        ("zz.spectrum.onoise_spectrum[1]", r"'zz' is not an earlier step"),
+        ("zz.spectrum.frequency[1]", r"'zz' is not an earlier step"),
     ],
 )
 def test_invalid_spectrum_references_are_refused(expr, match):
     request = _noise_request()
-    request["analysis_steps"].insert(
-        0,
-        {
-            "name": "lo",
-            "analysis": {"kind": "op", "args": ""},
-            "measurements": [{"name": "vout", "expr": "v(out)"}],
-        },
-    )
+    lo = {"name": "lo", "analysis": {"kind": "op", "args": ""}}
+    request["analysis_steps"].insert(0, lo)
     request["measurements"] = [{"name": "bad", "expr": expr}]
-    with pytest.raises(sim.SimError, match=match):
+    with pytest.raises(sim.SimError, match=match) as exc:
         _resolve(request)
+    assert "'bad'" in str(exc.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -1569,48 +1565,48 @@ def test_invalid_intermediates_are_refused(mutate, match):
         _resolve(request)
 
 
-def test_spectrum_reference_is_a_valid_sole_input_of_a_derived_measurement():
-    # No `<step>.<meas>` reference at all: the spectrum read alone qualifies.
-    request = _noise_request()
-    request["measurements"] = [{"name": "s", "expr": "b.spectrum.inoise_spectrum[0]"}]
-    _, specs = _resolve(request)
-    assert specs[-1]["spectrum_steps"] == ["b"]
-
-
 def test_failed_noise_step_never_grades_its_spectrum_dependents():
-    request = _noise_request()
-    log = _step_log(
-        steps=2,
-        failed=(1,),
-        values={"a__tot": 1.0, "a_spot": 1.0, "b_spot": 9.0},
+    req = _noise_request()
+    for step in req["analysis_steps"]:
+        step["measurements"].append(_nz("vn", at_hz=100))
+    req["measurements"].append(
+        {"name": "via_b", "expr": "b.vn + b.spectrum.frequency[1]"}
     )
-    results, diagnostics, _ = _grade(request, log)
-    by_name = {r["name"]: r for r in results}
-    assert by_name["a_spot"]["value"] == 1.0
-    assert by_name["b_spot"]["value"] is None
-    assert by_name["b_spot"]["status"] == "error"
-    unavailable = [d for d in diagnostics if d["code"] == "derived_input_unavailable"]
-    assert len(unavailable) == 1
-    assert "b_spot" in unavailable[0]["message"]
-    assert "b.spectrum" in unavailable[0]["message"]
+    vals = dict(a__tot=1.0, a__vn=2.0, b__vn=9.0, a_spot=1.0, b_spot=9.0, via_b=9.0)
+    results, diags, _ = _grade(req, _step_log(steps=2, failed=(1,), values=vals))
+    by = {r["name"]: r for r in results}
+    assert (by["a.vn"]["value"], by["a_spot"]["value"]) == (2.0, 1.0)
+    for bad in ("b.vn", "b_spot", "via_b"):
+        assert by[bad]["value"] is None and by[bad]["status"] == "error"
+    msgs = [d["message"] for d in diags if d["code"] == "derived_input_unavailable"]
+    assert any("b.vn" in m and "b.spectrum" in m for m in msgs)
 
 
 @_SKIP_NO_NGSPICE
 def test_real_ngspice_two_noise_steps_read_their_own_spectrum(tmp_path):
     _write_body(tmp_path, _NOISE_BODY)
-    request = _noise_request()
-    report = sim.run_sim(str(_write_request(tmp_path, request)))
-    corner = report["corners"][0]
+    req = _noise_request()
+    a, b = req["analysis_steps"]
+    a["analysis"]["args"] = "v(out) V1 dec 10 10 1e5"
+    a["measurements"].append({"name": "itot", "expr": "inoise_total"})
+    a["measurements"].append(_nz("ib", "inoise", band_hz=[137, 4321]))
+    b["analysis"]["args"] = "v(out) V1 lin 5 250 1250"
+    b["measurements"].append(_nz("osp", at_hz=500))
+    b["measurements"].append({"name": "fa", "expr": "a.spectrum.frequency[10]"})
+    b["measurements"].append({"name": "from_a", "expr": "a.ib * 2"})
+    req["measurements"].append({"name": "fa_top", "expr": "a.spectrum.frequency[20]"})
+    req["measurements"].append({"name": "fb_top", "expr": "b.spectrum.frequency[1]"})
+    corner = sim.run_sim(str(_write_request(tmp_path, req)))["corners"][0]
     assert corner["status"] == "pass", corner["diagnostics"]
-    values = {m["name"]: m["value"] for m in corner["measurements"]}
-    assert values["a_spot"] is not None
-    assert values["b_spot"] is not None
-    # Flat thermal noise of R1 || R2 (27 C): each step reads its own solve,
-    # never the previous step's.
+    v = {m["name"]: m["value"] for m in corner["measurements"]}
+    assert (v["b.fa"], v["fa_top"], v["fb_top"]) == pytest.approx(
+        (100.0, 1000.0, 500.0)
+    )
+    assert v["b.from_a"] == pytest.approx(2 * v["a.ib"])
+    assert v["b.osp"] == pytest.approx(v["b_spot"], rel=1e-6)
     for step, r2 in (("a", 2000.0), ("b", 8000.0)):
-        r_par = 1000.0 * r2 / (1000.0 + r2)
-        expected = (4 * 1.380649e-23 * 300.15 * r_par) ** 0.5
-        assert values[f"{step}_spot"] == pytest.approx(expected, rel=1e-3)
+        expected = (4 * 1.380649e-23 * 300.15 * (1000.0 * r2 / (1000.0 + r2))) ** 0.5
+        assert v[f"{step}_spot"] == pytest.approx(expected, rel=1e-3)
 
 
 @_SKIP_NO_NGSPICE
@@ -1691,7 +1687,6 @@ _TRAN = '(kind "tran")'
         ("search", {}, "for a bisection/threshold-search measurement"),
         ("optional", True, "for a measurement that may legitimately be absent"),
         ("cycle_mean", {}, f"{_TRAN} for a cycle-aligned mean"),
-        ("noise", {}, '(kind "noise") for a noise-spectrum measurement'),
     ],
 )
 def test_refuse_unsupported_message_is_stable(key, value, tail):

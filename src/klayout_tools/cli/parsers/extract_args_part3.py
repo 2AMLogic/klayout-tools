@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import argparse
 
-from ... import extract_batch, netlist_batch
+from ... import _batch_tree, extract_batch
+from .._extract_passthrough_args import add_shared_arg
 
 
 def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
@@ -58,12 +59,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--deck-option",
-        dest="deck_options",
-        action="append",
-        default=None,
-        metavar="KEY=VALUE",
         help=(
             "select a caller-visible flavour of a deck's shared-geometry "
             "device family (issue #595), as KEY=VALUE; repeatable. Today's "
@@ -81,12 +79,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "flavour' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--label-layer",
-        dest="label_layers",
-        action="append",
-        default=None,
-        metavar="ROLE=LAYER/DATATYPE",
         help=(
             "read net/pin name text for one label ROLE from the given GDS "
             "layer/datatype instead of the one this --deck's curated default "
@@ -114,12 +109,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "deck's label layers' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--device-model",
-        dest="device_models",
-        action="append",
-        default=None,
-        metavar="CLASS=SUBCKT",
         help=(
             "with --pdk/--pdk-root, write the bipolar device CLASS as an `X` "
             "call to the named PDK subcircuit SUBCKT (issue #4234), "
@@ -134,12 +126,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "docs/cli/extract.md."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--device-param",
-        dest="device_params",
-        action="append",
-        default=None,
-        metavar="CLASS:PARAM=NAME[:SUFFIX]",
         help=(
             "with --engine klayout-runset, carry the measured KLayout "
             "parameter PARAM of device CLASS onto every `X` call of that "
@@ -415,7 +404,7 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "uploaded as the job's input tree (default: the layout's git "
             "checkout). The layout must be a tracked file under it; the "
             f"uncompressed total is capped at "
-            f"{netlist_batch.MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
+            f"{_batch_tree.MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
         ),
     )
     extract_parser.add_argument(

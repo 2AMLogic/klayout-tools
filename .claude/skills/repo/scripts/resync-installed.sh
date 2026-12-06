@@ -33,7 +33,6 @@
 #     at install time never had this file, and a resync must not start adding it
 #     — and never when the operator opted out with `install.sh --no-guard`,
 #     recorded as "guardHook": "disabled" and preserved on every re-stamp, repo#557)
-#   .claude/skills/repo/scripts/repo-remote.sh          <- scripts/repo/repo-remote.sh
 #   .claude/skills/repo/scripts/repo-scrub-forks.sh     <- scripts/repo/repo-scrub-forks.sh
 #   .claude/skills/repo/scripts/resync-installed.sh     <- scripts/repo/resync-installed.sh
 #   .claude/commands/repo/<cmd>.md                      <- commands/repo/<cmd>.md
@@ -97,7 +96,10 @@
 #   2. .claude/skills/repo/.install-local.json -> "source" (the gitignored,
 #      machine-local sidecar).
 #   3. install-metadata.json -> "source" (pre-split installs embedded it inline).
-#   4. Otherwise: error. A source clone is required — this script refreshes FROM
+#   4. When TARGET is a linked git worktree: the PRIMARY checkout's
+#      .claude/skills/repo/.install-local.json -> "source" (primary found via
+#      git rev-parse --git-common-dir; a worktree never has the gitignored sidecar).
+#   5. Otherwise: error. A source clone is required — this script refreshes FROM
 #      something; it cannot invent the new bytes.
 #
 # ATOMIC WRITES + DEFERRED SELF-UPDATE: every file is written by rendering into a
@@ -253,13 +255,27 @@ else
     SOURCE_ROOT="$(json_string "$METADATA" source)"
     [[ -n "$SOURCE_ROOT" ]] && SOURCE_ORIGIN="legacy inline field (install-metadata.json)"
   fi
+  if [[ -z "$SOURCE_ROOT" ]]; then
+    # A linked worktree never has the gitignored sidecar; the primary checkout
+    # (where install.sh ran) does. Any failure here just falls through.
+    PRIMARY_ROOT=""
+    if COMMON_DIR="$(git -C "$TARGET" rev-parse --git-common-dir 2>/dev/null)" && [[ -n "$COMMON_DIR" ]]; then
+      [[ "$COMMON_DIR" == /* ]] || COMMON_DIR="$TARGET/$COMMON_DIR"
+      PRIMARY_ROOT="$(cd "$COMMON_DIR/.." 2>/dev/null && pwd -P)" || PRIMARY_ROOT=""
+    fi
+    if [[ -n "$PRIMARY_ROOT" && "$PRIMARY_ROOT" != "$TARGET" \
+          && -f "$PRIMARY_ROOT/.claude/skills/repo/.install-local.json" ]]; then
+      SOURCE_ROOT="$(json_string "$PRIMARY_ROOT/.claude/skills/repo/.install-local.json" source)"
+      [[ -n "$SOURCE_ROOT" ]] && SOURCE_ORIGIN="sidecar in primary checkout ($PRIMARY_ROOT)"
+    fi
+  fi
 fi
 
 if [[ -z "$SOURCE_ROOT" ]]; then
   # This is exactly the repo#96 signature /repo:update-tools reports: installed
   # here once, but the machine-local pointer is gone (typically deleted by
   # pulling a commit that untracked it).
-  die "Source clone unknown: no --source given, no $SIDECAR, and no legacy inline 'source' in install-metadata.json.
+  die "Source clone unknown: no --source given, no $SIDECAR, no legacy inline 'source' in install-metadata.json, and no sidecar in a primary checkout (when run from a linked worktree).
        Pass --source /path/to/repo-skills, or re-run that clone's install.sh once to regenerate the sidecar."
 fi
 
@@ -292,6 +308,15 @@ if [[ -f "$SOURCE_ROOT/lib/codex-skill.sh" ]]; then
   # shellcheck source=../../lib/codex-skill.sh
   source "$SOURCE_ROOT/lib/codex-skill.sh"
   CODEX_EMITTER=true
+fi
+
+# Legacy retirement removes paths by name and silently ignores extra arguments.
+# Check the source API before syncing anything, including this updater itself.
+if [[ -f "$SOURCE_ROOT/lib/retired-files.sh" ]]; then
+  # shellcheck source=../../lib/retired-files.sh
+  source "$SOURCE_ROOT/lib/retired-files.sh"
+  declare -F retire_owned_installed_files >/dev/null ||
+    die "The source cannot verify ownership of retired files. Update the source clone and retry."
 fi
 
 # The post-refresh gitignore sweep — requirement C9 of INSTALLER-CONTRACT.md,
@@ -419,7 +444,6 @@ if [[ "$GUARD_HOOK_INSTALLED" == true ]]; then
   plan "hooks/repo/guard-destructive.sh"      ".claude/skills/repo/hooks/guard-destructive.sh"  1
 fi
 plan "hooks/repo/session-start-handoff.sh"  ".claude/skills/repo/hooks/session-start-handoff.sh" 1
-plan "scripts/repo/repo-remote.sh"          ".claude/skills/repo/scripts/repo-remote.sh"      1
 plan "scripts/repo/repo-scrub-forks.sh"     ".claude/skills/repo/scripts/repo-scrub-forks.sh" 1
 plan "scripts/repo/repo-org-policy.py"      ".claude/skills/repo/scripts/repo-org-policy.py" 1
 plan "scripts/repo/repo-optimize-ci.py"     ".claude/skills/repo/scripts/repo-optimize-ci.py" 1
@@ -432,8 +456,20 @@ plan "scripts/repo/repo-optimize-ci.py"     ".claude/skills/repo/scripts/repo-op
 # metadata predates the field: treat it as unfiltered, which is the common case
 # and errs toward delivering rather than withholding.
 COMMANDS=""
+N_RETIRED_COMMANDS=0
 if [[ "$FILTERED" == "true" ]]; then
   COMMANDS="$(json_string_array "$METADATA" commands)"
+  # Only an explicit retirement changes a recorded selection. Other missing
+  # sources still go through sync_one and retain their usual skipped status.
+  for rel in ${RETIRED_INSTALLED_FILES[@]+"${RETIRED_INSTALLED_FILES[@]}"}; do
+    [[ "$rel" == .claude/commands/repo/*.md ]] || continue
+    verb="${rel##*/}"
+    verb="${verb%.md}"
+    if grep -Fxq -- "$verb" <<<"$COMMANDS"; then
+      COMMANDS="$(awk -v retired="$verb" '$0 != retired' <<<"$COMMANDS")"
+      N_RETIRED_COMMANDS=$((N_RETIRED_COMMANDS + 1))
+    fi
+  done
 else
   for f in "$SOURCE_ROOT"/commands/repo/*.md; do
     [[ -f "$f" ]] || continue
@@ -455,13 +491,16 @@ done <<<"$COMMANDS"
 CODEX_ROOT=""
 if [[ "$CODEX_EMITTER" == true ]] && codex_skill_is_managed "$TARGET/$CODEX_SKILL_REL/SKILL.md"; then
   CODEX_ROOT="$TARGET/$CODEX_SKILL_REL"
+  if [[ -d "$TARGET/$CODEX_REFERENCES_REL" ]] && ! declare -F codex_migrate_unpinned_references >/dev/null; then
+    die "The source cannot safely migrate local Codex references. Update the source clone and retry."
+  fi
   plan "skills/repo/SKILL.md" "$CODEX_SKILL_REL/SKILL.md" 0 codex-skill
   while IFS= read -r cmd; do
     [[ -n "$cmd" ]] || continue
     # Per-command skills (repo#676). A repo-<verb> dir someone else authored
     # (SKILL.md present, no marker) is never planned, so never overwritten.
     _cmd_dir="$(codex_command_skill_rel "$cmd")"
-    if [[ ! -f "$TARGET/$_cmd_dir/SKILL.md" ]] || codex_skill_is_managed "$TARGET/$_cmd_dir/SKILL.md"; then
+    if [[ ! -f "$TARGET/$_cmd_dir/SKILL.md" ]] || codex_skill_is_managed "$TARGET/$_cmd_dir/SKILL.md" --include-pinned; then
       plan "commands/repo/$cmd.md" "$_cmd_dir/SKILL.md" 0 codex-command
     fi
   done <<<"$COMMANDS"
@@ -612,7 +651,7 @@ sync_claude_md_block() {
   # only $VERSION is expected to actually differ run to run.
   {
     echo "$MARKER_BEGIN"
-    echo "This repository has [Repo Skills](https://github.com/rjwalters/repo) v$VERSION installed —"
+    echo "This repository has [Repo Skills](https://github.com/2AMLogic/repo) v$VERSION installed —"
     echo "general repository hygiene and environment commands invoked as \`/repo:<command>\`. Run"
     echo "\`/repo:help\` for the command list, or see \`.claude/skills/repo/SKILL.md\` for the full"
     echo "guide. Hygiene commands apply safe, reversible fixes by default and report each"
@@ -698,14 +737,79 @@ while [[ $i -lt ${#PLAN_SRC[@]} ]]; do
   i=$((i + 1))
 done
 
-# Legacy umbrella references/ (pre-#676): redundant with the repo-<verb> skills.
-# Removed only while repo/SKILL.md is marker-managed (CODEX_ROOT implies that).
-if [[ -n "$CODEX_ROOT" && -d "$TARGET/$CODEX_REFERENCES_REL" ]]; then
-  if [[ "$DRY_RUN" == true ]]; then
-    report "would drop" "$YELLOW" "$CODEX_REFERENCES_REL/" "pre-#676 layout; now the repo-<verb> skills"
+# Retired files (repo#765, repo#890): paths this tool installed under fixed
+# names and no longer ships (lib/retired-files.sh). Removed only after proving
+# ownership and only for surfaces this install manages; pins are honored. Run
+# before legacy references/ migration. If retirement fails, keep the file in
+# place for a retry instead of removing it through the migration.
+N_RETIRED=0
+RETIRED_PATHS=()
+_failed_reference=""
+CODEX_MANAGED=false
+[[ -n "$CODEX_ROOT" ]] && CODEX_MANAGED=true
+if declare -F retire_owned_installed_files >/dev/null; then
+  for _retired_rel in "${RETIRED_INSTALLED_FILES[@]}"; do
+    if retired_path_is_codex "$_retired_rel"; then
+      continue
+    fi
+    if [[ -e "$TARGET/$_retired_rel" || -L "$TARGET/$_retired_rel" ]] && resync_ignore_is_pinned "$_retired_rel"; then
+      N_PINNED=$((N_PINNED + 1))
+      RETIRED_PATHS+=("$_retired_rel")
+      report "pinned" "$YELLOW" "$_retired_rel" "repo-owned via $RESYNC_IGNORE_REL"
+    fi
+  done
+  if [[ "$CODEX_MANAGED" == true ]]; then
+    _retired_skill="$RETIRED_CODEX_SKILL_DIR/SKILL.md"
+    if codex_skill_is_managed "$TARGET/$_retired_skill" --include-pinned && resync_ignore_is_pinned "$_retired_skill"; then
+      N_PINNED=$((N_PINNED + 1))
+      report "pinned" "$YELLOW" "$_retired_skill" "repo-owned via $RESYNC_IGNORE_REL"
+    fi
+  fi
+  _retired_status=0
+  _failures_before_retirement="$N_FAILED"
+  _retired_output="$(retire_owned_installed_files "$TARGET" "$DRY_RUN" "$CODEX_MANAGED" "$SOURCE_ROOT")" || _retired_status=$?
+  while IFS=$'\t' read -r _v _p; do
+    case "$_v" in
+      failed)
+        N_FAILED=$((N_FAILED + 1))
+        FAILED_PATHS+=("$_p (retirement failed)")
+        RETIRED_PATHS+=("$_p")
+        [[ "$_p" == "${RETIRED_CODEX_REFERENCE:-}" ]] && _failed_reference="${_p##*/}"
+        report "FAILED" "$RED" "$_p" "cannot remove retired path"
+        ;;
+      "would drop"|removed)
+        N_RETIRED=$((N_RETIRED + 1))
+        RETIRED_PATHS+=("$_p")
+        report "$_v" "$YELLOW" "$_p" "retired"
+        ;;
+    esac
+  done <<<"$_retired_output"
+  if [[ "$_retired_status" -ne 0 && "$N_FAILED" -eq "$_failures_before_retirement" ]]; then
+    die "Retirement failed before any path status was reported."
+  fi
+fi
+
+N_REMOVED=0
+report_codex_removal() {
+  local verb=removed
+  [[ "$DRY_RUN" != true ]] || verb="would drop"
+  N_REMOVED=$((N_REMOVED + 1))
+  report "$verb" "$YELLOW" "$1" "$2"
+}
+
+report_legacy_reference() {
+  if [[ "$1" == pinned ]]; then
+    N_PINNED=$((N_PINNED + 1))
+    report "pinned" "$YELLOW" "$2" "repo-owned via $RESYNC_IGNORE_REL"
   else
-    codex_migrate_references "$TARGET" >/dev/null
-    report "removed" "$YELLOW" "$CODEX_REFERENCES_REL/" "pre-#676 layout; now the repo-<verb> skills"
+    report_codex_removal "$2" "pre-#676 layout; now the repo-<verb> skills"
+  fi
+}
+
+if [[ -n "$CODEX_ROOT" && -d "$TARGET/$CODEX_REFERENCES_REL" ]]; then
+  if ! codex_migrate_unpinned_references "$TARGET" "$DRY_RUN" report_legacy_reference "$_failed_reference"; then
+    N_FAILED=$((N_FAILED + 1))
+    FAILED_PATHS+=("$CODEX_REFERENCES_REL/ (migration failed)")
   fi
 fi
 
@@ -717,15 +821,23 @@ if [[ -n "$CODEX_ROOT" ]]; then
     _d="${_d%/}"
     [[ -d "$_d" ]] || continue
     [[ "$_d" == "$CODEX_ROOT" ]] && continue
-    codex_skill_is_managed "$_d/SKILL.md" || continue
+    codex_skill_is_managed "$_d/SKILL.md" --include-pinned || continue
+    # The retirement list owns this path, including its repo-owned pin.
+    [[ "${_d#"$TARGET"/}" == "${RETIRED_CODEX_SKILL_DIR:-}" ]] && continue
     _verb="${_d##*/}"; _verb="${_verb#"$CODEX_COMMAND_SLUG_PREFIX"}"
     grep -qxF "$_verb" <<<"$COMMANDS" && continue
-    if [[ "$DRY_RUN" == true ]]; then
-      report "would drop" "$YELLOW" "${_d#"$TARGET"/}/" "verb not in this install"
-    else
-      rm -rf -- "$_d"
-      report "removed" "$YELLOW" "${_d#"$TARGET"/}/" "verb not in this install"
+    _skill_rel="${_d#"$TARGET"/}/SKILL.md"
+    if resync_ignore_is_pinned "$_skill_rel"; then
+      N_PINNED=$((N_PINNED + 1))
+      report "pinned" "$YELLOW" "$_skill_rel" "repo-owned via $RESYNC_IGNORE_REL"
+      continue
     fi
+    if [[ "$DRY_RUN" != true ]] && ! rm -rf -- "$_d"; then
+      N_FAILED=$((N_FAILED + 1))
+      FAILED_PATHS+=("${_d#"$TARGET"/}/ (stale skill removal failed)")
+      continue
+    fi
+    report_codex_removal "${_d#"$TARGET"/}/" "verb not in this install"
   done
 fi
 
@@ -756,6 +868,13 @@ for d in "${ORPHAN_DIRS[@]}"; do
       [[ "${PLAN_DST[$j]}" == "$rel" ]] && { known=true; break; }
       j=$((j + 1))
     done
+    if [[ "$known" != true ]]; then
+      j=0
+      while [[ $j -lt ${#RETIRED_PATHS[@]} ]]; do
+        [[ "${RETIRED_PATHS[$j]}" == "$rel" ]] && { known=true; break; }
+        j=$((j + 1))
+      done
+    fi
     [[ "$known" == true ]] || ORPHANS+=("$rel")
   done
 done
@@ -836,7 +955,7 @@ stamp_sidecar() {
   mv -f "$tmp" "$SIDECAR" 2>/dev/null || { rm -f "$tmp"; warn "Could not update the sidecar — last_resync not recorded"; }
 }
 
-CHANGED=$((N_CREATED + N_UPDATED))
+CHANGED=$((N_CREATED + N_UPDATED + N_RETIRED + N_REMOVED + N_RETIRED_COMMANDS))
 
 if [[ "$DRY_RUN" != true && "$N_FAILED" -eq 0 ]]; then
   stamp_metadata
@@ -848,6 +967,9 @@ SUMMARY="$(printf '%s synced, %s added, %s unchanged, %s skipped' "$N_UPDATED" "
 # pin list is noise, and --quiet exists precisely because this one line is all a
 # fleet-wide driver reads.
 [[ "$N_PINNED" -gt 0 ]] && SUMMARY="$SUMMARY, $N_PINNED pinned"
+[[ "$N_RETIRED" -gt 0 ]] && SUMMARY="$SUMMARY, $N_RETIRED retired"
+[[ "$N_RETIRED_COMMANDS" -gt 0 ]] && SUMMARY="$SUMMARY, $N_RETIRED_COMMANDS dropped from command selection"
+[[ "$N_REMOVED" -gt 0 ]] && SUMMARY="$SUMMARY, $N_REMOVED removed"
 [[ "$N_FAILED" -gt 0 ]] && SUMMARY="$SUMMARY, $N_FAILED FAILED"
 say ""
 

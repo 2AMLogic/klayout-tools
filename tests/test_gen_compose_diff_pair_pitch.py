@@ -13,18 +13,16 @@ search-space constants are pointed away from the host by default (the
 installed on the machine running the suite.
 """
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import gen, pdk
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +37,7 @@ def _isolate(monkeypatch, tmp_path):
 @pytest.fixture()
 def both_pdk_root(tmp_path):
     """Both PDK families the phase-2 generators support (see
-    `klayout_tools.gen._PDK_ROLE_LAYERS`), under one install root -- used by
+    `klayout_tools.gen.PDK_ROLE_LAYERS`), under one install root -- used by
     the DRC-clean-on-both-decks tests below."""
     root = tmp_path / "pdk_install"
     _make_install(root, "sky130A")
