@@ -1633,6 +1633,31 @@ only when the option was on, so a request without it is byte-identical.
 one extraction — so the rerun derives its own; a report committed before
 either field existed is not reported as drift.
 
+**Budget (issue #9163).** With `options.compare_timeout_s` set, the
+refinement runs under that budget, and the compare that follows gets what is
+left of it. The budget is per compare pass — the first pass, each
+`parameter_tolerance` re-pass and the repeated-label retry each start with a
+fresh `compare_timeout_s` for their own derivation plus compare — and its
+clock starts when the derivation starts, so the hints, bindings and pin
+anchors applied before it are not paid from it. The deadline is observed
+between the refinement's phases: after each circuit graph is built, at the
+top of every refinement round, after the pair collection, and once more
+before the compare is launched. It is never observed inside a phase, so a
+refinement phase that outlives the budget is left to finish and a pass
+overruns the deadline by at most its longest phase — one graph build, one
+refinement round, or the pair-collection and assertion tail — not by at most
+one round. A refinement that outlives the budget reports `compare.timeout`
+and `status: "inconclusive"` (exit 4) exactly as a compare that ran out of
+time does, without launching a compare; the `derived_net_anchors` block then
+lists only the pairs asserted before the budget ran out, and is absent when
+there were none. In the repeated-label retry, which only runs after a
+first-pass `mismatch`, that expiry keeps the first pass's `status:
+"mismatch"` (exit 3) with no `compare.timeout` entry, as a retry compare that
+ran out of time already does. A compare that runs out of what is left reports
+`timeout_s` as the requested budget and an `elapsed_s` spanning the whole
+pass. Without `derive_net_anchors`, or with `compare_timeout_s` unset,
+nothing changes.
+
 ## Netlist form: the schematic-equivalent, plain-element form
 
 A reference netlist's `.include`/`.inc` lines are read as written, with one
@@ -3730,7 +3755,13 @@ for tens of minutes with no output, which looks identical to a hang.
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
-  as "no verdict", not as a failure of the design.
+  as "no verdict", not as a failure of the design. The budget also covers
+  `options.derive_net_anchors` (issue #9163): it applies per compare pass,
+  each pass's refinement is paid from its own fresh budget before the
+  compare gets the remainder, the check between the refinement's phases is
+  not preemptive (a pass overruns by at most one phase), and an expiry in
+  the optional repeated-label retry keeps the first pass's `mismatch`. See
+  "Derived net anchors" above.
 - **Bounding the problem by hand.** `flatten_reference: true` forces the worst
   case for large regular designs. KLayout extraction is flat, so there is no
   built-in cell-by-cell mode; to approximate one, compare each repeated cell
@@ -4051,7 +4082,7 @@ each resolves relative paths inside the document.
 | `options.normalize_stacks` | boolean | Issue #8191. FinFET decks only (e.g. `asap7`); default `false`. `true` reduces both netlists to one canonical stack form before comparing, per circuit pair and before any flatten: series chains are re-ordered by gate key through nodes that carry nothing but two same-class MOS source/drain terminals, parallel series stacks with the same gates are folded (`NFIN` summed), and the device groups along a path of such series cuts are sorted. A pair whose two sides already draw their stacks the same way is left untouched. Every applied reduction is disclosed as a `topology.stack_normalised` warning, so a `match` reached this way is distinguishable from an identity match. A non-FinFET deck is an application error. See "Stack normalisation" above. |
 | `options.netgen_setup` | string | Only used with `"engine": "netgen"`. Path to a netgen LVS setup `.tcl` file — see "Engine" -> `"netgen"` above. Omit to run with netgen's own default setup. |
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
-| `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
+| `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **It also covers `options.derive_net_anchors`** (issue #9163), and it applies **per pass**: the first compare, each `parameter_tolerance` re-pass and the repeated-label retry each get a fresh budget for their own refinement plus compare, the refinement being checked in-process between its phases (after each graph build, at the top of every round, after the pair collection, and again before the compare is launched) and the compare then running on the budget less the refinement's time. Those checks are not preemptive: a phase that outlives the budget is left to finish and the next checkpoint reports it, so a run overruns the deadline by at most its longest unchecked phase — one graph build, one refinement round, or the pair-collection and assertion tail — not by at most one round. A refinement that outlives the budget reports the same `compare.timeout` outcome without launching a compare. In the repeated-label retry, which only runs after a first-pass `mismatch`, that expiry keeps the first pass's `status: "mismatch"` (exit 3) with no `compare.timeout` entry, as a retry compare that ran out of time does. A run without `derive_net_anchors`, or with this option unset, is unchanged. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
 | `options.flatten_reference` | boolean \| array\<string\> | **Keep-list form (issue #5322):** an array of circuit-name globs (`fnmatch`, case-insensitive) flattens every non-top circuit *except* those matching a glob, e.g. `["SC_BUF"]` keeps the pin-only stub of an `abstract_cells` cell un-flattened so it still pairs with the layout side's black box. The `topology.flattened` warning names the kept circuits. A glob matching nothing flattens everything (as `true`); `[]` is `false`. Elements must be non-empty strings. Otherwise, when `true`, calls `klayout.db.Netlist.flatten()` on the **reference** netlist in-process, before comparison (issue #1085). `klt extract` always extracts a *flat* layout-side netlist — a single top circuit, no subcircuit calls (see `klt extract`'s "flat, not hierarchical" limitation note) — so a hierarchical reference (one leaf `.subckt` plus N instance calls of it, the shape a macro built by tiling one verified leaf cell naturally takes) can never structurally match it: `NetlistComparer` compares circuit-by-circuit, and the flat layout side simply has no subcircuit-call circuit to pair against the reference's, producing an undiagnosable `topology` "circuit could not be matched to a counterpart" mismatch on both sides. Flattening the reference first collapses every subcircuit-call instance in place, so only its top-level circuit(s) remain — directly comparable against the already-flat layout side. Default `false` (today's unconditional per-circuit matching, unchanged) — a caller who genuinely wants a hierarchy-preserving compare (e.g. because both sides are hierarchical, see `tests/test_lvs.py`'s `test_net_correspondence_scopes_dedup_by_circuit`) is never silently flattened out from under them. When `reference.top` names a circuit instantiated by a wrapper, klt first selects that circuit as the root. It then flattens its descendants and honors any keep globs. Each side that is actually flattened (its circuit count changes) is disclosed as a `severity: "warning"`, `category: "topology.flattened"` entry — see "`topology.flattened`" below — so a `"match"` reached after flattening is never silently indistinguishable from one reached against the netlist's original hierarchy; a netlist that already had only its top circuit(s) (nothing to flatten) adds no such entry. |
 | `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape, since that netlist is already flat. Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. |
 
