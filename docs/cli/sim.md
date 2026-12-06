@@ -1858,11 +1858,21 @@ for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
-in); the request must declare the same decks the job ran, or it fails with
-`error.code: "attach_request_mismatch"`. `--resume` is refused with
-`--submit-only` and `--attach`. `--wait-for-capacity` is refused with
-`--attach` (attach launches nothing, so there is no capacity to wait for) but
-combines with `--submit-only`.
+in). Before polling the job, `klt` compares the requested deck IDs, in
+order, with the job's submitted request (`inputs/request.json`). When the
+job produces a deck report, `klt` also compares its unit IDs with the
+requested IDs while the artifacts are still in a temporary directory.
+Either mismatch returns `error.code: "attach_request_mismatch"`
+and preserves every file under the outdir
+([#9140](https://github.com/2AMLogic/klayout-tools/issues/9140)). One shard of
+a split deck list, attached by its job id with the whole request, therefore
+leaves the other shards' unit directories as they are; collect a split run
+through its shard map (`--attach <batch-shards.json>`). A job whose submitted
+request cannot be read, or is not a deck-list request, is not attached
+either: it fails with `batch backend failed: …`, likewise before the outdir
+is touched. `--resume` is refused with `--submit-only` and `--attach`.
+`--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
+there is no capacity to wait for) but combines with `--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 

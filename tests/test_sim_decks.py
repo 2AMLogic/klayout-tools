@@ -1581,14 +1581,14 @@ class TestBatchAsync:
     def test_attach_to_failed_job_recovers_like_a_blocking_run(
         self, tmp_path, monkeypatch
     ):
-        write_stub_engine(tmp_path)
         fleet = _FakeFleet({"state": "failed", "exit_code": "1", "detail": "boom"})
         fleet.fail_collect = True
         self.install(monkeypatch, fleet)
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["status"] == "error"
@@ -1596,8 +1596,8 @@ class TestBatchAsync:
 
     def test_attach_to_interrupted_job_reports_interrupted(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
-        fleet = _FakeFleet({"state": "done"})
-        self.install(monkeypatch, fleet)
+        self.install(monkeypatch, _FakeFleet({"state": "done"}))
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
 
         def interrupted(config, job_id, **kwargs):
             raise sb.BatchJobInterrupted("interrupted too long", interrupted_s=9.0)
@@ -1606,7 +1606,7 @@ class TestBatchAsync:
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["units"][0]["diagnostics"][0]["code"] == "batch_job_interrupted"
