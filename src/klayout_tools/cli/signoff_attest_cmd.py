@@ -29,7 +29,7 @@ from ..signoff_attest_text import attestation_check_line as _attestation_check_l
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
-from .signoff_record_run_cmd import run_record_run
+from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
 #: ``--attest`` passed and its envelope still reproduces and passes.
 EXIT_PASS = 0
@@ -52,6 +52,18 @@ def tool_pin_usage_error(args: argparse.Namespace) -> int | None:
             EXIT_USAGE_ERROR,
         )
     return None
+
+
+def usage_error(args: argparse.Namespace) -> int | None:
+    """The exit code of the first flag misuse every mode shares, or ``None``:
+    ``--cwd``/``--timeout-s`` without ``--record-run`` (issue #9121), then an
+    inapplicable ``--update-tool-pin``. Gated ahead of every mode's dispatch,
+    because ``--diff-reports``, ``--repin`` and ``--attest`` all return before
+    their own flag checks would see those two."""
+    problem = record_run_option_problem(args)
+    if problem is not None:
+        return emit_error("signoff", problem, args.format, EXIT_USAGE_ERROR)
+    return tool_pin_usage_error(args)
 
 
 def maybe_run_attest(

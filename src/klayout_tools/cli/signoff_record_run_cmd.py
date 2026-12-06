@@ -17,6 +17,11 @@ the mode detects itself -- another mode flag, no command, a ``--cwd`` or
 not be identified. A launch whose result then *cannot be recorded* keeps the
 command's own exit code and says so: ``recorded: false`` with a
 ``record_error`` in the payload, and a warning on stderr.
+
+The inverse refusal is this module's too: another mode given ``--cwd`` or
+``--timeout-s`` says so instead of dropping them
+(:func:`record_run_option_problem`, gated ahead of every mode by
+:mod:`.signoff_attest_cmd`; issue #9121).
 """
 
 from __future__ import annotations
@@ -103,18 +108,46 @@ def _record_run_usage_problem(args: argparse.Namespace) -> str | None:
     return None
 
 
+def record_run_option_problem(args: argparse.Namespace) -> str | None:
+    """The one-line reason another mode cannot run with ``--record-run``'s
+    ``--cwd``/``--timeout-s`` (issue #9121), else ``None``.
+
+    Those two describe the one command ``--record-run`` runs, and no other
+    mode runs one, so supplied without it they are refused by name rather
+    than dropped. Only ``None`` means omitted -- the parser leaves both
+    unset -- so ``--cwd .`` and ``--timeout-s 0`` count as supplied."""
+    if getattr(args, "record_run", False):
+        return None
+    stray = [
+        flag
+        for flag, attr in (("--cwd", "cwd"), ("--timeout-s", "timeout_s"))
+        if getattr(args, attr, None) is not None
+    ]
+    if not stray:
+        return None
+    applies = "applies" if len(stray) == 1 else "apply"
+    return (
+        f"{'/'.join(stray)} only {applies} to --record-run (no other mode "
+        "runs a command with a working directory or time budget)"
+    )
+
+
 def _resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     """``(root, spec)`` of the declared command: the checkout the process
     runs in, and the spec an attestation inventory yields for the same
     declaration -- so the identity both compute agrees. A ``cwd`` or
-    ``timeout_s`` an inventory would refuse is refused here too."""
+    ``timeout_s`` an inventory would refuse is refused here too; an omitted
+    one is left out of the declaration, so ``_command_spec`` applies the
+    default an inventory's command gets."""
     root = find_repo_root(os.getcwd())
     if root is None:
         raise LedgerUnavailable(
             "--record-run must run inside a git repository (the checkout "
             "whose HEAD and tree bind the record)"
         )
-    raw: dict[str, Any] = {"argv": list(args.files), "cwd": args.cwd}
+    raw: dict[str, Any] = {"argv": list(args.files)}
+    if args.cwd is not None:
+        raw["cwd"] = args.cwd
     if args.timeout_s is not None:
         raw["timeout_s"] = args.timeout_s
     return root, _command_spec(raw, "--record-run", root)
