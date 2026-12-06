@@ -27,15 +27,29 @@ exchanges ``NetlistComparer`` makes itself -- or a subcircuit pin name, with
 an ``hints.equivalent_pins`` group sharing one role. Repeated connections
 are kept: two terminals of one device on the same net are two edges.
 
+**Tear tolerance** (issue #9179). The refinement is global: a cut wire puts
+its two fragments in classes the other side lacks, every vertex next to them
+differs next round, and on a circuit whose supply nets touch every cell the
+difference reaches every class within a few rounds -- one defect withdrew
+all 1,863 anchors of a 256x32 SRAM macro. So a class holding different
+numbers of vertices on the two sides contributes no edge to its neighbours'
+signatures in that round. Its own vertices still re-class on their own
+signatures. Two circuits that refine alike give every class the same count
+on both sides, so the rule never fires and an intact layout derives the same
+pairs in the same rounds as without it.
+
 **What is asserted.** A final class holding exactly one net on each side is
 a pair. A class with several members on either side is a symmetry the
-refinement cannot break, one with members on a single side is unmatched (a
-defect tears classes apart as the difference propagates), and both are left
-to KLayout. Each pair is asserted with ``NetlistComparer.same_nets(...,
-must_match=True)`` after the request's own declarations and anchors, and
-skips an endpoint either already names, so a hand-written pair stays the
-authority on its nets. KLayout decides the verdict: a refused assertion is
-reported as ``hints.rejected`` carrying ``details.derived_net_anchor``.
+refinement cannot break, one with members on a single side is unmatched (the
+defect's own neighbourhood: a cut wire's fragments and what they touch),
+and both are left to KLayout. Each pair is asserted with
+``NetlistComparer.same_nets(..., must_match=True)`` after the request's own
+declarations and anchors, and skips an endpoint either already names, so a
+hand-written pair stays the authority on its nets. KLayout decides the
+verdict: a refused assertion is reported as ``hints.rejected`` carrying
+``details.derived_net_anchor``, and a class left unmatched is a finding only
+if the comparer says so -- a top-level pin on a layout net that touches
+nothing is not one (issue #9194).
 
 **Disclosures.** ``derived_net_anchors`` in the response is the method and
 the asserted pairs of the pass that supplied the verdict, kept apart from
@@ -250,12 +264,32 @@ def _circuit_graph(
     return side
 
 
+def _torn_classes(colors: Sequence[Sequence[int]]) -> frozenset[int]:
+    """The classes whose sides hold different numbers of vertices
+    (issue #9179): a one-sided class, or one a defect has left unequal."""
+    counts: dict[int, list[int]] = {}
+    for side, side_colors in enumerate(colors):
+        for color in side_colors:
+            counts.setdefault(color, [0, 0])[side] += 1
+    return frozenset(
+        color for color, per_side in counts.items() if per_side[0] != per_side[1]
+    )
+
+
 def _refine_round(
-    sides: Sequence[_Side], colors: Sequence[Sequence[int]]
+    sides: Sequence[_Side],
+    colors: Sequence[Sequence[int]],
+    torn: frozenset[int],
 ) -> tuple[list[list[int]], int]:
     """One refinement round: each vertex's new class from its current class
     and its edges' sorted ``(role, neighbour class)`` list, numbered jointly
-    across the sides. Returns the new classes and how many there are."""
+    across the sides. Returns the new classes and how many there are.
+
+    An edge to a neighbour in a ``torn`` class (``_torn_classes``) adds
+    nothing to the signature: that neighbour is where the two circuits
+    differ, so the vertices next to it are re-classed on what they still
+    share and keep matching. A vertex of a torn class is re-classed on its
+    own edges like any other."""
     signatures: dict[Any, int] = {}
 
     def reclass(side: int, position: int, color: int) -> int:
@@ -263,6 +297,7 @@ def _refine_round(
             sorted(
                 (role, colors[side][vertex])
                 for role, vertex in sides[side].edges[position]
+                if colors[side][vertex] not in torn
             )
         )
         return signatures.setdefault((color, neighbours), len(signatures))
@@ -277,7 +312,10 @@ def _refine_round(
 def _refine(sides: Sequence[_Side]) -> tuple[list[list[int]], int]:
     """Refine both sides together until no class splits further. Returns
     each side's final classes and the rounds run. A new class is always
-    inside one old class, so the class count strictly rises until then."""
+    inside one old class, so the class count strictly rises until then. The
+    torn classes are read off the classes each round starts from, so a round
+    that changes no class leaves the next round's torn classes unchanged
+    too: a stable partition is a fixed point."""
     classes: dict[Any, int] = {}
     colors = [
         [classes.setdefault(kind, len(classes)) for kind in side.kinds]
@@ -287,7 +325,7 @@ def _refine(sides: Sequence[_Side]) -> tuple[list[list[int]], int]:
     rounds = 0
     while True:
         rounds += 1
-        refined, found = _refine_round(sides, colors)
+        refined, found = _refine_round(sides, colors, _torn_classes(colors))
         if found == total:
             return refined, rounds
         colors, total = refined, found
