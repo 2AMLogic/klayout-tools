@@ -4,7 +4,7 @@
   (0.8.0) to the `paths` input-set binding (0.9.x, #4764) under an unchanged
   envelope `schema_version`, so `--attest 1 --check` across the two releases
   reported a `drifted` a consumer could not tell apart from real evidence
-  drift. When the committed and freshly re-attested envelopes bind
+  drift. When the committed and freshly re-attested item-1 envelopes bind
   `provenance.input` with different key sets, the response now carries an
   additive top-level `shape_mismatch` object (`field`, `keys_committed`,
   `keys_fresh`, `note`) naming both key sets and stating the remediation:

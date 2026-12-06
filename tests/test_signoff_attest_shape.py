@@ -26,6 +26,7 @@ from klayout_tools.signoff_attest import (
 )
 from klayout_tools.signoff_attest_shape import input_keys, shape_mismatch
 from test_signoff import _attest_repo, _write_inventory
+from test_signoff_attest_multi_stream import _two
 
 # --------------------------------------------------------------------------- #
 # Fixtures
@@ -61,9 +62,10 @@ def test_the_old_item_1_shape_against_a_fresh_one_is_a_mismatch():
         }
     }
     fresh = {
+        "t1_item": 1,
         "provenance": {
             "input": {"paths": [], "content_hash": "h2"},
-        }
+        },
     }
 
     mismatch = shape_mismatch(committed, fresh)
@@ -77,9 +79,10 @@ def test_the_old_item_1_shape_against_a_fresh_one_is_a_mismatch():
 def test_the_reverse_direction_is_also_a_mismatch():
     committed = {"provenance": {"input": {"paths": [], "content_hash": "h"}}}
     fresh = {
+        "t1_item": 1,
         "provenance": {
             "input": {"path": {"path": "a", "scope": "repo"}, "content_hash": "h2"}
-        }
+        },
     }
 
     mismatch = shape_mismatch(committed, fresh)
@@ -90,7 +93,10 @@ def test_the_reverse_direction_is_also_a_mismatch():
 
 def test_the_same_shape_is_not_a_mismatch_even_when_the_hash_moved():
     committed = {"provenance": {"input": {"path": {"path": "a"}, "content_hash": "h"}}}
-    fresh = {"provenance": {"input": {"path": {"path": "a"}, "content_hash": "h2"}}}
+    fresh = {
+        "t1_item": 1,
+        "provenance": {"input": {"path": {"path": "a"}, "content_hash": "h2"}},
+    }
 
     assert shape_mismatch(committed, fresh) is None
 
@@ -102,9 +108,10 @@ def test_the_same_shape_is_not_a_mismatch_even_when_the_hash_moved():
 def test_a_malformed_committed_provenance_is_not_a_crash(provenance):
     committed = {} if provenance is None else {"provenance": provenance}
     fresh = {
+        "t1_item": 1,
         "provenance": {
             "input": {"path": {"path": "a", "scope": "repo"}, "content_hash": "h"}
-        }
+        },
     }
 
     assert shape_mismatch(committed, fresh) is None
@@ -170,6 +177,27 @@ def test_a_content_only_drift_keeps_the_shape_and_emits_no_field(
 # --------------------------------------------------------------------------- #
 # The CLI surface
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("add_stream", [True, False], ids=["add", "remove"])
+def test_item2_stream_count_change_reports_input_drift(tmp_path, capsys, add_stream):
+    repo, first, second = _two(tmp_path)
+    committed = str(repo / "evidence" / "item2.json")
+    single = ["signoff", "--attest", "2", "--input", first, "--format", "json"]
+    multiple = [*single, "--input", second]
+    before, after = (single, multiple) if add_stream else (multiple, single)
+    assert main([*before, "-o", committed]) == 0
+    capsys.readouterr()
+
+    assert main([*after, "--check", committed]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert "shape_mismatch" not in result
+    assert {
+        "provenance.input.path",
+        "provenance.input.paths",
+        "provenance.input.content_hash",
+    } <= {entry["field"] for entry in result["drift"]}
 
 
 def test_check_cli_exits_3_and_names_the_mismatch(tmp_path, capsys):

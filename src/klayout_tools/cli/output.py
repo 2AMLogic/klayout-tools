@@ -248,26 +248,15 @@ def _drift_check_label(entry: dict) -> str:
 
 
 def _print_shape_mismatch(mismatch: dict | None) -> None:
-    """Print the ``shape_mismatch`` line of a ``--rerun`` drift report when
-    the envelope carries one (issue #5829), nothing otherwise.
-
-    A committed envelope that binds ``provenance.input`` with different keys
-    than the fresh one is a cross-release envelope-shape change, not content
-    drift; the line names both key sets and the regeneration remediation.
-    Takes the ``shape_mismatch`` value itself and returns early when absent,
-    the same print-when-present helper shape as main's
-    :func:`_print_build_skew`, so the shared ``render_rerun_drift`` renderer
-    does not accrue a branch per additive field (the C901 ratchet).
-    """
+    """Print the item-1 input binding keys and regeneration guidance when present."""
     if not isinstance(mismatch, dict):
         return
     committed_keys = ", ".join(mismatch.get("keys_committed") or [])
     fresh_keys = ", ".join(mismatch.get("keys_fresh") or [])
     print(
         f"shape_mismatch: {mismatch.get('field', 'provenance.input')} binds "
-        f"{committed_keys} committed vs {fresh_keys} fresh -- a cross-release "
-        "envelope shape change, not content drift; Regenerate the envelope "
-        "and re-commit it"
+        f"{committed_keys} committed vs {fresh_keys} fresh across releases. "
+        "Regenerate the envelope and re-commit it."
     )
 
 
@@ -298,13 +287,6 @@ def render_rerun_drift(result: dict) -> None:
     label after the pointer so the drifted file is named without a second
     lookup -- the same "print it only when present" pattern as ``doc_drift``
     above. See :func:`_drift_check_label`.
-
-    It also carries ``shape_mismatch`` (issue #5829): one line when a
-    committed envelope binds ``provenance.input`` with different keys than
-    the fresh one -- a cross-release envelope-shape change, not content
-    drift -- naming both key sets and the regeneration remediation. See
-    :func:`_print_shape_mismatch`; ``build_skew`` renders through its own
-    :func:`_print_build_skew` helper for the same reason.
 
     Every verb's payload may additionally carry a ``not_compared`` list
     (issue #5866): provenance fields present in the committed report and

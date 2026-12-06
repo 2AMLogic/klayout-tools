@@ -35,7 +35,7 @@ _REGENERATION_NOTE = (
     "the committed and freshly re-attested envelopes bind provenance.input "
     "with different key shapes -- a cross-release envelope-shape change "
     "(item 1 moved from the single 'path' binding to the 'paths' input-set "
-    "binding in 0.9.0, #4764), not evidence content drift. Regenerate the "
+    "binding in 0.9.0, #4764). Regenerate the "
     "envelope: re-run 'klt signoff --attest ITEM --inventory INVENTORY -o "
     "PATH' under the current klt and re-commit it."
 )
@@ -60,7 +60,7 @@ def shape_mismatch(
 ) -> dict[str, Any] | None:
     """The additive ``shape_mismatch`` response field, or ``None``.
 
-    Present only when the committed and fresh envelopes bind
+    Present only when checking item 1 and the committed and fresh envelopes bind
     ``provenance.input`` with **different key sets** -- the 0.8.0
     ``{path, content_hash}`` binding against the 0.9.x ``{paths,
     content_hash}`` one, in either direction. The value names both key sets
@@ -68,6 +68,9 @@ def shape_mismatch(
     :func:`input_keys` returns) and states the remediation, and carries the
     ``field`` it is about -- the same ``"provenance.input"`` spelling a
     ``drift[]`` entry's ``field`` uses for the block."""
+    # Item 2 uses both binding shapes in the same build, depending on stream count.
+    if fresh.get("t1_item") != 1:
+        return None
     committed_keys = input_keys(committed)
     fresh_keys = input_keys(fresh)
     if committed_keys is None or fresh_keys is None or committed_keys == fresh_keys:

@@ -3718,7 +3718,7 @@ position, so that case too became per-check, is not done here.
 `schema_version` bump, so `--attest 1 --check` against a committed
 pre-#4764 envelope reports `drifted` with field pointers
 (`provenance.input.path` vs `provenance.input.paths`) that say nothing about
-*why*. When the committed and fresh envelopes bind `provenance.input` with
+*why*. When the committed and fresh item-1 envelopes bind `provenance.input` with
 **different key sets**, the response carries an additive top-level
 `shape_mismatch` object naming both and stating the remediation:
 
@@ -3728,24 +3728,20 @@ pre-#4764 envelope reports `drifted` with field pointers
     "field": "provenance.input",
     "keys_committed": ["content_hash", "path"],
     "keys_fresh": ["content_hash", "paths"],
-    "note": "the committed and freshly re-attested envelopes bind provenance.input with different key shapes -- a cross-release envelope-shape change (item 1 moved from the single 'path' binding to the 'paths' input-set binding in 0.9.0, #4764), not evidence content drift. Regenerate the envelope: re-run 'klt signoff --attest ITEM --inventory INVENTORY -o PATH' under the current klt and re-commit it."
+    "note": "the committed and freshly re-attested envelopes bind provenance.input with different key shapes -- a cross-release envelope-shape change (item 1 moved from the single 'path' binding to the 'paths' input-set binding in 0.9.0, #4764). Regenerate the envelope: re-run 'klt signoff --attest ITEM --inventory INVENTORY -o PATH' under the current klt and re-commit it."
   }
 }
 ```
 
-The field is **additive and situational**: it is absent whenever both sides
-bind the same keys, so a content-only drift (same shape, a moved
-`content_hash` or check outcome) reports no field, and items whose binding
-never changed (9, 10) never produce one. It changes nothing about the
-verdict — `status` stays `"drifted"`, exit stays `3`, and the `drift[]`
-list is exactly what the shapes alone would produce: a mismatch is still
-drift (the committed envelope does not reproduce), it is just no longer
-indistinguishable from evidence that actually moved. There is no converter
-by design: recomputing the combined `paths` set digest requires the input
-files, so **regenerating the envelope** (re-run `--attest` with `-o` under
-the current `klt`, re-commit, re-pin the manifest `content_hash`) is the
-migration. `--format text` prints one `shape_mismatch:` line when the field
-is present.
+For the item-1 binding change, `status` stays `"drifted"` and the command
+exits `3`. The `drift[]` list includes any simultaneous changes to the
+evidence. Content-only edits omit `shape_mismatch`. Adding or removing an
+item-2 stream also reports ordinary input drift.
+
+To migrate, run `--attest 1` with `-o` under the current `klt`, re-commit the
+envelope and re-pin the manifest `content_hash`. Regeneration requires the
+original input files to compute the combined digest. In text mode the command
+prints one `shape_mismatch:` line when the field is present.
 
 **Toolchain-free runners: `local_only` commands (issue #3743).** A command
 declared `"local_only": true` (an item-1 `derived[].check`, an item-9
