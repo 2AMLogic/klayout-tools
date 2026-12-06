@@ -12,9 +12,7 @@ _REPO_ROOT = Path(__file__).parent.parent
 
 
 def _preflight(path, lib=None):
-    return sim_bin_range.preflight_with_bins(
-        path, lib, sim._find_width_ceiling_culprit, sim._MODEL_WIDTH_CEILING_UM
-    )
+    return sim_bin_range.preflight_with_bins(path, lib, sim._find_width_ceiling_culprit)
 
 
 @pytest.mark.parametrize(
@@ -134,3 +132,46 @@ def test_width_ceiling_preflight_diagnostic(tmp_path):
     netlist.write_text("X1 d g s b nfet_06v0 w=2u l=0.6u nf=64\n")
     assert _preflight(str(netlist)) is None
     assert _preflight(str(tmp_path / "no.spice")) is None
+
+
+def test_width_ceiling_99_um_warns_in_neither_preflight_nor_diagnosis(tmp_path):
+    netlist = tmp_path / "n.spice"
+    netlist.write_text("X1 d g s b nfet_06v0 w=99 l=0.6u\n")
+    assert _preflight(str(netlist)) is None
+    assert sim._diagnose_modelname_error(str(netlist)) is None
+
+
+def test_width_ceiling_100_um_warns_with_the_selecting_threshold(tmp_path):
+    netlist = tmp_path / "n.spice"
+    netlist.write_text("X1 d g s b nfet_06v0 w=100 l=0.6u\n")
+    diag = _preflight(str(netlist))
+    assert diag is not None
+    assert diag["code"] == "model_bin_range_preflight"
+    assert diag["instance"] == "X1"
+    assert diag["w_um"] == 100.0
+    assert "~100 um" in diag["message"]
+    post_hoc = sim._diagnose_modelname_error(str(netlist))
+    assert post_hoc is not None
+    assert "'X1'" in post_hoc
+    assert "w=100u" in post_hoc
+    assert "~100 um" in post_hoc
+
+
+def test_selection_and_both_messages_follow_the_shared_threshold(monkeypatch, tmp_path):
+    monkeypatch.setattr(sim_bin_range, "MODEL_WIDTH_CEILING_UM", 50.0)
+    netlist_text = (
+        "X1 d g s b nfet_06v0 w=60 l=0.6u\nX2 d g s b nfet_06v0 w=40 l=0.6u\n"
+    )
+    culprit = sim._find_width_ceiling_culprit(netlist_text)
+    assert culprit is not None
+    assert culprit[:2] == ("X1", "nfet_06v0")
+    netlist = tmp_path / "n.spice"
+    netlist.write_text(netlist_text)
+    diag = _preflight(str(netlist))
+    assert diag is not None
+    assert diag["instance"] == "X1"
+    assert "~50 um" in diag["message"]
+    post_hoc = sim._diagnose_modelname_error(str(netlist))
+    assert post_hoc is not None
+    assert "'X1'" in post_hoc
+    assert "~50 um" in post_hoc
