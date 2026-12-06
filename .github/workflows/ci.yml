@@ -2060,11 +2060,12 @@ jobs:
     # falls back to `default_job_budget_seconds` (600 s), the documented path
     # for a job with no measured baseline (docs/guides/ci-wall-clock-budget.md).
     # #9057's extra pytest step gets no row either. Before it the job's compute
-    # was 124-138 s (median 133 s over 15 merge_group runs on 2026-12-05, a
-    # day its rolling budget was 269 s), and the added files' pytest cost
-    # less than the `ASAP7 deck fixtures` line on one box with the same
-    # binary (94-117 s against 209 s), so the total stays well inside both
-    # that and the job's `timeout-minutes: 10`.
+    # was 124-138 s (median 133 s over 15 merge_group runs on 2026-12-05, a day
+    # its rolling budget was 269 s). Measured on a hosted runner, PR #9065's run
+    # (47576930397) put the step at 152.43 s, more than the 104 s `ASAP7 deck
+    # fixtures` step (klayout-engine step: 25 s): a 306 s job wall, 298 s of it
+    # compute, inside that run's 334 s rolling budget (median 126 s, n=15). The
+    # rolling budget absorbs it, so still no row; `timeout-minutes: 10` holds.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
