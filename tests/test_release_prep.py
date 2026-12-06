@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -182,6 +183,16 @@ def test_main_prints_json_and_exits_2_on_refusal(
     assert "release_prep.py:" in capsys.readouterr().err
 
 
-def test_this_repos_own_changelog_yields_exactly_one_unreleased() -> None:
-    text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert len(rp._UNRELEASED_RE.findall(text)) == 1
+def test_next_patch_fits_fleet_publisher_file_limit(tmp_path: Path) -> None:
+    files = ("pyproject.toml", "CHANGELOG.md")
+    for name in files:
+        shutil.copyfile(REPO_ROOT / name, tmp_path / name)
+
+    rp.prepare(tmp_path, None, "2026-11-25")
+
+    # validateRequest in 2AMLogic/2am's publish/version-bump.js caps decoded bytes.
+    for name in files:
+        size = (tmp_path / name).stat().st_size
+        assert size <= 1024 * 1024, (
+            f"prepared {name} exceeds the 1 MiB limit ({size} bytes)"
+        )

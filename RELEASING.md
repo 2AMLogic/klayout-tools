@@ -163,6 +163,10 @@ section body, no new fragments) fails the `github-release` job red rather
 than publishing empty notes. Folding fragments into `CHANGELOG.md` as
 housekeeping is a separate concern, not part of a release.
 
+The fleet publisher accepts up to 1 MiB per decoded file. If the prepared
+`CHANGELOG.md` exceeds that limit, move complete older release sections to
+[the changelog archive](CHANGELOG-archive.md) in a regular commit before the bump.
+
 ### Minor (and major) releases
 
 A minor is deliberate: dispatch `release.yml` with `version=X.Y.0`. The
