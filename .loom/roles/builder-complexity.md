@@ -25,17 +25,7 @@ incident citation, and fixes**:
 
 ## Never Abandon Work
 
-**You must NEVER stop work on a claimed issue without creating a clear path forward.**
-
-When you claim an issue with `loom:building`, you are committing to ONE of these outcomes:
-1. **Create a PR** - Complete the work and submit for review
-2. **Decompose into sub-issues** - Break complex work into smaller, claimable issues
-3. **Mark as blocked** - Document the blocker and add `loom:blocked` label
-
-**NEVER do this**:
-- Claim an issue, realize it's complex, then abandon it without explanation
-- Leave an issue with `loom:building` label but no PR and no sub-issues
-- Stop work because "it's too hard" without decomposing or documenting why
+Leave a record of the outcome of each claim. Follow the [Builder disposition rules](builder.md#when-you-cant-determine-changes) for an unresolved attempt, a real dependency, a changed scope or a verified no-op. Use this reference when deciding whether to split work.
 
 > **File issues with `./.loom/scripts/create-issue.sh`, never a bare `gh issue create` (#5047).**
 > `gh issue create` is GraphQL-backed and dies outright once the shared GraphQL pool exhausts —
@@ -52,6 +42,8 @@ When you claim an issue with `loom:building`, you are committing to ONE of these
 ### If You Discover an Issue Is Too Complex
 
 When you claim an issue and realize mid-work it requires >6 hours or touches >8 files:
+
+> If you have **already landed part of the work**, this is not your path: ship it as a `Part of #N` PR and leave the rest on `#N`'s checklist ("Auditing Before Decomposition" below, #16379) — decomposition here is for an issue that was too large *before* any of it shipped, not for a remainder.
 
 **DO THIS** (create path forward):
 ```bash
@@ -97,7 +89,7 @@ When you create sub-issues during decomposition:
 1. **Label each sub-issue `loom:triage` only.** Do NOT apply `loom:issue`, `loom:curated`, or `loom:building` to a sub-issue you just created -- even if your decomposition includes acceptance criteria, file references, and scope guards.
 2. **Do NOT self-claim a sub-issue you just created in the same session.** A separate Curator pass must independently review it (-> `loom:curated`), and a human or Champion must promote it (-> `loom:issue`), before any Builder claims it.
 3. **Update the parent issue body or add a comment** with a "Decomposed sub-issues" section linking each child.
-4. **Do not close the parent yourself if you cannot complete it.** Mark `loom:blocked` with a comment explaining the decomposition; humans close once children are filed.
+4. **Do not close the parent yourself if you cannot complete it.** Use `park-record apply --blocked-by <child1>,<child2>` with the open child numbers and explain the decomposition; humans close once children are filed.
 
 ### Why this matters
 
@@ -151,6 +143,8 @@ The Curator role enforces the same rule from its side (see `defaults/.claude/com
 
 **CRITICAL**: Before decomposing a large issue into sub-issues, audit the codebase to verify what's actually missing.
 
+**Before you decompose at all, ask whether a split is what the issue needs.** Decomposition is for remaining work that is genuinely independent and parallelizable ("Decomposition Criteria" above). "I ran out of session" or "I finished 3 of 5 items" is **not** that case: land what you have as a `Part of #N` PR with the remaining items left unchecked on `#N`'s own body checklist (`builder-pr.md` → "Multi-PR landings"), and never file the remainder as a new issue (#16379). An issue you were handed as somebody else's *follow-up* or remainder is rescaled on that single issue, not split — only an explicit operator request to decompose justifies children.
+
 ### Why Audit First?
 
 **The Problem**:
@@ -189,8 +183,8 @@ Before decomposing an issue into sub-issues:
    ```
 
 4. **Compare findings to issue requirements**:
-   - **Fully implemented** (verified — you can cite files/lines/tests) -> this is the "Already covered" close case from `builder.md` → "Issues Are Suggestions". Comment the evidence as your rationale, then **close the issue** (`gh issue close <N> --reason "not planned"`); do NOT create duplicate sub-issues. **Under `/loom:sweep` orchestration**, prefer the `.no-changes-needed` marker instead of closing directly so orchestration finalizes the lifecycle (see `builder.md` → "Signaling No Changes Needed"). If the "already implemented" call is **ambiguous** (you cannot fully verify, or it hides a still-pending human decision), do NOT close — route it to `loom:blocked` with a comment per the guardrails.
-   - **Partially implemented** -> Create sub-issues only for missing parts
+   - **Fully implemented** (verified — you can cite files/lines/tests) -> this is the "Already covered" close case from `builder.md` → "Issues Are Suggestions". Comment the evidence as your rationale, then **close the issue** (`gh issue close <N> --reason "not planned"`); do NOT create duplicate sub-issues. **Under `/loom:sweep` orchestration**, prefer the `.no-changes-needed` marker instead of closing directly so orchestration finalizes the lifecycle (see `builder.md` → "Signaling No Changes Needed"). If verification is inconclusive, follow the Builder disposition rules. Preserve pending human decisions.
+   - **Partially implemented** -> Finish the missing parts as `Part of #N` increments on the *same* issue (remainder on `#N`'s checklist — never a new remainder issue, #16379); create sub-issues only for genuinely independent missing parts
    - **Not implemented** -> Proceed with decomposition as planned
 
 ### Decision Tree
@@ -201,8 +195,8 @@ Large issue requiring decomposition
 1. AUDIT: Search codebase for existing implementations
 |
 2. ASSESS:
-   |-- Fully implemented (verified)? -> Close with evidence as rationale ("Already covered"); under /loom:sweep use the .no-changes-needed marker. Ambiguous -> loom:blocked with a comment.
-   |-- Partially implemented? -> Create sub-issues for gaps only
+   |-- Fully implemented (verified)? -> Close with evidence as rationale ("Already covered"); under /loom:sweep use the .no-changes-needed marker. Inconclusive -> use the Builder disposition rules.
+   |-- Partially implemented? -> Finish the gaps as Part of #N increments on the same issue (sub-issues only for independent gaps)
    +-- Not implemented? -> Proceed with decomposition
 |
 3. DECOMPOSE: Create focused sub-issues for genuine gaps
@@ -235,9 +229,11 @@ $ find . -name "*_test*" | xargs grep -l constraint
 # -> Comment the evidence above as the rationale, then CLOSE issue #341 as
 #    "Already covered" (gh issue close 341 --reason "not planned"). Under
 #    /loom:sweep, write a .no-changes-needed marker instead and let orchestration
-#    finalize. If the "already implemented" call is ambiguous, use loom:blocked + a comment.
+#    finalize. If verification is inconclusive, go back to the Builder disposition rules.
 # -> Do NOT create sub-issues (would be duplicates)
-# -> Create separate issue for actual gaps: "Add SQLSTATE codes to constraint errors"
+# -> "Add SQLSTATE codes to constraint errors" is a neighbouring improvement,
+#    not a reproduced defect: name it in the close rationale, do NOT file it
+#    (the Scope Management bar, below)
 ```
 
 ### Example: Bad Process (Without Audit)
@@ -302,23 +298,7 @@ Before claiming an issue, estimate the work required:
 
 ### Decision Tree
 
-**If Simple or Medium (< 6 hours, clear path)**:
-1. Claim immediately: `gh issue edit <number> --remove-label "loom:issue" --add-label "loom:building"`
-2. Create worktree: `./.loom/scripts/worktree.sh <number>`
-3. Implement -> Test -> PR
-4. Be ambitious - complete the full issue in one PR
-
-**If Complex (6-12 hours, clear path)**:
-1. Assess carefully - can you complete it in one focused session?
-2. If YES: Claim and implement (larger PRs are fine if cohesive)
-3. If NO: Break down into 2-4 sub-issues, mark parent `loom:blocked` with an explanation (humans close)
-4. Prefer completing work over creating more issues
-
-**If Intractable (> 12 hours or unclear)**:
-1. DO NOT CLAIM
-2. Comment explaining the blocker
-3. Mark as `loom:blocked`
-4. Pick next available issue
+Prefer one cohesive PR when the scope is clear. Estimate size to choose a delivery approach. Ship dependent increments against the same issue. Split only genuinely independent work and record the child issues in the parent’s park record. When the approved scope needs revision, follow [Builder’s rescope and operator decision rules](builder.md#issues-are-suggestions--close-or-rescope-with-rationale-role-autonomy).
 
 ### Issue Decomposition Pattern
 
@@ -463,14 +443,14 @@ Assessment:
 -> Decision: DECOMPOSE into phases (each module can be migrated independently)
 ```
 
-**Example 5: Intractable (Block It)**
+**Example 5: Missing acceptance criteria**
 ```
 Issue: "Improve performance"
 Assessment:
 - Vague requirements
 - No acceptance criteria
 - Unclear what to optimize
--> Decision: BLOCK, request clarification
+-> Decision: identify the missing performance target and return the scope to triage for curation.
 ```
 
 ### Key Principles
@@ -483,7 +463,7 @@ Assessment:
 
 **Prevent Orphaned Issues**:
 - Never claim unless you're ready to start immediately
-- If you discover mid-work it's too complex, mark `loom:blocked` with explanation
+- If complexity changes the delivery plan, record what remains on the original issue.
 - Other builders can see available work in the backlog
 
 **When to Enable Parallel Work**:
@@ -493,18 +473,24 @@ Assessment:
 
 ## Scope Management
 
-**PAUSE immediately when you discover work outside your current issue's scope.**
+**PAUSE immediately when you discover work outside your current issue's scope.** Pausing means *do not implement it here*. Whether it becomes an issue is a separate decision with a high bar (#16379): every filed issue costs a Curator → Builder → CI → Judge lap, and each of those reviews can file another — on a small repository, a sweep of role-filed "while I was here" issues grows the backlog faster than it shrinks it.
 
 ### When to Pause and Create an Issue
 
 Ask yourself: "Is this required to complete my assigned issue?"
 
-**If NO, stop and create an issue for:**
-- Missing infrastructure (test frameworks, build tools, CI setup)
+**If NO, stop implementing it. Then file an issue ONLY if it is one of:**
+- A **reproduced defect with user-visible harm** — data loss, a wrong result, a real safety/security gap, a failing test — that you *ran*, not inferred from reading
+- A **concrete blocking prerequisite** your issue cannot ship without (e.g. no test framework exists, so the required tests cannot be written)
+
+File those with `./.loom/scripts/create-issue.sh --label loom:triage` and say in the body what you ran.
+
+**Everything else goes in the PR description, not the queue** — an `## Out-of-scope notes` heading (`builder-pr.md` → "Raising Concerns"):
 - Technical debt needing refactoring
 - Missing features or improvements
 - Documentation gaps
 - Architecture changes or design improvements
+- Edge cases where the code already fails safe; performance of rare or fallback-only paths
 
 **If YES, continue only if:**
 - It's a prerequisite for your issue (e.g., can't write tests without test framework)
@@ -515,26 +501,29 @@ Ask yourself: "Is this required to complete my assigned issue?"
 
 1. **PAUSE** - Stop implementing the out-of-scope work immediately
 2. **ASSESS** - Determine if it's required for your current issue
-3. **CREATE ISSUE** - If separate, create an unlabeled issue NOW (examples below)
+3. **RECORD** - Reproduced defect or blocking prerequisite ⇒ `create-issue.sh --label loom:triage` (example below); anything else ⇒ a line in the PR description
 4. **RESUME** - Return to your original task
-5. **REFERENCE** - Mention the new issue in your PR if relevant
+5. **REFERENCE** - Mention the new issue in your PR if you filed one
 
 ### When NOT to Create Issues
 
 Don't create issues for:
-- Minor code style fixes (just fix them in your PR)
+- Unrelated code style fixes, including in a file you already need to edit
 - Already tracked TODOs
 - Vague "nice to haves" without clear value
 - Improvements you've already completed (document them in your PR instead)
+- Refactors, doc gaps, broader cleanups and "could be more comprehensive" tests you only read about — the PR description carries them (`builder-pr.md` → "Raising Concerns")
+- A remaining slice of *your own* issue — land a `Part of #N` increment and leave the rest on `#N`'s checklist (`builder-pr.md` → "Multi-PR landings")
 
 ### Example: Out-of-Scope Discovery
 
 ```bash
 # While implementing feature, you discover missing test framework
 # PAUSE: Stop trying to implement it
-# CREATE: Make an issue for it
+# RECORD: This clears the bar — a concrete blocking prerequisite (the issue's
+# tests cannot be written without it) — so it becomes an issue at loom:triage
 
-./.loom/scripts/create-issue.sh --title "Add Vitest testing framework for frontend unit tests" --body "$(cat <<'EOF'
+./.loom/scripts/create-issue.sh --label "loom:triage" --title "Add Vitest testing framework for frontend unit tests" --body "$(cat <<'EOF'
 ## Problem
 
 While working on #38, discovered we cannot write unit tests for the state management refactor because no test framework is configured for the frontend.

@@ -20,12 +20,14 @@
 #   - guide.docsMaintenance.pinnedPaths (JSON array, default []) is read in
 #     the same env > config > default shape as the poolPressure knobs (Step
 #     4b); LOOM_GUIDE_DOCS_PINNED_PATHS is the test seam.
-#   - stage_docs_paths() stages the three fixed doc paths MINUS pinned ones,
-#     announces each skipped pinned path loudly (naming the path and the
-#     repo's own regeneration duty), and the work_log/ archive loop skips
-#     pinned archive paths too. A pinned-only diff stages nothing and falls
-#     through create_docs_pr()'s existing "No document changes to commit."
-#     path — no PR.
+#   - The Step 5 verb (`loom-daemon guide create-docs-pr` since #15851) stages
+#     the three fixed doc paths MINUS pinned ones, announces each skipped
+#     pinned path loudly (naming the path and the repo's own regeneration
+#     duty), and skips pinned archive paths too. A pinned-only diff stages
+#     nothing and reaches the verb's "No document changes to commit." path
+#     — no PR. This half is pinned by the verb's Rust tests
+#     (loom-daemon/src/cli/guide_docs_pr_tests.rs); Tests 2 and 3 below say
+#     which case went where.
 #   - Step 1, on finding an open docs/guide-update* PR, reads its
 #     mergeable/mergeStateStatus and prints a loud WARNING when it cannot
 #     land (CONFLICTING/DIRTY/mergeable=false/UNSTABLE). The skip itself
@@ -34,10 +36,10 @@
 #
 # Hermetic: no forge, no network, no gh calls that leave the machine. The
 # Step 1 scenarios run the extracted block verbatim against a stub `gh` and a
-# stub docs-guide-lock.sh; the staging scenarios run the extracted functions
-# verbatim inside a throwaway git repo. Extraction follows
-# test-guide-pool-pressure-defer.sh's awk pattern so the suite can never
-# silently drift from the actual prompt text.
+# stub docs-guide-lock.sh, following test-guide-pool-pressure-defer.sh's awk
+# pattern so the suite can never silently drift from the actual prompt text.
+# The staging half has no prompt text left to extract: it is retired in place
+# below with the tests that now prove each property.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-guide-docs-pinned-paths.sh
@@ -46,15 +48,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -80,29 +82,23 @@ fi
 # ---------------------------------------------------------------------------
 echo "Test 1: guide.md defines and wires the #13897 fix"
 
-assert_grep '^docs_pinned_paths\(\) \{' "$GUIDE_MD" \
-    "docs_pinned_paths() is defined"
-assert_grep 'guide\.docsMaintenance\.pinnedPaths // \[\] \| join\(" "\)' "$GUIDE_MD" \
-    "the pinned set is read in the same jq // default style as the sibling docsMaintenance keys"
+assert_grep 'guide\.docsMaintenance\.pinnedPaths' "$GUIDE_MD" \
+    "the pinned set is documented where it is read: Step 5"
 assert_grep 'LOOM_GUIDE_DOCS_PINNED_PATHS' "$GUIDE_MD" \
     "the LOOM_GUIDE_DOCS_PINNED_PATHS test seam is documented"
-assert_grep '^stage_docs_paths\(\) \{' "$GUIDE_MD" \
-    "stage_docs_paths() is defined"
-assert_grep '^  stage_docs_paths$' "$GUIDE_MD" \
-    "create_docs_pr() calls stage_docs_paths() for the three doc paths"
+assert_doc_contains "$GUIDE_MD" 'loom-daemon guide create-docs-pr --docs-worktree "$DOCS_WT"' \
+    "Step 5 stages through the verb (#15851)"
 # The pre-#13897 hardcoded staging line must be gone entirely — a pinned path
 # must never be reachable through a leftover literal `git add` list.
 if grep -qF 'git -C "$DOCS_WT" add WORK_LOG.md WORK_PLAN.md README.md' "$GUIDE_MD"; then
-    fail "(1) the hardcoded three-path git add line is still present (#13897 replaces it with stage_docs_paths)"
+    fail "(1) the hardcoded three-path git add line is still present (#13897 replaces it with pinned-aware staging)"
 else
-    pass "(1) the hardcoded three-path git add line is gone (staging goes through stage_docs_paths)"
+    pass "(1) the hardcoded three-path git add line is gone (staging is the verb's, pinned-aware)"
 fi
-# ...and the work_log/ archive loop must guard pinned paths too.
-if grep -qF '*" $archive_rel "*) continue ;;' "$GUIDE_MD"; then
-    pass "(1) the work_log/ archive staging loop skips pinned paths too"
-else
-    fail "(1) the work_log/ archive staging loop must skip pinned paths (*\" \$archive_rel \"*) continue)"
-fi
+retired "(1) the greps for docs_pinned_paths(), stage_docs_paths(), their jq default and the archive loop's pinned-path skip" \
+    "the three fixed doc paths and the work_log/ archives are staged minus whatever guide.docsMaintenance.pinnedPaths lists, in the same env > config > default shape as the poolPressure knobs" \
+    "both helpers and the archive loop are no longer text in guide.md; the pinned set is read and applied inside the Step 5 verb" \
+    "pinned_paths_fail_safe_and_the_knobs_fall_back_to_their_defaults (the env > config > default resolution and its fail-safe shapes) and a_pinned_path_is_never_staged_and_its_edits_are_announced, both in loom-daemon/src/cli/guide_docs_pr_tests.rs"
 # Step 1 wiring: mergeability read + WARNING + unconditional skip.
 assert_grep 'OPEN_DOCS_PR_STATE=\$\("\$GH_READ" pr view "\$OPEN_DOCS_PR" --json mergeable,mergeStateStatus' "$GUIDE_MD" \
     "Step 1 reads the open docs PR's mergeable/mergeStateStatus"
@@ -120,152 +116,26 @@ assert_grep '^if ! OPEN_DOCS_PR="\$\(find_open_docs_pr "\$GH_READ"\)"; then' "$G
     "Step 1's open-docs-PR list check reads through find_open_docs_pr with \$GH_READ (race-suite compatibility)"
 
 # ---------------------------------------------------------------------------
-# Test 2: docs_pinned_paths(), sourced verbatim and executed against config
-# fixtures — default, missing config, array entries, env override, and a
-# non-array value failing safe to empty.
+# Test 2 and Test 3 used to execute docs_pinned_paths() and stage_docs_paths()
+# verbatim: the config fixtures (default, missing config, single and multiple
+# entries, env override, a non-array failing safe) and the scratch-repo staging
+# scenarios (pinned path excluded and announced, a pinned path with a space,
+# the empty set, a pinned-only diff, a README-only diff on a pinned README,
+# config-sourced pinning). Both functions are the Step 5 verb's since #15851.
 # ---------------------------------------------------------------------------
 echo ""
-echo "Test 2: docs_pinned_paths(), executed"
-
-DPP_SRC="$(awk '/^docs_pinned_paths\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-if [[ -z "$DPP_SRC" ]]; then
-    echo -e "${RED}FATAL${NC}: could not extract docs_pinned_paths() from guide.md"
-    exit 2
-fi
-eval "$DPP_SRC"
-
-CFG_DIR="$(mktemp -d)"
-trap 'rm -rf "$CFG_DIR" 2>/dev/null || true' EXIT
-
-# No .loom/config.json at all (cwd has none): empty set.
-OUT="$(cd "$CFG_DIR" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && docs_pinned_paths)"
-assert_eq "$OUT" "" "(2) missing .loom/config.json yields the empty pinned set"
-
-# Config without the key: default [].
-mkdir -p "$CFG_DIR/repo1/.loom"
-echo '{}' > "$CFG_DIR/repo1/.loom/config.json"
-OUT="$(cd "$CFG_DIR/repo1" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && docs_pinned_paths)"
-assert_eq "$OUT" "" "(2) absent guide.docsMaintenance.pinnedPaths key yields the empty pinned set"
-
-# Single and multiple entries, space-joined.
-echo '{"guide":{"docsMaintenance":{"pinnedPaths":["README.md"]}}}' > "$CFG_DIR/repo1/.loom/config.json"
-OUT="$(cd "$CFG_DIR/repo1" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && docs_pinned_paths)"
-assert_eq "$OUT" "README.md" "(2) a single pinned path is read from config"
-
-echo '{"guide":{"docsMaintenance":{"pinnedPaths":["WORK_LOG.md","README.md"]}}}' > "$CFG_DIR/repo1/.loom/config.json"
-OUT="$(cd "$CFG_DIR/repo1" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && docs_pinned_paths)"
-assert_eq "$OUT" "WORK_LOG.md README.md" "(2) multiple pinned paths are space-joined in config order"
-
-# Env override (the test seam) wins over config.
-OUT="$(cd "$CFG_DIR/repo1" && LOOM_GUIDE_DOCS_PINNED_PATHS="README.md" docs_pinned_paths)"
-assert_eq "$OUT" "README.md" "(2) LOOM_GUIDE_DOCS_PINNED_PATHS overrides config"
-
-# A non-array pinnedPaths value (a bare string) must fail SAFE: jq errors,
-# stderr is suppressed, and the set reads empty — nothing is wrongly excluded.
-echo '{"guide":{"docsMaintenance":{"pinnedPaths":"README.md"}}}' > "$CFG_DIR/repo1/.loom/config.json"
-OUT="$(cd "$CFG_DIR/repo1" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && docs_pinned_paths)"
-assert_eq "$OUT" "" "(2) a non-array pinnedPaths value fails safe to the empty set"
+echo "Test 2: the pinned set is resolved and applied by the Step 5 verb (#15851)"
+retired "Test 2: docs_pinned_paths(), executed against config fixtures" \
+    "a missing .loom/config.json, an absent key, a single or several entries, the env override and a non-array value resolve to the documented pinned set, a non-array failing safe to empty" \
+    "docs_pinned_paths() is no longer text in guide.md; the verb reads guide.docsMaintenance.pinnedPaths itself, with the same env > config > default precedence" \
+    "pinned_paths_fail_safe_and_the_knobs_fall_back_to_their_defaults (guide_docs_pr_tests.rs), case for case, plus an_invalid_environment_override_is_an_error"
+retired "Test 3: stage_docs_paths(), executed in a scratch repo (3a-3f)" \
+    "a pinned path is never staged and its edits are announced; a pinned path containing a space excludes nothing; an empty set stages everything without a WARNING; a pinned-only diff and a README-only diff on a pinned README open no PR; config-sourced pinning reaches staging" \
+    "stage_docs_paths() is no longer text in guide.md; staging is a step of the verb, which is pinned-aware or not at all" \
+    "a_pinned_path_is_never_staged_and_its_edits_are_announced (3a, 3f), a_pinned_only_diff_stages_nothing_and_opens_no_pr (3d), a_readme_only_diff_on_a_pinned_readme_opens_no_pr (3e), an_empty_pinned_set_stages_all_three_without_a_warning (3c) and only_pattern_matching_archives_are_staged_and_a_pinned_archive_is_skipped (the archive half), all in loom-daemon/src/cli/guide_docs_pr_tests.rs and each run through the verb with real git"
 
 # ---------------------------------------------------------------------------
-# Test 3: stage_docs_paths(), sourced verbatim and executed inside a
-# throwaway git repo — the actual #13897 regression, run rather than grepped.
-# ---------------------------------------------------------------------------
-echo ""
-echo "Test 3: stage_docs_paths(), executed in a scratch repo"
 
-SDP_SRC="$(awk '/^stage_docs_paths\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-if [[ -z "$SDP_SRC" ]]; then
-    echo -e "${RED}FATAL${NC}: could not extract stage_docs_paths() from guide.md"
-    exit 2
-fi
-# stage_docs_paths() calls docs_pinned_paths(), already defined by Test 2's
-# eval of the same-extraction helper function.
-eval "$SDP_SRC"
-
-SCRATCH="$(mktemp -d)"
-trap 'rm -rf "$CFG_DIR" "$SCRATCH" 2>/dev/null || true' EXIT
-git -C "$SCRATCH" init -q
-git -C "$SCRATCH" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-for f in WORK_LOG.md WORK_PLAN.md README.md; do
-    echo "base $f" > "$SCRATCH/$f"
-done
-mkdir -p "$SCRATCH/work_log"
-echo "archive body" > "$SCRATCH/work_log/WORK_LOG_2026-10.md"
-git -C "$SCRATCH" add -A
-git -C "$SCRATCH" -c user.email=t@t -c user.name=t commit -q -m "docs"
-export DOCS_WT="$SCRATCH"
-
-modify_all_three() {
-    for f in WORK_LOG.md WORK_PLAN.md README.md; do
-        echo "edited $f" > "$SCRATCH/$f"
-    done
-}
-staged_list() {
-    git -C "$SCRATCH" diff --cached --name-only | sort | paste -sd, -
-}
-reset_staging() {
-    git -C "$SCRATCH" reset -q --mixed HEAD >/dev/null 2>&1
-    modify_all_three
-}
-
-# 3a. Pinned path excluded from staging; the others staged; the skip is
-# announced loudly, naming the path and the regeneration duty.
-reset_staging
-OUT="$(unset LOOM_GUIDE_DOCS_PINNED_PATHS; cd "$SCRATCH" && LOOM_GUIDE_DOCS_PINNED_PATHS="README.md" stage_docs_paths)"
-assert_eq "$(staged_list)" "WORK_LOG.md,WORK_PLAN.md" "(3a) pinned README.md is NOT staged; WORK_LOG.md and WORK_PLAN.md are"
-assert_contains "$OUT" "WARNING" "(3a) the skip is announced with a WARNING"
-assert_contains "$OUT" "README.md is evidence-pinned" "(3a) the WARNING names the pinned path"
-assert_contains "$OUT" "regeneration recipe" "(3a) the WARNING points at the repo's own regeneration recipe"
-# ...and the pinned path's edit is still sitting unstaged in the worktree.
-assert_eq "$(git -C "$SCRATCH" diff --name-only -- README.md)" "README.md" "(3a) README.md's edit remains unstaged in the worktree"
-
-# 3b. A path with a space in the pinned set must not break staging of the
-# three fixed names (none contains a space): fail safe, stage everything.
-reset_staging
-OUT="$(cd "$SCRATCH" && LOOM_GUIDE_DOCS_PINNED_PATHS="my docs.md" stage_docs_paths)"
-assert_eq "$(staged_list)" "README.md,WORK_LOG.md,WORK_PLAN.md" "(3b) a pinned path containing a space excludes nothing (fail safe)"
-
-# 3c. Empty pinned set: all three staged, no warning.
-reset_staging
-OUT="$(cd "$SCRATCH" && LOOM_GUIDE_DOCS_PINNED_PATHS="" stage_docs_paths)"
-assert_eq "$(staged_list)" "README.md,WORK_LOG.md,WORK_PLAN.md" "(3c) an empty pinned set stages all three"
-assert_not_contains "$OUT" "WARNING" "(3c) no WARNING when nothing is pinned"
-
-# 3d. Pinned-only diff opens NO PR: everything the tick touched is pinned, so
-# nothing is staged and create_docs_pr()'s `git diff --cached --quiet` check
-# takes its existing "No document changes to commit." early return.
-git -C "$SCRATCH" reset -q --mixed HEAD >/dev/null 2>&1
-for f in WORK_LOG.md WORK_PLAN.md README.md; do echo "edited $f" > "$SCRATCH/$f"; done
-OUT="$(cd "$SCRATCH" && LOOM_GUIDE_DOCS_PINNED_PATHS="WORK_LOG.md WORK_PLAN.md README.md" stage_docs_paths)"
-assert_eq "$(staged_list)" "" "(3d) an all-pinned diff stages nothing"
-if git -C "$SCRATCH" diff --cached --quiet; then
-    pass "(3d) the pinned-only diff reaches create_docs_pr()'s 'No document changes to commit.' path (no PR)"
-else
-    fail "(3d) a pinned-only diff must leave the staged diff empty (no PR could be opened)"
-fi
-assert_contains "$OUT" "WARNING" "(3d) each skipped pinned path is still announced"
-
-# 3e. README-only diff with README pinned — the exact #13897 live incident
-# shape (a README-staleness edit on an evidence-pinned README): no PR.
-git -C "$SCRATCH" reset -q --mixed HEAD >/dev/null 2>&1
-modify_all_three
-git -C "$SCRATCH" checkout -q -- WORK_LOG.md WORK_PLAN.md
-echo "stale readme" > "$SCRATCH/README.md"
-OUT="$(cd "$SCRATCH" && LOOM_GUIDE_DOCS_PINNED_PATHS="README.md" stage_docs_paths)"
-assert_eq "$(staged_list)" "" "(3e) a README-only diff on a pinned README stages nothing (no PR)"
-assert_contains "$OUT" "README.md is evidence-pinned" "(3e) the WARNING names the pinned README"
-
-# 3f. Config-sourced pinning (not the env seam) reaches stage_docs_paths()
-# through docs_pinned_paths(): same exclusion as 3a, read from
-# .loom/config.json inside the scratch repo.
-mkdir -p "$SCRATCH/.loom"
-echo '{"guide":{"docsMaintenance":{"pinnedPaths":["README.md"]}}}' > "$SCRATCH/.loom/config.json"
-git -C "$SCRATCH" reset -q --mixed HEAD >/dev/null 2>&1
-modify_all_three
-OUT="$(cd "$SCRATCH" && unset LOOM_GUIDE_DOCS_PINNED_PATHS && stage_docs_paths)"
-assert_eq "$(staged_list)" "WORK_LOG.md,WORK_PLAN.md" "(3f) pinnedPaths read from .loom/config.json excludes README.md from staging"
-
-# ---------------------------------------------------------------------------
 # Test 4: Step 1's skip block, extracted verbatim and executed against a stub
 # `gh` (mergeability fixtures) and a stub docs-guide-lock.sh.
 # ---------------------------------------------------------------------------
@@ -286,7 +156,7 @@ assert_contains "$STEP1_BLOCK" "docs-guide-lock.sh release" "(4) the skip block 
 assert_contains "$STEP1_BLOCK" "  return" "(4) the skip block still returns (skips the phase) in every branch"
 
 STUB_DIR="$(mktemp -d)"
-trap 'rm -rf "$CFG_DIR" "$SCRATCH" "$STUB_DIR" 2>/dev/null || true' EXIT
+trap 'rm -rf "$STUB_DIR" 2>/dev/null || true' EXIT
 
 # Stub gh: answers exactly the `pr view <n> --json mergeable,mergeStateStatus
 # --jq FILTER` shape Step 1 issues, applying the REAL jq filter from the

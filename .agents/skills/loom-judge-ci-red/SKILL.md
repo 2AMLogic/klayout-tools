@@ -185,13 +185,19 @@ Please fix these issues before the PR can be approved. I'll evaluate again once 
 <!-- loom:ci-gate-only -->
 EOF
 )" && \
-  gh pr edit <number> --remove-label "loom:review-requested" --remove-label "loom:reviewing" --add-label "loom:changes-requested" --add-label "loom:ci-failure"
+  gh pr edit <number> --add-label "loom:ci-failure"
 ```
+
+`post-verdict.sh` applies and verifies the workflow transition itself
+(`loom:changes-requested` on; `loom:pr`, `loom:reviewing` and
+`loom:review-requested` off), so never repeat it. The only label you add is the
+companion `loom:ci-failure`, and only after the script exits 0. On exit 8 run
+the repair command it prints, then add the companion label.
 
 Every failing check gets a line, and every line names a test or a step.
 
-**Do not add `loom:blocked` for a CI-only gate** (#10178). The labels above are
-the whole gate; the daemon returns the PR to review when the exact head goes
+**Do not add `loom:blocked` for a CI-only gate** (#10178). The verdict label and
+`loom:ci-failure` are the whole gate; the daemon returns the PR to review when the exact head goes
 green, but only for a verdict carrying `<!-- loom:ci-gate-only -->` (put it in
 the body only when CI is the **sole** finding) and no `loom:blocked` other than
 a park record with no blocker and `reason="ci-gate"`. If you must park it:

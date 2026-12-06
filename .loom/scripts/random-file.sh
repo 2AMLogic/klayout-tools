@@ -27,7 +27,9 @@ set -eo pipefail
 
 # Get script directory and workspace root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+WORKSPACE_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 
 # Configuration
 DEBUG="${DEBUG:-false}"

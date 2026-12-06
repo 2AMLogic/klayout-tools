@@ -267,6 +267,10 @@ scripts/tests/test-verify-proposal-refs.sh
 # Upstream tracks the hook at https://github.com/2AMLogic/loom/issues/15045.
 scripts/pr-worktree.sh
 
+# The pinned PR helper above loads this hook only from .loom/hooks/.
+# Move it to .loom-project/hooks/ and drop this pin once the helper uses that path.
+hooks/post-worktree.sh
+
 # #2237 (2026-09-21): sweep-lease-fence.sh's `check` subcommand (and its test
 # suite, and the pre-push call site in builder-pr.md) carry a local-only
 # `--sweep-id ID` parameter. Upstream's `cmd_check` has NO sweep-id parameter
