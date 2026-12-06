@@ -3755,8 +3755,14 @@ pre-#4764 envelope reports `drifted` with field pointers
 
 For the item-1 binding change, `status` stays `"drifted"` and the command
 exits `3`. The `drift[]` list includes any simultaneous changes to the
-evidence. Content-only edits omit `shape_mismatch`. Adding or removing an
-item-2 stream also reports ordinary input drift.
+evidence. That also holds when the committed binding carries every fresh key
+plus a scalar of its own (issue #6627): with `shape_mismatch` present, such
+a committed-only scalar under `provenance.input` is reported in `drift[]` as
+`{field, committed, fresh: null}` rather than in `not_compared`, so a
+response carrying `shape_mismatch` is never `status: "match"` — a
+committed-only scalar elsewhere under `provenance` stays `not_compared`
+(issue #5866). Content-only edits omit `shape_mismatch`. Adding or removing
+an item-2 stream also reports ordinary input drift.
 
 When the committed envelope lacks `provenance.klt_version`,
 `attested_klt_version` is `null`. The note explains that the producer version
