@@ -227,6 +227,18 @@ def add_signoff_parser(
         help="update the item-9 inventory klt pin after a passing re-attestation",
     )
     signoff_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help=(
+            "with --attest (issue #9158): when the item-9 klt pin check "
+            "fails, do not ask pypi.org whether the pinned version can be "
+            "installed. The inventories sharing the pin and their "
+            "--update-tool-pin re-mint commands are still printed, and the "
+            "output says installability was not checked. Refused without "
+            "--attest."
+        ),
+    )
+    signoff_parser.add_argument(
         "--attest",
         metavar="ITEM",
         type=int,

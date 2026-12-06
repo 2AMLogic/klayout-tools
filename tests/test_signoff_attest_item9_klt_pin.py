@@ -5,8 +5,19 @@ import json
 import pytest
 
 from helpers.signoff_item9 import OK_ARGV, PINS, make_inventory, make_repo
-from klayout_tools import signoff, signoff_attest
+from klayout_tools import signoff, signoff_attest, signoff_attest_pin_remedy
 from klayout_tools.cli import main
+
+
+@pytest.fixture(autouse=True)
+def _installable_pin(monkeypatch):
+    """A failed klt pin triggers an installability lookup (issue #9158).
+    These tests exercise the comparison, not the lookup: the pinned build
+    reads as installable, so the output is what it was and nothing reaches
+    PyPI."""
+    monkeypatch.setattr(
+        signoff_attest_pin_remedy, "pypi_has_release", lambda pinned: True
+    )
 
 
 def _set_version(monkeypatch, version):

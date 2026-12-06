@@ -1142,6 +1142,7 @@
         "klayout_tools.signoff_attest_ledger",
         "klayout_tools.signoff_attest_live",
         "klayout_tools.signoff_attest_pin_bump",
+        "klayout_tools.signoff_attest_pin_remedy",
         "klayout_tools.signoff_attest_pins",
         "klayout_tools.signoff_attest_presence",
         "klayout_tools.signoff_attest_recorded",
