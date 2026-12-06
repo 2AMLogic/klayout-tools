@@ -37,7 +37,9 @@ def _res_array_drawn_lengths_dbu(info: dict[str, Any], dbu: float) -> list[int]:
     unit that way, and since a unit's two body edges land on the grid where
     its own column offset puts them, units in different columns can draw
     different lengths (``length_um=35.7125`` on a 0.001um grid draws 35.712um
-    in one column and 35.713um in the next at a 0.5um spacing). Dummy units
+    in some columns and 35.713um in others at a 0.6um spacing; since the
+    column pitch is rounded up onto the grid, issue #9076, a 0.5um spacing
+    draws every unit 35.712um). Dummy units
     are not listed: they are outside ``num``."""
     mx0, _, mx1, _ = info["unit"]["boxes_um"]["marker"][0]
 
@@ -132,10 +134,22 @@ def _res_array_rounding(
     ``spacing_snapped`` whether it was widened past the request. The generic
     rounded-to-grid entry is emitted for a widened spacing or an off-grid
     width or spacing; an off-grid length gets the entry naming what
-    ``length_drawn`` recorded instead."""
+    ``length_drawn`` recorded instead.
+
+    The column pitch is rounded up onto the dbu (issue #9076), so an off-grid
+    ``length_um`` over an on-grid ``spacing_um`` widens the drawn gap by a
+    fraction of a dbu: ``0.5um`` becomes ``0.5005um`` for ``35.7125``. That
+    widening is the length's own rounding, which ``length_drawn`` already
+    states, so it is no second rounded dimension and adds no generic entry
+    (``drc_hints.notes`` still names the widened gap)."""
     length_drawn = _res_array_length_drawn(params, info, dbu)
-    other_snapped = spacing_snapped or _grid_snapped(
-        dbu, params["width_um"], effective_spacing_um
+    gap_follows_length = length_drawn is not None and not _grid_snapped(
+        dbu, params["spacing_um"]
+    )
+    other_snapped = (spacing_snapped and not gap_follows_length) or _grid_snapped(
+        dbu,
+        params["width_um"],
+        *(() if gap_follows_length else (effective_spacing_um,)),
     )
     warnings = (
         ["one or more dimensions were rounded to the technology grid"]

@@ -54,6 +54,12 @@ _REPRO_DRAWN = {
 }
 
 
+#: A spacing at which the single-row bodies of `_REPRO`'s length still split
+#: across columns after the column pitch is rounded up onto the dbu (issue
+#: #9076): at the 0.5um default every unit then draws alike.
+_SPLITTING_SPACING_UM = 0.6
+
+
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
@@ -212,9 +218,20 @@ def test_single_unit_rounds_as_the_issue_observed(
 
 def test_units_in_different_columns_report_their_own_lengths(tmp_path, pdk_root):
     """A unit's body edges are rounded where its own column offset puts them
-    on the grid, so the units of one array need not draw the same length."""
+    on the grid, so the units of one array need not draw the same length.
+
+    The column pitch is rounded up onto the dbu (issue #9076), so a request
+    only splits where an edge's half-dbu tie falls the other way in another
+    column; a 0.5um spacing no longer does (see
+    ``test_the_default_spacing_draws_every_unit_alike``), a 0.6um one does."""
     gds, report = _gen(
-        tmp_path, pdk_root, "columns", length_um=35.7125, rows=1, series=True
+        tmp_path,
+        pdk_root,
+        "columns",
+        length_um=35.7125,
+        spacing_um=_SPLITTING_SPACING_UM,
+        rows=1,
+        series=True,
     )
 
     record = report["drc_hints"]["length_drawn"]
@@ -238,11 +255,31 @@ def test_units_in_different_columns_report_their_own_lengths(tmp_path, pdk_root)
 def test_drawn_total_follows_the_fold(tmp_path, pdk_root):
     """The same 8 units, folded two ways: one unit per row rounds every unit
     down, while the column offsets of a single row split them."""
-    _, by_column = _gen(tmp_path, pdk_root, "fold8", **_REPRO)
-    _, by_row = _gen(tmp_path, pdk_root, "fold1", **{**_REPRO, "rows": 1})
+    split = {**_REPRO, "spacing_um": _SPLITTING_SPACING_UM}
+    gds8, by_column = _gen(tmp_path, pdk_root, "fold8", **split)
+    gds1, by_row = _gen(tmp_path, pdk_root, "fold1", **{**split, "rows": 1})
 
+    layer = _BODY_LAYER["sg13g2"]
     assert by_column["drc_hints"]["length_drawn"]["drawn_total_um"] == 285.696
-    assert by_row["drc_hints"]["length_drawn"]["drawn_total_um"] == 285.7
+    assert _drawn_bodies_um(gds8, layer) == [35.712] * 8
+    # Two of the single row's eight bodies round up, so its chain is longer.
+    drawn = _drawn_bodies_um(gds1, layer)
+    assert sorted(set(drawn)) == [35.712, 35.713]
+    assert by_row["drc_hints"]["length_drawn"]["drawn_total_um"] == round(sum(drawn), 9)
+    assert round(sum(drawn), 9) == 285.698
+
+
+def test_the_default_spacing_draws_every_unit_alike(tmp_path, pdk_root):
+    """Rounding the column pitch up onto the dbu (issue #9076) puts every
+    column on the grid, so the 0.5um default no longer splits the units of
+    one row: the folds agree and the single warning still names the length."""
+    gds, by_row = _gen(tmp_path, pdk_root, "alike", **{**_REPRO, "rows": 1})
+
+    assert _drawn_bodies_um(gds, _BODY_LAYER["sg13g2"]) == [35.712] * 8
+    assert by_row["drc_hints"]["length_drawn"] == _REPRO_DRAWN
+    assert by_row["drc_hints"]["min_spacing_um"] == 0.5005
+    (warning,) = by_row["warnings"]
+    assert "each of the 8 unit bodies is drawn 35.712um long" in warning
 
 
 # --------------------------------------------------------------------------- #
@@ -323,6 +360,7 @@ def test_metal_level_resistor_reports_its_drawn_bodies(tmp_path, pdk_root, rows)
         variant="sky130A",
         length_um=3.3435,
         width_um=1.0,
+        spacing_um=_SPLITTING_SPACING_UM,
         metal_level=1,
         series=True,
         rows=rows,

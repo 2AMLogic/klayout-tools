@@ -15,10 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-from ._common_params import (
-    declare_cut_and_metal_params,
-    declare_dummy_marker_params,
-)
+from ._common_params import declare_cut_and_metal_params, declare_dummy_marker_params
 from ._res_array_attrs import _ResArrayAttrs
 
 
@@ -68,6 +65,7 @@ def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
         pcell.res_poly_heads_only,
         pcell.metal_res_landing_min_um,
         pcell.metal_res_landing_grid_um,
+        dbu_um=dbu,
     )
 
 
