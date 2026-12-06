@@ -12,9 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import (
-    remote_transport,
-)
+from . import remote_transport
 
 # --------------------------------------------------------------------------- #
 # Contract constants
@@ -254,6 +252,9 @@ _BATCH_PROVISION_SLACK_S = 1800.0
 #: submitted earlier, so an instance that has not published a status by now
 #: was most likely refused at launch (e.g. ``batch_concurrency_cap``).
 _ATTACH_UNSTARTED_GRACE_S = 120.0
+#: Poll cap when ``batch-shards.json`` records ``launching`` and no ``status.json``
+#: ever appears (issue #9100): shorter than :data:`_BATCH_PROVISION_SLACK_S`.
+_LAUNCHING_UNSTARTED_LIMIT_S = 600.0
 
 #: Fixed per-job slack :func:`default_batch_job_timeout_s` adds to the
 #: fully-serial unit budget for `klt` startup on the job instance.

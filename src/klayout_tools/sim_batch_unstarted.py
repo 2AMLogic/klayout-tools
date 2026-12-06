@@ -1,16 +1,77 @@
-"""``klt sim --job-status``: the "never started" diagnostic fields (#5332).
+"""Never-started batch job diagnostics and poll bound (#4291, #5332, #9100).
 
-The status-read twin of the blocking poll's "never started" check: a job
-whose ``job.json`` was written longer ago than the provision slack but that
-never produced a ``status.json``.
+Holds both the ``klt sim --job-status`` never-started payload fields and the
+blocking poller's never-started diagnostic and timeout check (moved out of
+:mod:`klayout_tools.sim_batch` so its file-size ratchet stays green).
 """
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import sim_batch
+from .sim_batch_contract import BatchPollTimeout
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import BatchConfig
+
+
+def _format_never_started(job_id: str, elapsed_s: float) -> str:
+    """The ``--attach`` diagnostic for a job with no ``status.json`` yet."""
+    return (
+        f"klt sim: batch job {job_id} was never started: it has a job.json "
+        f"but no status.json after {elapsed_s:.0f}s, so no instance has "
+        "booted for it. Its launch was probably refused (for example "
+        "batch_concurrency_cap while earlier jobs sit pending) or never "
+        "issued; still waiting, but it may never run"
+    )
+
+
+def _check_never_started(
+    config: BatchConfig, job_id: str, last_state: str | None, elapsed: float
+) -> None:
+    """Raise :class:`BatchPollTimeout` when no ``status.json`` was ever
+    observed within ``config.unstarted_limit_s`` (or
+    :data:`_BATCH_PROVISION_SLACK_S` when unset) while ``poll_timeout_s`` has
+    not itself elapsed."""
+    limit_s = (
+        sim_batch._BATCH_PROVISION_SLACK_S
+        if config.unstarted_limit_s is None
+        else config.unstarted_limit_s
+    )
+    if last_state is None and elapsed >= limit_s and elapsed < config.poll_timeout_s:
+        raise BatchPollTimeout(
+            f"job {job_id} never started: no status.json after "
+            f"{limit_s:g}s (last observed state: no status.json yet)",
+            last_state=None,
+        )
+
+
+def _report_if_unstarted(
+    grace_s: float | None,
+    *,
+    reported: bool,
+    last_state: str | None,
+    status: dict[str, Any] | None,
+    job_id: str,
+    elapsed: float,
+) -> bool:
+    """Print the never-started diagnostic once ``grace_s`` has passed with no
+    ``status.json`` ever observed (issue #4291); return the updated
+    ``reported`` flag. Kept out of :func:`poll_status` for its complexity
+    budget."""
+    due = (
+        grace_s is not None
+        and not reported
+        and last_state is None
+        and status is None
+        and elapsed >= grace_s
+    )
+    if due:
+        print(_format_never_started(job_id, elapsed), file=sys.stderr)
+    return reported or due
 
 
 def unstarted_seconds(
@@ -48,5 +109,5 @@ def unstarted_fields(
     return {
         "never_started": True,
         "unstarted_seconds": seconds,
-        "diagnostic": sim_batch._format_never_started(job_id, seconds),
+        "diagnostic": _format_never_started(job_id, seconds),
     }

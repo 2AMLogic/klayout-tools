@@ -172,8 +172,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   alone, a `submitted` shard is launched under its recorded job id, and no
   shard that already has an id is given a new one. A shard whose launch was
   in progress when the earlier run stopped (`launching`, outcome unknown) is
-  not launched again, to avoid billing it twice; `--attach` reports it if it
-  never started. A manifest or shard map written for different inputs is
+  not launched again, to avoid billing it twice; if it has a `job.json` but
+  never publishes a `status.json`, `--attach` (and `--resume`) stops waiting
+  after 600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
+  instead of `batch.poll_timeout_s`, reporting its units unrun
+  (`batch_poll_timeout`, same as a poll timeout) while collecting the other
+  shards (`--resume` on a retained shard map then harvests completed shards and
+  re-submits the unrun units). A manifest or shard map written for different inputs is
   refused (`resume_fingerprint_mismatch`; submit into a fresh `--outdir`
   instead).
 - `--deck-option` — repeatable `<key>=<value>`, passed through verbatim to
