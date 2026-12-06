@@ -1,4 +1,8 @@
-"""Determine the time units of modules in the Icarus build's source order."""
+"""Determine the time units of modules in the Icarus build's source order.
+
+The lexical module index that backs it also answers which instances a module
+declares directly (issue #9111).
+"""
 
 from __future__ import annotations
 
@@ -126,7 +130,7 @@ def _build_system_verilog(args: list[str]) -> bool:
             continue
         elif arg not in _UNIT_NEUTRAL_SWITCHES:
             raise FunctionalVerificationError(
-                f"cannot verify time units with options.build_args entry {option!r}"
+                f"cannot determine active HDL with options.build_args entry {option!r}"
             )
     return system_verilog
 
@@ -159,8 +163,6 @@ def _active_sources(
     cmd = [
         "iverilog",
         "-g2012",
-        "-gspecify",
-        "-ginterconnect",
         *flags,
         "-E",
         "-o",
@@ -347,3 +349,55 @@ def _verilog_time_units(
             else:
                 module.unit = None
     return units
+
+
+_BODY_TOKEN = re.compile(r"\\\S+|[\w$]+|\S")
+# A module type followed by parameters or by an instance name and ports/range.
+_DECLARATOR_START = re.compile(rf"\s*(?:#|{_NAME}\s*[\[(])")
+
+
+def direct_instance_names(
+    source_texts: list[str], module_name: str, cell: str, *, system_verilog: bool = True
+) -> list[str]:
+    """Return names only if every candidate is a plain, direct instance.
+
+    Inspect the declaration before the time-unit index normalizes escaped
+    names or drops instance arrays. Only a complete module item at a statement
+    boundary can supply a path. A generate condition without begin/end still
+    prefixes the declaration and gives the DUT an implicit genblk scope.
+    """
+    units = _verilog_time_units(source_texts, None, system_verilog)
+    module = units.top.get(module_name)
+    if module is None or cell in module.children:
+        return []
+    body = _collapse_parentheses(
+        ";".join(units.text[start:end] for start, end in module.body)
+    )
+    names = []
+    depth = 0
+    previous = ";"
+    for token in _BODY_TOKEN.finditer(body):
+        word = token[0]
+        if word == "generate":
+            return []
+        if word == "begin":
+            depth += 1
+        elif word == "end":
+            depth -= 1
+        elif word.removeprefix("\\") == cell and _DECLARATOR_START.match(
+            body, token.end()
+        ):
+            item = _MODULE_ITEM.match(body, token.start())
+            if (
+                depth
+                or previous not in (";", "end", "endcase", "endtask", "endfunction")
+                or not item
+                or not item["instances"]
+            ):
+                return []
+            declared = _INSTANCE_NAME.findall(item["instances"])
+            if any(name.startswith("\\") for name in declared):
+                return []
+            names.extend(declared)
+        previous = word
+    return names

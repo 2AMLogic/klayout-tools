@@ -46,16 +46,15 @@ INITIAL_STATE_MODULE = "klt_initial_state"
 SEED_PLUSARG = "klt_init_seed"
 
 
-def resolve_module_plusargs(testbench: Any, error: type[Exception]) -> list[str]:
-    """``testbench.plusargs`` on the cocotb path (issue #6906): the same
-    shape the Verilog-bench path validates
-    (:func:`klayout_tools._verilog_top.plusargs`), plus a reservation of
-    ``klt_init_seed`` -- the name this module's own generated
-    ``+klt_init_seed=<n>`` plusarg owns -- so a user entry can never shadow
-    or be shadowed by it. Refused whether or not ``options.initial_state``
-    is set: a request's validity must not depend on an unrelated option.
-    ``[]`` when the field is absent."""
+def resolve_module_plusargs(
+    testbench: Any, error: type[Exception], *, reserve_seed: bool = True
+) -> list[str]:
+    """Validate caller plusargs. Cocotb always reserves the shim seed name.
+    A Verilog bench reserves it only when the runner supplies a seed.
+    """
     entries = plusargs(testbench.get("plusargs"), error)
+    if not reserve_seed:
+        return entries
     for index, entry in enumerate(entries):
         if entry[1:].split("=", 1)[0] == SEED_PLUSARG:
             raise error(

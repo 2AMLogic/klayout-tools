@@ -286,7 +286,7 @@ from .functional_verification_sdf import (
 )
 from .functional_verification_sdf_pipeline import (
     SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
-    _sdf_annotate_scope,
+    _sdf_annotate_scope,  # noqa: F401 -- tests reach it as fv._sdf_annotate_scope
     _sdf_dropped_report,  # noqa: F401 -- tests reach it as fv._sdf_dropped_report
     _sdf_extend_sources,  # noqa: F401 -- tests reach it as fv._sdf_extend_sources
     prepare_sdf_annotation,
@@ -694,7 +694,7 @@ def _initial_state_run_specs(
     *,
     engine: str,
     output_dir: str,
-    results_xml: str,
+    results_xml: str | None,
     test_log: str,
 ) -> list[dict[str, Any]]:
     """One regression normally; one per seed for ``initial_state.mode:
@@ -1760,8 +1760,9 @@ def run_functional_verification(
         pdk_root=pdk_root,
     )
 
+    options = request_doc.get("options")
     verilog_tb = _resolve_verilog_top(
-        request_doc["testbench"], sources, engine, request_doc.get("options")
+        request_doc["testbench"], sources, engine, options
     )
     module, module_dirs, testcase, plusargs = _resolve_testbench_target(
         verilog_tb, request_doc["testbench"], request_dir
@@ -1775,7 +1776,7 @@ def run_functional_verification(
         includes,
         sdf,
         trace_requested,
-    ) = _resolve_options(request_doc.get("options"), engine, request_dir)
+    ) = _resolve_options(options, engine, request_dir)
     run_inputs.pin_sdf(sdf)
     # Caller defines override PDK defaults (#5782). _resolve_options checked
     # only caller-supplied defines for a conflict with SDF. A derived
@@ -1783,15 +1784,11 @@ def run_functional_verification(
     # cannot reintroduce that conflict.
     defines = {**run_inputs.pdk_defines, **defines}
     _check_verilog_top_sdf(verilog_tb, sdf, request_doc.get("parameters"))
-    initial_state = _resolve_initial_state(
-        request_doc.get("options"), engine, request_dir
-    )
+    initial_state = _resolve_initial_state(options, engine, request_dir)
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
-    source_defines = _resolve_source_defines(
-        request_doc.get("options"), sources, request_dir
-    )
+    source_defines = _resolve_source_defines(options, sources, request_dir)
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")
@@ -1801,13 +1798,7 @@ def run_functional_verification(
         output_dir, results_xml, build_dir, coverage_requested=coverage_requested
     )
 
-    # Build args are computed, not selected from a constant (spike §4.2's
-    # one structural change): coverage and SDF annotation each contribute
-    # their own flags, and they compose rather than overwrite -- even though
-    # the two are mutually exclusive by engine today (coverage is
-    # Verilator-only, SDF is Icarus-only), so is any later addition. The
-    # caller's own `options.build_args` composes last, after both (see
-    # :func:`_resolve_build_args`).
+    # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
     # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
     # for this build+test -- the real DUT unless `options.sdf` swaps in the
@@ -1849,25 +1840,27 @@ def run_functional_verification(
         sdf_paths = prepared.sdf_paths
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
+    # DUT lookup must see the same scoped defines and includes as the build (#3290).
+    sources, scoped_include_dirs = _write_scoped_define_wrappers(
+        sources, source_defines, output_dir
+    )
+    includes = [*includes, *scoped_include_dirs]
     initial_state_info: dict[str, Any] = {}
     if initial_state is not None:
+        scope = _initial_state_scope(
+            verilog_tb, hdl_toplevel, sdf, sources, includes, defines, user_build_args
+        )
         shim_path, initial_state_info = _write_initial_state_shim(
             initial_state,
             sources=run_inputs.source_paths,
             hdl_toplevel=hdl_toplevel,
             output_dir=output_dir,
-            scope=_sdf_annotate_scope(None) if sdf is not None else hdl_toplevel,
+            scope=scope,
             renamed=sdf_renamed,
         )
         sources = [*sources, shim_path]
         build_args += ["-s", INITIAL_STATE_MODULE]
     build_args += user_build_args
-    # Issue #3290: scoped defines are applied last, to the build source list
-    # only -- the port parse and source-text scans above read the real files.
-    sources, scoped_include_dirs = _write_scoped_define_wrappers(
-        sources, source_defines, output_dir
-    )
-    includes = [*includes, *scoped_include_dirs]
     if sdf is not None:
         _check_sdf_time_units(
             sdf,
@@ -1901,6 +1894,8 @@ def run_functional_verification(
                 source_defines=source_defines,
                 tools=tools,
                 repo_root=repo_root,
+                initial_state=initial_state,
+                initial_state_info=initial_state_info,
             ),
             run_inputs,
         )
@@ -2098,6 +2093,7 @@ from .functional_verification_search_path import (  # noqa: E402
 )
 from .functional_verification_verilog_top import (  # noqa: E402, F401
     _check_verilog_top_sdf,
+    _initial_state_scope,
     _reject_verilog_top_mutations,
     _resolve_testbench_target,
     _resolve_verilog_top,
