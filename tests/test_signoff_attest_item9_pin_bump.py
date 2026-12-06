@@ -6,8 +6,18 @@ from pathlib import Path
 import pytest
 
 from helpers.signoff_item9 import make_repo
+from klayout_tools import signoff_attest_pin_remedy
 from klayout_tools.cli import main
 from test_signoff_attest_item9_klt_pin import _attest_args, _set_version
+
+
+@pytest.fixture(autouse=True)
+def _installable_pin(monkeypatch):
+    """A failed klt pin triggers an installability lookup (issue #9158);
+    stubbed as installable so nothing here reaches PyPI."""
+    monkeypatch.setattr(
+        signoff_attest_pin_remedy, "pypi_has_release", lambda pinned: True
+    )
 
 
 def _case(tmp_path, pin="0.9.0"):
