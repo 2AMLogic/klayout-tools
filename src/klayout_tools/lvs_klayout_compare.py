@@ -50,7 +50,7 @@ class _ComparerSetup(NamedTuple):
     """One pass's fresh ``NetlistComparer`` and the disclosures its setup
     produced (issue #8811): what a pass hands its ``compare()`` and the
     report assembly afterwards. ``budget`` (issue #9163) is what is left of
-    the pass's ``options.compare_timeout_s`` once the setup is paid from it."""
+    the pass's ``options.compare_timeout_s`` after anchor derivation."""
 
     comparer: Any
     logger: Any

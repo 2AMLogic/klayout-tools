@@ -10,8 +10,8 @@
   `parameter_tolerance` re-pass and the repeated-label retry each get a
   fresh budget for their own refinement plus compare. The refinement
   observes the deadline in-process between its phases -- after each circuit
-  graph is built, at the top of every refinement round, after the pair
-  collection, and again before the compare is launched -- and the compare
+  graph is built, at the start of every refinement round, before and after
+  pair collection, and when the derivation returns -- and the compare
   runs on what is left. The check is not preemptive: a run overruns the
   deadline by at most its longest unchecked phase. A refinement that outlives
   the budget reports `compare.timeout` and `status: "inconclusive"` (exit 4)
@@ -19,7 +19,7 @@
   optional repeated-label retry it keeps the first pass's
   `status: "mismatch"` (exit 3) with no `compare.timeout` entry. A compare
   that times out after a derivation reports `details.timeout_s` as the
-  requested budget and `details.elapsed_s` across the whole pass. A request
+  requested budget and `details.elapsed_s` for derivation plus compare. A request
   without `derive_net_anchors`, or without `compare_timeout_s`, is
   unchanged. See `docs/cli/lvs.md`, "Derived net anchors" and
   `options.compare_timeout_s`.

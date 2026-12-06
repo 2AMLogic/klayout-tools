@@ -28,7 +28,6 @@ time, which is why the option is opt-in.
 
 from __future__ import annotations
 
-import math
 import multiprocessing
 import sys
 import threading
@@ -73,29 +72,26 @@ class CompareBudget:
 
     def __init__(self, timeout_s: float | None) -> None:
         self.timeout_s = timeout_s
-        self._started = time.monotonic()
+        self._started = time.monotonic() if timeout_s is not None else 0.0
+        self._derivation_s = 0.0
         #: Set by the checkpoint that found the budget spent: what the pass's
         #: compare reports instead of running.
         self.spent: CompareTimeout | None = None
 
-    @property
-    def deadline(self) -> float:
-        """The monotonic instant the budget runs out; infinite when unbounded."""
-        if self.timeout_s is None:
-            return math.inf
-        return self._started + self.timeout_s
-
-    def _expiry(self, now: float) -> CompareTimeout | None:
-        """:attr:`spent`, recorded on the first checkpoint past the deadline."""
-        if self.spent is None and self.timeout_s is not None and now >= self.deadline:
-            self.spent = CompareTimeout(self.timeout_s, now - self._started)
-        return self.spent
-
     def check(self) -> None:
-        """A checkpoint: raise :class:`CompareTimeout` once the budget is spent."""
-        spent = self._expiry(time.monotonic())
-        if spent is not None:
-            raise spent
+        """Record elapsed derivation time and raise if it exhausted the budget.
+
+        The final check runs as derivation returns. Its elapsed time is all
+        that is deducted, even if other setup runs before the compare.
+        """
+        if self.timeout_s is None:
+            return
+        if self.spent is not None:
+            raise self.spent
+        self._derivation_s = time.monotonic() - self._started
+        if self._derivation_s >= self.timeout_s:
+            self.spent = CompareTimeout(self.timeout_s, self._derivation_s)
+            raise self.spent
 
     def guarded_compare(
         self,
@@ -106,27 +102,25 @@ class CompareBudget:
     ) -> tuple[bool, CompareTimeout | None]:
         """``lvs._guarded_compare`` on what is left of the budget.
 
-        The time the pass spent deriving is deducted from the compare's
-        ``timeout_s``. A compare that then runs out of time is reported
-        against the option the caller set -- ``timeout_s`` is
-        ``options.compare_timeout_s`` and ``elapsed_s`` spans the whole pass
-        -- and a budget the derivation already spent launches no compare and
-        yields ``(False, spent)``, exactly as a compare that ran out of time
-        does.
+        The final derivation checkpoint sets the time deducted from the
+        compare's allowance. A timeout reports the original option and the
+        combined derivation and compare time. If derivation exhausted the
+        budget, return its recorded timeout immediately.
         """
         from .lvs import _guarded_compare
 
-        now = time.monotonic()
-        if (spent := self._expiry(now)) is not None:
-            return False, spent
-        remaining = None if self.timeout_s is None else self.deadline - now
+        if self.spent is not None:
+            return False, self.spent
+        remaining = self.timeout_s
+        if remaining is not None:
+            remaining -= self._derivation_s
         result, timeout = _guarded_compare(
             comparer, layout_netlist, reference_netlist, remaining, context
         )
         if timeout is None or self.timeout_s is None:
             return result, timeout
         return result, CompareTimeout(
-            self.timeout_s, now - self._started + timeout.elapsed_s
+            self.timeout_s, self._derivation_s + timeout.elapsed_s
         )
 
 

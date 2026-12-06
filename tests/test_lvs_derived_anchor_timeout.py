@@ -28,7 +28,7 @@ import test_lvs as base
 import test_lvs_compare_budget as cb
 import test_lvs_repeated_label as repeated
 import test_lvs_same_nets_replay as replay
-from klayout_tools import lvs, lvs_derived_anchors, lvs_timeout
+from klayout_tools import lvs, lvs_derived_anchors, lvs_pin_anchors
 from klayout_tools.cli import lvs_cmd, main, output
 from klayout_tools.lvs import run_lvs
 
@@ -72,12 +72,16 @@ def _delay_before_derivation(monkeypatch, clock, nth: int, seconds: float = _BUD
     )
 
 
-def _request(tmp_path, layout_text, reference_text, *, top, **options) -> str:
+def _request(
+    tmp_path, layout_text, reference_text, *, top, hints=None, **options
+) -> str:
     request = {
         "layout": {"netlist": base._write(tmp_path / "layout.spice", layout_text)},
         "reference": {"netlist": base._write(tmp_path / "ref.spice", reference_text)},
     }
     request["layout"]["top"] = request["reference"]["top"] = top
+    if hints:
+        request["hints"] = hints
     if options:
         request["options"] = options
     return base._write_request(tmp_path / "request.json", request)
@@ -203,7 +207,7 @@ def test_a_round_that_outlives_the_budget_stops_the_next_one(
     ("overran", "expected"),
     [
         ((lvs_derived_anchors, "_circuit_graph"), (1, 0, 0)),
-        ((lvs_derived_anchors, "_refine"), (2, 1, 0)),
+        ((lvs_derived_anchors, "_unique_pairs"), (2, 1, 0)),
         ((kdb.NetlistComparer, "same_nets"), (2, 1, 4)),
     ],
     ids=["graph-build", "pair-collection", "assertion-tail"],
@@ -234,35 +238,52 @@ def test_an_overrun_outside_the_round_loop_never_launches_a_compare(
         assert "derived_net_anchors" not in report
 
 
-def test_the_derivation_is_paid_from_the_compare_budget(tmp_path, clock, monkeypatch):
-    """A budget the derivation meets: the compare still runs, on the budget
-    less exactly the derivation's time, and the report is the untimed one."""
-    untimed = _ladder(tmp_path, derive_net_anchors=True)
-    clock.step = 0.5
-    starts = []
-    real_init = lvs_timeout.CompareBudget.__init__
-
-    def spy_init(self, timeout_s):
-        real_init(self, timeout_s)
-        starts.append(self._started)
-
-    handed_at = []
-    compares = _spy(
+def test_expired_final_round_stops_before_pair_collection(
+    tmp_path, clock, monkeypatch, compares
+):
+    _spy(
         monkeypatch,
-        lvs,
-        "_guarded_compare",
-        before=lambda _: handed_at.append(clock.now),
+        lvs_derived_anchors,
+        "_refine_round",
+        before=lambda n: clock.advance(9.0) if n == 3 else None,
     )
-    monkeypatch.setattr(lvs_timeout.CompareBudget, "__init__", spy_init)
+    collected = _spy(
+        monkeypatch,
+        lvs_derived_anchors,
+        "_unique_pairs",
+        after=lambda: clock.advance(9.0),
+    )
 
-    report = _ladder(tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET)
+    report = _ladder(tmp_path, derive_net_anchors=True, compare_timeout_s=1.0)
 
-    assert report["options"].pop("compare_timeout_s") == _BUDGET
-    assert report == untimed
-    (given,) = _handed(compares)
-    (started,) = starts
-    assert 0 < given < _BUDGET
-    assert given == _BUDGET - (handed_at[0] - started)
+    _assert_timed_out(report, 1.0, elapsed_s=9.0)
+    assert collected == []
+    assert compares == []
+
+
+def test_completed_empty_derivation_is_disclosed_on_timeout(
+    tmp_path, clock, monkeypatch, compares, capsys
+):
+    path = _request(
+        tmp_path,
+        replay._LADDER,
+        replay._LADDER,
+        top="ladder",
+        hints={"same_nets": _LADDER_PAIRS},
+        derive_net_anchors=True,
+        compare_timeout_s=_BUDGET,
+    )
+    _overrun_in(monkeypatch, clock, lvs_derived_anchors, "apply_derived_net_anchors")
+
+    rc, report = _cli(path, capsys)
+
+    assert rc == lvs_cmd.EXIT_INCONCLUSIVE
+    _assert_timed_out(report, _BUDGET, elapsed_s=_BUDGET)
+    derived = report["derived_net_anchors"]
+    assert derived["pairs"] == []
+    assert derived["pair_count"] == 0
+    assert derived["skipped_occupied_count"] == len(_LADDER_PAIRS)
+    assert compares == []
 
 
 def test_a_compare_that_outlives_what_is_left_reports_the_callers_budget(
@@ -312,16 +333,21 @@ def test_an_unset_budget_leaves_the_derivation_unbounded(
     assert report["derived_net_anchors"]["pairs"] == _LADDER_PAIRS
 
 
-def test_a_budget_without_derivation_bounds_only_the_compare(tmp_path, clock, compares):
-    """``derive_net_anchors`` off: the whole budget still goes to the compare."""
-    untimed = _ladder(tmp_path)
+@pytest.mark.parametrize("derive", [False, True])
+def test_net_counting_is_outside_the_compare_budget(
+    tmp_path, clock, compares, monkeypatch, derive
+):
+    options = {"derive_net_anchors": True} if derive else {}
+    untimed = _ladder(tmp_path, **options)
+    _spy(monkeypatch, lvs, "_compare_context", after=lambda: clock.advance(11.0))
+    _delay_before_derivation(monkeypatch, clock, nth=1, seconds=2.0)
 
-    report = _ladder(tmp_path, compare_timeout_s=_BUDGET)
+    report = _ladder(tmp_path, compare_timeout_s=_BUDGET, **options)
 
-    assert _handed(compares) == [None, _BUDGET]
+    assert _handed(compares) == [None, _BUDGET - 2.0 if derive else _BUDGET]
     assert report["options"].pop("compare_timeout_s") == _BUDGET
     assert report == untimed
-    assert "derived_net_anchors" not in report
+    assert report["status"] == "match"
 
 
 # --------------------------------------------------------------------------- #
@@ -400,8 +426,9 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     assert expired["derived_net_anchors"] == without_retry["derived_net_anchors"]
 
 
-def test_the_repeated_label_retry_pays_its_own_derivation_from_a_fresh_budget(
-    tmp_path, clock, monkeypatch
+@pytest.mark.parametrize("derive", [False, True])
+def test_repeated_label_retry_excludes_renaming_from_its_fresh_budget(
+    tmp_path, clock, monkeypatch, derive, capsys
 ):
     """The first pass's compare uses nearly all of its own budget and still
     mismatches; the retry then derives under a fresh one and hands its
@@ -409,11 +436,18 @@ def test_the_repeated_label_retry_pays_its_own_derivation_from_a_fresh_budget(
     compares = _first_compare_takes(monkeypatch, clock, 9.0)
     _delay_before_derivation(monkeypatch, clock, nth=2, seconds=1.0)
 
-    report = run_lvs(
-        _swapped_pairing_request(
-            tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET
-        )
+    renames = _spy(
+        monkeypatch,
+        lvs_pin_anchors,
+        "_rename_nets_neutral",
+        after=lambda: clock.advance(6.0),
     )
+    options = {"derive_net_anchors": True} if derive else {}
+    path = _swapped_pairing_request(tmp_path, compare_timeout_s=_BUDGET, **options)
 
+    rc, report = _cli(path, capsys)
+
+    assert rc == 0
     assert report["status"] == "match"
-    assert _handed(compares) == [_BUDGET, _BUDGET - 1.0]
+    assert len(renames) == 2
+    assert _handed(compares) == [_BUDGET, _BUDGET - 1.0 if derive else _BUDGET]

@@ -40,7 +40,7 @@ reported as ``hints.rejected`` carrying ``details.derived_net_anchor``.
 **Budget** (issue #9163). With ``options.compare_timeout_s`` set, the
 refinement runs under the same per-pass budget as the compare it precedes.
 The deadline is observed after each graph build, at the top of every round
-and after the pair collection -- never inside a phase -- and an expiry
+and on both sides of pair collection. An expiry
 raises ``CompareTimeout`` for the pass to report as a compare that ran out
 of time.
 
@@ -337,8 +337,8 @@ def _derive(
     net pairs.
 
     ``check`` (issue #9163) is the pass's deadline checkpoint, observed
-    after each graph build and after the pair collection; the rounds observe
-    it themselves."""
+    after each graph build and before and after pair collection. Each round
+    also checks on entry."""
     from .lvs_pin_anchors import _pin_nets_by_name
 
     shared = set(_pin_nets_by_name(layout_circuit)[0]) & set(
@@ -350,6 +350,7 @@ def _derive(
         sides.append(_circuit_graph(circuit, shared_pins=shared, roles=roles))
         check()
     colors, rounds = _refine(sides, check)
+    check()
     candidates = _unique_pairs(sides, colors, rounds)
     check()
     return candidates

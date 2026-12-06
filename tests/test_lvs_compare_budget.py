@@ -121,14 +121,16 @@ def test_an_unbounded_budget_hands_the_compare_no_deadline(clock, monkeypatch):
     phase takes, and the compare is launched with no deadline."""
     stub = _StubCompare(lambda timeout_s: (True, None))
     monkeypatch.setattr(lvs, "_guarded_compare", stub)
+    clock.step = 1.0  # Each read would advance the clock.
+    before = clock.now
     budget = CompareBudget(None)
-
-    clock.advance(10**6)
-    budget.check()
+    for _ in range(6):
+        budget.check()
 
     assert budget.spent is None
     assert budget.guarded_compare("c", "l", "r", {}) == (True, None)
     assert stub.handed == [None]
+    assert clock.now == before
 
 
 def test_a_compare_timeout_is_reported_against_the_option(clock, monkeypatch):
@@ -138,6 +140,8 @@ def test_a_compare_timeout_is_reported_against_the_option(clock, monkeypatch):
     monkeypatch.setattr(lvs, "_guarded_compare", stub)
     budget = CompareBudget(_BUDGET)
     clock.advance(6.0)
+    budget.check()  # Derivation completed.
+    clock.advance(11.0)  # Bookkeeping before the compare.
 
     result, timeout = budget.guarded_compare("c", "l", "r", {})
 
@@ -170,16 +174,17 @@ def _ladder_circuit(tmp_path: Path):
         (3, 2, 0, 0),
         (4, 2, 1, 0),
         (5, 2, 2, 0),
-        (6, 2, 3, 1),
+        (6, 2, 3, 0),
+        (7, 2, 3, 1),
     ],
 )
 def test_the_derivation_stops_at_the_checkpoint_that_expires(
     tmp_path, monkeypatch, expires_at, graphs, rounds_run, collected
 ):
-    """The ladder's derivation observes its deadline six times: after each
+    """The ladder's derivation observes its deadline seven times: after each
     of its two graph builds, at the top of each of its three rounds, and
-    after the pair collection. A budget that gives out at one of them stops
-    the derivation right there (``expires_at`` 0 never does)."""
+    before and after the pair collection. An expiry at any checkpoint stops
+    the derivation there (``expires_at`` 0 never does)."""
     built = _spy(monkeypatch, lvs_derived_anchors, "_circuit_graph")
     rounds = _spy(monkeypatch, lvs_derived_anchors, "_refine_round")
     pairs = _spy(monkeypatch, lvs_derived_anchors, "_unique_pairs")
@@ -195,4 +200,4 @@ def test_the_derivation_stops_at_the_checkpoint_that_expires(
         assert candidates.rounds == 3
 
     assert (len(built), len(rounds), len(pairs)) == (graphs, rounds_run, collected)
-    assert check.calls == (expires_at or 6)
+    assert check.calls == (expires_at or 7)
