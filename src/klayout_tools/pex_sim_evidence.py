@@ -85,6 +85,35 @@ def project_testbench_sides(
     }
 
 
+def _usable_job_id(record: Any) -> str | None:
+    """A job record's ``job_id`` when it is a nonempty string, else ``None``."""
+    if not isinstance(record, Mapping):
+        return None
+    job_id = record.get("job_id")
+    return job_id if isinstance(job_id, str) and job_id else None
+
+
+def job_reference(remote: Any) -> dict[str, Any] | None:
+    """Issue #9142: the ``remote`` an errored ``delta[]`` row carries -- a
+    reference to the blamed leg's job(s), never a copy of its whole
+    ``environment.remote`` (that record appears once per leg, at
+    ``testbenches[].sides.<side>.environment.remote``). A single job is
+    ``{"job_id": ...}``; a sharded ``fleet`` is ``{"job_ids": [...]}`` in fleet
+    order with one slot per shard, ``None`` where the shard was lost or reports
+    no usable job id. ``None`` when no usable id remains, so the row omits
+    the key."""
+    if not isinstance(remote, Mapping):
+        return None
+    if "fleet" in remote:
+        fleet = remote["fleet"]
+        if not isinstance(fleet, list):
+            return None
+        job_ids = [_usable_job_id(shard) for shard in fleet]
+        return {"job_ids": job_ids} if any(i is not None for i in job_ids) else None
+    job_id = _usable_job_id(remote)
+    return None if job_id is None else {"job_id": job_id}
+
+
 def unfinished_leg(
     testbench: str, side: str, sim_report: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:

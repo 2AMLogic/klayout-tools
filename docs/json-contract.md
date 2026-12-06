@@ -3524,6 +3524,29 @@ No existing field changes name, type or meaning, so **no
 `--resistance-network` and [`cli/extract.md`](cli/extract.md)'s "Reduced
 terminal networks" paragraphs.
 
+### `klt pex` `delta[].error.remote` job reference (issue #9142)
+
+`remote` on an errored `delta[]` row **narrows** from a verbatim copy of the
+blamed side's whole `environment.remote` to a reference to its jobs:
+`{"job_id": "<id>"}` for a single job, or `{"job_ids": [...]}` for a sharded
+`fleet[]` — one slot per shard in fleet order, `null` where a shard was lost
+or reports no usable job id (a nonempty string). The key is omitted when the
+side names no usable job id: a local run, an empty fleet, a fleet of only lost
+or instance-only shards, a single record without a job id. Before this change
+a sharded batch leg repeated every shard's job record and
+`worker_environment` on each of its errored rows (one run reported in issue
+#9142: 180 byte-identical 14.5 KB blocks, 2.68 MB of a 4.77 MB envelope).
+The job identity [`cli/pex.md`](cli/pex.md) documented for the key — the
+batch job id — is kept (`job_id` for a single job, `job_ids` for a fleet's
+shards), and nothing leaves the envelope: the complete record was never
+row-only and stays once per leg at
+`testbenches[].sides.<side>.environment.remote`. A consumer that read other
+keys off `error.remote` (a `fleet[]` entry, `worker_environment`, instance
+metadata) must read them from that side record instead, so this is a
+narrowing rather than a purely additive change. The top-level payload shape
+and the documented job identity are unchanged, so **no `schema_version`
+bump**: `klt pex` stays at `2`.
+
 ### `klt corner-matrix check` coverage verdict (issue #5865)
 
 `klt corner-matrix check` adds the always-present boolean
