@@ -41,8 +41,9 @@ inside the job with `klayout==0.30.13`. Two independent clean builds gave the
 same wheel bytes, `sha256:911f8b0422d8786669502eb2471a04046493567b56f31080dabf36d6d3a494c9`.
 The wheel's `_build_info` and the running `klt version --format json` agree:
 `git_tag` `v0.10.0`, `dirty` false, `is_release` true, KLayout `0.30.13`, the
-build's expected version, so neither envelope carries
-`klayout_version_mismatch`. The image's own baked `klt` (0.9.0) was not run.
+build's expected version. Both the extraction and LVS envelopes set
+`provenance.klayout_version_mismatch` to `false`. The image's own baked `klt`
+(0.9.0) was not run.
 
 - Deck `sg13cmos5l`, `sha256:8b005441745c8f9500d04e0fece081fe5162bb1d562cc8d6e09b60f1f24d1446`
   (`klt deck info` inside the job). The frozen record cites `5a43b8eb…`, which
@@ -157,7 +158,7 @@ klt artifact get "$M#sg13cmos5l-emulator-asrouted-lvs/klt-0.10.0-7086/klt-extrac
 ```
 
 The collected job outputs also sit in the Spot job folder,
-`s3://2am-batch-jobs-221082181346/jobs/rs-klt7086-v0100-s00/`. To repeat the
+`s3://<bucket>/jobs/rs-klt7086-v0100-s00/`. To repeat the
 run, fetch the tarball from the manifest and submit it with the same arguments
 (`infra/aws/repo-script-submit.py` is in `2AMLogic/2am`):
 
