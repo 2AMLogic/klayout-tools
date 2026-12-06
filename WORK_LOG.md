@@ -11,6 +11,19 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **Issue #6902** (closed): signoff: a matching sky130 klayout-runset LVS report can never grade item 4 or 11 met (zero-instance declared classes, case-different census, sky130.lvs not pinned)
+- **Issue #8327** (closed): Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
+- **PR #8401**: refactor(drc): route implant-extension conversions through _foundry_dbu, drop dead far branch
+- **Issue #8864** (closed): Share the 100 µm MOS width threshold between culprit selection and diagnostics
+- **Issue #5829** (closed): signoff attest envelopes: provenance.input shape changed incompatibly under an unchanged schema_version; no migration path or version-tolerant --check
+- **PR #9110**: refactor(sim): share MOS width ceiling between search and messages
+- **PR #6159**: feat(signoff): name a cross-release provenance.input shape mismatch in --attest --check
+- **Issue #5002** (closed): functional-verification options.sdf: vvp aborts in vpi_scan on a flat post-route SDF (still reproduces; follow-up to closed #3740)
+- **Issue #7831** (closed): Preserve SDF preflight instance checks when a gate-level assignment writes a part-select
+- **Issue #9098** (closed): docs/cli/drc.md: three more stale gf180mcu coverage statements (29 on-grid rules, "fifty-six rules", "no rules for the 10 V LDMOS layers")
+- **PR #8997**: fix(sim): wall a deck-list batch job at the stated batch.job_timeout_s
+- **Issue #6543** (closed): gen-compose: a no-waypoint 2-pin leg between blocks[].cell ports reports routed but draws its via-drop pads at un-translated cell coordinates
+- **Issue #6930** (closed): Release: cut a v0.9.3 tag -- the pad-tip report (PR 5739) and the asap7 preset x post_route_spef fix (PR 6270) are only on untagged main
 - **Issue #9107** (closed): klt sim/pex --submit-only with --wait-for-capacity: a single-job run cannot be collected, the flag-less --attach is refused with resume_fingerprint_mismatch (async receipt keeps the emptied batch block)
 - **PR #9106**: fix(signoff): list only tie identities in ties_checked_by_assertion
 - **PR #9105**: fix(gen): widen the gf180mcu res_array SAB to clear SB.13
@@ -71,6 +84,7 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-05
 
+- **Issue #1962** (closed): gen-compose: no help assigning layers/tracks across many mutually-crossing nets in one composition
 - **PR #9065**: ci: run ASAP7 generator and repair deck tests under a no-skip guard
 - **PR #9064**: fix(lvs): name the pin's carriers when a same_as anchor finds no row
 - **PR #9063**: fix(layout-plan): warn when a sky130 MOS flavour has no marker
