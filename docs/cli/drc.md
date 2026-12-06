@@ -3065,10 +3065,15 @@ the per-net connectivity a real process-antenna-area-ratio check needs and
 not have. See [`docs/cli/erc.md`](erc.md); this deck's *not* authoring an
 `"antenna"`-kind `DrcRule` is a scoping choice, not missing capability.
 
-The `gf180mcu` deck is likewise a **curated starter subset**: 89 rules —
-width, spacing, and enclosure checks across the `Poly2`, `Comp`
-(diffusion/active), `Nplus`/`Pplus` (implant), `Contact`, `Via1`-`Via4`,
-`Metal1`-`Metal5`, and `MetalTop`
+The `gf180mcu` deck is likewise a **curated starter subset**. Rather than
+quote a rule total that stales with every transcription issue, this
+description names the rule families and points at the live sources:
+`klt deck info --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-info)) reports
+the current count as `enforced_rule_count`, and
+`klt deck rules --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-rules)) lists
+every rule. The deck's core is width, spacing, and enclosure checks across
+the `Poly2`, `Comp` (diffusion/active), `Nplus`/`Pplus` (implant),
+`Contact`, `Via1`-`Via4`, `Metal1`-`Metal5`, and `MetalTop`
 layers (two of them, `Comp` width and spacing, as `_LV`/`_MV` pairs scoped
 to the `Dualgate` voltage-domain marker — see "Voltage-domain rule pairs"
 above), plus a first increment of well/substrate-tap coverage (`Nwell`
@@ -3087,7 +3092,8 @@ published GlobalFoundries 180nm MCU **Design Rule Manual**
 specifically the "7.4 Nwell" (`NW.*`), "7.5 Comp" (`DF.*`), "7.7 Poly2"
 (`PL.*`), "7.8 Nplus" (`NP.*`), "7.9 Pplus" (`PP.*`), "7.12 Contact"
 (`CO.*`), "7.13 Metaln" (`Mn.*`, extended to
-`n = 2..5`), "7.15 MetalTop" (`MT.*`), "9.1 Bond Pad" (`PAD.*`), "10.4.2
+`n = 2..5`), "7.14 Vian" (`Vn.*`, `n = 1..4`), "7.15 MetalTop" (`MT.*`),
+"9.1 Bond Pad" (`PAD.*`), "10.4.2
 MIM Capacitor, Option B" (`MIMTM.*`), and "10.7 DRC_BJT Mark Layer"
 (`BJT.*`) sections. Unlike
 sky130 (transcribed from a live, KLayout-runnable `.lydrc` script), most of
@@ -3110,6 +3116,15 @@ statement it was re-derived from. The same install's `comp.drc` (issue
 #1110's `_LV`/`_MV` voltage-split rules) and `{nplus,pplus}.drc` (issue
 #2369's `NP.3a`/`NP.5a`/`NP.5b` and `PP.*` mirrors, whose `PCOMP`/`NCOMP`/
 gate derivations only the executable deck states) are cited the same way.
+The families enumerated above are the deck's core, not its whole rule
+table: later issues added the deck-wide `<layer>.ongrid.1` family (see
+"gf180mcu has the grid half only" above), `Dualgate`'s own width and
+spacing (see "Voltage-domain rule pairs" above), the `Comp` coverage and
+tap-distance rules (see the `"comp_coverage"` and `"tap_distance"` check
+kinds above), and the salicide-block (`SB.*`), ESD-implant (`ESD.*`),
+guard-ring-marker (`GR.*`), e-fuse (`EF.*`) and 10 V LDMOS (`MDN.*`/`MDP.*`)
+rules described in the paragraphs below — `klt deck rules --deck gf180mcu`
+is the complete list.
 
 **"7.5 Comp"/"7.7 Poly2"/"7.12 Contact" are only partially transcribed, and
 the gap has a documented real-world cost (issue #1575).** This deck models
