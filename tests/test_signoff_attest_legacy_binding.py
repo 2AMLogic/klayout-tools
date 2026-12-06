@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools.build_identity import build_version
 from klayout_tools.cli import main
 from klayout_tools.signoff_attest import build_attestation
 from test_signoff import _attest_cli, _attest_repo, _write_inventory
@@ -48,6 +49,21 @@ def test_legacy_item1_binding_retains_drift_and_exit_code(tmp_path, capsys, vers
     assert result["status"] == "drifted"
     assert result["fresh_status"] == "pass"
     assert {entry["field"] for entry in result["drift"]} == _BINDING_FIELDS
+    mismatch = result["shape_mismatch"]
+    assert mismatch["attested_klt_version"] == version
+    assert mismatch["checking_klt_version"] == build_version()
+    note = mismatch["note"]
+    assert f"Checked with klt {build_version()}." in note
+    if version is None:
+        assert "producer version was not recorded" in note
+    else:
+        assert f"pin klt to {version}" in note
+    assert "Regenerate the envelope" in note
+
+    assert _attest_cli(1, inventory, "--check", str(committed), "--format", "text") == 3
+    before_drift, drift_header, _ = capsys.readouterr().out.partition("\ndrift:\n")
+    assert drift_header
+    assert note in before_drift
 
 
 def test_legacy_item1_also_reports_changed_source_bytes(tmp_path, capsys):
@@ -58,6 +74,8 @@ def test_legacy_item1_also_reports_changed_source_bytes(tmp_path, capsys):
     assert _attest_cli(1, inventory, "--check", str(committed), "--format", "json") == 3
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "drifted"
+    assert result["shape_mismatch"]["attested_klt_version"] == "0.8.0"
+    assert result["shape_mismatch"]["checking_klt_version"] == build_version()
     assert _BINDING_FIELDS <= {entry["field"] for entry in result["drift"]}
     assert any(
         entry.get("check", {}).get("path") == "design/ota.sch"

@@ -3736,7 +3736,9 @@ pre-#4764 envelope reports `drifted` with field pointers
     "field": "provenance.input",
     "keys_committed": ["content_hash", "path"],
     "keys_fresh": ["content_hash", "paths"],
-    "note": "the committed and freshly re-attested envelopes bind provenance.input with different key shapes -- a cross-release envelope-shape change (item 1 moved from the single 'path' binding to the 'paths' input-set binding in 0.9.0, #4764). Regenerate the envelope: re-run 'klt signoff --attest ITEM --inventory INVENTORY -o PATH' under the current klt and re-commit it."
+    "attested_klt_version": "0.8.0",
+    "checking_klt_version": "0.10.0",
+    "note": "Item 1 changed from 'path' to 'paths' in klt 0.9.0 (#4764). Checked with klt 0.10.0. To check with the recorded producer, pin klt to 0.8.0. Regenerate the envelope with 'klt signoff --attest 1 --inventory INVENTORY -o PATH' to migrate, then re-commit it and update the manifest content_hash."
   }
 }
 ```
@@ -3746,10 +3748,11 @@ exits `3`. The `drift[]` list includes any simultaneous changes to the
 evidence. Content-only edits omit `shape_mismatch`. Adding or removing an
 item-2 stream also reports ordinary input drift.
 
-To migrate, run `--attest 1` with `-o` under the current `klt`, re-commit the
-envelope and re-pin the manifest `content_hash`. Regeneration requires the
-original input files to compute the combined digest. In text mode the command
-prints one `shape_mismatch:` line when the field is present.
+When the committed envelope lacks `provenance.klt_version`,
+`attested_klt_version` is `null`. The note explains that the producer version
+was not recorded and gives the regeneration command. Regeneration requires the
+original input files to compute the combined digest. Text mode prints the same
+note on the `shape_mismatch:` line before `drift:`.
 
 **Toolchain-free runners: `local_only` commands (issue #3743).** A command
 declared `"local_only": true` (an item-1 `derived[].check`, an item-9

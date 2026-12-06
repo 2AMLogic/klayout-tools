@@ -1,3 +1,4 @@
-- Document how to check an item-1 attestation recorded with klt 0.8.x
-  and update its manifest pin when migrating to the input-set binding
-  introduced in 0.9.0 (#5730, #5767).
+- `klt signoff --attest 1 --check` reports the recorded producer version and
+  the running checker version in `shape_mismatch`. JSON and text explain how
+  to pin the producer or regenerate the envelope and update the manifest pin.
+  An envelope without a recorded producer gets regeneration guidance (#5730, #5767).

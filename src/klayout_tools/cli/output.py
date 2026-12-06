@@ -248,7 +248,7 @@ def _drift_check_label(entry: dict) -> str:
 
 
 def _print_shape_mismatch(mismatch: dict | None) -> None:
-    """Print the item-1 input binding keys and regeneration guidance when present."""
+    """Print the item-1 binding keys and the same guidance as the JSON report."""
     if not isinstance(mismatch, dict):
         return
     committed_keys = ", ".join(mismatch.get("keys_committed") or [])
@@ -256,7 +256,7 @@ def _print_shape_mismatch(mismatch: dict | None) -> None:
     print(
         f"shape_mismatch: {mismatch.get('field', 'provenance.input')} binds "
         f"{committed_keys} committed vs {fresh_keys} fresh across releases. "
-        "Regenerate the envelope and re-commit it."
+        f"{mismatch['note']}"
     )
 
 
