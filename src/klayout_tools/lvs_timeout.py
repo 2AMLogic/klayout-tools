@@ -1,5 +1,5 @@
 """Deadline and heartbeat for the ``klayout`` engine's netlist compare
-(issue #4165).
+(issues #4165, #9163).
 
 ``NetlistComparer.compare()`` is one blocking native call: on a large flat
 design it can run for tens of minutes without output, indistinguishable from
@@ -12,6 +12,11 @@ contract):
   (never ``match``/``mismatch``).
 * a heartbeat line on stderr every :data:`HEARTBEAT_INTERVAL_S` while the
   compare phase runs.
+
+The budget is one per compare pass and covers the pass's
+``options.derive_net_anchors`` refinement too: that runs in-process before
+the guarded compare, so it observes the same deadline between its phases
+(:class:`CompareBudget`) and the compare gets what is left.
 
 The child only produces the boolean verdict: the compare logger holds native
 KLayout objects that cannot cross a process boundary, so when the child
@@ -52,6 +57,74 @@ class CompareTimeout(Exception):
         super().__init__(f"netlist compare exceeded {timeout_s:g}s")
         self.timeout_s = timeout_s
         self.elapsed_s = elapsed_s
+
+
+class CompareBudget:
+    """One compare pass's wall-clock budget under ``options.compare_timeout_s``
+    (issue #9163); unbounded when the option is not set.
+
+    A pass is the ``options.derive_net_anchors`` refinement, when it is on,
+    followed by the guarded compare, and both are paid from one budget whose
+    clock starts when the derivation starts. The refinement is plain Python
+    over the two in-memory circuits, so it is bounded in-process: it calls
+    :meth:`check` between its phases, and the compare that follows runs on
+    what is left (:meth:`guarded_compare`). The check is not preemptive -- a
+    phase that outlives the budget is left to finish and the next checkpoint
+    reports the expiry -- so a pass overruns by at most one phase.
+    """
+
+    def __init__(self, timeout_s: float | None) -> None:
+        self.timeout_s = timeout_s
+        self._started = time.monotonic() if timeout_s is not None else 0.0
+        self._derivation_s = 0.0
+        #: Set by the checkpoint that found the budget spent: what the pass's
+        #: compare reports instead of running.
+        self.spent: CompareTimeout | None = None
+
+    def check(self) -> None:
+        """Record elapsed derivation time and raise if it exhausted the budget.
+
+        The final check runs as derivation returns. Its elapsed time is all
+        that is deducted, even if other setup runs before the compare.
+        """
+        if self.timeout_s is None:
+            return
+        if self.spent is not None:
+            raise self.spent
+        self._derivation_s = time.monotonic() - self._started
+        if self._derivation_s >= self.timeout_s:
+            self.spent = CompareTimeout(self.timeout_s, self._derivation_s)
+            raise self.spent
+
+    def guarded_compare(
+        self,
+        comparer: Any,
+        layout_netlist: Any,
+        reference_netlist: Any,
+        context: Mapping[str, Any],
+    ) -> tuple[bool, CompareTimeout | None]:
+        """``lvs._guarded_compare`` on what is left of the budget.
+
+        The final derivation checkpoint sets the time deducted from the
+        compare's allowance. A timeout reports the original option and the
+        combined derivation and compare time. If derivation exhausted the
+        budget, return its recorded timeout immediately.
+        """
+        from .lvs import _guarded_compare
+
+        if self.spent is not None:
+            return False, self.spent
+        remaining = self.timeout_s
+        if remaining is not None:
+            remaining -= self._derivation_s
+        result, timeout = _guarded_compare(
+            comparer, layout_netlist, reference_netlist, remaining, context
+        )
+        if timeout is None or self.timeout_s is None:
+            return result, timeout
+        return result, CompareTimeout(
+            self.timeout_s, self._derivation_s + timeout.elapsed_s
+        )
 
 
 def parse_compare_timeout(options: Mapping[str, Any], engine: str) -> float | None:
