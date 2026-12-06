@@ -382,25 +382,25 @@ def yosys_version(binary: str = "yosys") -> str | None:
 
 def combined_content_hash(paths: list[str]) -> str | None:
     """A single ``sha256:``-prefixed digest covering every file in ``paths``
-    (order-independent -- sorted before hashing), for the multi-``sources``
-    case :func:`build_provenance`'s single-path ``input_path`` argument
-    cannot express on its own. ``None`` if any file cannot be hashed.
+    (order-independent -- the per-file digests are sorted, not the paths), for
+    the multi-``sources`` case :func:`build_provenance`'s single-path ``input_path``
+    argument cannot express on its own. ``None`` if any file cannot be hashed.
 
     The digest is computed over file *contents* only, independent of the
     paths themselves -- so the same set of file contents at different paths
-    (e.g. a copy in a different worktree) hashes identically. Shared by
-    ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two previously had
-    independently-copied implementations that produced different digests for
-    the same inputs, one mixing the path into the hash and one not; this is
-    the path-independent scheme both now use).
+    (e.g. a copy in a different worktree, issue #9036) hashes identically.
+    Shared by ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two
+    previously had independently-copied implementations that produced
+    different digests for the same inputs, one mixing the path into the hash
+    and one not; this is the path-independent scheme both now use).
     """
     digests = []
-    for path in sorted(paths):
+    for path in paths:
         digest = sha256_file(path)
         if digest is None:
             return None
         digests.append(digest)
-    combined = hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
+    combined = hashlib.sha256("".join(sorted(digests)).encode("utf-8")).hexdigest()
     return f"sha256:{combined}"
 
 
@@ -505,8 +505,8 @@ def _pdk_block(
     the path-free ``resolved_via`` labels rather than the absolute roots: this block is
     committed evidence, and a raw store path carries the resolving machine's home
     directory (see the ``{path, scope}`` discipline in ``docs/json-contract.md``). The
-    absolute roots are named in the stderr warning instead
-    (:func:`klayout_tools.pdk.ambiguity_warning`).
+    roots are named in the stderr warning instead (a home-directory root as ``~``,
+    issue #8975) (:func:`klayout_tools.pdk.ambiguity_warning`).
 
     ``commit`` (issue #3786) is added **only** when the install carries a
     ``.fetched-commit`` record (the 40-hex upstream commit); ``version``

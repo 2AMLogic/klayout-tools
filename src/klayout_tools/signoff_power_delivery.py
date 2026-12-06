@@ -1819,15 +1819,15 @@ def _grade_power_delivery(
             lvs["envelope"].get("power_connectivity") or {}
         ).get("status"),
         # Issue #2234: which of the cited run's `erc.missing_tie` checks
-        # rested on a caller assertion (`ties[].tap_boxes`) rather than on
-        # PDK-marker narrowing -- `[]` for a marker-derived run. See
-        # `erc_ties_checked_by_assertion`.
+        # rested on a caller assertion -- `ties[].tap_boxes` for the tap
+        # region, `ties[].anchor` (issue #9067) for the net -- rather than
+        # on marker narrowing or label text. See `erc_ties_checked_by_assertion`.
         "ties_checked_by_assertion": erc_ties_checked_by_assertion(erc["envelope"]),
         # Issue #2255: which of them rested on a caller-asserted *well*
         # region (`ties[].well_layer: null` + `ties[].well_boxes`) rather
         # than on a drawn well/tub layer -- the native-substrate case, `[]`
         # for every drawn-well run. A separate, weaker claim than the
-        # tap-side one above; see `_erc_ties_checked_by_well_assertion`.
+        # tap-or-net one above; see `_erc_ties_checked_by_well_assertion`.
         "ties_checked_by_well_assertion": _erc_ties_checked_by_well_assertion(
             erc["envelope"]
         ),

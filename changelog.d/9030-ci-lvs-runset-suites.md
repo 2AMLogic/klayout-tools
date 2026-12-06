@@ -1,0 +1,1 @@
+- CI runs the klayout-runset LVS suites (`tests/test_lvs_runset_name_binding.py`, `tests/test_lvs_runset_abstract.py`) in the `native-extraction-cross-check` job, which now also provisions `gf180mcu_fd_io` for them and fails if any of their tests is skipped. No job ran them before, so a failing name-binding test merged on a green CI (#9030).

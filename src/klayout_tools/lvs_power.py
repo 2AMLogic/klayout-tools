@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .lvs_base import (
-    _POWER_INSTANCE_SAMPLE_LIMIT,
     POWER_PINS_RULE_EVERY_INSTANTIATED_MASTER,
     POWER_PINS_RULE_EVERY_MASTER_PER_LIBRARY,
     POWER_STATUS_MATCH,
@@ -17,6 +16,16 @@ from .lvs_base import (
     RULE_POWER_UNEXPECTED_PIN_NET,
     LvsError,
 )
+from .lvs_power_domains import (
+    PowerDomain,
+    _describe_power_net_groups,
+    _ground_pin_caveat,
+    _power_net_groups,
+    merged_domain_findings,
+    power_grade_units,
+    resolve_power_domains,
+    unmatched_power_domains,
+)
 from .lvs_power_pins import (
     WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR,
     _excluded_well_pins,
@@ -26,7 +35,6 @@ from .lvs_power_pins import (
     layout_nwell_body_bindings,
 )
 from .lvs_substrate import apply_substrate_pins
-from .socket_check import classify_pin_by_name
 
 
 def _parse_power_connectivity(
@@ -53,6 +61,10 @@ def _parse_power_connectivity(
       the *relative* consistency check into an *absolute* one (see
       :data:`RULE_POWER_UNEXPECTED_PIN_NET`). Declaring a subset is fine:
       every pin the mapping does not name still gets the consistency check.
+    * ``domains`` may sit beside ``expected_nets`` in that object (issue
+      #8996): the per-instance power domains, which the caller parses with
+      :func:`~klayout_tools.lvs_power_domains.parse_power_domains` and
+      carries beside this tuple. Either key may stand alone.
 
     Pin and net names are upper-cased here, once, for the same reason
     :func:`_circuit_pin_names` upper-cases: SPICE is case-insensitive and
@@ -76,11 +88,11 @@ def _parse_power_connectivity(
             "options.power_connectivity must be a boolean or a JSON object, "
             'e.g. {"expected_nets": {"VPWR": "VPWR", "VGND": "VGND"}}'
         )
-    unknown = sorted(set(value) - {"expected_nets"})
+    unknown = sorted(set(value) - {"expected_nets", "domains"})
     if unknown:
         raise LvsError(
-            "options.power_connectivity accepts only 'expected_nets' "
-            f"(got: {', '.join(unknown)})"
+            "options.power_connectivity accepts only 'expected_nets' or "
+            f"'domains' (got: {', '.join(unknown)})"
         )
     raw = value.get("expected_nets")
     if raw is None:
@@ -107,79 +119,10 @@ def _parse_power_connectivity(
     return True, expected, dict(value)
 
 
-def _power_net_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group one pin name's :func:`_power_pin_connections` rows by the net
-    each instance reaches, as ``power_connectivity.findings[].nets[]``
-    entries (issue #1952).
-
-    ``instance_count`` is always the exact, untruncated number of instances
-    in the group; ``instances`` lists at most
-    :data:`_POWER_INSTANCE_SAMPLE_LIMIT` of them, with
-    ``instances_truncated`` saying whether anything was left out -- a real
-    routed block puts hundreds of instances on one rail, and the few that
-    differ are the whole point of the finding.
-    """
-
-    by_net: dict[str | None, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_net.setdefault(row["net"], []).append(row)
-    groups: list[dict[str, Any]] = []
-    # `None` (an unconnected pin) sorts first, then net names alphabetically.
-    for net in sorted(by_net, key=lambda name: (name is not None, name or "")):
-        members = sorted(by_net[net], key=lambda row: (row["circuit"], row["instance"]))
-        sample = members[:_POWER_INSTANCE_SAMPLE_LIMIT]
-        groups.append(
-            {
-                "net": net,
-                "instance_count": len(members),
-                "instances": [
-                    {
-                        "circuit": row["circuit"],
-                        "instance": row["instance"],
-                        "cell": row["cell"],
-                    }
-                    for row in sample
-                ],
-                "instances_truncated": len(sample) < len(members),
-            }
-        )
-    return groups
-
-
-def _describe_power_net_groups(groups: list[dict[str, Any]]) -> str:
-    """A compact ``'<net>' (N instance(s), e.g. X1)`` rendering of
-    :func:`_power_net_groups`'s output for a finding's ``description``."""
-    parts = []
-    for group in groups:
-        net = "no net" if group["net"] is None else repr(group["net"])
-        example = group["instances"][0]["instance"] if group["instances"] else "?"
-        parts.append(f"{net} ({group['instance_count']} instance(s), e.g. {example})")
-    return "; ".join(parts)
-
-
-#: Appended to a ground-class pin's ``power.inconsistent_pin_net`` /
-#: ``power.unexpected_pin_net`` ``description`` (issue #2971). Abstract-cell
-#: extraction black-boxes each cell, erasing the substrate taps that join
-#: separate ground rails in a transistor-level extraction of the same GDS, so
-#: a ground finding here can be a modelling artifact rather than a defect.
-_GROUND_SUBSTRATE_CAVEAT = (
-    ". Caveat for this ground pin: substrate continuity through the cells' "
-    "own taps is not modelled in abstract-cell extraction, so separate "
-    "Metal1 ground rails that a transistor-level extraction joins through "
-    "the substrate are reported here as distinct nets -- this finding may "
-    "be an artifact. To classify it, re-run klt extract without "
-    "--abstract-cells and compare the pin's net count"
-)
-
-
-def _ground_pin_caveat(pin: str) -> str:
-    """:data:`_GROUND_SUBSTRATE_CAVEAT` for a ground-class ``pin`` (by the
-    repo's shared name heuristic), ``""`` for a power or signal pin."""
-    return _GROUND_SUBSTRATE_CAVEAT if classify_pin_by_name(pin)[1] == "GROUND" else ""
-
-
 def _power_connectivity_findings(
-    rows: list[dict[str, Any]], expected_nets: dict[str, str] | None
+    rows: list[dict[str, Any]],
+    expected_nets: dict[str, str] | None,
+    domains: Sequence[PowerDomain] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``power_connectivity.findings[]`` list (issue #1952).
 
@@ -204,8 +147,19 @@ def _power_connectivity_findings(
     fires, and unlike a ``mismatches[]`` warning there is no verdict for a
     lesser severity to soften (``power_connectivity.status`` is derived from
     the presence of findings, and the report's own ``status`` is untouched).
+
+    ``domains`` (issue #8996) splits a pin name's instances into grading
+    units (:func:`~klayout_tools.lvs_power_domains.power_grade_units`): each
+    declared power domain is graded by rules 1 and 2 against its own resolved
+    net, the instances no entry claims keep the three rules above, and a
+    declared domain whose net an instance outside it also reaches adds
+    :data:`RULE_POWER_MERGED_DOMAINS` -- so one pin name can carry a finding
+    per unit, each tagged with the ``domain_index`` it is about. Without
+    ``domains`` there is one unit per pin name and the list is exactly what
+    it was.
     """
 
+    resolved = resolve_power_domains(domains, rows)
     by_pin: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_pin.setdefault(row["pin"], []).append(row)
@@ -213,7 +167,7 @@ def _power_connectivity_findings(
     findings: list[dict[str, Any]] = []
     for pin in sorted(by_pin):
         entries = by_pin[pin]
-        expected = (expected_nets or {}).get(pin)
+        pin_domains = [domain for domain in resolved if domain.pin == pin]
 
         unconnected = [row for row in entries if row["net"] is None]
         if unconnected:
@@ -223,7 +177,7 @@ def _power_connectivity_findings(
                     "rule": RULE_POWER_UNCONNECTED_PIN,
                     "severity": "error",
                     "pin": pin,
-                    "expected_net": expected,
+                    "expected_net": (expected_nets or {}).get(pin),
                     "description": (
                         f"standard-cell power/ground pin {pin!r} reaches no "
                         f"net at all on {len(unconnected)} instance(s) -- "
@@ -234,71 +188,82 @@ def _power_connectivity_findings(
                 }
             )
 
-        connected = [row for row in entries if row["net"] is not None]
-        if not connected:
-            continue
+        units = power_grade_units(entries, (expected_nets or {}).get(pin), pin_domains)
+        for unit in units:
+            expected = unit.expected
+            connected = [row for row in unit.rows if row["net"] is not None]
+            if not connected:
+                continue
 
-        if expected is not None:
-            offending = [row for row in connected if row["net"].upper() != expected]
-            if offending:
-                groups = _power_net_groups(offending)
+            if expected is not None:
+                offending = [row for row in connected if row["net"].upper() != expected]
+                if offending:
+                    groups = _power_net_groups(offending)
+                    findings.append(
+                        {
+                            "rule": RULE_POWER_UNEXPECTED_PIN_NET,
+                            "severity": "error",
+                            "pin": pin,
+                            "expected_net": expected,
+                            "description": (
+                                f"standard-cell power/ground pin {pin!r} must "
+                                f"reach net {expected!r} "
+                                f"({unit.source}) but "
+                                f"{len(offending)} instance(s) reach a different "
+                                f"net -- {_describe_power_net_groups(groups)}. "
+                                f"Confirm {unit.declaration} still names the net "
+                                "this design's power domain actually uses; if "
+                                "this design has no power distribution network "
+                                "routed at all, the more likely fix is "
+                                "request.power in klt place-and-route rather "
+                                "than this option"
+                                f"{_ground_pin_caveat(pin)}"
+                            ),
+                            "instance_count": len(unit.rows),
+                            "nets": groups,
+                            **(
+                                {"domain_index": unit.domain.index}
+                                if unit.domain is not None
+                                else {}
+                            ),
+                        }
+                    )
+                continue
+
+            distinct = {row["net"] for row in connected}
+            if len(distinct) > 1:
+                groups = _power_net_groups(connected)
                 findings.append(
                     {
-                        "rule": RULE_POWER_UNEXPECTED_PIN_NET,
+                        "rule": RULE_POWER_INCONSISTENT_PIN_NET,
                         "severity": "error",
                         "pin": pin,
-                        "expected_net": expected,
+                        "expected_net": None,
                         "description": (
-                            f"standard-cell power/ground pin {pin!r} must "
-                            f"reach net {expected!r} "
-                            "(options.power_connectivity.expected_nets) but "
-                            f"{len(offending)} instance(s) reach a different "
-                            f"net -- {_describe_power_net_groups(groups)}. "
-                            "Confirm expected_nets still names the net this "
-                            "design's power domain actually uses; if this "
-                            "design has no power distribution network "
-                            "routed at all, the more likely fix is "
-                            "request.power in klt place-and-route rather "
-                            "than this option"
+                            f"standard-cell power/ground pin {pin!r} reaches "
+                            f"{len(distinct)} distinct nets across "
+                            f"{len(connected)} instance(s) -- "
+                            f"{_describe_power_net_groups(groups)}. A single-"
+                            "power-domain block must wire every instance's "
+                            "same-named supply pin to the same net; declare "
+                            "options.power_connectivity.expected_nets to state "
+                            "which one is correct, "
+                            "options.power_connectivity.domains to name the "
+                            "instances of each further supply domain, or set "
+                            "options.power_connectivity: false if this design is "
+                            "genuinely multi-domain. If this design has no power "
+                            "distribution network routed at all -- every "
+                            "instance's supply pin landing on its own net is "
+                            "the same signature as no PDN having been added -- "
+                            "the more likely fix is request.power in klt "
+                            "place-and-route rather than either option above"
                             f"{_ground_pin_caveat(pin)}"
                         ),
-                        "instance_count": len(entries),
+                        "instance_count": len(unit.rows),
                         "nets": groups,
                     }
                 )
-            continue
-
-        distinct = {row["net"] for row in connected}
-        if len(distinct) > 1:
-            groups = _power_net_groups(connected)
-            findings.append(
-                {
-                    "rule": RULE_POWER_INCONSISTENT_PIN_NET,
-                    "severity": "error",
-                    "pin": pin,
-                    "expected_net": None,
-                    "description": (
-                        f"standard-cell power/ground pin {pin!r} reaches "
-                        f"{len(distinct)} distinct nets across "
-                        f"{len(connected)} instance(s) -- "
-                        f"{_describe_power_net_groups(groups)}. A single-"
-                        "power-domain block must wire every instance's "
-                        "same-named supply pin to the same net; declare "
-                        "options.power_connectivity.expected_nets to state "
-                        "which one is correct, or set "
-                        "options.power_connectivity: false if this design is "
-                        "genuinely multi-domain. If this design has no power "
-                        "distribution network routed at all -- every "
-                        "instance's supply pin landing on its own net is "
-                        "the same signature as no PDN having been added -- "
-                        "the more likely fix is request.power in klt "
-                        "place-and-route rather than either option above"
-                        f"{_ground_pin_caveat(pin)}"
-                    ),
-                    "instance_count": len(entries),
-                    "nets": groups,
-                }
-            )
+        findings.extend(merged_domain_findings(entries, pin_domains))
     return findings
 
 
@@ -515,6 +480,7 @@ def _power_connectivity_report(
     library_pin_orders: Mapping[str, list[str]] | None,
     *,
     expected_nets: dict[str, str] | None,
+    domains: Sequence[PowerDomain] | None = None,
     well_layer_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_layer_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_bound_pins: frozenset[tuple[str, str]] = frozenset(),
@@ -529,7 +495,9 @@ def _power_connectivity_report(
     layout netlist, every pin the PDK library declares as power/ground must
     reach the net it is supposed to reach -- the net the caller declared
     (``expected_nets``), or, absent a declaration, the same net every other
-    instance's same-named pin reaches. It is deliberately **not** a
+    instance's same-named pin reaches, or for the instances a ``domains``
+    entry claims (issue #8996) that entry's own net. It is deliberately
+    **not** a
     geometric rail/grid continuity check: that is a different question,
     answered today by ``klt ring-check`` (is this ring a closed annulus?)
     and ``klt power`` (does the grid carry the current?), and answering it
@@ -566,6 +534,11 @@ def _power_connectivity_report(
     matches zero rows and zero findings -- indistinguishable, without this
     field, from "checked and found correct"; ``unchecked_expected_pins`` below
     names exactly those keys.
+
+    **A declared ``domains`` entry matching no instance is surfaced the same
+    way (issue #8996).** ``unmatched_domains`` is present only when the
+    option was declared, and names every entry whose glob claimed no checked
+    instance -- nothing was graded for it, which ``status`` cannot say.
 
     **Where ``power_pins`` came from is reported, not left to be inferred
     (issue #2076).** ``power_pins_derivation`` names the rule
@@ -636,7 +609,7 @@ def _power_connectivity_report(
         )
         block["excluded_pins"] = excluded
         return apply_substrate_pins(block, expected_nets, substrate, substrate_bulk)
-    findings = _power_connectivity_findings(rows, expected_nets)
+    findings = _power_connectivity_findings(rows, expected_nets, domains)
     observed_pins = {row["pin"] for row in rows}
     block = {
         "status": POWER_STATUS_MISMATCH if findings else POWER_STATUS_MATCH,
@@ -647,6 +620,11 @@ def _power_connectivity_report(
         "expected_nets": dict(sorted(expected_nets.items())) if expected_nets else None,
         "unchecked_expected_pins": (
             sorted(set(expected_nets) - observed_pins) if expected_nets else []
+        ),
+        **(
+            {"unmatched_domains": unmatched_power_domains(domains, rows)}
+            if domains
+            else {}
         ),
         "excluded_pins": excluded,
         "well_pin_method": well_pin_method,
@@ -663,6 +641,7 @@ def _stub_gate_level_power_connectivity(
     reference_pin_orders: Any,
     *,
     expected_nets: Any,
+    domains: Sequence[PowerDomain] | None = None,
     layout_abstraction: Any,
     layout_netlist_path: str | None = None,
     layout_abstracted_cells: list[dict[str, Any]] | None = None,
@@ -673,6 +652,7 @@ def _stub_gate_level_power_connectivity(
     ``layout.netlist`` file, else ``None`` for an inline run (issue #8319); only
     the ``(master, pin)`` pairs the extraction bound to the well conductor are
     checked, inline from ``layout_abstracted_cells``, else from the netlist header.
+    ``domains`` (issue #8996) are the parsed ``options.power_connectivity.domains``.
     ``substrate_bulk`` (issue #8325) lazily answers substrate-layer pins."""
     if not enabled:
         return _power_connectivity_unchecked(
@@ -687,6 +667,7 @@ def _stub_gate_level_power_connectivity(
         reference_netlist,
         reference_pin_orders,
         expected_nets=expected_nets,
+        domains=domains,
         # Issue #4363: LEF pins drawn on a pwell/nwell layer are
         # disclosed in `excluded_pins`, not cross-checked -- except n-well
         # pins the extraction bound to the well conductor (issue #8319).

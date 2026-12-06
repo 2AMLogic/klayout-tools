@@ -22,7 +22,7 @@ import json
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import _port_has_geometry, compose
 from test_gen_compose import _gen_block, _make_install
@@ -56,12 +56,7 @@ _NOT_LABELLED = (
 )
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

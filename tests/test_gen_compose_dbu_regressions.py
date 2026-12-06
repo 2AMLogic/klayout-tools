@@ -13,17 +13,15 @@ that file's file-size ratchet (issue #2766):
   ``kdb.Layout.transform`` still divides the child's own coordinates.
 """
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import gen
 from klayout_tools.gen_compose import GenComposeError, compose
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()

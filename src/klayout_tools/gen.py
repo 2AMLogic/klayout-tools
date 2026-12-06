@@ -312,7 +312,11 @@ _PCELL_LIBRARY_NAME = "klt_gen_reference"
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
-from .gen_res_metal_floors import _landing_pad_um, _res_column_pitch_um  # noqa: E402
+from .gen_res_metal_floors import (  # noqa: E402
+    _landing_pad_um,
+    _res_column_pitch_um,
+    _res_dummy_cells,
+)
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
     _grid_snapped,  # noqa: F401 -- re-exported
@@ -1673,6 +1677,7 @@ def _res_array_layout(
     poly_heads_only: bool = False,
     landing_min_um: float = 0.0,
     landing_grid_um: float = 0.0,
+    dbu_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1717,6 +1722,10 @@ def _res_array_layout(
     ``marker_contact_space_um`` (#3000) and ``landing_*`` (#8363) forward
     likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
+
+    ``dbu_um`` (issue #9076), the layout's database unit, is the grid the column
+    pitch rounds *up* onto when no landing grid governs it (``0.0`` = unsnapped;
+    see :func:`_res_column_pitch_um`). The grid used is reported as ``pitch_grid_um``.
     """
     unit = _res_unit_layout(
         length_um,
@@ -1731,10 +1740,11 @@ def _res_array_layout(
         landing_min_um,
         landing_grid_um,
     )
+    pitch_grid_um = landing_grid_um if landing_min_um else dbu_um
     pitch, effective_spacing_um = _res_column_pitch_um(
         unit["total_len_um"],
         max(spacing_um, min_spacing_um),
-        landing_grid_um if landing_min_um else 0.0,
+        pitch_grid_um,
     )
     # The same-layer clearance also applies between pads in folded rows.
     row_pitch = unit["pad_height_um"] + max(MIN_SAME_LAYER_SPACING_UM, min_spacing_um)
@@ -1762,22 +1772,9 @@ def _res_array_layout(
             }
         )
 
-    dummy_cells = []
-    first_row, first_column, first_direction = _row_and_column(0)
-    last_row, last_column, last_direction = _row_and_column(num - 1)
-    for dc in range(1, dummy + 1):
-        dummy_cells.append(
-            {
-                "x0_um": (first_column - first_direction * dc) * pitch,
-                "y0_um": first_row * row_pitch,
-            }
-        )
-        dummy_cells.append(
-            {
-                "x0_um": (last_column + last_direction * dc) * pitch,
-                "y0_um": last_row * row_pitch,
-            }
-        )
+    dummy_cells = _res_dummy_cells(
+        _row_and_column(0), _row_and_column(num - 1), dummy, pitch, row_pitch
+    )
     # Issue #2997: the `series=true` joint jumpers -- one box (absolute um)
     # per `R<i>_B` -> `R<i + 1>_A` pair, bridging the gap between the two
     # physically-adjacent end pads. Computed unconditionally (cheap, pure
@@ -1831,6 +1828,7 @@ def _res_array_layout(
     return {
         "unit": unit,
         "pitch_um": pitch,
+        "pitch_grid_um": pitch_grid_um,
         "row_pitch_um": row_pitch,
         "cols_per_row": cols_per_row,
         "cells": cells,
@@ -2321,6 +2319,7 @@ def _bjt_array_layout(
     ring_gap_um: float = 0.0,
     ring_gap_offset_um: float = 0.0,
     unit_implant_margin_um: float = 0.0,
+    well_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` common-centroid (or plain-array) grid of
     :func:`_bjt_unit_layout` unit devices, with ``dummy`` flanking columns
@@ -2340,6 +2339,9 @@ def _bjt_array_layout(
     emitter/base-tie implant beyond its pad (``0.0`` = no unit implants, the
     layout is unchanged). When set, the ring is pushed out further so its own
     implant keeps the same-type implant spacing (NP.2/PP.2) from the units'.
+    ``well_margin_um`` (#9050) is the well's margin around the units: their base-tie
+    pads are flush ``tap`` shapes, so it is Nwell's whole enclosure of them. With
+    unit implants drawn, a wider well narrows the ring's gap rather than moving it.
     """
     unit = _bjt_unit_layout(emitter_um)
     col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
@@ -2349,12 +2351,8 @@ def _bjt_array_layout(
         overhang = _bjt_unit_implant_overhang_um(
             unit_implant_margin_um, row_pitch, unit["height_um"]
         )
-        needed = (
-            MIN_SAME_LAYER_SPACING_UM
-            + unit_implant_margin_um
-            + overhang
-            - WELL_ENCLOSURE_MARGIN_UM
-        )
+        needed = MIN_SAME_LAYER_SPACING_UM + unit_implant_margin_um + overhang
+        needed -= well_margin_um
         collector_gap = max(collector_gap, math.ceil(needed * 100) / 100)
 
     order = (
@@ -2388,7 +2386,7 @@ def _bjt_array_layout(
     min_y0 = min(c["y0_um"] for c in all_cells)
     max_y1 = max(c["y0_um"] + unit["height_um"] for c in all_cells)
 
-    margin = WELL_ENCLOSURE_MARGIN_UM
+    margin = well_margin_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
 
     ring = None

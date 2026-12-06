@@ -14,18 +14,13 @@ import collections
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_draw import apply_interface_labels, emitted_label_nets
 from test_gen_compose import _conn_pins_request, _make_install
+from test_gen_compose_blocking_net import _three_net_crossing_request
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -90,6 +85,44 @@ def test_a_routed_net_outside_the_interface_gets_no_label(tmp_path, pdk_root):
         {"net": "N1", "block": "b1", "port": "P2", "labelled": False}
     ]
     assert any("N1" in n and "no label" in n for n in report["drc_hints"]["notes"])
+
+
+@pytest.mark.parametrize(
+    ("pinned", "budget", "assignments", "open_nets"),
+    [
+        pytest.param(False, 32, {"NET_V2": "metal3"}, [], id="winning-assignment"),
+        pytest.param(True, 1, {}, [], id="already-routed"),
+        pytest.param(False, 1, {}, ["NET_V2"], id="budget-exhausted"),
+    ],
+)
+def test_suggested_layout_and_replay_keep_interface_labels(
+    tmp_path, pdk_root, pinned, budget, assignments, open_nets
+):
+    request, _ = _three_net_crossing_request(
+        tmp_path, pdk_root, tmp_path / "search.gds"
+    )
+    if pinned:
+        request["connectivity"][2]["layer_role"] = "metal3"
+    labels = {"NET_H": "external_h"}
+    request["routing"].update(suggest_layers=True, suggest_layers_budget=budget)
+    result = compose(request, interface_labels=labels)
+    suggested = result["layer_suggestions"]["assignments"]
+    assert suggested == assignments
+
+    del request["routing"]["suggest_layers"]
+    del request["routing"]["suggest_layers_budget"]
+    for net in request["connectivity"]:
+        if net["net"] in suggested:
+            net["layer_role"] = suggested[net["net"]]
+    request["options"]["output"] = str(tmp_path / "replay.gds")
+    replay = compose(request, interface_labels=labels)
+
+    assert result["unrouted_nets"] == replay["unrouted_nets"] == open_nets
+    assert (
+        _top_texts(result["gds_path"])
+        == _top_texts(replay["gds_path"])
+        == {"external_h": 1}
+    )
 
 
 @pytest.mark.parametrize(

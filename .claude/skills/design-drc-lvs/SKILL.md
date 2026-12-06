@@ -56,11 +56,11 @@ against:
   e.g. `"poly.width.1"`), `description`, `check` kind, `layer`, `cell`,
   `bbox`, `polygon`. Edit geometry to resolve each, then re-run.
 
-**Coverage caveat** (from `docs/cli/drc.md`): both the `sky130` (10 rules)
-and `gf180mcu` (13 rules) decks are curated starter subsets, not the full
-foundry rule manual. A "DRC-clean" verdict from `klt drc` is clean *against
-the curated subset*, not a full-deck signoff — do not conflate the two when
-reporting S8's exit criteria met, especially at S11 (signoff).
+**Coverage caveat** (from `docs/cli/drc.md`): both the `sky130` and
+`gf180mcu` decks are curated starter subsets, not the full foundry rule
+manual. A "DRC-clean" verdict from `klt drc` is clean *against the curated
+subset*, not a full-deck signoff — do not conflate the two when reporting
+S8's exit criteria met, especially at S11 (signoff).
 
 **Attribution on a mixed/hierarchical macro (issue #451, fixed):**
 `klt drc` flattens the whole layout into one `Region` per top cell before

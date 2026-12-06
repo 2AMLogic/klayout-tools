@@ -78,7 +78,6 @@ import fnmatch
 import hashlib
 import os
 import re
-import subprocess
 from typing import Any
 
 from . import __version__, _version_scheme
@@ -95,22 +94,10 @@ _UV_LOCK_KLAYOUT_RE = re.compile(
 
 
 def _git(directory: str, *args: str) -> str | None:
-    """Stripped stdout of ``git -C <directory> <args>``, or ``None`` when git
-    is missing, the command fails, or it does not finish promptly. Never
-    raises -- an identity probe must not be able to break ``klt --version``.
-    """
-    try:
-        completed = subprocess.run(
-            ["git", "-C", directory, *args],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if completed.returncode != 0:
-        return None
-    return completed.stdout.strip()
+    """``_version_scheme._git`` on ``directory``, under this module's own 5s
+    budget: an identity probe must not be able to hang or break ``klt
+    --version``."""
+    return _version_scheme._git(directory, *args, timeout=_GIT_TIMEOUT_S)
 
 
 def tag_matches_package_version(tag: str | None, package_version: str) -> bool:
@@ -285,17 +272,13 @@ def _checkout_klayout_version_expected(directory: str | None = None) -> str | No
     :func:`recorded_klayout_version_expected`, mirroring
     :func:`_checkout_identity`'s own build-time-vs-live-probe split.
 
-    Applies the same "must be a git working tree with files this directory
-    actually tracks" guard as :func:`_checkout_identity`, so a non-editable
-    install into a ``.venv/`` that happens to sit inside some unrelated
-    checkout does not inherit that checkout's ``uv.lock`` either.
+    Resolves its checkout through :func:`_checkout_root`, so it applies the
+    same "must be a git working tree with files this directory actually
+    tracks" guard as :func:`_checkout_identity` and a non-editable install
+    into a ``.venv/`` that happens to sit inside some unrelated checkout
+    does not inherit that checkout's ``uv.lock`` either.
     """
-    directory = directory or os.path.dirname(os.path.abspath(__file__))
-    if _git(directory, "rev-parse", "--is-inside-work-tree") != "true":
-        return None
-    if _git(directory, "ls-files", "--error-unmatch", "--", directory) is None:
-        return None
-    root = _git(directory, "rev-parse", "--show-toplevel")
+    root = _checkout_root(directory)
     if root is None:
         return None
     try:

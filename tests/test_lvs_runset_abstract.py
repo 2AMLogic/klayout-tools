@@ -151,7 +151,9 @@ def _request(
     for j, trans in enumerate(transforms):
         top.insert(kdb.CellInstArray(pad.cell_index(), trans))
         nets = [f"N{j}_{p}" for p in PINS]
-        ref_names.extend(nets)
+        # An unlabelled net has no layout top pin, so since #8903 a declared
+        # reference top pin would fail closed: it stays internal to `DIE`.
+        ref_names.extend(n for i, n in enumerate(nets) if i not in unlabelled)
         cards.append(f"X{j} {' '.join(nets)} {CELL}")
         for i, pin in enumerate(PINS):
             logical = {3: 4, 4: 3}.get(i, i) if case == "swap" else i

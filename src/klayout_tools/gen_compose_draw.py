@@ -24,6 +24,7 @@ from .gen_compose_base import _VIA_DROP_SIZE_UM, _VIA_LANDING_SIZE_UM
 from .gen_compose_routing import _polyline_midpoint_um as _polyline_midpoint_um
 from .gen_compose_via_cuts import _insert_via_cuts as _insert_via_cuts
 from .gen_compose_via_cuts import drawn_landing_box
+from .gen_compose_well_tap import draw_implant
 
 
 def route_label_layer(
@@ -239,6 +240,8 @@ def draw_routed_entry(
                     continue
                 drawn_landing_boxes.add(key)
             top.shapes(layout.layer(*landing_pair)).insert(landing_box)
+            # #8879: a well tap's diffusion landing also draws its implant.
+            draw_implant(layout, top, drop, landing_pair, landing_box, dbu)
 
     # Stub-widen (#496): each entry (route_two_pin's own
     # _endpoint_stub_widen_um) re-draws the backbone's own first

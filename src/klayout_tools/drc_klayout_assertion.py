@@ -1,6 +1,6 @@
 """Caller-vouched rule-category coverage assertions for the klayout engine:
 argument validation, the ``--expect-rule-categories-file`` manifest loader,
-the evaluators and the narrowed-selection gate.
+the evaluators, the negative-control check and the narrowed-selection gate.
 
 Split out of ``drc_klayout_engine`` (file-size ratchet, issues #8338 and
 #8696). The public :func:`load_rule_category_manifest` and the internal
@@ -20,6 +20,9 @@ from .drc import DrcError
 COVERAGE_ASSERTION_COUNT_KIND = "expected_rule_categories"
 #: ``coverage_assertion.kind`` of the exact-set assertion (issue #2806).
 COVERAGE_ASSERTION_NAMES_KIND = "expected_rule_category_names"
+#: ``coverage_assertion`` key naming the expected categories a run did not
+#: declare but its passed negative control fired (issue #8979).
+COVERAGE_ASSERTION_PROVEN_KEY = "proven_by_negative_control"
 
 
 def _evaluate_category_assertion(
@@ -27,16 +30,19 @@ def _evaluate_category_assertion(
     rule_categories: list[str],
     deck_errored: bool,
     expected_names: list[str] | None = None,
+    proven_by_control: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Evaluate the opt-in ``expected_rule_categories`` assertion (issue
     #2697) -- or its exact-set sibling ``expected_rule_category_names``
     (issue #2806) -- against the deduplicated declared categories. ``None``
     when neither is requested; raises :class:`DrcError` on a mismatch of a
     run that did not tolerate deck errors; a tolerated-error run is never
-    satisfied."""
+    satisfied. ``proven_by_control`` is the same run's passed negative
+    control's ``rules_found`` (issue #8979); only the set assertion reads
+    it, see :func:`_evaluate_category_set_assertion`."""
     if expected_names is not None:
         return _evaluate_category_set_assertion(
-            expected_names, rule_categories, deck_errored
+            expected_names, rule_categories, deck_errored, proven_by_control
         )
     if expected is None:
         return None
@@ -60,17 +66,30 @@ def _evaluate_category_assertion(
 
 
 def _evaluate_category_set_assertion(
-    expected_names: list[str], rule_categories: list[str], deck_errored: bool
+    expected_names: list[str],
+    rule_categories: list[str],
+    deck_errored: bool,
+    proven_by_control: list[str] | None = None,
 ) -> dict[str, Any]:
     """The exact-set variant (issue #2806): the unique declared RDB category
     names must equal ``expected_names`` exactly (case-sensitive; order and
     duplicate declarations are irrelevant). A same-size swap fails just like
     a missing or extra category. Raises :class:`DrcError` listing the sorted
     missing and unexpected names unless the run tolerated deck errors, in
-    which case the assertion is recorded unsatisfied instead."""
+    which case the assertion is recorded unsatisfied instead.
+
+    A deck may declare a category only when it fires, so a layout that
+    passes declares nothing (issue #8979). ``proven_by_control`` is the
+    same run's passed negative control's ``rules_found`` -- the control ran
+    the same deck with the same options, so a name it fired demonstrably
+    executes. Such a name is dropped from ``missing`` and recorded under
+    :data:`COVERAGE_ASSERTION_PROVEN_KEY` (only when non-empty, so every
+    other report is unchanged). A missing name the control did not fire
+    still fails, and so does every unexpected name."""
     expected_set = set(expected_names)
     observed_set = set(rule_categories)
-    missing = sorted(expected_set - observed_set)
+    proven = sorted((expected_set - observed_set) & set(proven_by_control or []))
+    missing = sorted(expected_set - observed_set - set(proven))
     unexpected = sorted(observed_set - expected_set)
     if (missing or unexpected) and not deck_errored:
         raise DrcError(
@@ -84,14 +103,57 @@ def _evaluate_category_set_assertion(
             "data-dependent declaration, or a changed deck? Fix the deck "
             "invocation or re-review the expected category list."
         )
-    return {
+    assertion: dict[str, Any] = {
         "kind": COVERAGE_ASSERTION_NAMES_KIND,
         "expected_names": sorted(expected_set),
         "observed_names": sorted(observed_set),
         "missing_names": missing,
         "unexpected_names": unexpected,
+        **({COVERAGE_ASSERTION_PROVEN_KEY: proven} if proven else {}),
         "satisfied": not missing and not unexpected and not deck_errored,
     }
+    return assertion
+
+
+def check_control_fired_names(
+    expected_names: list[str] | None, control: dict[str, Any] | None
+) -> None:
+    """Issue #8982: fail closed on a rule category the run's passed negative
+    control fired that the exact-set manifest does not name.
+
+    ``expected_names`` is the validated manifest (``None`` without a set
+    assertion, as for the count form or no assertion at all) and ``control``
+    the ``negative_control`` block a passed control produced (``None``
+    without one); without both this is a no-op. A deck can declare a
+    category only when it fires, so a layout that passes that rule declares
+    nothing for :func:`_evaluate_category_set_assertion` to compare with the
+    manifest: a finding-only rule left out of the manifest is invisible on
+    the clean run, which is then graded over a list that is not the deck's
+    complete rule set. The control is the one place the omission shows, so
+    every name in its ``rules_found`` that the manifest does not name raises
+    :class:`DrcError` (exit 1, no ``code``) naming the sorted extras.
+
+    Unlike the declared-set mismatch this is not waived by a run that
+    tolerated deck errors: a partial report may under-declare, but a finding
+    the control fired is a category the deck executes however the main run
+    went.
+    """
+    if expected_names is None or control is None:
+        return
+    unvouched = sorted(set(control["rules_found"]) - set(expected_names))
+    if unvouched:
+        raise DrcError(
+            "rule-category coverage assertion failed: the negative control "
+            f"{control['file']!r} fired rule categories the expected set "
+            "(--expect-rule-categories-file) does not name: "
+            f"unvouched (control-fired, not expected): {json.dumps(unvouched)}"
+            " -- the manifest is incomplete: a category the deck fires is "
+            "missing from the vouched list, and one declared only when it "
+            "fires is invisible on a layout that passes it (a category added "
+            "to the deck, a changed --deck-var, or an unreviewed manifest?). "
+            "Review the deck invocation and complete the expected category "
+            "list."
+        )
 
 
 #: ``coverage_assertion.unsatisfied_reason`` when a narrowed native deck
@@ -126,11 +188,16 @@ def evaluate_category_assertion(
     deck_errored: bool,
     expected_names: list[str] | None,
     selection: dict[str, Any] | None,
+    proven_by_control: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Evaluate the assertion, then gate it on the measured GF180 selection."""
+    """Evaluate the assertion, then gate it on the measured GF180 selection.
+
+    ``proven_by_control`` (issue #8979) is ``None`` without a passed
+    negative control, so a run that does not use one is evaluated exactly as
+    before."""
     return gate_assertion_on_selection(
         _evaluate_category_assertion(
-            expected, rule_categories, deck_errored, expected_names
+            expected, rule_categories, deck_errored, expected_names, proven_by_control
         ),
         selection,
     )

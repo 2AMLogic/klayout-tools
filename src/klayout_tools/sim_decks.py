@@ -1236,28 +1236,9 @@ def _build_deck_report(
             filled.append(result)
             continue
         filled.append(
-            {
-                "id": unit["id"],
-                "status": "error",
-                "exit_code": None,
-                "timed_out": False,
-                "duration_s": None,
-                "engine_version": None,
-                "deck": unit["deck"]["name"],
-                "deck_sha256": None,
-                "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
-                "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
-                "outputs": [],
-                "missing_outputs": list(unit.get("outputs", ())),
-                "host_resolved": list(unit.get("host_resolved", ())),
-                "diagnostics": [
-                    {
-                        "severity": "error",
-                        "code": "unknown",
-                        "message": "unit never ran -- see diagnostics above",
-                    }
-                ],
-            }
+            _failed_deck_unit(
+                unit, "unknown", "unit never ran -- see diagnostics above"
+            )
         )
     errored = sum(1 for item in filled if item["status"] == "error")
     timed_out = sum(1 for item in filled if item["status"] == "timeout")
@@ -1571,13 +1552,16 @@ def _deck_batch_command(
     with ``--outdir`` pointed into ``$EDA_OUTPUT_DIR`` **unconditionally**
     (unit streams are the result, not an opt-in artifact) and the report
     redirected to ``report.json`` (stdout is not a clean channel back --
-    see ``sim_batch._build_batch_job_spec``). Includes the #5328 capture."""
+    see ``sim_batch._build_batch_job_spec``). Includes the #5328 capture and
+    the registry feature gate the corner job carries (issue #9032); a request
+    using none builds the command it built before."""
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch.runner_preflight_script(
             _provenance.klt_version(),
             enforce=version_check == "enforce",
             capture=sim_batch._worker_capture_command(worker_request, model_names),
+            required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
@@ -1758,15 +1742,15 @@ def _prepare_decks_batch(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
-    """Resolve the batch config and the ``--batch-set`` deck ceiling assessment (the
-    issue #8243 one: enforced or warned here as there, returned for the report), then
+    """Resolve the batch config and the deck ceiling assessment (issue #8243), then
     build the one job spec before any S3 write -- every unit in series, plus slack."""
-    serial_worst_s = sim_batch_plan.deck_serial_worst_s(worker_request[DECKS_FIELD])
+    units = worker_request[DECKS_FIELD]
+    serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s
     )
     sim_batch._assess_deck_support(request, config)
-    job_ceiling = sim_batch_plan.plan_deck_job(config, serial_worst_s, request=request)
+    job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     spec = sim_batch.BatchJobSpec(
         cmd=_deck_batch_command(
             config.runner_version_check,
@@ -1804,17 +1788,20 @@ def _collect_decks_batch(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    prelaunch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Poll ``job_id`` to a terminal state and collect its deck report --
     the second half of a blocking batch run, and the whole of ``--attach``.
     Raises :class:`~klayout_tools.sim_batch.BatchError` on a transport
-    failure; a failed or timed-out job returns a report instead."""
+    failure; a failed or timed-out job returns a report instead. A submit path
+    passes its pre-launch ``feature_diagnostic`` as ``prelaunch``; ``--attach``
+    has none."""
     units = worker_request[DECKS_FIELD]
     try:
         status = sim_batch.poll_status(config, job_id)
     except sim_batch.BatchPollTimeout as exc:
         _install_unit_trees(units, outdir=outdir, source_root=None)
-        return _synthesized_deck_report(
+        report = _synthesized_deck_report(
             worker_request,
             code=(
                 "batch_job_interrupted"
@@ -1834,6 +1821,8 @@ def _collect_decks_batch(
                 ),
             },
         )
+        sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+        return report
     if status.get("state") != "done" and (
         sim_batch.status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
@@ -1858,6 +1847,7 @@ def _collect_decks_batch(
         report.setdefault("environment", {})["remote"] = environment
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
+    sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
     return report
 
 
@@ -1877,7 +1867,10 @@ def _run_decks_batch(
     try:
         sim_batch.submit_job(config, job_id, spec)
         sim_batch.launch_job(config, job_id)
-        report = _collect_decks_batch(config, job_id, worker_request, outdir=outdir)
+        diagnostic = config.feature_diagnostic
+        report = _collect_decks_batch(
+            config, job_id, worker_request, outdir=outdir, prelaunch=diagnostic
+        )
         report["environment"]["remote"]["job_ceiling"] = job_ceiling
         return report
     except sim_batch.BatchError as exc:
@@ -1892,7 +1885,9 @@ def _submit_decks_batch_only(
     artifacts_dir: str | None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
-    one deck job and return its identity, ceiling assessment included (#8243)."""
+    one deck job and return its identity, ceiling assessment included (#8243).
+    The payload carries the pre-launch ``warn`` feature diagnostic as a
+    top-level ``diagnostics[]`` when there is one (issue #9032)."""
     try:
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
     except sim_batch.BatchError as exc:
@@ -1904,7 +1899,7 @@ def _submit_decks_batch_only(
         unit_count=len(worker_request[DECKS_FIELD]),
         job_ceiling=job_ceiling,
         artifacts_dir=artifacts_dir,
-    )
+    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
 
 
 # --------------------------------------------------------------------------- #
@@ -1927,16 +1922,19 @@ def _deck_dry_run_report(
     request_dir: str,
     backend: str,
 ) -> dict[str, Any]:
-    """Report planned deck units after the off-host staging and batch preflight."""
+    """Report planned deck units after the off-host staging and batch preflight,
+    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
     spec = None
+    prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                _, spec, _ = _prepare_decks_batch(request, staged, worker_request)
+                config, spec, _ = _prepare_decks_batch(request, staged, worker_request)
+                prelaunch_fields = sim_batch_plan.prelaunch_diagnostics_field(config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     report: dict[str, Any] = {
@@ -1962,7 +1960,7 @@ def _deck_dry_run_report(
     }
     if spec is not None and spec.max_launch_attempts is not None:
         report["batch"] = {"max_launch_attempts": spec.max_launch_attempts}
-    return report
+    return report | prelaunch_fields
 
 
 def _run_decks_batch_pending(

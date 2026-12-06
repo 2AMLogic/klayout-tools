@@ -1,5 +1,6 @@
-"""Deck-list worker-pool diagnostic: requested vs. observed ``max_workers``
-(issue #8243).
+"""Diagnostics attached to a collected batch deck report: the worker-pool
+skew, requested vs. observed ``max_workers`` (issue #8243), and the fleet
+runner's request-feature findings (issue #9032).
 
 A fleet runner image whose ``klt`` predates the client ignores the forwarded
 ``options.max_workers`` and runs the list on its own default pool -- silently.
@@ -14,9 +15,11 @@ fewer at a time.
 
 The diagnostic carries ``code`` :data:`BATCH_MAX_WORKERS_MISMATCH_CODE`,
 ``severity: "warning"``, a ``message``, and the two counts as ``requested``
-/ ``observed``. A deck report has per-unit ``diagnostics[]`` only, so it is
-reported under ``environment.remote`` at :data:`POOL_DIAGNOSTIC_KEY` --
-additive, beside ``job_ceiling`` -- rather than as a per-unit entry.
+/ ``observed``. A deck unit's own ``diagnostics[]`` describe that unit, and
+the report-level ``diagnostics[]`` (:func:`hoist_batch_diagnostics`) is the
+batch runner's, so the pool skew is reported under ``environment.remote`` at
+:data:`POOL_DIAGNOSTIC_KEY` -- additive, beside ``job_ceiling`` -- rather than
+as a per-unit entry.
 
 Lives apart from :mod:`~klayout_tools.sim_decks` so the per-file size ratchet
 (``scripts/README.md``) is not asked to grow it beyond the call sites.
@@ -28,6 +31,7 @@ from typing import Any
 
 from . import _warn
 from ._jsonnum import is_int
+from .sim_batch_features import pop_remote_diagnostics
 
 BATCH_MAX_WORKERS_MISMATCH_CODE = "batch_max_workers_mismatch"
 POOL_DIAGNOSTIC_KEY = "pool_diagnostic"
@@ -99,3 +103,23 @@ def split_pool_diagnostic(reports: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(remote, dict) and remote.get(POOL_DIAGNOSTIC_KEY):
             return {POOL_DIAGNOSTIC_KEY: remote[POOL_DIAGNOSTIC_KEY]}
     return {}
+
+
+def hoist_batch_diagnostics(
+    report: dict[str, Any], prelaunch_diagnostic: dict[str, Any] | None = None
+) -> None:
+    """Lift the batch runner's request-feature diagnostics out of a collected
+    deck report's ``environment.remote`` into a top-level ``diagnostics[]``,
+    as ``run_sim`` does for a corner report (issue #9032): the post-run entry
+    :func:`sim_batch._read_job_identity` records when the runner's own
+    identity predates a request feature, and ``prelaunch_diagnostic`` -- a
+    submit path's config's pre-launch ``warn`` result; ``--attach`` has none
+    -- which replaces it, as ``sim_batch._feature_diagnostic_field`` does for
+    corners. Additive: ``diagnostics`` appears only when an entry was
+    lifted."""
+    remote = report.setdefault("environment", {}).setdefault("remote", {})
+    if prelaunch_diagnostic is not None:
+        remote["request_feature_diagnostic"] = prelaunch_diagnostic
+    diagnostics = pop_remote_diagnostics(remote)
+    if diagnostics:
+        report["diagnostics"] = diagnostics

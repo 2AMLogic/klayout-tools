@@ -95,6 +95,7 @@ from .gen_layer_params import (
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
+    _ring_well_margin_um,
     _role_layer_info,
     _tap_pads_wanted,
     mfg_grid_um,
@@ -102,6 +103,8 @@ from .gen_layer_params import (
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_metal_floors import _res_spacing_widen_reason
+from .gen_res_rounding import _res_array_rounding
 from .gen_res_serpentine import (
     _res_array_series_note,
     _res_serpentine_describe,
@@ -1068,6 +1071,7 @@ def _res_array_describe(
         head_len_um,
         landing_min_um=floors["landing_min_um"],
         landing_grid_um=floors["landing_grid_um"],
+        dbu_um=dbu,
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1092,11 +1096,8 @@ def _res_array_describe(
         params["spacing_um"], floors["via_space_min_um"]
     )
     if effective_spacing_um > params["spacing_um"]:
-        reason = (
-            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
-            if spacing_snapped
-            else f"metal_level {metal_level}'s own end-via/landing spacing floor "
-            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+        reason = _res_spacing_widen_reason(
+            spacing_snapped, metal_level, floors, info["pitch_grid_um"]
         )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
@@ -1134,8 +1135,10 @@ def _res_array_describe(
             + _res_head_note(head_len_um)
         )
 
-    snapped = spacing_snapped or _grid_snapped(
-        dbu, params["length_um"], params["width_um"], effective_spacing_um
+    # Grid rounding (issue #9066): `snapped_to_grid`, the `length_drawn`
+    # record stating the body length drawn per unit, and their warnings.
+    snapped, length_drawn, rounding_warnings = _res_array_rounding(
+        params, info, dbu, spacing_snapped, effective_spacing_um
     )
 
     # #2638: gen-compose needs the rule clearance from foreign geometry.
@@ -1151,12 +1154,9 @@ def _res_array_describe(
             "matched_group_id": f"res_array:{params['num']}",
             "snapped_to_grid": snapped,
             "notes": notes,
+            **({"length_drawn": length_drawn} if length_drawn else {}),
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        )
+        "warnings": rounding_warnings
         + (
             []
             if metal_level
@@ -1965,6 +1965,7 @@ def _bjt_array_describe(
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
         _bjt_unit_implant_margin_um(family),
+        _ring_well_margin_um(family),
     )
     unit = info["unit"]
     tap_pair = PDK_ROLE_LAYERS[family]["tap"]
@@ -2062,11 +2063,9 @@ def _bjt_array_describe(
             "snapped_to_grid": snapped,
             "notes": notes,
         },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        ),
+        "warnings": ["one or more dimensions were rounded to the technology grid"]
+        if snapped
+        else [],
     }
 
 

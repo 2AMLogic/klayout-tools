@@ -423,9 +423,10 @@ the record, the old reason `bjt_array` was deferred: no recognised device class 
   > endcap on the top edge), and `core_h_um` grows by the same amount.
   > Likewise the nwell drawn around the n-tap guard ring of a
   > `flavor="pfet"` `mos_array`/`diff_pair`/`guard_ring` now extends 0.2µm
-  > (was 0.15µm) past the ring on sky130, clearing `diff/tap.10` (0.18µm);
-  > other families keep 0.15µm. The two rules remain unchecked by
-  > `klt drc --deck sky130`.
+  > (was 0.15µm) past the ring on sky130, clearing `difftap.10` (0.18µm);
+  > other families keep 0.15µm. `poly.4` remains unchecked by
+  > `klt drc --deck sky130`; `difftap.10` is checked as
+  > `tap.enclosed.nwell.1` since #9037.
 
 **sky130 gate-poly endcap (issue #2936).** The sky130 unit device used to end
 the gate poly flush with the diffusion: the bottom edge exactly at `y == 0`,
@@ -1136,6 +1137,21 @@ the folded device has `k` head pairs where the schematic device has one,
 which `klt lvs` discloses as a `device.series_fold_offset_absorbed` warning
 (issue #3017) instead of a mismatch.
 
+**Off-grid unit lengths (issue #9066).** `L / k` is rarely a whole multiple of
+the layout dbu, and every unit's body edges are rounded to that grid
+independently, so a series string can miss its requested total:
+`length_um = 35.7125` (a 285.7 µm string over `k = 8`) draws each unit
+35.712 µm long in a one-unit-per-row fold, so the chain is 285.696 µm, and an
+LVS compare of the chain's `L` reports a parameter mismatch unless a
+tolerance admits the 4 nm -- a tolerance spent on the generator's rounding,
+not on the design. The remainder is not distributed over the units (that
+would make the "matched" units differ); the report states what was drawn
+instead. `drc_hints.length_drawn` carries the requested and
+drawn unit lengths and, with `series: true`, the requested and drawn chain
+totals, and `warnings[]` names the same numbers. Cite `drawn_total_um`
+against the mismatch, or request a `length_um` on the dbu grid (pick `k` so
+that `L / k` is a whole multiple of it).
+
 #### Single-body serpentine (issue #8605)
 
 `runs: 2k` (an even number) draws **one** continuous poly resistor body folded
@@ -1331,14 +1347,30 @@ On gf180mcu the `SAB` salicide block is not the body-only marker box (issue
 #3000). The PDK runset's `sab.drc` needs it `0.15` µm from every contact
 (`SB.4`) and running `0.22` µm past the poly body's long edges (`SB.9`/
 `SB.10`), so the end heads are lengthened to `0.52` µm (contact edge to body
-`0.15` µm) and the `SAB` is drawn `0.22` µm wider than the body on each side.
-The body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
+`0.15` µm) and the `SAB` is drawn at least `0.22` µm wider than the body on
+each side. At least, because `SB.13` also needs every `SAB` polygon to be
+`2` µm² or larger (issue #9085), and a unit's `SAB` is `length_um` by
+`width_um + 2 ×` the side extension. The generator therefore widens the side
+extension, per request, to `(2 / length_um − width_um) / 2` µm plus one
+`0.005` µm manufacturing-grid step, rounded up to that grid, wherever that
+exceeds `0.22` µm; the minimum area itself is read from the deck's
+`sab.area.1` rule. At the defaults (`length_um=2.0`, `width_um=0.42`) the
+`SAB` is `2.0` µm by `1.01` µm (`2.02` µm²), `0.295` µm past the body on each
+side. A longer or wider body needs less, down to the plain `0.22` µm. The
+body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
 `klt extract` still reads the same `L`. Folded rows are `0.4` µm apart, so
 neighbouring rows' `SAB` overlap and merge. A gf180mcu `res_array` cell is
-therefore `0.22` µm taller on each side and `0.20` µm longer than before; with
-`flavor` `1k`/`2k`/`3k` it reports no `SB.*` violation from the PDK's
-`run_drc.py`. (`generic` still reports `PRES.5`/`PRES.6`/`PP.9`, which are not
-salicide-block rules.) sky130 and sg13g2 output is unchanged.
+therefore taller on each side by the side extension and `0.20` µm longer than
+before. Against the PDK's own deck (`klt drc --engine klayout --pdk
+gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12, run 2026-12-06) the default
+cell of every flavour (`generic`, `1k`, `2k`, `3k`) reports no `SB.*`
+violation at `rows` 1 or 3. That run covers `SB.1`–`SB.16`; the rules with a
+say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
+`SB.9`/`SB.10`, `SB.12` (SAB-to-poly overlap) and `SB.13`. `klt drc --deck
+gf180mcu` reports `clean` on the same cells. (`generic` still reports
+`PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
+every flavour the deck's die-level density rules, as any bare cell does.)
+sky130 and sg13g2 output is unchanged.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn over each body |
 | -------- | ------------------- | ------- | -------------------------- |
@@ -1530,11 +1562,11 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | -------------- | ------ | ------- | ----------- |
 | `length_um`    | double | `2.0`   | Unit resistor body length (µm). Must be `> 0`. |
 | `width_um`     | double | `0.42`  | Unit resistor width (µm). Must be `>= 0.42` (the smallest width that fits an end contact enclosed by the generic `ENCLOSURE_MARGIN_UM` -- a generator-side structural floor, not a target PDK's own poly-width minimum), **except** sky130's `flavor` `"high"`/`"xhigh"`, which accept `>= 0.35` to reach those classes' own narrowest PDK-native primitive (issue #2407) — see the per-flavour floor table above. Never auto-widened. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit resistors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected) — floored under `metal_level`'s own minimum on sky130's `met5` (see above). This is an **intra-array pitch**, reported as `drc_hints.min_spacing_um`; the clearance the array needs from foreign geometry is `drc_hints.foreign_clearance_um` (#2638). |
+| `spacing_um`   | double | `0.5`   | Spacing between unit resistors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected) — floored under `metal_level`'s own minimum on sky130's `met5` (see above). This is an **intra-array pitch**, reported as `drc_hints.min_spacing_um`; the clearance the array needs from foreign geometry is `drc_hints.foreign_clearance_um` (#2638). A `spacing_um` that is not a whole multiple of the layout dbu is rounded **up** to it (issue #9076): the column pitch snaps up so every unit starts on the dbu grid — an on-dbu `length_um` then draws exactly on every unit — and the drawn gap is never narrower than requested; `drc_hints.min_spacing_um` reports the drawn value and `drc_hints.notes` names the widening. |
 | `num`          | int    | `4`     | Number of matched unit resistors. Must be `>= 1`. |
 | `dummy`        | int    | `1`     | Dummy unit resistors added at each end. Must be `>= 0`. |
 | `rows`         | int    | `1`     | Fold the `num` unit resistors into this many parallel rows (boustrophedon order) instead of one long row. Must be `>= 1`. |
-| `snap`         | bool   | `true`  | Poly body only: round `length_um` to the nearest multiple of the PDK manufacturing grid (deck `ongrid` rule; ties round up; no snap where the deck declares none) before drawing. The snap is reported in `drc_hints.length_snap` and a `warnings[]` entry. `false` draws verbatim and keeps the advisory #4203 warnings. Metal-level resistors are never snapped (issue #4666). |
+| `snap`         | bool   | `true`  | Poly body only: round `length_um` to the nearest multiple of the PDK manufacturing grid (deck `ongrid` rule; ties round up; no snap where the deck declares none) before drawing. The snap is reported in `drc_hints.length_snap` and a `warnings[]` entry. `false` draws verbatim and keeps the advisory #4203 warnings. Metal-level resistors are never snapped (issue #4666). A length that is not a whole multiple of the layout dbu -- after the snap, or drawn verbatim -- is reported in `drc_hints.length_drawn` (issue #9066). |
 | `short_length` | string | `"refuse"` | Poly body only, when `snap` is true: what to do when the (snapped) length is below the deck's SAB/implant minimum mask width (gf180mcu). `"refuse"` fails with a `GenError` naming the floor; `"lengthen"` raises the length to the smallest on-grid value `>=` the floor and reports the delta (issue #4666). |
 | `series`       | bool   | `false` | Join the `num` units end to end (`R<i>_B` to `R<i+1>_A`) with local-metal jumpers (issue #2997): one logical series resistor. Default `false` is byte-for-byte unchanged. See "Series strings" below. |
 | `runs`         | int    | `1`     | Draw **one** continuous serpentine poly body of `runs` parallel runs joined by poly bridges, with a contacted head at each end of the body, instead of straight units (issue #8605). An even number `>= 2`; `1` (default) is the unchanged straight-unit path, byte for byte. `length_um` is then the **total body length** (the netlist `L`), `spacing_um` the requested run-to-run gap. sky130 poly flavours only; requires `num = 1`, `dummy = 0`, `rows = 1`, `series = false`, `metal_level = 0` (`num`/`dummy` default to that when `runs > 1` and they are not set). See "Single-body serpentine" below. |
@@ -2420,6 +2452,16 @@ that unit's emitter pad, not the whole array or the base-tie pad next to it:
   `klt extract --deck sky130`'s device recognition does (mirrors `res_array`'s
   `res_mark`, issue #369).
 
+> **sky130 note (issue #9050):** the base well extends 0.2µm past the units
+> on sky130 (was 0.15µm; `gf180mcu` keeps 0.15µm). Each base-tie pad is a
+> `tap` shape flush with the top and bottom of the units' footprint, and the
+> PDK's `difftap.10` asks 0.18µm of Nwell around an n+ tap — checked by the
+> curated deck as `tap.enclosed.nwell.1` since #9037, and unchecked when the
+> shortfall was found. The well takes the same margin as a `guard_ring`'s well
+> (see the note above).
+> The collector ring does not move: it now sits 0.53µm outside the well
+> instead of 0.58µm, and the `COLL_*`/`GAP_*` port positions are unchanged.
+
 On sky130 (issue #491) and gf180mcu (issue #2599), each *dummy* unit's
 device-mark footprint is
 additionally covered by the curated `dummy` marker layer, so `klt extract`'s
@@ -2998,7 +3040,7 @@ family/variant split the resolver doesn't have. The response's
 | `device_count` | integer | Number of unit instances placed (`resistor_strip`'s `num`). |
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |
 | `drc_hints` | object | DRC-relevant metadata the generator itself already knows — see below. Advisory only; `klt drc` remains the actual authority on rule compliance. |
-| `warnings` | array\<string\> | Non-fatal generator notes (e.g. a requested dimension was snapped to the technology grid). Always present, empty when there is nothing to report. `mos_array`/`diff_pair` also warn when `w_um`/`l_um` is not a multiple of the resolved family's manufacturing grid (read from the curated deck's `ongrid` rule; none for a family without one), naming the nearest representable values -- for `diff_pair` `splits` (and parallel `mos_array` `fingers`) the total width must be a multiple of `splits x grid` (issue #2933). `res_array` snaps a poly resistor's off-grid `length_um` by default (see `drc_hints.length_snap`). With `params.snap=false`, it draws the requested length and, if that length is off-grid, reports the nearest on-grid lengths below and above it. On gf180mcu it also warns when `length_um` is below the deck's minimum SAB/Pplus mask width (read from the deck rule, e.g. `sab.width.1`); advisory only, the geometry is unchanged (issue #4203). `diode` warns the same way, one entry per off-grid edge, when `width_um` or `length_um` (both diffusion extents) is not a multiple of that grid -- advisory only, `klt drc` stays the authority (issue #6643). |
+| `warnings` | array\<string\> | Non-fatal generator notes (e.g. a requested dimension was snapped to the technology grid). Always present, empty when there is nothing to report. `mos_array`/`diff_pair` also warn when `w_um`/`l_um` is not a multiple of the resolved family's manufacturing grid (read from the curated deck's `ongrid` rule; none for a family without one), naming the nearest representable values -- for `diff_pair` `splits` (and parallel `mos_array` `fingers`) the total width must be a multiple of `splits x grid` (issue #2933). `res_array` snaps a poly resistor's off-grid `length_um` by default (see `drc_hints.length_snap`). With `params.snap=false`, it draws the requested length and, if that length is off-grid, reports the nearest on-grid lengths below and above it. A `length_um` that is not a multiple of the layout dbu is also reported in `drc_hints.length_drawn`, with an entry naming the requested and drawn unit lengths and, for `series: true`, the chain's requested and drawn totals (issue #9066); that entry takes the place of the generic rounded-to-grid one, which stays for a `width_um` or `spacing_um` that was rounded. On gf180mcu it also warns when `length_um` is below the deck's minimum SAB/Pplus mask width (read from the deck rule, e.g. `sab.width.1`); advisory only, the geometry is unchanged (issue #4203). `diode` warns the same way, one entry per off-grid edge, when `width_um` or `length_um` (both diffusion extents) is not a multiple of that grid -- advisory only, `klt drc` stays the authority (issue #6643). |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A generator request involves no rule/model deck and no single input layout stream (the request is parameters, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `ports[]` entries
@@ -3021,6 +3063,7 @@ family/variant split the resolver doesn't have. The response's
 | `foreign_clearance_um` | number | **`cap_array`/`res_array` only** (issue #2638; absent on every other generator). The clearance this block needs from *unrelated, foreign* geometry — the thing `min_spacing_um` is **not** when that field reports a caller-chosen inter-unit pitch. Bounded by real rules rather than by the request: this family's or metal level's own spacing floor (gf180mcu's `mim.space.1`, sky130's `met5.space.1`), under the same `0.4µm` generic same-layer margin every other generator reports as its `min_spacing_um`. Absent from a generator whose `min_spacing_um` already *is* a genuine clearance (`guard_ring`'s enclosure, `mos_array`'s margin), so a consumer reads `foreign_clearance_um` when present and falls back to `min_spacing_um` otherwise — which is exactly what [`klt gen-compose`](gen-compose.md)'s `"explicit"`-placement clearance advisory does. Additive: the field is new, and `min_spacing_um`'s own meaning and value are unchanged. |
 | `matched_group_id` | string \| null | Identifier tying together instances that must remain matched. Non-null for the array/matched-device generators (`mos_array`, `res_array`, `diff_pair`, `bjt_array`, `cap_array`); always `null` for `resistor_strip`, `guard_ring`, `well_island`, `bond_pad`, and `esd_device`, none of which has a matching concept. |
 | `snapped_to_grid` | boolean | Whether any requested dimension was rounded to the technology grid (`true`) or used exactly as given (`false`). |
+| `length_drawn` | object | **`res_array` only** (issue #9066; absent when `length_um` is a whole multiple of the layout dbu -- the unit `dbu_um` reports -- and from every other generator). A `length_um` that is not is rounded per unit, each body edge put on the dbu grid independently once the unit's placement offset is added, so the report states what was drawn rather than the request: `{requested_um, drawn_um, grid_um}`, where `requested_um` is the length the drawer was given (after any `length_snap`), `drawn_um` the body length every matched unit draws and `grid_um` the dbu. With `series: true`, `requested_total_um` (`num x requested_um`) and `drawn_total_um` (`num x drawn_um`) are added. A unit's edges land on the grid where its own column offset puts them, so units in different columns can draw different lengths (`length_um = 35.7125` on a 0.001 µm grid with `spacing_um = 0.6` draws 35.712 µm in some columns and 35.713 µm in others; the column pitch is rounded up onto the dbu, so the same length at `spacing_um = 0.5` draws every unit 35.712 µm): then `drawn_um` is replaced by `drawn_units_um`, one entry per matched unit in `R<i>` order, and `drawn_total_um` is the sum of those entries -- so a chain's drawn total depends on the fold (`rows`). Dummy units are not included. The column pitch is rounded up onto the dbu (issue #9076), so an off-grid `length_um` over an on-grid `spacing_um` also widens the drawn gap by a fraction of a dbu (`0.5` becomes `0.5005` for `35.7125`); `drc_hints.notes` names that widening and it adds no generic "rounded to the technology grid" warning beside this record's own. Advisory only, the geometry is unchanged: cite these values against an `L` that does not match, or request a `length_um` that is a multiple of the dbu. Additive, no `schema_version` bump. |
 | `notes` | array\<string\> | Free-form, generator-specific DRC-adjacent notes — e.g. a `params` value that is legal but risks violating the target PDK's DRC deck (the spike's "advisory, not authoritative" semantics: such a value is *not* rejected, only flagged here). Always present, empty when there is nothing to report. |
 | `voltage_flavor` | string \| null | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299): echo of the request's `params.voltage_flavor`, or `null` when omitted/empty — lets a downstream tool (`klt gen-compose`, `klt extract`, `klt lvs`) see the requested device-class marker without re-deriving it from raw geometry. |
 | `voltage_flavor_mark_present` | boolean | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299, #8622): whether a real marker layer was drawn for `voltage_flavor` on the resolved PDK family. `false` when `voltage_flavor` is omitted/empty, when the resolved PDK family has no voltage-flavour table at all, or when `guard_ring` has no well tie to mark (see `notes` for the latter two cases; an unrecognised name on a family with a table is rejected before layout generation). |

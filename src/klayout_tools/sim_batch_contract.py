@@ -10,14 +10,9 @@ Patch names in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from . import (
-    remote_transport,
-)
-
-if TYPE_CHECKING:
-    pass
+from . import remote_transport
 
 # --------------------------------------------------------------------------- #
 # Contract constants
@@ -118,6 +113,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "corners.process[].sections[] (object form)": "0.7.0",
     # 1b51954f options.ngspice_init (#2530); first in v0.7.0.
     "options.ngspice_init": "0.7.0",
+    # 4186f747e (#5738), first in v0.10.0: an older deck runner drops the lines (#9024).
+    "decks[] options.ngspice_init": "0.10.0",
     # 75f738422 options.ngspice_options (#3111); first in v0.8.0
     # (`git tag --contains 75f738422` -> v0.8.0 only, #4212).
     "options.ngspice_options": "0.8.0",
@@ -255,6 +252,9 @@ _BATCH_PROVISION_SLACK_S = 1800.0
 #: submitted earlier, so an instance that has not published a status by now
 #: was most likely refused at launch (e.g. ``batch_concurrency_cap``).
 _ATTACH_UNSTARTED_GRACE_S = 120.0
+#: Poll cap when ``batch-shards.json`` records ``launching`` and no ``status.json``
+#: ever appears (issue #9100): shorter than :data:`_BATCH_PROVISION_SLACK_S`.
+_LAUNCHING_UNSTARTED_LIMIT_S = 600.0
 
 #: Fixed per-job slack :func:`default_batch_job_timeout_s` adds to the
 #: fully-serial unit budget for `klt` startup on the job instance.

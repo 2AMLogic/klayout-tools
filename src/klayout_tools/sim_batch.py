@@ -151,6 +151,7 @@ from .sim_batch_reattach import (
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
+from .sim_batch_runner_version import _enforce_published_runner_version
 from .sim_batch_transport import (
     _RETRYABLE_LAUNCH_CODES,
     LAUNCH_LIMIT_EXHAUSTED,
@@ -158,6 +159,11 @@ from .sim_batch_transport import (
     _classify_launch_failure,
     _run_checked,
     _verify_launch_limit,
+)
+from .sim_batch_unstarted import (
+    _check_never_started,
+    _format_never_started,  # noqa: F401
+    _report_if_unstarted,
 )
 from .sim_batch_version_remedy import older_client_remedy
 from .sim_batch_warn import warn_over_serial_bound_once
@@ -192,6 +198,7 @@ from .sim_batch_contract import (  # noqa: F401
     _BATCH_STDERR_TAIL_BYTES,
     _CAPACITY_BACKOFF_BASE_S,
     _CAPACITY_BACKOFF_CAP_S,
+    _LAUNCHING_UNSTARTED_LIMIT_S,
     _POLL_PROGRESS_EVERY,
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_CONCURRENCY_CAP_CODE,
@@ -347,6 +354,8 @@ class BatchConfig:
     job_timeout_s: float | None = None
     #: ``request.batch.interrupted_grace_s`` (issue #2992); ``0`` disables.
     interrupted_grace_s: float = DEFAULT_INTERRUPTED_GRACE_S
+    #: Poll cap with no ``status.json`` (issue #9100); ``None`` uses provision slack.
+    unstarted_limit_s: float | None = None
     #: Pre-launch ``warn`` diagnostic for request features the published image's
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
@@ -658,9 +667,10 @@ def resolve_batch_config(
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
-    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch``.
-    A pin excluded by every published engine version also fails before any
-    upload or launch (#5851). Read-only callers skip both with ``check_runner=False``.
+    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
+    unknown runner only warns on stderr, issue #9009). A pin excluded by
+    every published engine version also fails before any upload or launch
+    (#5851). Read-only callers skip both with ``check_runner=False``.
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -739,7 +749,7 @@ def resolve_batch_config(
     # `hosts > 1` run), before any S3 write or launch.
     if check_runner:
         assessment = _assess_published_runner(request, config)
-        _enforce_published_runner_version(assessment)
+        _enforce_published_runner_version(request, assessment)
         diagnostic = _enforce_published_runner_features(request, assessment)
         config = replace(
             config, feature_diagnostic=diagnostic, runner_images=assessment["images"]
@@ -842,30 +852,6 @@ def _assess_published_runner(
         "releases differ, so the runner-side version gate would reject the job"
     ) + older_client_remedy(client_release, releases)
     return assessment
-
-
-def _enforce_published_runner_version(assessment: dict[str, Any]) -> None:
-    """Act on :func:`_assess_published_runner` before any S3 write or
-    launch: under ``runner_version_check: "enforce"`` a known mismatch is
-    one request-level :class:`~klayout_tools.sim.SimError` with code
-    :data:`BATCH_RUNNER_MISMATCH_CODE` -- nothing is submitted, so no
-    instance launches and no per-corner ``batch_job_failed`` diagnostics
-    exist. Under ``"warn"`` the same message goes to stderr and the request
-    is submitted as before. ``unknown``/``match`` do nothing here; the
-    runner-side preflight (issue #2719) still decides on the job instance."""
-    if assessment["status"] != "mismatch":
-        return
-    message = assessment["message"]
-    if assessment["check"] == "enforce":
-        raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched (rebuild "
-            "the runner image, use a client of the runner's major.minor, or "
-            'set request.batch.runner_version_check to "warn" to submit '
-            "anyway; see docs/cli/sim.md)",
-            code=BATCH_RUNNER_MISMATCH_CODE,
-        )
-    _warn.warn(f"klt sim: warning: {message}; submitting anyway")
 
 
 def _feature_diagnostic(
@@ -1443,61 +1429,6 @@ def _format_progress(
     return f"klt: batch job {job_id} state={state} elapsed={elapsed_s:.0f}s" + (
         f" instance={instance}" if instance else ""
     )
-
-
-def _format_never_started(job_id: str, elapsed_s: float) -> str:
-    """The ``--attach`` diagnostic for a job with no ``status.json`` yet."""
-    return (
-        f"klt sim: batch job {job_id} was never started: it has a job.json "
-        f"but no status.json after {elapsed_s:.0f}s, so no instance has "
-        "booted for it. Its launch was probably refused (for example "
-        "batch_concurrency_cap while earlier jobs sit pending) or never "
-        "issued; still waiting, but it may never run"
-    )
-
-
-def _check_never_started(
-    config: BatchConfig, job_id: str, last_state: str | None, elapsed: float
-) -> None:
-    """Raise :class:`BatchPollTimeout` when no ``status.json`` was ever
-    observed within :data:`_BATCH_PROVISION_SLACK_S` (and the overall poll
-    budget has not itself elapsed, which reports the ordinary timeout)."""
-    if (
-        last_state is None
-        and elapsed >= _BATCH_PROVISION_SLACK_S
-        and elapsed < config.poll_timeout_s
-    ):
-        raise BatchPollTimeout(
-            f"job {job_id} never started: no status.json after "
-            f"{_BATCH_PROVISION_SLACK_S:g}s (last observed state: "
-            "no status.json yet)",
-            last_state=None,
-        )
-
-
-def _report_if_unstarted(
-    grace_s: float | None,
-    *,
-    reported: bool,
-    last_state: str | None,
-    status: dict[str, Any] | None,
-    job_id: str,
-    elapsed: float,
-) -> bool:
-    """Print the never-started diagnostic once ``grace_s`` has passed with no
-    ``status.json`` ever observed (issue #4291); return the updated
-    ``reported`` flag. Kept out of :func:`poll_status` for its complexity
-    budget."""
-    due = (
-        grace_s is not None
-        and not reported
-        and last_state is None
-        and status is None
-        and elapsed >= grace_s
-    )
-    if due:
-        print(_format_never_started(job_id, elapsed), file=sys.stderr)
-    return reported or due
 
 
 def poll_status(
@@ -3522,6 +3453,7 @@ class _BatchFleetRun:
         attach: bool,
         index: int | None = None,
         launch_if_unlaunched: bool = False,
+        launching: bool = False,
         resumed: bool = False,
     ) -> _ShardResult:
         # Each retained artifact directory maps back to its job's S3 prefix.
@@ -3531,6 +3463,10 @@ class _BatchFleetRun:
             else self.artifacts_dir
         )
         shard_config = self.shard_config()
+        if launching:
+            shard_config = replace(
+                shard_config, unstarted_limit_s=_LAUNCHING_UNSTARTED_LIMIT_S
+            )
         if resumed:
             # An interrupted shard already spent its grace on the prior run.
             shard_config = _resume_attach_config(
@@ -3651,6 +3587,7 @@ class _BatchFleetRun:
                     # Only an entry that says "submitted" (launch never
                     # started) is launched; older maps carry no state.
                     launch_if_unlaunched=prior.get("state") == "submitted",
+                    launching=prior.get("state") == "launching",
                     resumed=True,
                 ),
                 job_id=str(prior["job_id"]),

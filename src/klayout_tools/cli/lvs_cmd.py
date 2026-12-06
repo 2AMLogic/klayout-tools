@@ -36,6 +36,7 @@ or drifted (3). Cheap mode also reports unverifiable (4) for an unavailable inpu
 """
 
 import argparse
+import json
 import sys
 
 from ..deck_hash_assertion import assert_deck_hash
@@ -247,6 +248,16 @@ def _print_excluded_pins(power: dict) -> None:
         )
 
 
+def _print_unmatched_domains(power: dict) -> None:
+    """Issue #8996: name each declared power domain the check never exercised."""
+    for entry in power.get("unmatched_domains") or []:
+        print(
+            f"  unmatched_domains: domains[{entry['index']}] "
+            f"{json.dumps(entry['domain'])} (matched no layout-side "
+            "instance; nothing was checked for it)"
+        )
+
+
 def _print_text(report: dict) -> None:
     # `layout` is the `{path, scope}` object
     # `env_provenance.repo_relative_path` defines (issue #2659, extended to
@@ -313,6 +324,7 @@ def _print_text(report: dict) -> None:
                 "options.power_connectivity.expected_nets but never "
                 "observed on any layout-side instance)"
             )
+        _print_unmatched_domains(power)
         _print_excluded_pins(power)
         for finding in power["findings"]:
             print(

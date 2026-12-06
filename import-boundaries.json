@@ -15,9 +15,10 @@
     },
     "artifact": {
       "kind": "verb",
-      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it.",
+      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
       "modules": [
         "klayout_tools.artifact_objects",
+        "klayout_tools.artifact_restore",
         "klayout_tools.artifact_verify",
         "klayout_tools.artifact_verify_local",
         "klayout_tools.cli.artifact_cmd",
@@ -168,6 +169,7 @@
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
         "klayout_tools.cli._drc_parser_args",
+        "klayout_tools.cli._drc_portable",
         "klayout_tools.cli._drc_request_fields",
         "klayout_tools.cli.drc_cmd",
         "klayout_tools.cli.parsers.drc",
@@ -200,6 +202,7 @@
         "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_rule_progress",
@@ -216,9 +219,11 @@
         "klayout_tools.cli.parser_economy",
         "klayout_tools.economy",
         "klayout_tools.economy_bands",
+        "klayout_tools.economy_device_classes",
         "klayout_tools.economy_footprint",
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
+        "klayout_tools.economy_leases",
         "klayout_tools.economy_pnr",
         "klayout_tools.economy_rows",
         "klayout_tools.economy_whatif",
@@ -293,6 +298,7 @@
         "klayout_tools.erc_substrate",
         "klayout_tools.erc_substrate_bodies",
         "klayout_tools.erc_supply_domain",
+        "klayout_tools.erc_tie_anchor",
         "klayout_tools.erc_ties",
         "klayout_tools.erc_well_regions"
       ]
@@ -478,6 +484,8 @@
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
         "klayout_tools.gen_res_metal_floors",
+        "klayout_tools.gen_res_rounding",
+        "klayout_tools.gen_res_sab",
         "klayout_tools.gen_res_serpentine",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
@@ -504,6 +512,8 @@
         "klayout_tools.gen_pcells.res_array",
         "klayout_tools.gen_pcells.resistor_strip",
         "klayout_tools.gen_pcells.well_island",
+        "klayout_tools.gen_plain_rules",
+        "klayout_tools.gen_ring_implant",
         "klayout_tools.gen_ring_layout",
         "klayout_tools.gen_ring_ports",
         "klayout_tools.gen_snap",
@@ -528,6 +538,8 @@
         "klayout_tools.gen_compose_landing_pads",
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
+        "klayout_tools.gen_compose_layer_suggest",
+        "klayout_tools.gen_compose_layer_suggest_closest",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
@@ -538,7 +550,9 @@
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
         "klayout_tools.gen_compose_routing",
-        "klayout_tools.gen_compose_via_cuts"
+        "klayout_tools.gen_compose_via_cuts",
+        "klayout_tools.gen_compose_well_tap",
+        "klayout_tools.gen_compose_well_tap_site"
       ]
     },
     "route": {
@@ -619,6 +633,7 @@
         "klayout_tools.layout_plan_flavors",
         "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
+        "klayout_tools.layout_plan_route_fallback",
         "klayout_tools.layout_plan_routing"
       ]
     },
@@ -643,6 +658,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
+        "klayout_tools.lvs_combine_attempts",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
@@ -675,6 +691,7 @@
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
+        "klayout_tools.lvs_power_domains",
         "klayout_tools.lvs_power_pins",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
@@ -690,6 +707,7 @@
         "klayout_tools.lvs_runset_census",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_ports",
+        "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_short_nets",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
@@ -727,6 +745,7 @@
         "klayout_tools._capacitor_mf",
         "klayout_tools._device_map_fields",
         "klayout_tools._diode_card",
+        "klayout_tools._option_scale",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
         "klayout_tools.netlist",
@@ -775,6 +794,7 @@
         "klayout_tools.decks.gf180mcu_bond_pad",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_parasitics",
+        "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
         "klayout_tools.decks.gf180mcu_untranscribed",
         "klayout_tools.decks.parasitics",
@@ -791,6 +811,7 @@
         "klayout_tools.decks.sky130_cuts",
         "klayout_tools.decks.sky130_lvt",
         "klayout_tools.decks.sky130_offgrid",
+        "klayout_tools.decks.sky130_tap",
         "klayout_tools.decks.sky130_unmodeled",
         "klayout_tools.decks.unmodeled_notes",
         "klayout_tools.gf180mcu_ldmos",
@@ -1016,6 +1037,7 @@
         "klayout_tools._engine_proc",
         "klayout_tools._engine_remedy",
         "klayout_tools._git_tracked",
+        "klayout_tools._home_path",
         "klayout_tools._json_pointer",
         "klayout_tools._jsongz",
         "klayout_tools._jsonnum",
@@ -1245,6 +1267,7 @@
         "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_version_remedy",
+        "klayout_tools.sim_batch_runner_version",
         "klayout_tools.sim_batch_warn",
         "klayout_tools.sim_batch_worker_engine_build",
         "klayout_tools.sim_commands",
@@ -1698,6 +1721,11 @@
       "reason": "`klt drc` echoes its input file as env_provenance's committable {path, scope} envelope (issue #2659)."
     },
     {
+      "consumer": "drc",
+      "exporter": "place_and_route",
+      "reason": "Issue #8986: klt drc reuses place_and_route_portable.portable_response for its opt-in portable_paths rewrite rather than a second path walker (the #3798 lvs precedent)."
+    },
+    {
       "consumer": "economy",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
@@ -1876,6 +1904,11 @@
       "consumer": "layout_metrics",
       "exporter": "layers",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "layout_plan",
+      "exporter": "drc",
+      "reason": "A complete fallback route must pass the curated DRC deck before layout-plan can select it (#8633)."
     },
     {
       "consumer": "layout_plan",

@@ -10,7 +10,13 @@ real PDK, and ``isolate_pdk_search_space`` (the shared body of both modules'
 ``_isolate`` autouse fixture) points the module's search-space constants
 away from the host so results are hermetic regardless of what is installed
 on the machine running the suite.
+
+The gen/compose/layout-plan modules opt into the same scrub per module
+through the ``pdk_isolation`` fixture (issue #9013) instead of each
+carrying a private copy.
 """
+
+import pytest
 
 from klayout_tools import pdk
 
@@ -159,16 +165,40 @@ def make_ihp_stdcell_library(
     return lib_dir
 
 
-def isolate_pdk_search_space(monkeypatch, tmp_path):
-    """Scrub PDK env vars, redirect HOME, and empty the host search space.
+def scrub_pdk_search_space(monkeypatch):
+    """Unset ``PDK_ROOT``/``PDK`` and empty every host search-space constant.
 
     Individual tests opt back into stores/prefixes by setting the module
     constants (or ``$PDK_ROOT``) to controlled ``tmp_path`` locations.
     """
     monkeypatch.delenv("PDK_ROOT", raising=False)
     monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
     monkeypatch.setattr(pdk, "STORE_DIRS", [])
     monkeypatch.setattr(pdk, "SHARED_ROOTS", [])
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+
+
+def isolate_pdk_search_space(monkeypatch, tmp_path):
+    """Scrub PDK env vars, redirect HOME, and empty the host search space."""
+    scrub_pdk_search_space(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+
+
+@pytest.fixture
+def pdk_isolation(monkeypatch):
+    """Empty the host PDK search space; a module opts in with ``usefixtures``.
+
+    Not autouse and not in ``conftest.py`` -- pytest only discovers fixtures
+    from test modules, ``conftest.py`` and plugins, so an opting-in module
+    imports the fixture and marks itself::
+
+        from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+
+        pytestmark = pytest.mark.usefixtures("pdk_isolation")
+
+    Replaces the byte-identical ``_isolate`` autouse fixture 35 test modules
+    each carried (issue #9013). ``HOME`` is deliberately left alone, unlike
+    :func:`isolate_pdk_search_space`.
+    """
+    scrub_pdk_search_space(monkeypatch)

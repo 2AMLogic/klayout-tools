@@ -56,6 +56,24 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
   `--check --rerun` replays the committed report's own recorded cap
   instead (issue #8226) — see "`--check` / `--rerun`" below.
+- `--portable-paths` — rewrite the report's host paths to a form that can be
+  committed (issue #8986; either engine, fresh runs only). The report gains
+  `portable_paths: true`; `environment.klayout_binary` becomes its basename
+  (`klayout_binary_sha256` still identifies the binary), a deck packaged
+  with klt is referenced as `klayout_tools/decks/<name>`, a deck inside the
+  layout's repository as a repo-relative path, and every other absolute path
+  — `negative_control.file`, `provenance.waivers.file`, paths embedded in
+  `deck_output` — as the `{path, scope}` envelope or `$PDK_ROOT/` token
+  `klt lvs` and `klt place-and-route` write; the path fields the response
+  schema types as strings (`deck`, `native_deck.deck_file`,
+  `deck_artifacts.dir`) stay strings. The result passes `klt
+  env-provenance lint-envelope` with an empty allow-list, and `--check` /
+  `--check --rerun` still verify it. Default off: the report is byte-identical
+  to before the flag existed. Refused with `--check`, `--list-rules` and
+  `--list-rule-categories`, which emit no run report. Request field:
+  `portable_paths`. See "Engine" → `"klayout"` → "Pinning the KLayout
+  application"; under `--backend batch` the rewrite is applied on the caller
+  to the collected report, not by the runner ("Batch backend").
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -146,8 +164,12 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   read). Mutually exclusive with `--expect-rule-categories`. `PATH` is a
   UTF-8 manifest naming, one per line, exactly the rule categories the deck
   must declare. An unreadable file, invalid UTF-8, or a manifest with no
-  names is rejected before `klayout` is launched. See "Engine" → `"klayout"`
-  → "Opt-in rule-category set assertion".
+  names is rejected before `klayout` is launched. For a deck that declares a
+  category only when it fires, a name the clean run did not declare is
+  accepted only when a `--negative-control` in the same run fired it (issue
+  #8979); a category that fixture fires but the manifest does not name fails
+  the run (exit `1`, issue #8982). See "Engine" → `"klayout"` → "Opt-in
+  rule-category set assertion".
 - `--expect-deck-hash HASH` — opt-in deck-pin assertion (issue #5806): vouch
   for the deck bytes this run uses by passing the exact
   `provenance.deck.content_hash` value to expect (`sha256:<64 hex>`; take it
@@ -243,6 +265,16 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `waivers_file` | string | `--waivers` (issue #3483; a path, resolved relative to the request document's own directory like `deck_file`. The waivers are not inlined — point at the reviewed file.) Curated engine only — see "Waivers". |
 | `output` | string | `-o/--output` (issue #4393; a path, resolved relative to the request document's own directory like `deck_file`.) |
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
+| `portable_paths` | boolean | `--portable-paths` |
+
+`portable_paths` (issue #8986) is the one field that shapes the report rather
+than the run: `true` rewrites the returned report's host paths to a committable
+form and adds `portable_paths: true`; absent or `false` leaves the report
+unchanged. Any value that is not a boolean is an application error (exit `1`).
+See "Engine" → `"klayout"` → "Pinning the KLayout application". Under
+`--backend batch` the field is a caller-side one: it is not forwarded to the
+runner but applied on this host to the collected report, `batch_root`
+included (see [Batch backend](#batch-backend)).
 
 An unknown top-level field is an application error (exit `1`), not a silently
 ignored one — a typo'd field would otherwise drop an input the caller
@@ -338,7 +370,7 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 150,
+  "rule_count": 154,
   "groups": {
     "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 5, "poly": 1, "...": 0 }
@@ -532,7 +564,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 150,
+  "deck_rule_count": 154,
   "subset": true
 }
 ```
@@ -572,7 +604,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 5 of 150 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -678,6 +710,22 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
   report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
   collected report on this host.
+- **`--portable-paths` is applied on this host, not by the runner** (issue
+  #9007). The field never reaches the runner's `request.json`: the extracted
+  tree there has no repository, so a rewrite on the runner could only
+  collapse a `--deck-file` deck to its basename and could not see your own
+  `environment.remote.batch_root`. Instead the collected report is rewritten
+  here, by the same rewrite as a local `--portable-paths` run, once its
+  runner paths are re-rooted under your checkout. It therefore carries the
+  forms a local run writes -- `environment.remote.batch_root` the
+  `{path, scope}` envelope (`{"path": ".", "scope": "repo"}` for the uploaded
+  checkout), `environment.klayout_binary` the basename, an in-checkout
+  `--deck-file` repo-relative (`decks/rules.drc`) -- and
+  `klt env-provenance lint-envelope` exits `0` on it with an empty
+  allow-list. `file` stays `{"path": null, "scope": "external"}`, as on every
+  batch report. Without the field nothing changes: the report is the
+  runner's as collected, `batch_root` still an absolute host path the lint
+  reports.
 - **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
   so the runner asserts it against the deck it actually ran: a mismatch is
   the usual deck-pin error, reported as the job's failure, never a clean
@@ -1050,17 +1098,59 @@ absolute tool path is exactly what `klt env-provenance lint-envelope` flags,
 so an envelope or listing carrying a PATH-resolved `environment.klayout_binary`
 reports one finding under an empty allow-list, and `klt env-provenance scan`
 classes the same value as a `home-path` disclosure when the KLayout install
-lives under `$HOME`. The remedy is to scrub before committing — rewrite the
-field with `scrub_payload` per [`env-provenance.md`](env-provenance.md) →
-"Redacting a foreign payload: `scrub_payload`" — not to reach for
-`lint-envelope --allow-prefix`: this repo's own CI lint keeps an empty
-allow-list on purpose ("the tree passes today with an EMPTY allow-list, and
-that is the property worth keeping", `.github/workflows/ci.yml`), and
-`--allow-prefix` suits only a consumer whose CI does not defend that
-property. The bare-name recording (`klayout`, nothing on `PATH` resolved)
-is not a finding, and neither is the digest: a hex string is not a path, so
-`lint-envelope`/`scan` leave `klayout_binary_sha256` alone and `scrub_payload`
-carries it through unchanged.
+lives under `$HOME`. A default `--engine klayout` report carries a second
+one: a deck packaged with klt (`asap7.drc`) is recorded in `deck` as the
+absolute path of the install that holds it — only a deck inside the resolved
+PDK root is tokenised.
+
+**Committing a run report: `--portable-paths`** (issue #8986). The opt-in
+`portable_paths` that `klt lvs` and `klt place-and-route` honour, passed as
+the flag or as the request field, rewrites the *returned* report only — the
+deck still runs on the real paths — so the envelope lints clean with no
+`--allow-prefix`:
+
+| Field | Default | With `portable_paths: true` |
+| ----- | ----- | ----- |
+| `environment.klayout_binary` | the absolute path of the binary that ran | its basename; `klayout_binary_sha256` is unchanged beside it, so the build is still identified |
+| `deck`, a deck packaged with klt | the install's absolute path | `klayout_tools/decks/<name>` |
+| `deck`, inside the resolved PDK root | `$PDK_ROOT/<relative>` (issue #8493) | unchanged |
+| `deck`, any other absolute path | that path | relative to the layout's repository when inside it, else the basename |
+| `native_deck.deck_file`, `deck_artifacts.dir`, the `--engine both` envelope's own `file` | as emitted | the same string forms as `deck` — the response schema types each one `string` |
+| every other absolute path (`negative_control.file`, `provenance.waivers.file`, paths embedded in `deck_output` or `engine_deck_errors`) | as emitted | the `{path, scope}` envelope, a `$PDK_ROOT/<relative>` token or `<external>` in text — the forms `klt lvs` writes |
+
+The report also gains `portable_paths: true`. With the field absent or
+`false` nothing changes: no new key, no changed value. The string leaves
+stay strings because `klt drc --check` reads `deck` as one and the response
+schema types the others `string` — a packaged deck's reference resolves
+through the existing `provenance.deck.name` fallback on any install
+(issue #5709), a repo-relative deck from the repository root, and any other
+deck with `--deck-file` (see "`--check` / `--rerun`"). The rewritten
+envelopes still resolve: `--check` and `--check --rerun` place a
+`negative_control.file` or `provenance.waivers.file` envelope against the
+committed report's own repository, exactly as `file`, and full mode rewrites
+its own fresh report the same way before diffing. A `--backend batch` report
+takes the same rewrite (issue #9007) — applied on the caller to the collected
+report, never on the runner, whose tree has no repository — so it covers
+`environment.remote.batch_root` too and lints clean; see
+[Batch backend](#batch-backend). One subtree is left
+verbatim: `provenance.deck.options`, the `--deck-var` values, is an *input*
+echo that `--rerun` replays byte for byte, so a deck variable carrying a host
+path stays a finding to fix in the request rather than a silently altered
+deck global.
+
+For everything the flag does not reach — a report written before it, a
+`--list-rule-categories` listing, a payload klt did not produce — the remedy
+is to scrub before committing: rewrite the field with `scrub_payload` per
+[`env-provenance.md`](env-provenance.md) → "Redacting a foreign payload:
+`scrub_payload`". Not `lint-envelope --allow-prefix`: this repo's own CI
+lint keeps an empty allow-list on purpose ("the tree passes today with an
+EMPTY allow-list, and that is the property worth keeping",
+`.github/workflows/ci.yml`), and `--allow-prefix` suits only a consumer
+whose CI does not defend that property. The bare-name recording (`klayout`,
+nothing on `PATH` resolved) is not a finding, and neither is the digest: a
+hex string is not a path, so `lint-envelope`/`scan` leave
+`klayout_binary_sha256` alone and `scrub_payload` carries it through
+unchanged.
 
 **Reproducibility: the marker set is not a function of the input (issue
 #8141).** A marker count from `--engine klayout` is treated as a result of
@@ -1219,7 +1309,10 @@ report is an operator step. For klt users:
   `--expect-rule-categories-file <manifest>` together with
   [`--negative-control`](#negative-control) on the real run — with the
   independent 256-category manifest and the same control, 0.30.11 gave
-  `clean`, exit `0`.
+  `clean`, exit `0`. (For a deck that declares a category only when it
+  fires, that same control is what lets the set assertion accept the names
+  a clean layout leaves undeclared:
+  [decks that declare a category only on a finding](#finding-only-decks).)
 - **Without a floor,** the signature is unmistakable: only `m3.4` fires, and
   the same deck with `m3.merged` is clean. Check
   `environment.klayout_binary_sha256` before trusting either verdict — the
@@ -1513,6 +1606,33 @@ real open_pdks install never pays for the extra probe.
     give `clean` (exit 0), findings still give `violations` (exit 3). A run
     that tolerated deck errors can never satisfy it — the report stays
     `coverage_unknown` and records the mismatch (if any) instead of failing.
+  - **A passed `--negative-control` is held to the manifest too (issue
+    #8982).** A deck can declare a category only when it fires, so a layout
+    that passes that rule declares nothing the equality above can compare: a
+    finding-only category left out of the manifest is invisible on the clean
+    run, which would be graded `clean` over a list that is not the deck's
+    whole rule set. The control is the one place the omission shows. Any
+    name in `negative_control.rules_found` that the manifest does not name
+    fails the run (exit 1, no report) naming the sorted extras — before the
+    layout under test is run. For a manifest of `A`/`B` and a fixture that
+    fired `B` and `D`:
+
+    ```
+    klt drc: rule-category coverage assertion failed: the negative control 'bad.gds' fired rule categories the expected set (--expect-rule-categories-file) does not name: unvouched (control-fired, not expected): ["D"] -- the manifest is incomplete: a category the deck fires is missing from the vouched list, and one declared only when it fires is invisible on a layout that passes it (a category added to the deck, a changed --deck-var, or an unreviewed manifest?). Review the deck invocation and complete the expected category list.
+    ```
+
+    Add the missing names once you have reviewed them against the deck: the
+    control proves only the names it fired, so the completeness of the list
+    is still what your review vouches for. A `--negative-control-categories`
+    name must be in the manifest as well. The count form takes nothing from
+    this check — it has no names to compare — and unlike the mismatch above
+    the error is **not** waived by `--allow-deck-errors`: a partial report
+    may under-declare, but a finding the control fired is a category the deck
+    executes however the main run went. `--check --rerun` replays the control
+    and the embedded names, so a committed report re-verifies only while its
+    control keeps firing names inside the recorded manifest. Under
+    `--engine both` it is reported like any other native-side failure
+    (`comparison.state` `engine_failed`, exit `4`, `reports.native` `null`).
   - the assertion is recorded in the additive `coverage_assertion` field
     with a **distinct `kind`**:
 
@@ -1535,6 +1655,69 @@ real open_pdks install never pays for the extra probe.
     (exit 1) before `klayout` is launched.
   - Example: `klt drc layout.gds --engine klayout --deck-file deck.lydrc
     --expect-rule-categories-file deck.categories.txt --format json`.
+- <a id="finding-only-decks"></a>**Decks that declare a category only on a
+  finding (issue #8979).** A deck may call `.output(...)` only inside a
+  branch that depends on measured geometry — global density rules are the
+  common shape:
+
+    ```ruby
+    if input(1, 0).area < input(2, 0).area * 0.3
+      extent.output("R.1", "R.1 : layer 1/0 coverage below 30%")
+    end
+    ```
+
+  A layout that passes such a deck declares **no** category at all, so on
+  its own neither option closes the case: the set assertion fails with
+  `missing (expected, not declared): ["R.1"]` (exit 1), and a negative
+  control alone leaves the run `coverage_unknown` (exit 4). Combine the two
+  in one run — `--expect-rule-categories-file` **plus** a
+  `--negative-control` that passes — and a `missing` name is accepted when
+  the control's report fired it (`negative_control.rules_found`): the
+  control ran the same deck with the same options, so the rule demonstrably
+  executes. The assertion is then satisfied, the name counts as checked
+  (`coverage.rules_checked`), zero findings give `clean` (exit 0), findings
+  still give `violations` (exit 3), and `coverage_assertion` records the
+  evidence as the additive, sorted `"proven_by_negative_control"` key —
+  absent whenever empty, so every other report is unchanged:
+
+    ```json
+    "coverage_assertion": {
+      "kind": "expected_rule_category_names",
+      "expected_names": ["R.1"],
+      "observed_names": [],
+      "missing_names": [],
+      "unexpected_names": [],
+      "proven_by_negative_control": ["R.1"],
+      "satisfied": true
+    }
+    ```
+
+    ```
+    klt drc design.gds --engine klayout --deck-file density.drc \
+        --expect-rule-categories-file density.categories.txt \
+        --negative-control density-bad.gds --negative-control-categories R.1
+    ```
+
+  What the control does **not** change: a missing name it did not fire
+  still fails (exit 1), and so does an `unexpected` name; the count form
+  (`--expect-rule-categories`) takes no evidence from a control; a
+  tolerated-error run is never satisfied; a narrowed selection is still
+  gated as described below. `--check --rerun` replays the embedded names
+  and the recorded control, so a committed `clean` report re-verifies as
+  `match`.
+
+  **Write that manifest by hand, and review it independently.** For a rule
+  like the one above `--list-rule-categories` has nothing to list (it runs
+  the deck on an empty layout, where the branch is not taken, and fails
+  closed with exit 1) — so take the names from the deck's own `output(...)`
+  calls under the switches you use, and review the list independently of
+  any run you accept. The control proves only the names it fired. A
+  finding-only rule the manifest leaves out is invisible on a layout that
+  passes it — nothing in the report names it — unless the control fixture
+  fires it: the run then fails closed naming it as unvouched (issue #8982,
+  see the set assertion above). A rule that neither the layout under test
+  nor the control fires stays invisible, so the completeness of the list is
+  still exactly what your review vouches for.
 - **Assertions on a narrowed GF180 selection (issue #8338).** With
   `--deck-var decks=all,-<tag>` the native deck runs every deck except the
   excluded group, and without an assertion the report stays
@@ -1584,6 +1767,9 @@ real open_pdks install never pays for the extra probe.
     reports it as `unexpected` on a layout that does exercise it. The set
     assertion's fail-closed `missing`/`unexpected` names are what identify
     these per layout; review them rather than widening the manifest blindly.
+    A category that exists only when it fires is the case
+    [issue #8979](#finding-only-decks) covers: add it to the manifest by
+    hand and let a passed negative control prove it.
   - **Deck variables.** A `--deck-var` that gates nothing (e.g. a thread
     count) is recorded in `provenance.deck.options` and need not change the
     expectation; but a variable that selects rule groups, a metal stack or
@@ -2010,10 +2196,8 @@ comp.not_interacting(v5_xtor).not_interacting(dualgate)`):
   rather than skipping the rule (the `"overlapping"` halves do skip, and
   appear in `coverage.rules_skipped`).
 
-The curated gf180mcu deck has no rules for the 10 V module's LDMOS layers
-(`LDMOS_XTOR` 226/0 and 210/0): a layout using them is not checked there, and
-the layers appear in `coverage.layers_in_stream_without_rules`
-(issue #4568).
+The 10 V module's LDMOS layers have rules of their own (issue #4569); see "10 V
+drain-extended LDMOS (`MDN.*`/`MDP.*`) rules" below.
 
 Only these two rule pairs are voltage-scoped today. Every other gf180mcu
 rule still encodes the 3.3 V column, which is what
@@ -2528,12 +2712,12 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 150
+design rule manual (which spans hundreds of rules). It currently covers 154
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
 `tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
-`nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
+`nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
 manufacturing-grid/corner-angle (`OFFGRID`) group across 38 layers (issue
 #2642, see "Manufacturing grid and corner angle" below) — transcribed
 directly from the official
@@ -2553,16 +2737,16 @@ Broken down by check kind:
 | kind         | count |
 | ------------ | ----: |
 | `width`      |    23 |
-| `space`      |    13 |
+| `space`      |    16 |
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
-| `enclosed`   |     2 |
+| `enclosed`   |     3 |
 | `enclosing_adjacent` | 4 |
 | `separation` |     2 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
 | `angle`      |    37 |
-| **total**    |**150**|
+| **total**    |**154**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -2580,7 +2764,7 @@ five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936 — see below.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, and `tap.enclosed.nwell.1`, issue #9037 — see below.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -2602,12 +2786,23 @@ drc` cleanly on the very layer its own extraction correctness depends on.
 `nwell.space.1` uses this engine's `"isolated"` check kind (issue #1654),
 matching its source rule's own `isolated` semantics exactly: spacing is
 measured between distinct nwell polygons only, never a concave notch carved
-into one merged nwell polygon — see its own docstring in `sky130.py`. Two more
-official well rules — `nwell`'s enclosure of opposite-type diffusion/tap
-(`difftap.8`/`difftap.10`, both scoped to a `psdm`/`nsdm` implant-layer
-boolean expression no `klt gen` generator draws today) — are deliberately
-**not** transcribed; see the "nwell (well-layer) rule coverage" note in
-`sky130.py`'s own module docstring for the full reasoning.
+into one merged nwell polygon — see its own docstring in `sky130.py`. One more
+official well rule — `difftap.8`, `nwell`'s 0.18 µm enclosure of p+ diffusion
+(`diff.and(psdm)`) — is deliberately **not** transcribed; see the "nwell
+(well-layer) rule coverage" note in `sky130.py`'s own module docstring for
+the full reasoning.
+
+`tap.enclosed.nwell.1` (issue #9037) transcribes its n+ tap counterpart
+`difftap.10` ("min. n+tap enclosure by nwell", 0.18 µm): an n+ tap -- a `tap`
+polygon under `nsdm`, which is what a well tie is -- must be enclosed by
+`nwell` by 0.18 µm. The scope is a `DerivedLayer(mode="overlapping")` selection of
+the whole `tap` polygons that share area with `nsdm` — the source clips `tap`
+to `nsdm`, so a tap only partly under its implant is measured whole here —
+and the source's `tap.not(uhvi)` exemption is not modelled, so a tap inside
+`uhvi` is held to the same margin; both differences are strict. A tap no
+`nsdm` covers, a tap under `psdm`, and an `nsdm`-covered tap that touches no
+`nwell` (a substrate tie) are not flagged, so a layout drawing no `tap` at
+all (every `sky130_fd_sc_hd` cell) leaves the rule skipped.
 
 **Precision-poly-resistor head rules are not checked (issue #3077).** The
 deck has no rule for the contacts on a precision poly resistor's heads:
@@ -2845,10 +3040,11 @@ Three transcribed absences, recorded rather than inferred — the issue's own
 **gf180mcu has the grid half only (issue #3001).** The PDK runset's
 `rule_decks/geom.drc` opens with the same on-by-default `if OFFGRID` group
 (`run_drc.py --no_offgrid` disables it), and the `gf180mcu` deck now carries
-29 `<layer>.ongrid.1` rules at its single published grid, 0.005 um — one per
+an `<layer>.ongrid.1` rule at its single published grid, 0.005 um, for every
 curated layer the runset grid-checks (`_OFFGRID_ROWS` in
-`src/klayout_tools/decks/gf180mcu.py`; the runset layers with no curated GDS
-number are listed in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
+`src/klayout_tools/decks/gf180mcu.py`; `klt deck rules --deck gf180mcu`
+lists the live set; the runset layers with no curated GDS number are listed
+in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
 `"angle"` rule: the runset's `<layer>_angle` statements are
 `edges.without_angle(0).without_angle(45)…` edge-direction checks, not the
 `with_angle` corner-angle primitive sky130 uses, and no `DrcRule` check kind
@@ -2868,10 +3064,15 @@ the per-net connectivity a real process-antenna-area-ratio check needs and
 not have. See [`docs/cli/erc.md`](erc.md); this deck's *not* authoring an
 `"antenna"`-kind `DrcRule` is a scoping choice, not missing capability.
 
-The `gf180mcu` deck is likewise a **curated starter subset**: 89 rules —
-width, spacing, and enclosure checks across the `Poly2`, `Comp`
-(diffusion/active), `Nplus`/`Pplus` (implant), `Contact`, `Via1`-`Via4`,
-`Metal1`-`Metal5`, and `MetalTop`
+The `gf180mcu` deck is likewise a **curated starter subset**. Rather than
+quote a rule total that stales with every transcription issue, this
+description names the rule families and points at the live sources:
+`klt deck info --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-info)) reports
+the current count as `enforced_rule_count`, and
+`klt deck rules --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-rules)) lists
+every rule. The deck's core is width, spacing, and enclosure checks across
+the `Poly2`, `Comp` (diffusion/active), `Nplus`/`Pplus` (implant),
+`Contact`, `Via1`-`Via4`, `Metal1`-`Metal5`, and `MetalTop`
 layers (two of them, `Comp` width and spacing, as `_LV`/`_MV` pairs scoped
 to the `Dualgate` voltage-domain marker — see "Voltage-domain rule pairs"
 above), plus a first increment of well/substrate-tap coverage (`Nwell`
@@ -2890,7 +3091,8 @@ published GlobalFoundries 180nm MCU **Design Rule Manual**
 specifically the "7.4 Nwell" (`NW.*`), "7.5 Comp" (`DF.*`), "7.7 Poly2"
 (`PL.*`), "7.8 Nplus" (`NP.*`), "7.9 Pplus" (`PP.*`), "7.12 Contact"
 (`CO.*`), "7.13 Metaln" (`Mn.*`, extended to
-`n = 2..5`), "7.15 MetalTop" (`MT.*`), "9.1 Bond Pad" (`PAD.*`), "10.4.2
+`n = 2..5`), "7.14 Vian" (`Vn.*`, `n = 1..4`), "7.15 MetalTop" (`MT.*`),
+"9.1 Bond Pad" (`PAD.*`), "10.4.2
 MIM Capacitor, Option B" (`MIMTM.*`), and "10.7 DRC_BJT Mark Layer"
 (`BJT.*`) sections. Unlike
 sky130 (transcribed from a live, KLayout-runnable `.lydrc` script), most of
@@ -2913,6 +3115,15 @@ statement it was re-derived from. The same install's `comp.drc` (issue
 #1110's `_LV`/`_MV` voltage-split rules) and `{nplus,pplus}.drc` (issue
 #2369's `NP.3a`/`NP.5a`/`NP.5b` and `PP.*` mirrors, whose `PCOMP`/`NCOMP`/
 gate derivations only the executable deck states) are cited the same way.
+The families enumerated above are the deck's core, not its whole rule
+table: later issues added the deck-wide `<layer>.ongrid.1` family (see
+"gf180mcu has the grid half only" above), `Dualgate`'s own width and
+spacing (see "Voltage-domain rule pairs" above), the `Comp` coverage and
+tap-distance rules (see the `"comp_coverage"` and `"tap_distance"` check
+kinds above), and the salicide-block (`SB.*`), ESD-implant (`ESD.*`),
+guard-ring-marker (`GR.*`), e-fuse (`EF.*`) and 10 V LDMOS (`MDN.*`/`MDP.*`)
+rules described in the paragraphs below — `klt deck rules --deck gf180mcu`
+is the complete list.
 
 **"7.5 Comp"/"7.7 Poly2"/"7.12 Contact" are only partially transcribed, and
 the gap has a documented real-world cost (issue #1575).** This deck models
@@ -2938,23 +3149,33 @@ run, since this sandbox has none; this deck itself still transcribes none of
 the six, so `klt drc --deck gf180mcu` staying clean neither confirms nor
 denies that fix either.
 
-**Salicide-block (`SB.*`) rules (issue #3001).** The deck transcribes the four
-`rule_decks/sab.drc` rules the existing check kinds express exactly: `SB.1`/
-`SB.2` (`sab.width.1`/`sab.space.1`, 0.42 um), `SB.4`
-(`sab.separation.contact.1`, SAB to contact, 0.15 um) and `SB.10`
+**Salicide-block (`SB.*`) rules (issues #3001, #9059).** The deck transcribes
+the five `rule_decks/sab.rb` rules the existing check kinds express exactly:
+`SB.1`/`SB.2` (`sab.width.1`/`sab.space.1`, 0.42 um), `SB.4`
+(`sab.separation.contact.1`, SAB to contact, 0.15 um), `SB.10`
 (`poly2.enclosing.sab.1`, poly extension past SAB, 0.22 um, with
-`report_escapes=False` — see above). Until then a poly-resistor cell with SAB
-too close to a contact or a poly that stops short of the SAB read `clean`. The
-rest of the group is deliberately not transcribed, and the module docstring of
-`decks/gf180mcu.py` names each rule with its reason: `SB.3`/`SB.5a`/`SB.5b`/
-`SB.9`/`SB.15a`/`SB.15b` are scoped to "unrelated" COMP/Poly2/implant
-(`not_overlapping` derivations the `DerivedLayer` modes cannot state
-exactly), `SB.6`/`SB.7`/`SB.11` need COMP-side enclosure/overlap variants,
-`SB.8` is a Boolean `contact & sab`, `SB.12`/`SB.14*`/`SB.16` need `ESD_MK`/
-`LVS_IO`/gate recognition, and `SB.13` (minimum area) is a follow-up. `SB.4`
-also does not report SAB drawn *over* a contact (`Region.separation_check`
-reports nothing for overlapping shapes; the runset reports it under `SB.4`
-and `SB.8`).
+`report_escapes=False` — see above) and `SB.13` (`sab.area.1`, minimum SAB
+area, 2 um^2, below the bound only — a shape of exactly 2 um^2 passes). The
+runset measures `SB.2` and `SB.13` on `sab.outside(otp_mk)`; `OTP_MK` is not a
+curated layer, so every SAB shape is checked. Until then a poly-resistor cell
+with SAB too close to a contact or a poly that stops short of the SAB read
+`clean`, and until #9059 so did a SAB shape under 2 um^2 — the default gf180mcu
+`klt gen res_array` output among it, with a 1.72 um^2 SAB per unit. Since
+#9085 that generator sizes each unit's SAB to clear `sab.area.1` at any
+`length_um`/`width_um` (2.0 x 1.01 um, 2.02 um^2, at its defaults), so the
+default output is `clean`; against the PDK's own deck it reports no `SB.*`
+finding either (see [`klt gen`](gen.md)'s `res_array` note for the SAB size
+and the rule ids of that run). The
+five rules are built in `decks/gf180mcu_sab.py`, and the rest of the group is
+deliberately not transcribed; the block comment there names each rule with its
+reason: `SB.3`/`SB.5a`/`SB.5b`/`SB.9`/`SB.15a`/`SB.15b` are scoped to
+"unrelated" COMP/Poly2/implant (`not_overlapping` derivations the
+`DerivedLayer` modes cannot state exactly), `SB.6`/`SB.7`/`SB.11` need
+COMP-side enclosure/overlap variants, `SB.8` is a Boolean `contact & sab`,
+`SB.12`/`SB.14*`/`SB.16` need `ESD_MK`/`LVS_IO`/gate recognition. `SB.4` also
+does not report SAB drawn *over* a contact (`Region.separation_check` reports
+nothing for overlapping shapes; the runset reports it under `SB.4` and
+`SB.8`).
 
 **ESD implant (`ESD.*`) and guard-ring marker (`GR.*`) rules (issue #3792).**
 The deck transcribes the `esd.rb` / `guard_ring.rb` rules the existing check
@@ -3041,9 +3262,9 @@ not evaluated either (issue #4001): only 9.1's `PAD.4` is a coded rule. They
 are listed in `coverage.unmodeled_rules`, so a `clean` verdict says nothing
 about pad opening size or spacing, pad-to-circuit clearance or via overlaps.
 
-Twenty-five of the fifty-six gf180mcu rules approximate an official DRM rule in
-some way — either a compound-layer context our single/two-layer check
-primitives can't isolate (`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
+Some gf180mcu rules approximate an official DRM rule in some way — either a
+compound-layer context our single/two-layer check primitives can't isolate
+(`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
 `poly2.width.1`, `nwell.enclosing.comp.1`), a marker layer this deck's
 curated layer set doesn't draw (`comp.width.1`/`comp.space.1` model the
 `Dualgate` half of the PDK's own thin-oxide region but not its `v5_xtor`
@@ -5057,7 +5278,7 @@ On a run with findings:
 | ----------------- | ------------------------ | ------------------------------------------------------------------------ |
 | `schema_version`  | integer                  | Version of this command's JSON shape (`3`; per-command).       |
 | `file`            | object                   | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 3 — it was the raw input path string through `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt drc` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). |
+| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). With `--portable-paths` (issue #8986) an absolute path is instead written as `klayout_tools/decks/<name>` for a deck packaged with klt, a repo-relative path for a deck inside the layout's repository, or the basename -- still a string, read exactly as before. |
 | `top`             | string                   | Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope for either engine. Absent on an unscoped run, so a default run's report is unchanged; a report without it reruns with the engine's default scope (see "Full mode (`--rerun`)" below). |
 | `engine`          | string                   | Present only for `--engine klayout` (always `"klayout"`) — purely additive; the curated engine's own output carries no `engine` key at all, unchanged since it was the sole engine until issue #565. |
 | `engine_deck_errors` | object                | Present only on an `--engine klayout` run that tolerated a failed deck run via `--allow-deck-errors` (issue #1941): `{"exit_status": <int>, "error_lines": [<klayout's own `ERROR` lines>]}`. Omitted entirely otherwise (including on every run that predates the flag being passed), so an ordinary payload is unchanged. Its presence means the deck may have aborted part-way through and the `status`/`violation_count` below cover only the rules that ran before the abort — see "Engine" → `"klayout"`. |
@@ -5074,6 +5295,7 @@ On a run with findings:
 | `source_cell_rollup` | array\<object\> | Issue #4520. Sorted `{source_cell, rule, count, waived_count}` rows (`source_cell: null` last = unattributed): kept markers in `count`, waived ones in `waived_count`. Curated engine only: `--engine klayout` never emits it, even when its findings carry `source_cell`/`source_path` (and `--waivers` is refused there). On the curated engine, present only when some finding has a `source_cell` or on a `--waivers` run; absent for a flat layout, so a default report is unchanged. |
 | `runset_correspondence` | array\<object\> | Issue #4520. For each rule that produced a finding and carries a note (sg13g2 `nwell.enclosing.pactiv.1`, whose NW.c runset counterpart measures against `NWell_Nsram` -- NWell outside the 25/0 SRAM marker -- while this deck measures against plain NWell; its `SVaricap` carve-out *is* modelled (issue #5442, see Coverage); sg13cmos5l `nwell.space.2`, `nwell.enclosing.pactiv*.1`, `nwell.space.nactiv.1`; the NW.c/NW.d rules `nwell.enclosing.pactiv.1` and `nwell.space.nactiv.1` note that the runset exempts NWell inside SRAM marker layer 25/0 via `NWell_Nsram`, while NW.c1 does not): `{rule, implemented_by_pdk_runset, runset_file, pdk_revision, note}`. `pdk_revision` is the PDK commit the deck was read against (the `ihp-sg13cmos5l` commit for sg13cmos5l, the ihp-sg13g2 v0.3.0 commit for sg13g2). The PDK's NWell table (`5_1_nwell.drc`) runs only NW.b, NW.b1, NW.f1, NW.f1.digibnd; NW.c/c1/d live in the optional `sg13cmos5l_maximal.drc`. Absent when no noted rule fired. |
 | `rule_selection`  | object                   | Present only on a `--rules` run (issue #2768): `{"selectors", "selected", "omitted", "deck_rule_count", "subset"}`, relative to the full registered deck — see "Rule listing and selection" above. Absent otherwise, so a default run's report is unchanged. |
+| `portable_paths` | boolean | Present only on a `--portable-paths` / `request.portable_paths: true` run (issue #8986), always `true`: the report's host paths were rewritten to a committable form -- `environment.klayout_binary` is the binary's basename, `deck` a packaged-deck reference, a repo-relative path or a basename (the other string-typed path fields likewise), and every other absolute path a `{"path", "scope"}` envelope or `"$PDK_ROOT/<relative>"` token (see "Pinning the KLayout application"). It is also what tells `klt drc --check --rerun` to rewrite its own fresh report the same way before diffing. Absent otherwise, so a default run's report is byte-identical. On a `--backend batch` report (issue #9007) the rewrite is applied on the caller, so `environment.remote.batch_root` is that envelope too. |
 | `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
 
 ### `metrics` object
@@ -5130,7 +5352,7 @@ for which skipped rules make a run partial and which do not.
 | ---------------------------------- | --------------- | ----------------------------------------------------------------------------- |
 | `deck_layers`                      | array\<string\> | Every `"<layer>/<datatype>"` the selected deck's rules reference — a static property of the deck, independent of the input stream. Sorted ascending by `(layer, datatype)`. |
 | `layers_checked`                   | array\<string\> | The subset of `deck_layers` actually present in this stream (i.e. found via `Layout.find_layer(...)`), matching what the per-rule check loop actually ran against. Sorted ascending by `(layer, datatype)`. |
-| `rules_checked`                    | array\<string\> | The complement of `rules_skipped` (issue #1996): rule ids that actually ran against real geometry. `--engine curated`: `rules_checked` and `rules_skipped` partition the deck — every rule is in exactly one. `--engine klayout`: only rule IDs with actual findings; declarations are retained separately as `rule_categories`. Sorted alphabetically. |
+| `rules_checked`                    | array\<string\> | The complement of `rules_skipped` (issue #1996): rule ids that actually ran against real geometry. `--engine curated`: `rules_checked` and `rules_skipped` partition the deck — every rule is in exactly one. `--engine klayout`: only rule IDs with actual findings; declarations are retained separately as `rule_categories` and join `rules_checked` only under a satisfied `coverage_assertion` (together with any names a passed negative control proved, issue #8979). Sorted alphabetically. |
 | `layers_in_stream_without_rules`   | array\<string\> | `"<layer>/<datatype>"` pairs present in the input stream that no active rule in the selected deck references at all — the load-bearing field: turns `"clean"` into "clean, and here is exactly what was not looked at." Sorted ascending by `(layer, datatype)`. |
 | `rules_skipped`                    | array\<string\> | Rule ids silently skipped because a layer they read was absent from this stream — `layer`/`other_layer`, or a `derived_layer` input (with one documented exception: a `"not_interacting"` derived rule still runs when its marker layer is absent, see "Voltage-domain rule pairs" above). Sorted alphabetically. |
 | `voltage_domain_warnings`          | array\<object\> | `{"marker": "<layer>/<datatype>", "description": string}` — see below. Sorted by marker `(layer, datatype)`. |
@@ -5539,7 +5761,8 @@ compound rule), issue #2594's `licon1.width.1`/`mcon.width.1` cite
 and issue #3031's `nwell.enclosed.hvi.1` cites `nwell.9`, and issue #2934's six `npc`/`nsdm`/`psdm` width and spacing rules cite `npc.1`/`npc.2`/`nsdm.1`/`psdm.1`/`n/psdm.1`, and #3316's four
 `enclosing_adjacent` rules cite `via.5a`/`m2.5`/`via2.5`/`via3.5`,
 and issue #5251's six enclosure rules cite `licon.5`/`licon.8`/`via.4a`/`via2.4`/`via3.4`/`via4.4`,
-so 140 of its 153 rules are covered.
+and #9037's `tap.enclosed.nwell.1` cites `difftap.10`,
+so 141 of its 154 rules are covered.
 
 ### The golden-pair manifest (`tests/golden_deck/`)
 
@@ -5588,12 +5811,12 @@ klt drc --check design.drc.json --rerun           # full mode
 
 `--check` takes no `--deck`/`--top`/`--engine`: the deck and engine are
 always read from `<report.json>` itself, and so is the input path unless you
-pass the positional `<file>` (below). `-o/--output`, `--waivers`, `--tile` and
-`--rules` are clean exit-1 errors (the report's own recorded values are
-replayed). The honoured overrides are the positional `<file>` (input),
-`--deck-file` (deck), `--pdk-root` in either mode (it places a recorded
-`$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk` (PDK
-selection, below).
+pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
+`--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
+recorded values are replayed). The honoured overrides are the positional
+`<file>` (input), `--deck-file` (deck), `--pdk-root` in either mode (it places
+a recorded `$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk`
+(PDK selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
 --rerun` and both sides of an `--engine both` report: (1) `--deck-file
@@ -5629,6 +5852,22 @@ A token no root can place is the `deck_not_found` case above with `recorded`
 holding the token; reports written before #8493 carry the producing host's
 absolute path and keep verifying exactly as before (a `--rerun` of one reports
 the two rewritten leaves as drift, since the fresh report writes the token).
+
+**A portable report verifies in both modes (issue #8986).** A report written
+with `--portable-paths` carries `portable_paths: true` and its `deck` as
+`klayout_tools/decks/<name>` (a deck packaged with klt), a repo-relative path,
+or a basename. Cheap mode resolves a packaged deck through step (3) on any
+install; a repo-relative deck is looked up from the current working directory
+like any relative path, so run from the repository root or pass `--deck-file`.
+Both modes resolve a `negative_control.file` or `provenance.waivers.file`
+envelope against this report's own repository, exactly as `file`. Cheap mode
+re-hashes the waivers file it resolves, and reports one it cannot place as
+drift on `provenance.waivers.content_hash`; full mode refuses an envelope
+with `scope: "external"` by name (no path was recorded to replay) rather
+than rerunning without the recorded control or waivers. Full mode also
+rewrites its own fresh report the same way before diffing, so the rewritten
+fields are compared like with like instead of reported as drift for differing
+in form.
 
 **A missing input is named, not a bare `actual: null` (issue #6466).** When
 the report's echoed `file` (or the positional `<file>` override) resolves to a
@@ -6079,6 +6318,15 @@ On success the report carries `negative_control`:
 `{"file", "status": "passed", "violation_count", "rules_found",
 "expected_categories"}`, plus `"top"` when the fallback below fired.
 
+A passed control is also the execution evidence the exact-set assertion
+(`--expect-rule-categories-file`) accepts for a name the layout under test
+did not declare — how a deck that declares a category only when it fires
+reaches `clean` (issue #8979; see
+[decks that declare a category only on a finding](#finding-only-decks)). On
+its own a control never changes coverage: a zero-finding native run with a
+control and no assertion is still `coverage_unknown` (exit `4`), because
+the caller picks which categories the control must fire.
+
 `--top` scopes the layout under test, not the fixture (issue #8218). When the
 fixture does not have that cell and has exactly one top cell of its own, both
 engines check it on that cell — so one generic known-bad fixture can be
@@ -6106,6 +6354,13 @@ controlled report re-verifies as `match` instead of drifting on a fresh
 `negative_control: null`. A control that no longer fires, or whose file is
 absent on the checking host, fails the rerun (exit `1`) rather than passing
 silently. See "Full mode (`--rerun`)".
+
+With `--expect-rule-categories-file` in the same `--engine klayout` run, the
+fixture's findings are held to that manifest: a name in `rules_found` that
+the manifest does not name fails the run (exit `1`) before the real layout
+is run, because a rule the deck declares only when it fires is invisible on
+a layout that passes it (issue #8982). See "Opt-in rule-category set
+assertion".
 
 ## Seal-ring coverage
 
