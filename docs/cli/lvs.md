@@ -1593,6 +1593,12 @@ comparer refuses is reported as `hints.rejected` with
 `details.derived_net_anchor` naming the method (see "`hints.rejected`"
 below).
 
+**A cut can leave nothing asserted.** On a macro whose supply nets touch
+every device the tear does not stay local. On the GF180 256×32 SRAM one cut
+`CLK` wire made every net class one-sided within four rounds, so nothing was
+asserted and the unanchored compare reached no verdict in 60 minutes ("A
+large array from GDS" below; issue #9179).
+
 **Reading the outcome from the report.** A run with the option on carries a
 top-level `derived_net_anchors` block:
 
@@ -3815,7 +3821,9 @@ and `reference.netlist`, each with the cell as a `.subckt` and no
 bottom-up. From a layout, extraction is flat, so the hierarchy comes from
 `layout.abstract_cells` (see "Mixed-level LVS" above) plus one separate request
 for the cell itself, as in "Large flat designs" above. A top level too regular
-for the comparer to resolve on its own also needs `hints.same_nets` pairs, as
+for the comparer to resolve on its own also needs net anchors:
+`options.derive_net_anchors` derives them inside the compare ("Derived net
+anchors" above), or `hints.same_nets` states them by hand. Both are measured
 in "A large array from GDS" below.
 
 ### What it does not prove
@@ -3861,7 +3869,7 @@ Reproduce: `python scripts/lvs_array_bench.py --rows 91 --cols 91 --form hier
 [--broken wiring|internal]`. CI runs a 12 x 12 instance of the same shape
 (`tests/test_lvs_regular_array.py`).
 
-### A large array from GDS: the GF180 256×32 SRAM (issue #5322)
+### A large array from GDS: the GF180 256×32 SRAM (issues #5322, #9147)
 
 The measured case is the GF180 256×32 SRAM from
 [`2AMLogic/gf180-sram`](https://github.com/2AMLogic/gf180-sram): 8,192 bitcell
@@ -3870,12 +3878,149 @@ of identical instances, and the comparer cannot tell those nets apart by their
 neighbourhood. Without hints the native comparer was still running after 30
 minutes of CPU time on the intact macro and reached no verdict.
 
+Two routes have been measured on it. The current one compares the macro as
+committed and derives the anchors inside the compare (issue #9147). The
+earlier one prepared the inputs by hand and stated 1,863 precomputed pairs
+(issue #5322); it is kept at the end of this section as the historical
+record.
+
+**Inputs.** Four files from gf180-sram commit `4351c26`, each used as
+committed except for the stub ([preparation, commands and reports of the runs
+below](https://github.com/2AMLogic/klayout-tools/issues/9147#issuecomment-7465561736)):
+
+- Physical, macro: `sram_256x32.gds`, compared as committed. Its SHA-256 is
+  `6f676f00bea7d557c714a2cf58403ce512060a32fe4e0b88a5346166a3a9657c`. It has
+  109 top-level labels and no pin text in its `sram_bitcell_6t` cell.
+- Physical, leaf: `sram_bitcell_6t.gds`, the standalone labelled bitcell. Its
+  five interface labels give the request's pin declarations, and it is the
+  layout of the separate leaf request.
+- Schematic, macro: `macro-with-stub.spice`, the `sram_256x32.spice` netlist
+  with the bitcell definition replaced by a pin-only stub of the GDS cell's
+  name, `.subckt sram_bitcell_6t BL BLB WL VDD VSS`, at all 8,192 calls. The
+  periphery is kept as written.
+- Schematic, leaf: `bitcell_6t.spice`.
+
+**Request.** One `klt lvs` request per layout; extraction, anchor derivation
+and comparison run in the same process.
+
+```json
+{
+  "layout": {"file": "sram_256x32.gds", "deck": "gf180mcu",
+             "top": "sram_256x32",
+             "top_cell_pins": true,
+             "declared_pins": ["A[0]", "...", "VDD", "VSS", "..."],
+             "abstract_cells": ["sram_bitcell_6t"],
+             "abstract_cell_pins": {
+               "sram_bitcell_6t": {
+                 "BL":  [[34, 10, 350, 2700]],
+                 "BLB": [[34, 10, 4110, 2700]],
+                 "WL":  [[30, 10, 180, 1010]],
+                 "VDD": [[36, 10, 960, 2700]],
+                 "VSS": [[36, 10, 2230, 1350]]
+               }}},
+  "reference": {"netlist": "macro-with-stub.spice", "top": "sram_256x32",
+                "form": "subckt-call"},
+  "options": {"flatten_reference": ["sram_bitcell_6t"],
+              "derive_net_anchors": true}
+}
+```
+
+- `layout.abstract_cells` black-boxes every bitcell instance, so the leaf is
+  compared once, not per instance.
+- `layout.abstract_cell_pins` declares the five pin texts the committed cell
+  is missing, at the cell-local database-unit positions read from the
+  standalone leaf (`30/10` is gf180mcu's `poly_label`, `34/10` its Metal1
+  label purpose and `36/10` its Metal2 label purpose). They are drawn in
+  memory, so the committed GDS is the file compared and the report's
+  `environment.layout_sha256` is its digest.
+- `options.flatten_reference` is the keep-list: every other reference
+  subcircuit is flattened, and the pin-only stub stays hierarchical to pair
+  with the layout's black box.
+- `layout.declared_pins` restricts the boundary to the 109 schematic ports.
+  Automatic `top_cell_pins` alone finds the same 109.
+- `options.derive_net_anchors` derives the net pairs inside the compare
+  ("Derived net anchors" above), so the request states no `hints.same_nets`.
+
+**The `CLK` cut.** `broken-clk.gds` is the control. It is built from a fresh
+read of the committed macro by removing the Metal2 box
+`(323240, -248050, 323590, -247950)` in database units from the top cell,
+which opens a 100 nm gap across the 350 nm-wide top-level `CLK` wire. `CLK`
+is the only label on that wire and no Via1 or Via2 sits in the cut. Its
+request is the one above with `layout.file` changed and nothing else.
+
+**Results.** Measured on 2026-12-06 on one shared Linux dispatch host
+(Intel Xeon Platinum 8488C), one process at a time under `nice 10`, with klt
+`0.10.1.dev696+g616a83edfe03`, KLayout 0.30.13 and the default `gf180mcu`
+deck options. Each row is one request in a fresh process. "Extractions"
+counts that process's calls to
+`klayout_tools.lvs.extract_netlist_from_layout`. "Derived pairs" is what the
+run's anchor derivation asserted: `derived_net_anchors.pair_count` in the
+report, or the same count from the run's trace when no report was written.
+
+| Macro | Verdict | Exit | Nets (layout / reference) | Peripheral devices matched | Errors | Extractions | Derived pairs | Wall time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intact, as committed | `match` | 0 | 1,863 / 1,863 | 4,476 / 4,476 | 0 | 1 | 1,863 | 24.25 s |
+| `CLK` cut | no verdict in 60 min | — | — | — | — | 1 | 0 | stopped at 3,600 s |
+
+The intact report binds the committed files: `environment.layout_sha256` is
+the macro's digest above and `environment.reference_sha256` is the stub's.
+`error_count` is 0 and `mismatch_count` is 3, all warnings: a `bjt` device
+class with no devices, the reference flattening and the derived anchors.
+`abstracted_cells` lists `sram_bitcell_6t` with 8,192 instances and 5 pins.
+Of the 24.25 s, the extraction took 15.6 s, the anchor derivation about 7 s
+and the compare 0.4 s.
+
+**Anchor provenance.** The intact report's `derived_net_anchors` block gives
+`method: "connectivity_refinement"`, `pair_count: 1863`,
+`skipped_occupied_count: 0`, `ambiguous_class_count: 0`,
+`unmatched_class_count: 0` and `rounds: 37`. Of the 1,863 pairs, 109 pair a
+labelled boundary net with the reference port of the same name and 1,754 pair
+an anonymous layout net -- by the `$<cluster id>` expanded name of this
+extraction -- with a named reference net. Two earlier runs of the same
+request in fresh processes produced byte-identical reports (18.70 s and
+19.04 s when the host was less loaded), so the names and the pairs are
+stable across extractions of the same file.
+
+**The cut does not reach a verdict.** On the cut macro the same derivation
+asserts nothing: all 3,727 final net classes hold nets from one side only. A
+probe that runs the same extraction and derivation and skips the compare
+shows why. The `CLK` classes split in the first refinement round and `VDD`
+and `VSS` follow in the second, because the control block the `CLK` wire
+feeds also touches both supplies; by the fourth round no net class holds
+nets from both sides. The compare therefore runs with no anchors at all --
+the regime described at the top of this section -- and was stopped after 60
+minutes (3,600 s of wall time, about 3,300 s of it on the CPU) with no
+report. The anchors are all-or-nothing on this macro: one cut wire withdraws
+all 1,863. Until that changes (issue #9179), a defective macro of this size
+has one measured route to a bounded `mismatch`: the explicit pair list of the
+historical runs below, which was derived from the intact inputs.
+`options.compare_timeout_s` bounds the wait, but only to `status:
+"inconclusive"` (exit 4), which is no verdict either.
+
+**The leaf check is a separate request** with its own extraction, and it
+needs no anchors:
+
+```json
+{"layout": {"file": "sram_bitcell_6t.gds", "deck": "gf180mcu",
+             "top": "sram_bitcell_6t"},
+ "reference": {"netlist": "bitcell_6t.spice", "form": "subckt-call"}}
+```
+
+It reaches `match` (exit 0): six devices, seven nets, zero errors.
+
+#### Historical prepared-input runs (issue #5322)
+
+The first route to a verdict on this macro prepared the inputs by hand. The
+timings and verdicts here describe a GDS with the five bitcell pin texts
+restored and a request carrying 1,863 precomputed pairs, not the request
+above.
+
 **Inputs.** Four files, prepared once
 ([preparation script](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7113803529)):
 
-- Physical, macro: `sram_256x32.gds`, with the five bitcell pin texts (`BL`,
-  `BLB`, `WL`, `VDD`, `VSS`) restored in its `sram_bitcell_6t` cell. The
-  published GDS has 109 top-level labels and no in-cell pin text.
+- Physical, macro: `intact.gds`, `sram_256x32.gds` with the five bitcell pin
+  texts (`BL`, `BLB`, `WL`, `VDD`, `VSS`) restored in its `sram_bitcell_6t`
+  cell. The published GDS has 109 top-level labels and no in-cell pin text.
 - Physical, leaf: `sram_bitcell_6t.gds`, the standalone labelled bitcell for
   the separate leaf request.
 - Schematic, macro: `macro-with-stub.spice`, the `sram_256x32.spice` netlist
@@ -3885,8 +4030,8 @@ minutes of CPU time on the intact macro and reached no verdict.
 - Schematic, leaf: `bitcell_6t.spice`.
 
 **Request.** One `klt lvs` request per layout; extraction and comparison run
-in the same process. `broken-clk.gds` is the same macro with a 100 nm gap cut
-across the top-level Metal2 `CLK` wire.
+in the same process. `broken-clk.gds` is the labelled macro with the same
+100 nm gap cut across the top-level Metal2 `CLK` wire.
 
 ```json
 {
@@ -3919,22 +4064,17 @@ own. Two nets that end in one class are a pair; this macro gives 1,863. The
 script is in the
 [hint-derivation comment](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049).
 
-`options.derive_net_anchors: true` (issue #9146) derives pairs of the same
-kind inside the compare, so a request needs no pair list at all — see
-"Derived net anchors" above. It is measured on this macro separately (issue
-#9147); the numbers in this section are the explicit-pair runs.
-
 The layout side of a pair is the extracted net's `Net.expanded_name()`. A net
 that no drawn label reached has no stored name, and KLayout displays it as
-`$<cluster id>`; `$1409` is one from this run. `hints.same_nets` binds such a
-net by that expanded name. **These names belong to this extraction.** They
+`$<cluster id>`; `$1409` is one from these runs. `hints.same_nets` binds such
+a net by that expanded name. **These names belong to this extraction.** They
 are not drawn in the layout, and a pair list is specific to the inputs it was
 derived from: regenerate it when the layout or the extraction settings
 change. `klt extract` output and the report's `net_correspondence` spell the
 same net `\$<cluster id>`; a hint takes the unescaped `$<cluster id>`.
 
 **Results.** Measured out of band on a single host with KLayout 0.30.12 and
-this issue's lookup change applied locally to `main`. Each run was one
+issue #5322's lookup change applied locally to `main`. Each run was one
 GDS-start request with 1,863 pairs, and both sides had 109 boundary pins
 ([single-request results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7124075851)):
 
@@ -3954,14 +4094,6 @@ two-stage measurement, which extracted to SPICE first and compared the
 written netlists: there the intact comparison took 1.71 s after its own
 extraction
 ([staged results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049)).
-
-The leaf request is separate and needs no hints:
-
-```json
-{"layout": {"file": "sram_bitcell_6t.gds", "deck": "gf180mcu",
-            "top": "sram_bitcell_6t"},
- "reference": {"netlist": "bitcell_6t.spice", "form": "subckt-call"}}
-```
 
 CI does not run the macro. `tests/test_lvs_regular_array.py` keeps a
 two-buffer GDS with one unnamed wire between its instances.
