@@ -58,9 +58,10 @@ def run(args: argparse.Namespace) -> int:
 
 def _print_layer_suggestions(report: dict) -> None:
     """routing.suggest_layers (#1962): the per-net layer-assignment search's
-    verdict -- what to copy into connectivity[].layer_role, or which nets the
-    closest trial left open. Nothing prints when the request did not opt
-    in, keeping the text format unchanged for every other request."""
+    verdict -- what to copy into connectivity[].layer_role, or the closest
+    trial's partial mapping (#9071) and the nets it left open. Nothing prints
+    when the request did not opt in, keeping the text format unchanged for
+    every other request."""
     suggestions = report.get("layer_suggestions")
     if not suggestions:
         return
@@ -69,6 +70,9 @@ def _print_layer_suggestions(report: dict) -> None:
     print(f"  status: {suggestions['status']}")
     for net, role in (suggestions.get("assignments") or {}).items():
         print(f"  suggested: {net} -> {role}")
+    closest = (suggestions.get("closest_trial") or {}).get("assignments") or {}
+    for net, role in closest.items():
+        print(f"  closest trial (partial): {net} -> {role}")
     for net in suggestions.get("unresolved_nets") or []:
         print(f"  unresolved in closest trial: {net}")
     note = suggestions.get("note")
