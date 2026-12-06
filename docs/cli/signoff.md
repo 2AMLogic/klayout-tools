@@ -3935,9 +3935,12 @@ exited `0` and `3` otherwise, and reports what it recorded in its JSON:
 `recorded`, `ledger_entry` (`entry`, `head`, `recorded_at`) and
 `record_error`. Its `--cwd DIR` and `--timeout-s SECONDS` declare the
 command's working directory and budget exactly as the inventory names them
-(defaults `.` and `1800`); run it from inside the checkout. Every command an
-`--attest` launches while the variable is set is recorded the same way, so a
-second `--attest` in the job reuses the first one's runs without a wrapper.
+(defaults `.` and `1800`); run it from inside the checkout. Both are refused
+(exit `2`, naming the option) with every other `klt signoff` mode, which runs
+no command they could describe (issue #9121) -- an explicit `--cwd .` or
+`--timeout-s 0` included. Every command an `--attest` launches while the
+variable is set is recorded the same way, so a second `--attest` in the job
+reuses the first one's runs without a wrapper.
 
 Commands marked `takes_candidate` always run against the staged envelope. Their
 results are excluded from the cross-process ledger.

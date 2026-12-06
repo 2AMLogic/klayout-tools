@@ -4,7 +4,8 @@ The wrapper runs one command exactly as ``--attest`` runs a declared check
 and records what it observed, so a later ``--attest --check`` in the same CI
 job can accept that result on a provably unchanged tree
 (``test_signoff_attest_ledger.py`` covers that side). These tests are the
-wrapper's own: what it launches, what it reports, and what it refuses.
+wrapper's own: what it launches, what it reports, what it refuses, and the
+other modes refusing its ``--cwd``/``--timeout-s`` (issue #9121).
 """
 
 from __future__ import annotations
@@ -276,6 +277,91 @@ def test_an_invalid_timeout_is_refused(tmp_path, capsys, monkeypatch, seconds):
 
     assert "timeout_s" in json.loads(capsys.readouterr().err)["error"]["message"]
     assert _trace(repo) == []
+
+
+@pytest.mark.parametrize("options", [[], ["--cwd", "."]], ids=["omitted", "explicit"])
+def test_an_explicit_default_cwd_declares_the_identity_an_omitted_one_does(
+    tmp_path, capsys, monkeypatch, options
+):
+    """``--cwd .`` is what an omitted ``--cwd`` means, so both name the same
+    command: the second run rewrites the first's record, not a second one."""
+    repo = _repo(tmp_path)
+    ledger = _ledger(tmp_path, monkeypatch)
+    argv = _launch(repo, "x")
+
+    assert _run(repo, argv) == 0
+    first, _ = _result(capsys)
+    assert _run(repo, argv, *options) == 0
+
+    second, _ = _result(capsys)
+    assert (second["cwd"], second["timeout_s"]) == (".", 1800.0)
+    assert second["ledger_entry"]["entry"] == first["ledger_entry"]["entry"]
+    assert _entries(ledger) == [second["ledger_entry"]["entry"] + ".json"]
+
+
+_STRAY_OPTIONS = [
+    ["--cwd", "/nonexistent"],
+    ["--cwd", "tb"],
+    ["--cwd", "."],
+    ["--timeout-s", "0"],
+    ["--timeout-s", "7"],
+    ["--cwd", ".", "--timeout-s", "0"],
+]
+
+
+@pytest.mark.parametrize(
+    "options", _STRAY_OPTIONS, ids=[" ".join(o) for o in _STRAY_OPTIONS]
+)
+def test_the_options_are_refused_by_every_other_mode(capsys, options):
+    """Issue #9121: ``--cwd``/``--timeout-s`` declare ``--record-run``'s one
+    command, so another mode refuses them by name instead of dropping them --
+    an explicit default (``--cwd .``) and a zero (``--timeout-s 0``) count as
+    supplied."""
+    assert main(["signoff", "--describe-grader", "--format", "json", *options]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    message = json.loads(captured.err)["error"]["message"]
+    assert "--record-run" in message
+    assert all(option in message for option in options[::2])
+
+
+def test_omitting_both_options_still_describes_the_grader(capsys):
+    """The success control for the refusals above."""
+    assert main(["signoff", "--describe-grader", "--format", "json"]) == 0
+
+    captured = capsys.readouterr()
+    assert (captured.err, json.loads(captured.out)["schema_version"]) == ("", 1)
+
+
+_MISSING_INPUT_MODES = [
+    ["--diff-reports", "old.json", "new.json"],
+    ["--repin", "--manifest", "m.json"],
+    ["--attest", "9", "--inventory", "i.json"],
+]
+
+
+@pytest.mark.parametrize(
+    "mode_flags", _MISSING_INPUT_MODES, ids=[flags[0] for flags in _MISSING_INPUT_MODES]
+)
+def test_the_option_diagnostic_precedes_a_modes_own_input_error(
+    tmp_path, capsys, monkeypatch, mode_flags
+):
+    """``--diff-reports``, ``--repin`` and ``--attest`` each return before
+    ``non_attest_problem`` would look at their flags, so the option is
+    refused ahead of the missing input the same invocation also names."""
+    monkeypatch.chdir(tmp_path)
+    for option, value in (("--cwd", "."), ("--timeout-s", "0")):
+        assert main(["signoff", *mode_flags, "--format", "json", option, value]) == 2
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert option in json.loads(captured.err)["error"]["message"]
+
+    assert main(["signoff", *mode_flags, "--format", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "--record-run" not in message  # the mode's own input error
 
 
 def test_a_record_that_cannot_be_written_is_reported(tmp_path, capsys, monkeypatch):
