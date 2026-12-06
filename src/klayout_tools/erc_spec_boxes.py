@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number
 
 
 def _parse_um_box(
@@ -21,7 +21,9 @@ def _parse_um_box(
     ``[left, bottom, right, top]`` is the same tuple
     :func:`~klayout_tools._layout.clip_box` already converts for ``klt
     clip``/``components.py``. Validated rather than coerced: a 3-element
-    array, a non-number, a bool (JSON ``true`` is not a coordinate), or an
+    array, a non-number, a bool (JSON ``true`` is not a coordinate), a
+    non-finite number (``NaN`` / ``Infinity``, which ``json`` accepts bare,
+    or an integer too large for a ``float``, issue #9086), or an
     inverted/degenerate extent is a spec error, since a silently-dropped box
     would weaken an assertion the caller believes they made.
     """
@@ -30,11 +32,11 @@ def _parse_um_box(
     if (
         not isinstance(value, list)
         or len(value) != 4
-        or not all(is_number(v) for v in value)
+        or not all(is_finite_number(v) for v in value)
     ):
         raise ErcError(
             f"spec '{spec_path}': {field} must be a 4-number "
-            "[left, bottom, right, top] array"
+            "[left, bottom, right, top] array of finite numbers"
         )
     left, bottom, right, top = (float(v) for v in value)
     if left >= right or bottom >= top:
