@@ -112,6 +112,11 @@ def test_unlabelled_allowed_boxes_refuse_a_non_finite_coordinate(
         ("ties[0].isolation_boxes[0]", _tie_spec(isolation_boxes=[_NAN_BOX])),
         ("ties[0].well_requires_boxes[0]", _tie_spec(well_requires_boxes=[_NAN_BOX])),
         ("ties[0].well_excludes_boxes[0]", _tie_spec(well_excludes_boxes=[_NAN_BOX])),
+        # ``ties[].anchor.box`` (issue #9067) takes the one box, not a list.
+        (
+            "ties[0].anchor.box",
+            _tie_spec(anchor={"role": "li1", "box": _NAN_BOX}),
+        ),
         (
             "floating_gate_allowed[0].box[0]",
             {

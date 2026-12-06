@@ -12632,9 +12632,9 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__pfet_g5v0d10v5",
         # Native-Vt 5V NMOS via marker combination (issue #3599).
         "sky130_fd_pr__nfet_05v0_nvt",
-        "sky130_fd_pr__nfet_01v8_lvt",
-        "sky130_fd_pr__pfet_01v8_lvt",
+        *(f"sky130_fd_pr__{m}_01v8_lvt" for m in ("nfet", "pfet")),
         "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
+        *(f"sky130_fd_pr__special_{m}" for m in ("nfet_01v8", "pfet_01v8_hvt")),
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",

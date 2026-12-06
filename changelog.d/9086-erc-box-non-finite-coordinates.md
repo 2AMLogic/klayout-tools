@@ -1,9 +1,10 @@
 - **`klt erc` refuses a non-finite coordinate in a spec box** (issue #9086):
   `ties[].tap_boxes`, `ties[].well_boxes`, `ties[].isolation_boxes`,
   `ties[].well_requires_boxes`, `ties[].well_excludes_boxes`,
-  `nets[].unlabelled_allowed_boxes` and `floating_gate_allowed[].box` share
-  one `[left, bottom, right, top]` parser, and it checked each coordinate
-  with `is_number` before converting it with `float()`. `NaN`, `Infinity`
+  `nets[].unlabelled_allowed_boxes`, `floating_gate_allowed[].box` and
+  `ties[].anchor.box` (#9067) share one `[left, bottom, right, top]` parser,
+  and it checked each coordinate with `is_number` before converting it with
+  `float()`. `NaN`, `Infinity`
   and `1e400` — which Python's `json` reads from the bare `NaN`/`Infinity`
   tokens a spec file may carry — were therefore accepted: `NaN` passes the
   `left >= right` inverted-extent check because every comparison with it is

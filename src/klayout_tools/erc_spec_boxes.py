@@ -1,5 +1,6 @@
-"""Micrometre-box parsers for ``ties[]`` / ``nets[]`` spec entries (split out
-of ``erc_spec.py`` to keep that file under its size ceiling, issue #5343).
+"""Micrometre-box parsers and small tie-key validators for ``ties[]`` /
+``nets[]`` spec entries (split out of ``erc_spec.py`` to keep that file
+under its size ceiling, issues #5343 and #9067).
 """
 
 from __future__ import annotations
@@ -7,6 +8,42 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
+
+
+def _parse_um_box(
+    value: Any, field: str, spec_path: str
+) -> tuple[float, float, float, float]:
+    """One ``[left, bottom, right, top]`` micrometre box at ``field`` -- the
+    validation every literal-geometry key shares: :func:`_parse_um_boxes`
+    applies it to each box of a list, and ``ties[].anchor.box`` (issue
+    #9067, :func:`_parse_anchor`) to the single box it takes.
+
+    ``[left, bottom, right, top]`` is the same tuple
+    :func:`~klayout_tools._layout.clip_box` already converts for ``klt
+    clip``/``components.py``. Validated rather than coerced: a 3-element
+    array, a non-number, a bool (JSON ``true`` is not a coordinate), a
+    non-finite number (``NaN`` / ``Infinity``, which ``json`` accepts bare,
+    or an integer too large for a ``float``, issue #9086), or an
+    inverted/degenerate extent is a spec error, since a silently-dropped box
+    would weaken an assertion the caller believes they made.
+    """
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    if (
+        not isinstance(value, list)
+        or len(value) != 4
+        or not all(is_finite_number(v) for v in value)
+    ):
+        raise ErcError(
+            f"spec '{spec_path}': {field} must be a 4-number "
+            "[left, bottom, right, top] array of finite numbers"
+        )
+    left, bottom, right, top = (float(v) for v in value)
+    if left >= right or bottom >= top:
+        raise ErcError(
+            f"spec '{spec_path}': {field} must have left < right and bottom < top"
+        )
+    return left, bottom, right, top
 
 
 def _parse_um_boxes(
@@ -25,15 +62,7 @@ def _parse_um_boxes(
     :func:`_parse_unlabelled_allowed_boxes`), which take the identical
     literal-geometry shape and differ only in what the boxes *mean*.
 
-    ``[left, bottom, right, top]`` is the same tuple
-    :func:`~klayout_tools._layout.clip_box` already converts for ``klt
-    clip``/``components.py``. Omitted/``null`` -> ``[]``. Every box is
-    validated rather than coerced: a 3-element array, a non-number, a bool
-    (JSON ``true`` is not a coordinate), a non-finite number (``NaN`` /
-    ``Infinity``, which ``json`` accepts bare, or an integer too large for
-    a ``float``, issue #9086), or an inverted/degenerate extent is a spec
-    error, since a silently-dropped box would weaken an assertion the
-    caller believes they made.
+    Omitted/``null`` -> ``[]``. Each box goes through :func:`_parse_um_box`.
 
     ``section`` names the spec array the entry came from, so the error
     message points at the caller's own key path (``ties[2].tap_boxes[0]`` vs.
@@ -50,25 +79,10 @@ def _parse_um_boxes(
             f"spec '{spec_path}': {section}[{index}].{key} must be an array of "
             "[left, bottom, right, top] micrometre boxes"
         )
-    boxes: list[tuple[float, float, float, float]] = []
-    for j, value in enumerate(raw):
-        field = f"{section}[{index}].{key}[{j}]"
-        if (
-            not isinstance(value, list)
-            or len(value) != 4
-            or not all(is_finite_number(v) for v in value)
-        ):
-            raise ErcError(
-                f"spec '{spec_path}': {field} must be a 4-number "
-                "[left, bottom, right, top] array of finite numbers"
-            )
-        left, bottom, right, top = (float(v) for v in value)
-        if left >= right or bottom >= top:
-            raise ErcError(
-                f"spec '{spec_path}': {field} must have left < right and bottom < top"
-            )
-        boxes.append((left, bottom, right, top))
-    return boxes
+    return [
+        _parse_um_box(value, f"{section}[{index}].{key}[{j}]", spec_path)
+        for j, value in enumerate(raw)
+    ]
 
 
 def _parse_tap_boxes(
@@ -120,6 +134,86 @@ def _parse_isolation_boxes(
     because nothing in the stream corroborates it. Omitted/``null`` -> ``[]``.
     """
     return _parse_um_boxes(entry, "isolation_boxes", spec_path, index)
+
+
+#: Every recognised key of ``ties[].anchor`` (issue #9067).
+_ANCHOR_KEYS = ("role", "box")
+
+
+def _parse_anchor(
+    entry: dict[str, Any], spec_path: str, index: int, stackup_names: list[str]
+) -> dict[str, Any] | None:
+    """``ties[].anchor`` (optional object, issue #9067): the caller's
+    assertion that the ``stackup`` conductor named by ``role`` inside ``box``
+    *is* this tie's ``net`` -- for a bias net no stream text names, which
+    the label lookup cannot resolve. ``box`` is one ``[left, bottom, right,
+    top]`` micrometre box, validated by :func:`_parse_um_box` exactly as
+    each ``tap_boxes`` box is; ``role`` must name a ``stackup`` entry (a via
+    is not a conductor the tie graph routes a net over, so it is rejected
+    too). Omitted/``null`` -> ``None``: label lookup, pre-#9067 behaviour,
+    byte-identical.
+
+    Split out of :func:`_validate_ties` to keep that function under the
+    repo's C901 complexity ratchet, as :func:`_parse_tap_boxes` is.
+
+    What the box lands on is deliberately *not* checked here. Whether it
+    overlaps a conductor at all, and only one net's worth, is a fact about
+    the stream, and is a spec error at extraction instead
+    (:func:`klayout_tools.erc_tie_anchor._anchor_nets`).
+    """
+    from ._paths import reject_unknown_keys
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    raw = entry.get("anchor")
+    if raw is None:
+        return None
+    where = f"ties[{index}].anchor"
+    if not isinstance(raw, dict):
+        raise ErcError(
+            f"spec '{spec_path}': {where} must be a JSON object with a 'role' "
+            "and a 'box'"
+        )
+    reject_unknown_keys(raw, _ANCHOR_KEYS, spec_path, where, ErcError)
+    role = raw.get("role")
+    if not isinstance(role, str) or not role.strip() or role not in stackup_names:
+        raise ErcError(
+            f"spec '{spec_path}': {where}.role must name a 'stackup' entry "
+            f"(got {role!r})"
+        )
+    box = raw.get("box")
+    if box is None:
+        raise ErcError(
+            f"spec '{spec_path}': {where} must carry a 'box' naming where the "
+            f"{role!r} conductor is ([left, bottom, right, top] micrometres)"
+        )
+    return {"role": role, "box": _parse_um_box(box, f"{where}.box", spec_path)}
+
+
+def _tie_through(
+    entry: dict[str, Any],
+    connect_to: str,
+    via_roles: dict[str, tuple[str, str]],
+    spec_path: str,
+    index: int,
+) -> str | None:
+    """``ties[].through``: resolve an optional contact by name against the
+    validated via endpoints. Moved here from ``erc_spec.py`` (issue #9067,
+    which needed the lines there) -- a pure move, no behaviour change.
+    """
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    if "through" not in entry:
+        return None
+    name = entry["through"]
+    field = f"spec '{spec_path}': ties[{index}].through"
+    if not isinstance(name, str) or not name.strip() or name not in via_roles:
+        raise ErcError(f"{field} must name a declared via (got {name!r})")
+    if connect_to not in via_roles[name]:
+        raise ErcError(
+            f"{field} via {name!r} must include connect_to {connect_to!r} "
+            "in its between roles"
+        )
+    return name
 
 
 def validate_common_native_substrate(

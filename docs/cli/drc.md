@@ -3135,23 +3135,28 @@ run, since this sandbox has none; this deck itself still transcribes none of
 the six, so `klt drc --deck gf180mcu` staying clean neither confirms nor
 denies that fix either.
 
-**Salicide-block (`SB.*`) rules (issue #3001).** The deck transcribes the four
-`rule_decks/sab.drc` rules the existing check kinds express exactly: `SB.1`/
-`SB.2` (`sab.width.1`/`sab.space.1`, 0.42 um), `SB.4`
-(`sab.separation.contact.1`, SAB to contact, 0.15 um) and `SB.10`
+**Salicide-block (`SB.*`) rules (issues #3001, #9059).** The deck transcribes
+the five `rule_decks/sab.rb` rules the existing check kinds express exactly:
+`SB.1`/`SB.2` (`sab.width.1`/`sab.space.1`, 0.42 um), `SB.4`
+(`sab.separation.contact.1`, SAB to contact, 0.15 um), `SB.10`
 (`poly2.enclosing.sab.1`, poly extension past SAB, 0.22 um, with
-`report_escapes=False` — see above). Until then a poly-resistor cell with SAB
-too close to a contact or a poly that stops short of the SAB read `clean`. The
-rest of the group is deliberately not transcribed, and the module docstring of
-`decks/gf180mcu.py` names each rule with its reason: `SB.3`/`SB.5a`/`SB.5b`/
-`SB.9`/`SB.15a`/`SB.15b` are scoped to "unrelated" COMP/Poly2/implant
-(`not_overlapping` derivations the `DerivedLayer` modes cannot state
-exactly), `SB.6`/`SB.7`/`SB.11` need COMP-side enclosure/overlap variants,
-`SB.8` is a Boolean `contact & sab`, `SB.12`/`SB.14*`/`SB.16` need `ESD_MK`/
-`LVS_IO`/gate recognition, and `SB.13` (minimum area) is a follow-up. `SB.4`
-also does not report SAB drawn *over* a contact (`Region.separation_check`
-reports nothing for overlapping shapes; the runset reports it under `SB.4`
-and `SB.8`).
+`report_escapes=False` — see above) and `SB.13` (`sab.area.1`, minimum SAB
+area, 2 um^2, below the bound only — a shape of exactly 2 um^2 passes). The
+runset measures `SB.2` and `SB.13` on `sab.outside(otp_mk)`; `OTP_MK` is not a
+curated layer, so every SAB shape is checked. Until then a poly-resistor cell
+with SAB too close to a contact or a poly that stops short of the SAB read
+`clean`, and until #9059 so did a SAB shape under 2 um^2 — the default gf180mcu
+`klt gen res_array` output among it (its 1.72 um^2 SAB per unit, #9085). The
+five rules are built in `decks/gf180mcu_sab.py`, and the rest of the group is
+deliberately not transcribed; the block comment there names each rule with its
+reason: `SB.3`/`SB.5a`/`SB.5b`/`SB.9`/`SB.15a`/`SB.15b` are scoped to
+"unrelated" COMP/Poly2/implant (`not_overlapping` derivations the
+`DerivedLayer` modes cannot state exactly), `SB.6`/`SB.7`/`SB.11` need
+COMP-side enclosure/overlap variants, `SB.8` is a Boolean `contact & sab`,
+`SB.12`/`SB.14*`/`SB.16` need `ESD_MK`/`LVS_IO`/gate recognition. `SB.4` also
+does not report SAB drawn *over* a contact (`Region.separation_check` reports
+nothing for overlapping shapes; the runset reports it under `SB.4` and
+`SB.8`).
 
 **ESD implant (`ESD.*`) and guard-ring marker (`GR.*`) rules (issue #3792).**
 The deck transcribes the `esd.rb` / `guard_ring.rb` rules the existing check

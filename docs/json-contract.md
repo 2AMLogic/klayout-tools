@@ -565,7 +565,13 @@ subset of `snapped_to_grid` / `lengthened_to_floor` (the latter only with
 `params.short_length="lengthen"`). `realised_um` is the length actually drawn,
 for comparing against the schematic/netlist `L`; `resistance_delta_pct` is
 `(realised / requested - 1) * 100`. `params.snap=false` omits it and keeps the
-#4203 warnings. No `schema_version` bump.
+#4203 warnings. No `schema_version` bump. Its dbu-level sibling
+`drc_hints.length_drawn` (issue #9066; additive, absent unless the
+`length_um` handed to the drawer is not a whole multiple of the layout dbu)
+states the body length each unit then draws -- `{requested_um, drawn_um,
+grid_um}`, plus `requested_total_um`/`drawn_total_um` with `series: true`, and
+`drawn_units_um` in place of `drawn_um` when units in different columns draw
+different lengths; see `docs/cli/gen.md`. No `schema_version` bump.
 
 **Disambiguating an overloaded numeric field follows the same rule — add the
 sibling, never retype or redefine the original.** `klt gen`'s
@@ -1705,9 +1711,10 @@ stability statement, concrete precedents, and drift-detection guidance, and
     deck does *not* check, and are covered only to the extent their source
     text lives in a hashed file.
     Where a deck assembles one from a sibling module `DRC_RULE_SOURCES` does
-    not name (e.g. `gf180mcu`, which declares none), adding or removing an
-    entry can leave `content_hash` unchanged, so citing the hash next to such
-    a list does not make that list drift-detectable. Compare the emitted list
+    not name (e.g. the `gf180mcu` disclosure lists, whose sibling modules the
+    tuple does not list), adding or removing an entry can leave
+    `content_hash` unchanged, so citing the hash next to such a
+    list does not make that list drift-detectable. Compare the emitted list
     itself when its exact contents matter.
   - `path` (issue #3785, optional, additive) — the `{path, scope}` envelope
     (`env_provenance.repo_relative_path`) of the resolved deck file, emitted
@@ -3089,7 +3096,11 @@ parsing stderr as one JSON document after such a `klt sim` failure may
 therefore still see that one hint line ahead of the envelope — and, for the
 same reason, the slow-rule lines of a `klt drc` run that fails after
 printing them (a `--negative-control` whose own run printed lines, then
-failed its grading).
+failed its grading). Native KLayout reader diagnostics are a further case:
+the engine writes a reader's `Warning: ...` lines to file descriptor 1, and
+`klt lvs` (issue #9083) and `klt place-and-route`'s DEF merge read (issue
+#7202) forward them to stderr as they happen, so a `klt lvs` run that prints
+one and then fails leaves that line ahead of the envelope.
 
 ```json
 {
