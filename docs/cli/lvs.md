@@ -2108,6 +2108,17 @@ The native-Vt NMOS `nfet_06v0_nvt` (issue #8334) is also recognised, with no
 `nfet__06v0_nvt`, and a layout drawn without `NAT` (5/0) is a
 `device.unmatched` mismatch.
 
+sky130 standard-cell references can likewise use
+`sky130_fd_pr__special_nfet_01v8` and `sky130_fd_pr__special_pfet_01v8_hvt`
+with no `reference.device_map` (issue #9070). The PDK defines each as a
+one-device wrapper around the regular model, and `sky130_fd_sc_hd.spice`
+instantiates both, so the library's own SPICE is a `reference.deck: "sky130"`
+reference as shipped. They convert to plain `nfet`/`pfet`; with
+`options.compare_mos_flavour` the pFET wrapper becomes `pfet__hvt`, as
+`sky130_fd_pr__pfet_01v8_hvt` does. On `engine: "klayout-runset"` they now
+take the curated conversion rather than the `DEVICE_LIST` pass-through (see
+`"klayout-runset"` above).
+
 **Unit suffixes matter.** `NetlistSpiceReader` interprets a bare numeric
 literal for a MOS `W`/`L` parameter as plain SI (metres) per the SPICE
 standard, but an explicit `U` (or `UM`) suffix as micrometres — the
