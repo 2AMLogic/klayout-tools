@@ -49,6 +49,7 @@
       "minItems": 1,
       "description": "Issue #8203. Present only when inline extraction applied layout.pin_source_cells: the cell names, sorted. Omitted otherwise. Replayed by --check --rerun."
     },
+    "abstract_cell_verification": {"$ref": "#/$defs/abstract_cell_verification"},
     "rename_declared_pins": {
       "type": "boolean",
       "const": true,
@@ -92,6 +93,17 @@
       "additionalProperties": {
         "type": "array",
         "items": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "same_nets_applied": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Issue #8670. Present only when the request declared hints.same_nets pairs: the declared [layout_net, reference_net] pairs in declaration order, by resolved net name, whether the comparer confirmed or refused each one (a refusal is a hints.rejected entry in mismatches[]). Omitted when no pair was declared, and on the netgen and klayout-runset engines. Replayed by --check --rerun.",
+      "items": {
+        "type": "array",
+        "items": {"type": "string"},
+        "minItems": 2,
+        "maxItems": 2
       }
     },
     "status": {"$ref": "#/$defs/status"},
@@ -223,6 +235,49 @@
       },
       "additionalProperties": true
     },
+    "parent_net_row": {
+      "type": "array",
+      "description": "Labelled parent nets of abstracted cells, as {circuit, net} rows sorted by (circuit, net). An unbound row adds reason: 'circuit' when the reference has no circuit of that name, 'net' when that circuit has no net of that name, or 'ambiguous_layout_net' when disconnected layout nets carry the label.",
+      "items": {
+        "type": "object",
+        "required": ["circuit", "net"],
+        "properties": {
+          "circuit": {"type": "string"},
+          "net": {"type": "string"},
+          "reason": {"enum": ["circuit", "net", "ambiguous_layout_net"]}
+        },
+        "additionalProperties": true
+      }
+    },
+    "abstract_cell_verification": {
+      "type": "object",
+      "description": "klayout-runset engine only, when layout.abstract_cells abstracted at least one instance (issues #8427, #8560). Coverage disclosure of the boundary-only compare: interiors_verified and equivalent_parent_net_swaps_detected are always false. An overlay run (options.abstract_cell_name_binding: true) adds labelled_parent_net_swaps_detected -- true when at least one labelled parent net was bound, as provenance.runset.abstract_cell_name_binding.bound_parent_nets lists -- and unlabelled_equivalent_net_swaps_detected, always false. Two unlabelled equivalent parent nets can still swap undetected.",
+      "required": ["interiors_verified", "equivalent_parent_net_swaps_detected"],
+      "properties": {
+        "interiors_verified": {"const": false},
+        "equivalent_parent_net_swaps_detected": {"const": false},
+        "labelled_parent_net_swaps_detected": {"type": "boolean"},
+        "unlabelled_equivalent_net_swaps_detected": {"const": false}
+      },
+      "additionalProperties": true
+    },
+    "runset_provenance": {
+      "type": "object",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (issue #8560: the deck included, unmodified, behind klt's abstract-cell name-binding wrapper). An overlay run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "properties": {
+        "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
+        "abstract_cell_name_binding": {
+          "type": "object",
+          "required": ["bound_parent_nets", "unbound_parent_nets"],
+          "properties": {
+            "bound_parent_nets": {"$ref": "#/$defs/parent_net_row"},
+            "unbound_parent_nets": {"$ref": "#/$defs/parent_net_row"}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "name_pair": {
       "type": ["object", "null"],
       "description": "{layout, reference} names; either side may be null.",
@@ -289,6 +344,37 @@
         "engine_version": {"type": ["string", "null"]},
         "netgen_binary": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}], "description": "Resolved netgen executable; null for the klayout engine."},
         "layout_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "layout_netlist_closure": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Issue #8424. Present only for a pre-extracted layout.netlist whose .include/.inc closure resolved (otherwise layout_netlist_closure_error; neither for layout.file). The resolved closure in resolution order, entry 0 the top-level file (whose sha256 equals layout_sha256), each include after it; the same entry shape as klt sim's environment.netlist_closure. klt lvs --check re-hashes entries 1..n.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["path", "scope", "sha256"],
+                "properties": {
+                  "path": {"type": ["string", "null"]},
+                  "scope": {"enum": ["repo", "external", "absent"]},
+                  "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                }
+              },
+              {
+                "type": "object",
+                "required": ["target", "sha256", "unhashed_reason"],
+                "properties": {
+                  "target": {"type": "string"},
+                  "sha256": {"type": "null"},
+                  "unhashed_reason": {"enum": ["env_var", "pdk_root"]}
+                }
+              }
+            ]
+          }
+        },
+        "layout_netlist_closure_error": {
+          "type": "string",
+          "description": "Issue #8424. Present instead of layout_netlist_closure when the layout.netlist include closure could not be resolved (for example, past the shared include resolver's file or byte limit): why, and that layout_sha256 then pins only the top-level file. Never changes the compare."
+        },
         "reference_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "extracted_netlist": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}]},
         "reference_module_names": {
@@ -342,11 +428,27 @@
             "properties": {
               "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
               "path": {"$ref": "#/$defs/path_value"},
-              "cells": {"type": "integer", "minimum": 0}
+              "cells": {"type": "integer", "minimum": 0},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "includes": {
+                "type": "array",
+                "description": "Files the library pulls in through .include/.inc, found by the rules Netgen reads them with (issue #8306): the first token after the directive, relative to the including file, nested files too; omitted when it includes nothing. A hashed entry carries path and sha256; an include that cannot be pinned carries target, sha256 null and unhashed_reason (env_var for a $VAR target, not_found, unreadable).",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {"$ref": "#/$defs/path_value"},
+                    "target": {"type": "string"},
+                    "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+                    "unhashed_reason": {"type": "string"}
+                  },
+                  "additionalProperties": true
+                }
+              }
             },
             "additionalProperties": true
           }
-        }
+        },
+        "runset": {"$ref": "#/$defs/runset_provenance"}
       },
       "additionalProperties": true
     },
@@ -395,10 +497,58 @@
           "type": ["object", "null"],
           "additionalProperties": {"type": "string"}
         },
-        "unchecked_expected_pins": {"type": "array", "items": {"type": "string"}},
+        "unchecked_expected_pins": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Issue #1978. expected_nets keys that named a power/ground pin no checked layout-side instance was observed to carry. Keyed by pin name, not by master (issue #8437): a key checked on at least one master is omitted even when other masters' instances of that pin are excluded, so an empty list does not imply no excluded_pins; read excluded_pins[].cells / instance_count for the uncovered part."
+        },
+        "unmatched_domains": {
+          "type": "array",
+          "description": "Issue #8996. Present only when options.power_connectivity.domains was declared: the entries of that list whose glob matched no checked layout-side instance. Nothing was graded for such an entry, which status and findings cannot say -- a consumer requiring every declared domain to have been checked asserts this list is empty.",
+          "items": {
+            "type": "object",
+            "required": ["index", "domain"],
+            "properties": {
+              "index": {"type": "integer", "minimum": 0, "description": "The entry's position in options.power_connectivity.domains."},
+              "domain": {
+                "type": "object",
+                "description": "The options.power_connectivity.domains entry as written.",
+                "required": ["pin", "instances", "net"],
+                "properties": {
+                  "pin": {"type": "string"},
+                  "instances": {"type": "string"},
+                  "cell": {"type": "string"},
+                  "net": {
+                    "oneOf": [
+                      {"type": "string"},
+                      {
+                        "type": "object",
+                        "required": ["same_as"],
+                        "properties": {
+                          "same_as": {
+                            "type": "object",
+                            "required": ["instance", "pin"],
+                            "properties": {
+                              "instance": {"type": "string"},
+                              "pin": {"type": "string"}
+                            },
+                            "additionalProperties": true
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
         "excluded_pins": {
           "type": "array",
-          "description": "Well/substrate-layer LEF pins disclosed instead of checked (issue #4363). Additive.",
+          "description": "Well/substrate-layer LEF pins disclosed instead of checked (issue #4363). Additive. Since issue #8319 the n-well binding is decided per master, so one pin name can be checked on some masters and excluded on others (issue #8437): such a pin appears in both power_pins and here, each entry's cells / instance_count give the uncovered part, and the pin is omitted from unchecked_expected_pins. A pin excluded on every master appears in neither power_pins nor findings.",
           "items": {
             "type": "object",
             "required": ["pin", "cells", "instance_count", "reason"],
@@ -410,6 +560,26 @@
             },
             "additionalProperties": true
           }
+        },
+        "well_pin_method": {
+          "type": ["object", "null"],
+          "description": "Issue #8319, additive: the method that checked n-well-layer LEF pins (null when none was checked).",
+          "required": ["method", "pins"],
+          "properties": {
+            "method": {"enum": ["abstract-well-conductor"]},
+            "pins": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": true
+        },
+        "substrate_pin_method": {
+          "type": ["object", "null"],
+          "description": "Issue #8325, additive: the method that checked substrate-layer LEF pins (null when none was checked).",
+          "required": ["method", "pins"],
+          "properties": {
+            "method": {"enum": ["flat-device-bulk"]},
+            "pins": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": true
         },
         "findings": {
           "type": "array",
@@ -428,6 +598,7 @@
         "severity": {"enum": ["error", "warning"]},
         "pin": {"type": "string"},
         "expected_net": {"type": ["string", "null"]},
+        "domain_index": {"type": "integer", "minimum": 0, "description": "Issue #8996. Present only on a finding about one declared power domain: the entry's position in options.power_connectivity.domains. Absent from every finding about the instances no entry claims, and from every finding of a request without domains."},
         "description": {"type": "string"},
         "instance_count": {"type": "integer", "minimum": 0},
         "nets": {

@@ -32,12 +32,12 @@ Public entry points:
 Invariants that live only here:
 
 - The writing direction never guesses: a device class with no curated entry
-  is written as its bare primitive card (gf180mcu's bipolar, sky130's
-  ``res_generic_m*`` and sg13g2's ``res_metal*`` are verified carve-outs --
-  no real subcircuit exists to bind). The ingestion direction may fall back
-  to an assumed-identity subcircuit name, because a wrong guess there only
-  fails a conversion rather than shipping a netlist that binds a missing
-  subcircuit.
+  is written as its bare primitive card (gf180mcu's bipolar and
+  ``ppolyf_u_3k_6p0``, sky130's ``res_generic_m*`` and sg13g2's ``res_metal*``
+  are verified carve-outs -- no real subcircuit exists to bind). The ingestion
+  direction may fall back to an assumed-identity subcircuit name, because a
+  wrong guess there only fails a conversion rather than shipping a netlist
+  that binds a missing subcircuit.
 - Subcircuit names and parameter spellings were read off real fetched PDK
   installs, not guessed. Parameter names differ per family
   (``l``/``w`` vs gf180mcu's ``r_length``/``r_width``/``c_length``/
@@ -68,7 +68,7 @@ from .pdk_diode_models import (
     diode_write_bindings,
 )
 from .pdk_families import pdk_variant_family
-from .pdk_model_aliases import capacitor_lookup_bindings
+from .pdk_model_aliases import MOS_SUBCKT_ALIASES, capacitor_lookup_bindings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -221,10 +221,9 @@ MOS_FLAVOUR_PROPERTY = "mos_flavour"
 #: `libs.tech/magic/sky130A.tech:3975` (`calma HVI 75 20`).
 _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ("gf180mcu", "gf180mcu"): {
-        "06v0": {
-            "nfet": "nfet_06v0",
-            "pfet": "pfet_06v0",
-        },
+        "06v0": {"nfet": "nfet_06v0", "pfet": "pfet_06v0"},
+        # Native-Vt NMOS (#8334, `mos4('nfet_06v0_nvt')`); no native PMOS.
+        "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
         "10v0_asym_n": {
@@ -265,20 +264,16 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         },
     },
     ("sky130", "sky130"): {
-        # Native-Vt NMOS only (issue #3599, `sky130.lvs` L1214/1226/2081);
-        # deliberately no "pfet" entry -- there is no native PMOS.
+        # nvt: no "pfet" (no native PMOS; #3599). hvt: PMOS only, read-side (#8306).
         "nvt": {"nfet": "sky130_fd_pr__nfet_05v0_nvt"},
         "hvi": {
             "nfet": "sky130_fd_pr__nfet_g5v0d10v5",
             "pfet": "sky130_fd_pr__pfet_g5v0d10v5",
         },
         "lvt": {p: f"sky130_fd_pr__{p}_01v8_lvt" for p in ("nfet", "pfet")},
+        "hvt": {"pfet": "sky130_fd_pr__pfet_01v8_hvt"},
     },
 }
-
-# Input spellings only: gf180mcu's 5 V wrappers instantiate the 6 V model
-# on the same D/G/S/B pins with the caller's W/L. The writer emits 6 V.
-_MOS_SUBCKT_ALIASES = {"nfet_05v0": "nfet_06v0", "pfet_05v0": "pfet_06v0"}
 
 #: Geometry-literal style: write an explicit SPICE unit suffix (``L=0.5U``,
 #: ``AS=0.84P``), i.e. an absolute SI value that does not depend on the
@@ -419,7 +414,7 @@ def build_subckt_to_class_map(deck_name: str) -> dict[str, str]:
     for flavour_table in _MOS_MODEL_FLAVOURS.get((deck_name, deck_name), {}).values():
         for device_class, subckt in flavour_table.items():
             result.setdefault(subckt, device_class)
-    for alias, canonical in _MOS_SUBCKT_ALIASES.items():
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
         if canonical in result:
             result[alias] = result[canonical]
     return result
@@ -436,7 +431,7 @@ def mos_flavour_for_subckt(subckt_name: str) -> str | None:
     A name shared by several decks (``sg13_hv_nmos`` in sg13g2 and
     sg13cmos5l) resolves to the same key in each.
     """
-    subckt_name = _MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
+    subckt_name = MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
     for flavours in _MOS_MODEL_FLAVOURS.values():
         for flavour, table in flavours.items():
             if subckt_name in table.values():
@@ -477,7 +472,7 @@ def known_mos_subckt_names() -> dict[str, tuple[str, str]]:
         for flavour_table in flavours.values():
             for device_class, subckt in flavour_table.items():
                 result.setdefault(subckt, (deck_name, device_class))
-    for alias, canonical in _MOS_SUBCKT_ALIASES.items():
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
         result[alias] = result[canonical]
     return result
 
@@ -1006,23 +1001,20 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
     ("gf180mcu", "gf180mcu"): {
         "ppolyf_u": "ppolyf_u",
-        # All three high-sheet-rho flavours (issue #595): which one a given
-        # extraction reports is chosen by `--deck-option poly_res={1k,2k,3k}`,
-        # so every selectable flavour needs its own binding entry or the
-        # selected device class silently falls through to a bare `R` card.
-        "ppolyf_u_1k": "ppolyf_u_1k",
-        "ppolyf_u_2k": "ppolyf_u_2k",
-        "ppolyf_u_3k": "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621) -- **unlike** that sky130
-        # family, all seven of these classes have a real `.subckt` in the
-        # vendored `sm141064.ngspice` (verified against a real fetched
-        # `gf180mcuB` install; see the module docstring's own note above and
-        # `decks/gf180mcu.py`'s module-level derivation comment for the full
-        # citation), so every one gets a binding entry here.
+        # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
+        # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
+        **{
+            f"ppolyf_u_{v}{s}": f"ppolyf_u_{v}{s}"
+            for flavours, s in ((("1k", "2k", "3k"), ""), (("1k", "2k"), "_6p0"))
+            for v in flavours
+        },
+        # Drawn metal resistors (#1640, #8354): unlike sky130's res_generic_mN
+        # (#1621), each has a real `sm141064.ngspice` `.subckt` (citation in
+        # `decks/gf180mcu.py`'s module-level derivation comment), so bound.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
+        "rm4": "rm4",
         # All four top-metal-thickness flavours (issue #1640, mirroring
         # poly_res's own all-flavours-bound discipline above): selected by
         # `--deck-option metal_top={6K,9K,11K,30K}`.
@@ -1059,25 +1051,28 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
-#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> subckt}``:
-#: a reference netlist may call them, but :func:`resolve_device_bindings` must
-#: not write them. gf180mcu's ``.subckt efuse in out pblow=0`` (``sm141064.spice``)
-#: takes no geometry, so the writer's ``r_length``/``r_width`` would name
-#: parameters it lacks (issue #4312).
-_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, str]] = {
-    ("gf180mcu", "gf180mcu"): {"efuse": "efuse"},
+#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``:
+#: references may call them, writer never emits them; flag marks geometry params.
+#: ``efuse`` (#4312) takes none; ``ppolyf_u_3k_6p0`` (#8554) & ``*_dw`` (#8355)
+#: take ``r_length``/``r_width`` (no ngspice model).
+_GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
+_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, bool]] = {
+    ("gf180mcu", "gf180mcu"): {
+        "efuse": False,
+        **{n: True for n in ("ppolyf_u_3k_6p0", *_GF180_DW)},
+    },
 }
 
 
 def _read_only_resistor_bindings(
     deck_name: str, family: str
 ) -> dict[str, DeviceLookup]:
-    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`.
-    A call states no geometry, so the lookup names no length/width parameter."""
+    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`."""
+    style = _RESISTOR_PARAM_STYLE.get(family, ("l", "w"))
     table = _RESISTOR_READ_ONLY_TABLE.get((deck_name, family), {})
     return {
-        subckt: DeviceLookup("resistor", device_class)
-        for device_class, subckt in table.items()
+        subckt: DeviceLookup("resistor", subckt, *(style if with_geometry else ()))
+        for subckt, with_geometry in table.items()
     }
 
 

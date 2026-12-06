@@ -10,14 +10,9 @@ Patch names in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from . import (
-    remote_transport,
-)
-
-if TYPE_CHECKING:
-    pass
+from . import remote_transport
 
 # --------------------------------------------------------------------------- #
 # Contract constants
@@ -118,6 +113,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "corners.process[].sections[] (object form)": "0.7.0",
     # 1b51954f options.ngspice_init (#2530); first in v0.7.0.
     "options.ngspice_init": "0.7.0",
+    # 4186f747e (#5738), first in v0.10.0: an older deck runner drops the lines (#9024).
+    "decks[] options.ngspice_init": "0.10.0",
     # 75f738422 options.ngspice_options (#3111); first in v0.8.0
     # (`git tag --contains 75f738422` -> v0.8.0 only, #4212).
     "options.ngspice_options": "0.8.0",
@@ -166,8 +163,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "options.osdi_preload[].pdk_relative": None,
     # 07440b8f options.stage_model_inputs (#2668); first in v0.7.0.
     "options.stage_model_inputs": "0.7.0",
-    # Selected-corner reruns (#6778) have not shipped in a tag.
-    "_regrade": None,
+    "_regrade": None,  # Selected-corner reruns (#6778) have not shipped in a tag.
     # d4d497ee ordered analysis_steps[] (#2482), 2026-10-09, after v0.7.0:
     # the only route to .meas cards on a noise analysis. Untagged.
     "analysis_steps[].measurements[] (noise analysis .meas cards)": None,
@@ -190,6 +186,9 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # _RELEASED_FEATURE_DETECTORS) when a release contains it, so --dry-run
     # refuses an older runner pre-submit.
     "lossless supply_v corner_id spelling": None,
+    # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
+    "options.mem_per_worker_mb": None,
+    "options.waveform_vectors": None,  # #8317: untagged; its echo check warns
 }
 
 #: Upper bound on how much of the collected stderr file recovery reads (its
@@ -253,8 +252,11 @@ _BATCH_PROVISION_SLACK_S = 1800.0
 #: submitted earlier, so an instance that has not published a status by now
 #: was most likely refused at launch (e.g. ``batch_concurrency_cap``).
 _ATTACH_UNSTARTED_GRACE_S = 120.0
+#: Poll cap when ``batch-shards.json`` records ``launching`` and no ``status.json``
+#: ever appears (issue #9100): shorter than :data:`_BATCH_PROVISION_SLACK_S`.
+_LAUNCHING_UNSTARTED_LIMIT_S = 600.0
 
-#: Fixed per-job slack :func:`_default_batch_job_timeout_s` adds to the
+#: Fixed per-job slack :func:`default_batch_job_timeout_s` adds to the
 #: fully-serial unit budget for `klt` startup on the job instance.
 _BATCH_JOB_OVERHEAD_S = 120.0
 

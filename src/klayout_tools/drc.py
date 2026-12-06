@@ -1,7 +1,9 @@
 """Run a DRC deck headless against a GDSII/OASIS stream.
 
 Pure library: :func:`run_drc` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``layers.py``.
+JSON-serialisable primitives) and never writes to stdout or the report,
+mirroring ``layers.py``; its one output is the slow-rule progress line
+:mod:`klayout_tools.drc_rule_progress` prints to stderr (issue #8307).
 
 Headless invariant (default engine, :func:`run_drc`): uses only the pip
 ``klayout`` package's batch database API (``klayout.db``) — specifically
@@ -47,13 +49,12 @@ from . import env_provenance
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
-from ._paths import _load_request_json
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
 from ._report_verify import (
     build_check_result,
-    get_path,
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
@@ -75,10 +76,10 @@ from .decks import (
     get_marker_blind_layers,
     get_nominal_dbu,
     get_unchecked_rules,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
+from .decks.unmodeled_notes import unmodeled_coverage
 from .drc_attribution import attribute_to_instance as _attribute_to_instance
 from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
@@ -104,11 +105,10 @@ from .drc_layer_selection import (
     selection_empties_every_top_cell,
 )
 from .drc_report_check import (
-    drc_rerun_result,
-    recorded_negative_control_kwargs,
     report_checks,
     resolve_report_deck,
 )
+from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .drc_violation_cap import cap_report_violations, source_cell_rollup
@@ -244,7 +244,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     (user-authored input, never emitted by this tool) -- when one *is*
     present, ``cli/drc_cmd.py`` checks it against :data:`REQUEST_SCHEMA`.
     """
-    request = _load_request_json(request_path, DrcError)
+    request = load_request_json(request_path, DrcError)
     return _validate_request_shape(request, "request file")
 
 
@@ -2024,7 +2024,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         **implant_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
         "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
-        "unmodeled_rules": get_unmodeled_rules(deck_name),
+        **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
         # Shared coverage rollup used by klt signoff (#1996).
         **build_check_coverage(
             checked=sorted(rules_checked),
@@ -2198,7 +2198,7 @@ def run_drc(
                 ],
                 "marker_blind_layers_in_stream": ["<layer>/<datatype>", ...],
                 "deck_scope": [<scope identifier>, ...],
-                "unmodeled_rules": [<official rule id>, ...],
+                "unmodeled_rules": [<official rule id>, ...],  # + unmodeled_notes
                 "nothing_checked": bool,
                 "nothing_checked_reasons": [<reason code>, ...],
                 "approximated_rules": [
@@ -2480,12 +2480,9 @@ def run_drc(
     )
     state = _DrcState()
 
-    # Issue #2768: a rule left out of a `--rules` subset is never dispatched
-    # -- not run-and-filtered (see `_dispatched_rules`). It is recorded
-    # separately from `rules_skipped` (absent-layer skips) so the omission
-    # cannot be reclassified as inapplicable work.
-    for rule in _dispatched_rules(setup.deck, setup.omitted_ids):
-        _evaluate_rule(rule, setup, state)
+    # Deck order, timed per rule (`drc_rule_progress`, #8307); a `--rules`
+    # omission never reaches the loop (#2768, see `run_rules`).
+    _run_rules(_dispatched_rules(setup.deck, setup.omitted_ids), setup, state)
 
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
@@ -2514,34 +2511,34 @@ def drc_exit_code(report: dict[str, Any]) -> int:
 
 
 def check_drc_report(
-    report_path: str, *, input_path: str | None = None, deck_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    deck_path: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt drc --check`` (cheap mode, issue #1106): verify a previously
     committed ``klt drc --format json`` report at ``report_path`` still
-    reproduces, without re-running the DRC engine at all.
+    reproduces, without re-running the DRC engine.
 
     Re-hashes the input layout stream (``committed["file"]``) and the deck
-    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins) and
-    compares each against the ``sha256:``-prefixed digest already recorded
-    in its own ``provenance.input.content_hash``/``provenance.deck
-    .content_hash`` -- reusing :func:`klayout_tools._provenance
-    .sha256_file`/its internal ``sha256:``-prefixing convention, never
-    reimplementing hashing (see ``_provenance.py``). Returns the shared
-    ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result`: ``status:
-    "match"`` when both hashes agree, ``"drifted"`` (naming which one moved)
-    otherwise. A recorded hash that is itself ``None`` (a report predating
-    issue #331, before ``provenance.input``/``deck.content_hash`` existed)
-    never counts as a match -- see
-    :func:`klayout_tools._report_verify.hash_check`'s docstring.
-
-    Raises :class:`DrcError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins; a
+    ``$PDK_ROOT/`` deck token expands against ``pdk_root`` = ``--pdk-root``
+    first, issue #8493) and compares each against the ``sha256:`` digest
+    recorded in ``provenance.input.content_hash``/``provenance.deck
+    .content_hash`` (:func:`klayout_tools._report_verify.hash_check`; a
+    ``None`` recorded hash never matches). Returns the shared ``--check``
+    payload of :func:`~klayout_tools._report_verify.build_check_result`:
+    ``status: "match"`` or ``"drifted"`` (naming which hash moved). Raises
+    :class:`DrcError` for a missing/unparseable committed report.
     """
     committed = _load_committed_report(report_path, DrcError)
     checks = report_checks(
-        committed, report_path=report_path, input_path=input_path, deck_path=deck_path
+        committed,
+        report_path=report_path,
+        input_path=input_path,
+        deck_path=deck_path,
+        pdk_root=pdk_root,
     )
     if not checks:
         raise DrcError(
@@ -2570,32 +2567,34 @@ def rerun_drc_report(
     resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
-    :func:`klayout_tools.drc_report_check.drc_rerun_result`. Its
-    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, including
-    ``provenance.klayout_module_version``, the host-local binary path and SHA-256,
-    and ``repeat``. Native output and retained files (``deck_output`` and
-    ``deck_artifacts``) are excluded because paths and timings vary between runs.
-    ``status: "drifted"`` reports other differences, including violations
-    and the input content hash, which ``--check`` also verifies.
+    :func:`~klayout_tools.drc_rerun_replay.rerun_result` (a portable committed
+    report, issue #8986, gets a likewise-rewritten fresh one first), whose
+    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile versions, the host-local binary
+    and hash, ``repeat`` and native output. ``status: "drifted"`` reports every
+    other difference, violations and the input content hash ``--check`` verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
     report missing ``file``/``deck`` to rerun, or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
 
-    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK.
-    Without them, replay uses the recorded variant. For a native 3LM run
-    originally given an explicit root, replay recovers that install from
-    the deck path. Other runs use the usual root search. A report with no
-    recorded PDK or override keeps null PDK provenance, even with ``$PDK`` set.
+    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
+    ``--pdk-root`` also places a ``$PDK_ROOT/`` deck token first (issue
+    #8493), ahead of the recorded variant's install and the host's own roots.
+    Without flags, replay uses the recorded variant. For a native 3LM run
+    originally given an explicit root, replay recovers that install from the
+    deck path; other runs use the usual root search. A report with no recorded
+    PDK or override keeps null PDK provenance, even with ``$PDK`` set.
     """
     # Replay helpers live in `.drc_rerun_replay` (this module's size
     # ceiling), function-level like the `drc_klayout_engine` import below.
     from .drc_rerun_replay import (
         _recorded_rule_selectors,
         _recorded_tile,
-        _recorded_top,
         _rerun_pdk_selection,
         recorded_native_deck_vars,
+        recorded_waivers_file,
+        rerun_result,
+        shared_rerun_kwargs,
     )
 
     committed = _load_committed_report(report_path, DrcError)
@@ -2618,11 +2617,11 @@ def rerun_drc_report(
         raise DrcError(
             "--deck-file cannot be combined with --check --rerun on a curated report"
         )
-    top = _recorded_top(committed)
+    shared_kwargs = shared_rerun_kwargs(committed, report_path)
     eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
         # Issue #5709: same resolver as --check (override, recorded, packaged).
-        deck, missing = resolve_report_deck(committed, deck_path)
+        deck, missing = resolve_report_deck(committed, deck_path, pdk_root)
         if missing is not None:
             raise DrcError(
                 f"deck not found: {missing['resolved']} (packaged name "
@@ -2642,13 +2641,12 @@ def rerun_drc_report(
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
-            top=top,
             allow_deck_errors=bool(committed.get("engine_deck_errors")),
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             **_rerun_assertion_kwargs(committed),
             **native_kwargs,
-            **recorded_negative_control_kwargs(committed),
+            **shared_kwargs,
         )
     else:
         # Issue #2768: a committed `--rules` subset replays its own recorded
@@ -2658,18 +2656,16 @@ def rerun_drc_report(
         fresh = run_drc(
             file_path,
             deck,
-            top=top,
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             rules=_recorded_rule_selectors(committed),
             # Issue #3483: replay the waivers the committed report applied.
-            waivers_file=get_path(committed, ("provenance", "waivers", "file")),
+            waivers_file=recorded_waivers_file(committed, report_path),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
-            **recorded_negative_control_kwargs(committed),  # issue #8217
+            **shared_kwargs,
         )
-
-    return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
+    return rerun_result(report_path, committed, fresh, file_path, pdk_root)
 
 
 def _run_check(
@@ -3488,10 +3484,9 @@ def _run_tap_distance_check(
     layer_names: dict[tuple[int, int], str],
 ) -> list[dict[str, Any]] | None:
     """``check="tap_distance"`` (issue #3607): gf180mcu ``DF.13`` / ``DF.14``,
-    a ``klayout.db.Region`` translation of the upstream operation sequence
-    (``docs/design/gf180mcu-comp-checks-spike.md`` sections 3 and 7; ported
-    from ``tests/helpers/gf180mcu_comp_spike.py``'s
-    ``evaluate_port_upstream_clip``).
+    a ``klayout.db.Region`` translation of the upstream operation sequence.
+    See ``docs/design/gf180mcu-comp-checks-spike.md`` for the derivations
+    and the DF.13 well-clip correction (D2).
 
     Evaluated flat per top cell on merged regions. Every layer other than the
     checked ``comp`` is read as an *empty* region when absent, so zero taps
@@ -3540,11 +3535,9 @@ def _run_tap_distance_check(
             continue
         any_checked = True
         if spec.well_domain == "inside":
-            # Upstream clips every growth step with the *raw* `nwell`, not
-            # `all_nwell` (spike discrepancy D2); reproduced faithfully.
             reach = tap
             for _ in range(steps):
-                reach = reach.sized(step, 1).merged() & nwell
+                reach = reach.sized(step, 1).merged() & all_nwell
             violating = active.not_interacting(reach)
         else:
             candidates = active.not_interacting(tap.sized(distance, 0))

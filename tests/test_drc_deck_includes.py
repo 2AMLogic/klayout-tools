@@ -37,7 +37,7 @@ def _stub_klayout_passing_git_through(monkeypatch):
     ``provenance.deck.tree.release``, which the blanket stub cannot answer."""
     real_run = subprocess.run
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[0] == "git":
             return real_run(
                 cmd, capture_output=capture_output, text=text, timeout=timeout

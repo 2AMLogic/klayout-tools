@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,8 +39,6 @@ def _init_report(tmp_path, monkeypatch, *, home_init=None, options=None, **kw):
 
 
 def _sha(text):
-    import hashlib
-
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -126,6 +125,95 @@ def test_ngspice_init_env_null_for_xyce_and_runner_offhost():
     ) == {"source": "runner", "lines": None, "sha256": None}
 
 
+# Issue #8975: the two warnings name the ambient init file as `~/.spiceinit`,
+# never as the expanded `$HOME` -- stderr is saved beside a run's report.
+
+
+def _home_with_init(monkeypatch, tmp_path):
+    home = tmp_path / "fakehome-xyz"
+    home.mkdir()
+    (home / ".spiceinit").write_text("set wnflag=1\n")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def test_warning_for_inherited_init_shows_the_home_as_tilde(tmp_path, monkeypatch):
+    from klayout_tools import sim_spiceinit
+
+    home = _home_with_init(monkeypatch, tmp_path)
+    message = sim_spiceinit.warning_for(
+        {"source": "home", "lines": None, "sha256": "sha256:00"}
+    )
+
+    assert message is not None
+    assert "this run reads the ambient init file ~/.spiceinit " in message
+    assert str(home) not in message
+
+
+@pytest.mark.parametrize("source", ["request", "thread_pin"])
+@pytest.mark.parametrize("home_init", ["set wnflag=1\n", ""])
+def test_warning_for_written_init_shows_the_home_as_tilde(
+    tmp_path, monkeypatch, source, home_init
+):
+    """Both sources that make klt write its own file get the ``replaces``
+    warning; an empty home file counts as present, as it does for ngspice."""
+    from klayout_tools import sim_spiceinit
+
+    home = _home_with_init(monkeypatch, tmp_path)
+    (home / ".spiceinit").write_text(home_init)
+    message = sim_spiceinit.warning_for(
+        {"source": source, "lines": ["set num_threads=1"], "sha256": "sha256:00"}
+    )
+
+    assert message is not None
+    assert (
+        "replaces (does not merge with) the ambient init file ~/.spiceinit;" in message
+    )
+    assert str(home) not in message
+
+
+def test_warning_for_written_init_without_a_home_file_is_silent(tmp_path, monkeypatch):
+    from klayout_tools import sim_spiceinit
+
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome-xyz"))
+
+    assert (
+        sim_spiceinit.warning_for(
+            {"source": "request", "lines": ["set wnflag=1"], "sha256": "sha256:00"}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, "this run reads the ambient init file ~/.spiceinit "),
+        (
+            {"threads_per_worker": 1},
+            "replaces (does not merge with) the ambient init file ~/.spiceinit;",
+        ),
+        (
+            {"ngspice_init": ["set ngbehavior=hsa"]},
+            "replaces (does not merge with) the ambient init file ~/.spiceinit;",
+        ),
+    ],
+    ids=["inherited", "thread_pin", "request"],
+)
+def test_ngspice_init_warnings_never_print_the_expanded_home(
+    tmp_path, monkeypatch, capsys, options, expected
+):
+    report = _init_report(
+        tmp_path, monkeypatch, home_init="set wnflag=1\n", options=options
+    )
+
+    assert report["environment"]["ngspice_init"]["source"] != "none"
+    err = capsys.readouterr().err
+    assert err.count("klt: warning:") == 1
+    assert expected in err
+    assert str(tmp_path / "home") not in err
+
+
 # Issue #6047: the fail-fast probe reads the same init file as the corners.
 
 
@@ -143,12 +231,15 @@ def test_ngspice_init_env_null_for_xyce_and_runner_offhost():
         ),
         # Pin resolves to None: no probe-dir file, behaviour unchanged.
         ("local", {}, {}, None),
-        # A declared init still follows the pin line, as for the corners.
+        # User lines follow the pin, including repeated overrides and UTF-8.
         (
             "local",
             {},
-            {"threads_per_worker": 1, "ngspice_init": ["set wnflag=1"]},
-            "set num_threads=1\nset wnflag=1\n",
+            {
+                "threads_per_worker": 1,
+                "ngspice_init": ["* café", "set num_threads=2", "set num_threads=2"],
+            },
+            "set num_threads=1\n* café\nset num_threads=2\nset num_threads=2\n",
         ),
     ],
 )
@@ -182,8 +273,12 @@ def test_fail_fast_probe_spiceinit_matches_corner_pin(
         assert not probe_init.exists()
         assert not corner_init.exists()
     else:
-        assert probe_init.read_text() == expected
-        assert probe_init.read_text() == corner_init.read_text()
+        corner_bytes = corner_init.read_bytes()
+        assert corner_bytes == expected.encode("utf-8")
+        assert probe_init.read_bytes() == corner_bytes
+        assert report["environment"]["ngspice_init"]["sha256"] == (
+            "sha256:" + hashlib.sha256(corner_bytes).hexdigest()
+        )
 
 
 @pytest.mark.parametrize(

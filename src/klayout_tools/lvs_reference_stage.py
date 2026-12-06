@@ -15,6 +15,7 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_flatten import root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
+from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
 
 
@@ -60,6 +61,7 @@ def _read_reference_stage(
     power_only_pruning_warnings: list[dict[str, Any]],
     combine_per_circuit_warnings: list[dict[str, Any]],
     preparation: _GateLevelPreparation | None = None,
+    layout_abstracted_cells: list[dict[str, Any]] | None = None,
 ) -> _ReferenceStage:
     """Read the reference netlist and apply its pre-compare conversions
 
@@ -241,7 +243,19 @@ def _read_reference_stage(
             reference_netlist,
             reference_pin_orders,
             expected_nets=opts.power_connectivity_expected_nets,
+            domains=opts.power_connectivity_domains,
             layout_abstraction=opts.layout_abstraction,
+            layout_netlist_path=(
+                _lvs.resolve_relative(layout_spec["netlist"], request_dir)
+                if "netlist" in layout_spec
+                else None
+            ),
+            layout_abstracted_cells=layout_abstracted_cells,
+            # Issue #8325: called only when `expected_nets` names a
+            # substrate-layer LEF pin -- a flat extraction of the same GDS.
+            substrate_bulk=lambda: layout_substrate_bulk(
+                layout_spec, request_dir, opts
+            ),
         )
         # Issue #1622 (layout side) / #2244 (reference side, symmetric): a
         # `klt place-and-route` `verilog_path` reference never instantiates a

@@ -1,10 +1,29 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:10:42.802380+00:00",
+  "generated_at": "2026-12-03T01:21:54.188601+00:00",
   "slug": "sg13g2-dll",
   "name": "Sg13G2 Dll",
   "description": "Delay-locked loop on IHP SG13G2 \u2014 2AM Logic canary block",
   "pdk": "sg13g2",
+  "layer_count": 11,
+  "cell_count": 15,
+  "instance_count": 14,
+  "layout_file": "cp.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "Activ.drawing": "renders/1_0.png",
+    "GatPoly.drawing": "renders/5_0.png",
+    "Cont.drawing": "renders/6_0.png",
+    "nSD.drawing": "renders/7_0.png",
+    "Metal1.drawing": "renders/8_0.png",
+    "Metal2.drawing": "renders/10_0.png",
+    "Metal2.text": "renders/10_25.png",
+    "pSD.drawing": "renders/14_0.png",
+    "Via1.drawing": "renders/19_0.png",
+    "NWell.drawing": "renders/31_0.png",
+    "layer_99_50": "renders/99_50.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "spec_summary": {
     "rows": [
       {
@@ -71,9 +90,9 @@
   },
   "source": {
     "repo": "2AMLogic/sg13g2-dll",
-    "ref": "2d9b4ac3d45e73d005bce6d5727c1cb18881f6d3",
-    "path": "."
+    "ref": "9746cbefb0b26f143e13af49719806719c181d25",
+    "path": "layout/cp/cp.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

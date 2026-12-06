@@ -17,30 +17,52 @@ from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
     get_path,
     hash_check,
+    resolve_committed_path,
     strip_path_patterns,
 )
 from ._report_verify_hints import deck_not_found_entry, input_hash_check
 from .decks import deck_source_path
 from .evidence_canonicalize import rerun_result_for
+from .pdk import PdkNotFoundError, find_pdk
+from .pdk_root_token import is_pdk_root_token
 
 
-def recorded_negative_control_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
+def recorded_negative_control_kwargs(
+    committed: dict[str, Any], report_path: str | None = None
+) -> dict[str, Any]:
     """Read the inputs needed to run the saved report's control again.
 
     A recorded control whose file is absent on this host raises
     :class:`klayout_tools.drc.DrcError` naming it as the recorded negative
     control (issue #8217) -- never the engines' generic ``file not found``,
     which on a rerun could be read as the layout itself going missing.
+
+    ``file`` is read in both shapes a report carries (issue #8986): a path
+    string, as every default report writes it; or the ``{path, scope}``
+    envelope of a ``portable_paths`` report, which ``report_path`` (the
+    committed report's own location) resolves exactly as ``file`` itself is
+    -- a ``scope: "repo"`` path against that report's repository. An
+    ``external``/``absent`` envelope names no path and is refused by name.
     """
     control = committed.get("negative_control")
     if control is None:
         return {}
     from .drc import DrcError
 
-    path = get_path(control, ("file",))
+    recorded = get_path(control, ("file",))
+    path = resolve_committed_path(recorded, report_path=report_path)
     categories = get_path(control, ("expected_categories",))
     if not isinstance(path, str) or not path:
-        raise DrcError("recorded negative_control.file must be a non-empty path")
+        unlocatable = (
+            f" that resolves on this host: the report records {recorded}, "
+            "which names no path on this host (a control outside every "
+            "repository is not locatable from a committed report)"
+            if isinstance(recorded, dict)
+            else ""
+        )
+        raise DrcError(
+            "recorded negative_control.file must be a non-empty path" + unlocatable
+        )
     if not isinstance(categories, list) or not all(
         isinstance(c, str) for c in categories
     ):
@@ -74,8 +96,42 @@ def _packaged_deck_path(name: Any) -> str | None:
     return candidate if os.path.isfile(candidate) else None
 
 
+def pdk_token_roots(
+    committed: dict[str, Any], pdk_root: str | None = None
+) -> list[str]:
+    """Install roots a committed report's ``$PDK_ROOT/`` deck token expands
+    against, in order (issue #8493): the verifying invocation's own
+    ``--pdk-root``, then the install :func:`klayout_tools.pdk.find_pdk`
+    resolves for the variant ``provenance.pdk`` names. The host's own
+    ``$PDK_ROOT``/store candidates follow inside
+    :func:`~klayout_tools._report_verify.resolve_committed_path`."""
+    roots = [os.path.abspath(os.path.expanduser(pdk_root))] if pdk_root else []
+    name = get_path(committed, ("provenance", "pdk", "name"))
+    if isinstance(name, str):
+        try:
+            roots.append(find_pdk(variant=name)["root"])
+        except PdkNotFoundError:
+            pass
+    return roots
+
+
+def _deck_on_this_host(
+    committed: dict[str, Any], deck: str, pdk_root: str | None
+) -> str | None:
+    """A ``$PDK_ROOT/`` deck token placed on this host (``None`` when no root
+    can place it); any other recorded deck path is returned as recorded."""
+    if not is_pdk_root_token(deck):
+        return deck
+    placed = resolve_committed_path(
+        deck, pdk_roots=pdk_token_roots(committed, pdk_root)
+    )
+    return None if is_pdk_root_token(placed) else placed
+
+
 def resolve_report_deck(
-    committed: dict[str, Any], deck_override: str | None = None
+    committed: dict[str, Any],
+    deck_override: str | None = None,
+    pdk_root: str | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """The deck path a committed ``klt drc`` report is verified against, plus
     a ``deck_not_found`` diagnostic when nothing resolves (issues #1106,
@@ -91,28 +147,47 @@ def resolve_report_deck(
     ``deck_not_found`` diagnostic, never a silent ``None`` hash; (2) the
     report's own ``deck`` -- for ``--engine curated`` a deck *name*
     resolved to its module source via :func:`deck_source_path`, for
-    ``--engine klayout`` the producing host's script path -- when it
-    exists; (3) ``provenance.deck.name`` against the packaged
-    ``klayout_tools.decks`` scripts (``klayout`` engine only). Returns
-    ``(None, diagnostic)`` when none resolves; the check then fails
-    (never skips).
+    ``--engine klayout`` the producing host's script path, or since #8493 its
+    ``$PDK_ROOT/<relative>`` token placed on this host (:func:`pdk_token_roots`,
+    then the host's own roots) -- when it exists; (3) ``provenance.deck.name``
+    against the packaged ``klayout_tools.decks`` scripts (``klayout`` engine
+    only). Returns ``(None, diagnostic)`` when none resolves; the check then
+    fails (never skips), the diagnostic's ``resolved`` naming the path looked
+    for and its ``recorded`` the token when that is what the report carries.
     """
     if deck_override is not None and committed.get("engine") == "klayout":
         if os.path.isfile(deck_override):
             return deck_override, None
         return None, deck_not_found_entry(deck_override, None, override=True)
-    deck = committed.get("deck")
-    if deck is None:
+    recorded = committed.get("deck")
+    if recorded is None:
         return None, None
     if committed.get("engine") != "klayout":
-        return deck_source_path(deck), None
-    if os.path.exists(deck):
+        return deck_source_path(recorded), None
+    deck = _deck_on_this_host(committed, recorded, pdk_root)
+    if deck is not None and os.path.exists(deck):
         return deck, None
     name = get_path(committed, ("provenance", "deck", "name"))
     packaged = _packaged_deck_path(name)
     if packaged is not None:
         return packaged, None
-    return None, deck_not_found_entry(deck, name)
+    diagnostic = deck_not_found_entry(recorded, name, resolved=deck)
+    if is_pdk_root_token(recorded):
+        diagnostic["hint"] = (
+            "point $PDK_ROOT or --pdk-root at the PDK install holding the deck, "
+            "or pass --deck-file <path to the deck script> to verify against it"
+        )
+    return None, diagnostic
+
+
+def resolve_recorded_deck_path(
+    committed: dict[str, Any], deck: Any, pdk_root: str | None = None
+) -> Any:
+    """A committed report's ``deck`` leaf placed on this host (issue #8493):
+    the expanded path for a ``$PDK_ROOT/`` token, any other value unchanged."""
+    if not isinstance(deck, str):
+        return deck
+    return _deck_on_this_host(committed, deck, pdk_root)
 
 
 def _report_hash_checks(
@@ -122,11 +197,12 @@ def _report_hash_checks(
     input_path: str | None,
     prefix: str,
     deck_path: str | None = None,
+    pdk_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """The per-report hash checks behind :func:`check_drc_report`, for one
     single-engine report (``prefix`` is prepended to each ``field``; empty for
     a top-level report, ``reports.<engine>.`` for a crosscheck side)."""
-    resolved_deck, deck_missing = resolve_report_deck(committed, deck_path)
+    resolved_deck, deck_missing = resolve_report_deck(committed, deck_path, pdk_root)
     deck_check = hash_check(
         f"{prefix}provenance.deck.content_hash",
         get_path(committed, ("provenance", "deck", "content_hash")),
@@ -136,6 +212,8 @@ def _report_hash_checks(
     )
     if deck_missing is not None:
         deck_check["deck_not_found"] = deck_missing
+    if resolved_deck is not None and is_pdk_root_token(committed.get("deck")):
+        deck_check["resolved"] = resolved_deck
     checks = [
         # Issue #6466: an echoed `file` naming no existing file carries the
         # same additive `input_not_found` block `klt lvs --check` attaches.
@@ -157,7 +235,9 @@ def _report_hash_checks(
             hash_check(
                 f"{prefix}provenance.waivers.content_hash",
                 get_path(committed, ("provenance", "waivers", "content_hash")),
-                content_hash(waivers_file),
+                content_hash(
+                    resolve_committed_path(waivers_file, report_path=report_path)
+                ),
             )
         )
     checks.extend(prelude_checks(committed, prefix))
@@ -182,6 +262,7 @@ def report_checks(
     report_path: str,
     input_path: str | None,
     deck_path: str | None,
+    pdk_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every hash check behind ``klt drc --check`` for ``committed``.
 
@@ -189,9 +270,10 @@ def report_checks(
     under ``reports.<engine>``; each is checked with the same logic, fields
     prefixed with the engine. ``deck_path`` (``--deck-file``) on a curated
     single-engine report raises :class:`klayout_tools.drc.DrcError` (issue
-    #6070). A null native side (engine failed / unavailable)
-    is skipped, never reported as drift. Returns ``[]`` for a crosscheck
-    envelope with no embedded report (the caller raises).
+    #6070); ``pdk_root`` (``--pdk-root``, issue #8493) is the first root a
+    ``$PDK_ROOT/`` deck token expands against. A null native side (engine
+    failed / unavailable) is skipped, never reported as drift. Returns ``[]``
+    for a crosscheck envelope with no embedded report (the caller raises).
     """
     if committed.get("mode") != "crosscheck":
         if deck_path is not None and committed.get("engine") != "klayout":
@@ -207,6 +289,7 @@ def report_checks(
             report_path=report_path,
             input_path=input_path,
             deck_path=deck_path,
+            pdk_root=pdk_root,
             prefix="",
         )
     reports = committed.get("reports")
@@ -221,6 +304,7 @@ def report_checks(
                     report_path=report_path,
                     input_path=input_path,
                     deck_path=deck_path,
+                    pdk_root=pdk_root,
                     prefix=f"reports.{engine}.",
                 )
             )

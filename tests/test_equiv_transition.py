@@ -9,7 +9,9 @@ equal for every shared state and input. These tests pin the soundness edges
 the issue names with real Yosys -- a found model is never a mismatch verdict,
 a register-input fault is reported even when present outputs agree, a
 re-encoded state machine stays unestablished -- and the driver's fallbacks
-with a fake one.
+with a fake one. The fake also kills stage 1 (issue #8204): a stage-1
+process timeout still gets the transition proof on its own full budget, and
+only a proof is a verdict.
 """
 
 from __future__ import annotations
@@ -22,11 +24,13 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv
+from klayout_tools._report_verify import strip_keys
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_transition import (
     ANALYSIS_JSON,
     ANALYSIS_SCRIPT,
     PROOF_SCRIPT,
+    TransitionOutcome,
     _classify,
     run_transition_check,
 )
@@ -189,9 +193,11 @@ def test_resume_reproves_the_same_public_verdict(tmp_path):
 
     assert record["classification"] == "unproven_cells"
     assert resumed["resume"]["resumed_stage"] == 1
-    for key, value in control.items():
-        if key != "elapsed_s":
-            assert resumed[key] == value, key
+    # Wall-clock bookkeeping is dropped by key name at every depth, the way
+    # the `--rerun` diff drops it: the transition stage's own `elapsed_s`
+    # (#8204) differs between the two re-proofs like the envelope's does.
+    run_scoped = equiv.RERUN_BOOKKEEPING_KEYS
+    assert strip_keys(resumed, run_scoped) == strip_keys(control, run_scoped)
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
@@ -285,6 +291,12 @@ _DESIGN = {
     }
 }
 
+#: The sequential engine's own stage scripts, by file name: the stage-1
+#: script a ``kill_stage1`` fake answers with a timeout, and the stage-2
+#: script that must never be requested once stage 1 timed out.
+STAGE1_SCRIPT = "equiv_seq_stage1.ys"
+STAGE2_SCRIPT = "equiv_seq_stage2.ys"
+
 _FAIL_TABLE = """\
 SAT proof finished - model found: FAIL!
 
@@ -299,25 +311,37 @@ End of script.
 
 class _FakeYosys:
     """Answers the analysis script by writing the canned design export and
-    the proof script with a canned stdout -- or kills either on request."""
+    the proof script with a canned stdout -- or kills either on request.
+    ``kill_stage1`` (issue #8204) also answers the sequential engine's own
+    stage-1 script, as a process timeout; any other stage script is a test
+    failure, since stage 2 must never follow a stage-1 timeout."""
 
     def __init__(
         self,
         proof_stdout: str,
         *,
+        design: dict = _DESIGN,
         kill: str | None = None,
         write_design: bool = True,
         fail_analysis: bool = False,
+        kill_stage1: bool = False,
     ) -> None:
         self.proof_stdout = proof_stdout
+        self.design = design
         self.kill = kill
         self.write_design = write_design
         self.fail_analysis = fail_analysis
+        self.kill_stage1 = kill_stage1
         self.scripts: list[str] = []
+        self.budgets: dict[str, float] = {}
 
     def __call__(self, script_path: str, timeout_s: float, binary: str = "yosys"):
         name = Path(script_path).name
         self.scripts.append(name)
+        self.budgets[name] = timeout_s
+        if name == STAGE1_SCRIPT:
+            assert self.kill_stage1, "this fake answers stage 1 only by killing it"
+            return equiv._YosysRunResult(True, None, "", "", 0.5)
         if name == ANALYSIS_SCRIPT:
             if self.kill == "analysis":
                 return equiv._YosysRunResult(True, None, "", "", 0.5)
@@ -326,7 +350,7 @@ class _FakeYosys:
             if self.write_design:
                 self._write_design(script_path)
             return equiv._YosysRunResult(False, 0, "", "", 0.5)
-        assert name == PROOF_SCRIPT
+        assert name == PROOF_SCRIPT, f"stage 2 must never run here: {name}"
         if self.kill == "proof":
             return equiv._YosysRunResult(True, None, "", "", 0.5)
         return equiv._YosysRunResult(False, 0, self.proof_stdout, "", 0.5)
@@ -335,7 +359,7 @@ class _FakeYosys:
         with open(script_path, encoding="utf-8") as handle:
             line = next(ln for ln in handle if ln.startswith("write_json "))
         Path(line.split(maxsplit=1)[1].strip()).write_text(
-            json.dumps(_DESIGN), encoding="utf-8"
+            json.dumps(self.design), encoding="utf-8"
         )
 
 
@@ -349,8 +373,8 @@ def _side(source: str) -> dict:
     }
 
 
-def _run(tmp_path: Path, fake: _FakeYosys) -> dict:
-    outcome = run_transition_check(
+def _run_outcome(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
+    return run_transition_check(
         gold=_side("gold.v"),
         gate=_side("gate.v"),
         port_map={},
@@ -359,63 +383,96 @@ def _run(tmp_path: Path, fake: _FakeYosys) -> dict:
         yosys_binary="yosys",
         run_yosys=fake,
     )
-    return outcome.block
+
+
+def _run(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
+    outcome = _run_outcome(tmp_path, fake)
+    # The block carries the outcome's own elapsed time (issue #8204), so a
+    # caller can split a run's total between its stages.
+    assert outcome.block["elapsed_s"] == outcome.elapsed_s
+    return outcome
 
 
 def test_driver_reports_a_proven_outcome(tmp_path):
-    block = _run(
+    outcome = _run(
         tmp_path, _FakeYosys("SAT proof finished - no model found: SUCCESS!\n")
     )
+    block = outcome.block
 
     assert block["status"] == "proven"
+    assert block["elapsed_s"] == 1.0
     assert block["registers"] == {"gold": 1, "gate": 1, "mapped": 1}
     assert block["compared"] == {"output_bits": 1, "register_input_bits": 2}
     assert block["mapping"] == [{"names": ["q[0]", "state[0]"], "type": "$_DFF_P_"}]
+    assert block["reason"] is None
     assert (tmp_path / ANALYSIS_JSON).is_file()
+    assert outcome.terminal_diagnostic() == outcome.diagnostic
 
 
 def test_driver_turns_a_found_model_into_not_proven(tmp_path):
-    block = _run(tmp_path, _FakeYosys(_FAIL_TABLE))
+    outcome = _run(tmp_path, _FakeYosys(_FAIL_TABLE))
+    block = outcome.block
 
     assert block["status"] == "not_proven"
+    assert block["elapsed_s"] == 1.0
     assert block["violations"] == ["reg.q[0].D"]
     assert "reg.q[0].D" in block["reason"]
     assert block["mapping"] is not None
 
 
 @pytest.mark.parametrize(
-    ("fake", "status", "fragment"),
+    ("fake", "status", "fragment", "elapsed_s"),
     [
         (
             _FakeYosys("", kill="analysis"),
             "inconclusive",
             "analysis did not complete within 60.0s",
+            0.5,
         ),
-        (_FakeYosys("", fail_analysis=True), "unsupported", "ERROR: boom"),
-        (_FakeYosys("", write_design=False), "inconclusive", "no readable design JSON"),
+        (_FakeYosys("", fail_analysis=True), "unsupported", "ERROR: boom", 0.5),
+        (
+            _FakeYosys("", write_design=False),
+            "inconclusive",
+            "no readable design JSON",
+            0.5,
+        ),
         (
             _FakeYosys("SAT proof finished - model found: FAIL!\n", kill="proof"),
             "inconclusive",
             "proof did not complete within",
+            1.0,
         ),
         (
             _FakeYosys("Interrupted SAT solver: TIMEOUT!\n"),
             "inconclusive",
             "SAT solver hit its own --timeout",
+            1.0,
         ),
         (
             _FakeYosys("gibberish\n"),
             "inconclusive",
             "could not determine a SAT proof verdict",
+            1.0,
         ),
     ],
 )
-def test_driver_falls_back_from_every_failure(tmp_path, fake, status, fragment):
-    block = _run(tmp_path, fake)
+def test_driver_falls_back_from_every_failure(
+    tmp_path, fake, status, fragment, elapsed_s
+):
+    outcome = _run(tmp_path, fake)
+    block = outcome.block
 
     assert block["status"] == status
+    assert block["elapsed_s"] == elapsed_s
     assert fragment in block["reason"]
     assert block["violations"] is None
+    terminal = outcome.terminal_diagnostic()
+    assert terminal["code"] == f"equiv_transition_{status}"
+    assert terminal["severity"] == outcome.diagnostic["severity"]
+    assert fragment in terminal["message"]
+    assert terminal["message"].endswith(
+        "Stage 2 was skipped after the stage 1 timeout."
+    )
 
 
 def test_classify_reads_the_violated_bits_off_the_model_table():

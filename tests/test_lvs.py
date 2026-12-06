@@ -6845,7 +6845,7 @@ def test_combine_devices_safely_exhausts_bounded_retry_budget(monkeypatch):
     safely` retries up to (and no more than) `max_attempts` times -- exactly
     `_COMBINE_DEVICES_MAX_ATTEMPTS` calls to `combine_devices()`, not an
     unbounded loop -- before degrading gracefully, and the resulting warning
-    discloses the attempt count (issue #1185)."""
+    discloses the attempt count (issue #1185) and the remedy (issue #8977)."""
     import klayout.db as kdb
 
     call_count = 0
@@ -6863,8 +6863,8 @@ def test_combine_devices_safely_exhausts_bounded_retry_budget(monkeypatch):
     assert call_count == lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS
     assert warning["category"] == lvs.CATEGORY_DEVICE_COMBINE_INCOMPLETE
     assert warning["severity"] == "warning"
-    assert str(lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS) in warning["description"]
-    assert "attempts" in warning["description"]
+    assert f"after {call_count} attempts" in warning["description"]
+    assert "options.combine_devices_max_attempts" in warning["description"]
 
 
 def test_combine_devices_safely_max_attempts_is_configurable(monkeypatch):
@@ -7682,12 +7682,12 @@ def test_run_lvs_bjt_combine_unaffected_when_klayout_accumulates_correctly(tmp_p
 
 def test_parse_combine_devices_max_attempts_defaults_to_module_constant():
     """Omitting `options.combine_devices_max_attempts` resolves to the
-    unchanged pre-#1412 default (`_COMBINE_DEVICES_MAX_ATTEMPTS`, `5`)."""
+    default (`_COMBINE_DEVICES_MAX_ATTEMPTS`): `25` since issue #8977, was `5`."""
     assert (
         lvs._parse_combine_devices_max_attempts({})
         == lvs_combine._COMBINE_DEVICES_MAX_ATTEMPTS
     )
-    assert lvs._parse_combine_devices_max_attempts({"combine_devices": True}) == 5
+    assert lvs._parse_combine_devices_max_attempts({"combine_devices": True}) == 25
 
 
 def test_parse_combine_devices_max_attempts_honors_explicit_value():
@@ -12596,18 +12596,14 @@ def test_build_device_binding_map_derived_fallback_shape():
         "pfet_05v0",
         "nfet_06v0",
         "pfet_06v0",
-        # Drain-extended LDMOS (issue #4570) -- curated in `pdk_models.py`.
-        "nfet_10v0_asym",
+        "nfet_06v0_nvt",
+        "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
-        "ppolyf_u_1k",
-        "ppolyf_u_2k",
-        "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
-        "rm1",
-        "rm2",
-        "rm3",
+        *(f"ppolyf_u_{v}" for v in ("1k", "2k", "3k")),
+        *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
+        *(f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")),
+        *(f"rm{level}" for level in range(1, 5)),  # #1640, #8354: curated
         "tm6k",
         "tm9k",
         "tm11k",
@@ -12636,13 +12632,13 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__pfet_g5v0d10v5",
         # Native-Vt 5V NMOS via marker combination (issue #3599).
         "sky130_fd_pr__nfet_05v0_nvt",
-        "sky130_fd_pr__nfet_01v8_lvt",
-        "sky130_fd_pr__pfet_01v8_lvt",
+        *(f"sky130_fd_pr__{m}_01v8_lvt" for m in ("nfet", "pfet")),
+        "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
+        *(f"sky130_fd_pr__special_{m}" for m in ("nfet_01v8", "pfet_01v8_hvt")),
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",
-        # Fixed-width wrapper family (issue #2459) -- curated, not derived
-        # (see `_RESISTOR_FIXED_WIDTH_TABLE`), like the flavours above.
+        # Fixed-width wrappers come from _RESISTOR_FIXED_WIDTH_TABLE (#2459).
         "sky130_fd_pr__res_high_po_0p35",
         "sky130_fd_pr__res_high_po_0p69",
         "sky130_fd_pr__res_high_po_1p41",
@@ -16362,7 +16358,7 @@ def test_reconstruct_lvs_request_keeps_malformed_max_attempts_malformed():
 
 def test_rerun_lvs_report_replays_recorded_max_attempts(tmp_path, monkeypatch):
     request = _folded_request(tmp_path)
-    request["options"]["combine_devices_max_attempts"] = 25
+    request["options"]["combine_devices_max_attempts"] = 7
     committed = run_lvs(json.dumps(request))
     report_path = tmp_path / "lvs.json"
     _write_report(report_path, committed)
@@ -16377,7 +16373,7 @@ def test_rerun_lvs_report_replays_recorded_max_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(lvs, "_run_reconstructed_lvs", _spy)
     result = rerun_lvs_report(str(report_path))
 
-    assert captured[0]["options"]["combine_devices_max_attempts"] == 25
+    assert captured[0]["options"]["combine_devices_max_attempts"] == 7
     assert result["status"] == "match"
     assert result["drift"] == []
 
@@ -16423,12 +16419,12 @@ def test_rerun_lvs_report_detects_max_attempts_difference_in_modern_report(
 
     real = lvs._reconstruct_lvs_request
 
-    def _drop_budget(report, **kwargs):
+    def _bump_budget(report, **kwargs):
         req = real(report, **kwargs)
-        req["options"].pop("combine_devices_max_attempts")
+        req["options"]["combine_devices_max_attempts"] += 1
         return req
 
-    monkeypatch.setattr(lvs, "_reconstruct_lvs_request", _drop_budget)
+    monkeypatch.setattr(lvs, "_reconstruct_lvs_request", _bump_budget)
     result = rerun_lvs_report(str(report_path))
 
     assert result["status"] == "drifted"
@@ -17681,9 +17677,8 @@ def test_run_lvs_gate_level_verilog_reference_converts_and_matches(tmp_path):
 
 
 def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
-    """Commit a clean `reference.form: "gate-level-verilog"` report (issue
-    #2250) in the legacy shape -- `reference_conversion` stripped (issue
-    #4353 added it), so `--rerun` cannot reconstruct `reference.form`."""
+    """Commit a clean `reference.form: "gate-level-verilog"` report (#2250) in
+    its pre-#4353 legacy shape (`reference_conversion`/`pin_order_sources` absent)."""
     root = _make_fake_pdk_library(
         tmp_path, "myvariant", "mylib", _GATE_LEVEL_LIBRARY_SPICE
     )
@@ -17703,6 +17698,7 @@ def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     report.pop("reference_conversion")
+    report["provenance"].pop("pin_order_sources", None)
     report_path = tmp_path / "lvs.json"
     _write_report(report_path, report)
     return report_path

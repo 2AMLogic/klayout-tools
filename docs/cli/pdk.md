@@ -10,6 +10,7 @@ klt pdk find        [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk list        [--pdk-root <dir>] [--format text|json]
 klt pdk env         [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk check       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
 klt pdk cells       [--pdk <variant>] [--pdk-root <dir>] [--supply <volts>] [--format text|json]
 klt pdk macros      [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk decks       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
@@ -31,6 +32,10 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   part of its device library as unresolvable symlinks (e.g. a standalone
   `ihp-sg13cmos5l` clone missing the sibling `ihp-sg13g2` checkout its own
   xschem symbols symlink into).
+- `asap7-models` — fetch the pinned ASAP7 RVT/TT Verilog cell models into the
+  klt cache, SHA-256-check every file, and print a root usable as
+  `request.pdk.root` for gate-level `klt functional-verification` (issue
+  #8772).
 - `cells` — per standard-cell digital library, its device flavor(s) and the
   nominal supply its `.lib` timing views are characterised at.
 - `macros` — per hard-macro IP library (`libs.ref` entries named
@@ -52,12 +57,14 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   does not carry and an external E&M/field solver requires.
 
 The command is fully headless and safe to run in CI. Every subcommand except
-`pcell-check` is pure filesystem probing (it does not load the KLayout
-database module at all); `pcell-check` is the one exception — it does load
-`klayout.db` and imports the resolved variant's own Python PyCell packages,
-the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do, in order
-to answer "does this actually import here" rather than merely inspecting
-paths on disk.
+`pcell-check` and `asap7-models` is pure filesystem probing (it does not load
+the KLayout database module at all); `pcell-check` is the one exception that
+loads `klayout.db` and imports the resolved variant's own Python PyCell
+packages, the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do,
+in order to answer "does this actually import here" rather than merely
+inspecting paths on disk. `asap7-models` is the one subcommand that may use
+the network, and only when a pinned model is missing from the cache or no
+longer matches its digest; a cache that verifies is returned offline.
 
 ## Scope
 
@@ -357,6 +364,12 @@ The other supported selections are `SLVT`, `SRAM` and the fast corner `FF`.
 For each selected flavour, use the library key `asap7sc7p5t_rvt`,
 `asap7sc7p5t_lvt`, `asap7sc7p5t_slvt` or `asap7sc7p5t_sram` and the uppercase
 corner key in requests. Pass the same root to synthesis, place-and-route and STA.
+
+For gate-level simulation alone, `klt pdk asap7-models` needs no checkout:
+it fetches the five pinned RVT/TT Verilog models, checks them against the
+SHA-256 values klt ships, and prints a root with the same
+`views.asap7sc7p5t_rvt.verilog` layout this script writes (see
+[`klt pdk asap7-models`](#klt-pdk-asap7-models)).
 
 Under `libs/<library>/`, `lef/`, `techlef/`, `gds/` and `lib/` hold regular
 files. `klayout/tech/asap7.map` is the upstream APR layer map.
@@ -758,9 +771,12 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 
 Callers that surface this to a human render it via
 `klayout_tools.pdk.ambiguity_warning(report)` — a pure formatter returning a
-one-line warning (naming the absolute root read, every root skipped, and the
-remedy) or `None` when unambiguous. `klt sim` prints it to stderr; see
-[`sim.md`](sim.md)'s "Model library resolution".
+one-line warning (naming the root read, every root skipped, and the remedy) or
+`None` when unambiguous. A root under the user's home directory is shown as
+`~` — the form the `resolved_via` labels already use — so the line never
+names the user who ran it; a root elsewhere stays absolute
+([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)). `klt sim`
+prints it to stderr; see [`sim.md`](sim.md)'s "Model library resolution".
 
 The trailing remedy sentence defaults to `pdk.AMBIGUITY_REMEDY` ("pin the root
 explicitly (--pdk-root, or a request's models.pdk_root)…"). A caller whose
@@ -848,7 +864,7 @@ gf180mcuD, which ships no `python/` at all, is `false`.
 It reports only that a *package is present on disk*, never that it can be
 imported here — a PDK's PyCell package routinely needs a third-party module
 klt has no dependency on (sky130A's `cells` needs `gdsfactory`; ihp-sg13g2's
-chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell)
+chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell)
 to find out which packages actually load and what cells/parameters they
 expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 
@@ -1086,6 +1102,114 @@ includes per-model probe results. `osdi_setup_unreadable`,
 declarations, unreadable model bytes and malformed pins respectively.
 For evidence from the host that actually ran a simulation, see
 [simulation OSDI provenance](sim.md#local-osdi-preflight-and-runner-evidence).
+
+## `klt pdk asap7-models`
+
+Fetch the pinned ASAP7 RVT/TT behavioural Verilog cell models and print a
+descriptor root for gate-level simulation (issue #8772). The five models
+(`AO`, `INVBUF`, `OA`, `SEQ`, `SIMPLE`) are downloaded from the standard-cell
+repository revision klt pins, every file is checked against the SHA-256 klt
+ships for it, and a root is published only when all five match.
+
+```sh
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
+```
+
+The root lands under the klt cache root — `$KLT_CACHE_DIR` when set, else
+`${XDG_CACHE_HOME:-~/.cache}/klt` — at
+`pdk-models/asap7sc7p5t_rvt-tt-<standard-cell commit[:12]>`:
+
+```
+<root>/
+  klt-pdk.json             # views.asap7sc7p5t_rvt.verilog, in compile order
+  klt-pdk-sources.json     # pinned revisions, input and output digests
+  libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_{AO,INVBUF,OA,SEQ,SIMPLE}_RVT_TT_*.v
+```
+
+That is the `views.asap7sc7p5t_rvt.verilog` layout and order
+[the ASAP7 assembler](#assembling-an-asap7-root) publishes, without its
+Liberty and physical views: this root is the simulation models only. Unlike
+the assembler, which records whatever bytes an initialized checkout holds,
+this command checks the bytes against a pin. `klt functional-verification`
+consumes the root through the unchanged
+[`request.pdk` descriptor route](functional-verification.md#gate-level-cell-models-requestpdk):
+
+```json
+{"variant": "asap7", "root": "<root>", "cell_library": "asap7sc7p5t_rvt"}
+```
+
+```json
+{
+  "schema_version": 1,
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "variant": "asap7",
+  "cell_library": "asap7sc7p5t_rvt",
+  "revision": "f970bd3c3292b79ae4d022a3ec80533534614066",
+  "asap7_commit": "d24f8b857ff74cf5b21ab18a7e1b11a3954c449b",
+  "cached": 4,
+  "fetched": 1,
+  "models": [
+    {
+      "path": "libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_AO_RVT_TT_201020.v",
+      "sha256": "fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515",
+      "status": "cached"
+    },
+    "… four more rows …"
+  ],
+  "pdk": {
+    "variant": "asap7",
+    "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+    "cell_library": "asap7sc7p5t_rvt"
+  }
+}
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `root` | string | Absolute path of the published root — the `request.pdk.root` value. |
+| `variant` | string | The descriptor's `variant`: `asap7`. |
+| `cell_library` | string | The one library the descriptor maps: `asap7sc7p5t_rvt`. |
+| `revision` | string | The pinned standard-cell repository commit the models are fetched from. |
+| `asap7_commit` | string | The ASAP7 superproject commit that selects `revision` — where the pin was derived from, not something this command checks. |
+| `cached` | integer | Models taken from the existing root because their bytes still matched. |
+| `fetched` | integer | Models downloaded this run and matched. |
+| `models` | array | The five models in compile order. `path` is root-relative, exactly as `klt-pdk.json` lists it; `sha256` is the pin the bytes were checked against; `status` is `cached` or `fetched`. |
+| `pdk` | object | The `request.pdk` block to paste into a request: `{variant, root, cell_library}`. |
+
+**Bytes are checked on acquisition and on every reuse.** Each run re-hashes
+the five cached models, the descriptor (`klt-pdk.json`), and the provenance
+sidecar (`klt-pdk-sources.json`). When several processes share an empty
+cache, one process downloads and publishes the models. The others reuse that root.
+The command fetches any missing or changed model again and stages the
+complete set beside the root. It publishes the root after every file
+matches its pin. A verified root can be reused offline. If a model cannot
+be restored, the command exits `1` and names the file in `error.file`.
+
+| `error.code` | Meaning |
+| --- | --- |
+| `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
+| `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
+| `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |
+
+`--from` fetches `<url>/<model file>` from a mirror, or from a local
+`file://` directory holding the `Verilog/` files, instead of the pinned
+upstream. The expected digests never change with it: a mirror serving other
+bytes is rejected exactly as a corrupted cache is. `--cache-dir` publishes
+somewhere other than the klt cache root. Both are exposed for tests and
+air-gapped mirrors; a consumer needs neither.
+
+The pins — the five names, their digests, and the revisions they were taken
+at — live in `src/klayout_tools/pdk_asap7_models.py` and ship inside the
+installed package, so a consumer's recorded klt version identifies the pin:
+
+| File under `Verilog/`, in compile order | SHA-256 |
+| --- | --- |
+| `asap7sc7p5t_AO_RVT_TT_201020.v` | `fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515` |
+| `asap7sc7p5t_INVBUF_RVT_TT_201020.v` | `8804a647af1e2161c13fffcaef9ec50786494534872ec50adaae593967a3b459` |
+| `asap7sc7p5t_OA_RVT_TT_201020.v` | `d98d028cdc47061912c4dffe12af420b65d3ce3f89f728c5a03d9819967b77b4` |
+| `asap7sc7p5t_SEQ_RVT_TT_220101.v` | `6e63ff4b5587097a76bf395c6f2383035368d5c8d95dbf551ba324d3a9537fde` |
+| `asap7sc7p5t_SIMPLE_RVT_TT_201020.v` | `849946d9b648ef58f39a97027de5e7f24051f6ef4fded598dec861e3257ea4b6` |
 
 ## `klt pdk cells`
 
@@ -1839,7 +1963,7 @@ unavailable:
 ```
 
 This is the exact JSON shape `klt gen --list-pdk-pcells` emits (see
-[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells---pdk-pcell))
+[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell))
 — `pcell-check` is a thin `klt pdk` alias onto the same library function
 (`list_pdk_pcells`), not a second implementation. `pcell_lib_dir` is `null`
 with both `libraries`/`unavailable` empty, and exit `0`, for a PDK shipping
@@ -2299,8 +2423,8 @@ at `resolve_pdk_dbu`.
 | Exit code | Meaning |
 | --------- | ------- |
 | `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0`; `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
-| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above). Actionable error on stderr; stdout empty. |
-| `2` | Usage error (bad `--format`, or `klt pdk` with no subcommand) — from argparse. |
+| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above) — **or** `asap7-models` could not publish a root whose every model matches its pin (a model could not be fetched, or the fetched bytes are not the pinned model; see "`klt pdk asap7-models`" above). Actionable error on stderr; stdout empty. |
+| `2` | Usage error (bad `--format`, `klt pdk` with no subcommand, or `asap7-models --from` with a URL base that is not `https://`, `http://` or `file://`) — from argparse, or the same code for the `--from` check. |
 | `3` | `cells --supply <volts>` ran fine, but no library is compatible with the stated supply (see "Compatibility verdict" above). |
 | `4` | `check` resolved an install, but one or more of its asset directories contain a dangling symlink (see "Dangling symlinks" above). |
 | `5` | `pcell-check` resolved an install, but one or more of its KLayout PyCell packages could not be imported here (see "`klt pdk pcell-check`" above). |
@@ -2344,6 +2468,17 @@ $ klt pdk find --pdk sky130A --format json | jq -r '.assets.ngspice'
 $ eval "$(klt pdk env --pdk sky130A)"
 $ echo "$PDK_ROOT $PDK"
 /usr/share/pdk sky130A
+
+# Pin the ASAP7 RVT/TT Verilog cell models for a gate-level run: fetch,
+# SHA-256-check and print the root that request.pdk.root takes
+$ klt pdk asap7-models | head -n 1
+root: /home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292
+$ klt pdk asap7-models --format json | jq -r .pdk
+{
+  "variant": "asap7",
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "cell_library": "asap7sc7p5t_rvt"
+}
 
 # Gate a block's decision record: does a 1.8V core-logic supply have a
 # matching standard-cell library on this PDK? (non-zero exit if not)

@@ -1,0 +1,12 @@
+{
+  "schema": "klt.lvs.request/1",
+  "layout": {
+    "file": "routed.gds",
+    "deck": "sky130",
+    "top": "five_transistor_ota"
+  },
+  "reference": {
+    "netlist": "../../../design-agent/layout-corpus/five-transistor-ota/netlist.spice",
+    "top": "five_transistor_ota"
+  }
+}

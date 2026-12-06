@@ -10,6 +10,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from typing import Any
 
 # File descriptors are process-wide. Concurrent readers must restore them in
 # order, including when one reader raises or a read is nested.
@@ -46,3 +47,10 @@ def native_stdout_to_stderr() -> Iterator[None]:
                     shutil.copyfileobj(capture, sys.stderr)
         finally:
             os.close(saved)
+
+
+def read_netlist(netlist: Any, path: str, reader: Any) -> None:
+    """``netlist.read(path, reader)`` with native stdout diagnostics sent to
+    stderr for the duration of the read."""
+    with native_stdout_to_stderr():
+        netlist.read(path, reader)

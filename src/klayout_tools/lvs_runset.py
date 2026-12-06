@@ -1,69 +1,65 @@
 """``"klayout-runset"`` engine for ``klt lvs`` (issue #2849): run a PDK's own
 KLayout LVS runset in batch and take the verdict from its ``.lvsdb``.
 
-This is the LVS-side sibling of ``klt drc --engine klayout``
-(:func:`klayout_tools.drc.run_drc_klayout_engine`). Where the default
-``"klayout"`` engine extracts with a curated, pip-only deck, this engine
-wraps a PDK's *own* runset (e.g. IHP's ``sg13g2.lvs``) so device families the
-curated deck does not declare (HBTs, varactors, inductors, ...) are still
-recognized and compared. It launches the standalone ``klayout`` application::
+The standalone application reads the supplied layout and schematic with the
+PDK's device definitions. GF180 requests with ``layout.abstract_cells`` pass
+temporary boundary stubs to the same runset (opt-in name binding behind a
+wrapper: ``lvs_runset_name_binding``). See ``docs/cli/lvs.md``.
 
-    klayout -b -r <deck_file> -rd input=<gds> -rd schematic=<spice> \\
-        -rd report=<tmp>.lvsdb -rd top=<top> -rd topcell=<top> [-rd k=v ...]
-
-and then reads KLayout's cross-reference database back with
-``klayout.db.LayoutVsSchematic.read()`` + ``xref()``.
-
-**The verdict comes from the database, never from the process.** A PDK
-driver may exit ``0`` when the netlists do not match, and another (sky130's
-``sky130.lvs``) exits non-zero itself; so the exit status proves nothing
-either way. A non-zero exit that left a readable cross-reference database is
-reported from that database (the exit status is recorded at
-``provenance.runset.exit_status``); only a non-zero exit with no database, or
-one with no cross-reference, is "the runset failed to run" (an application
-error). Per circuit pair the cross-reference
-carries a ``Status``; the run is a ``"match"`` only when every circuit pair
-is ``Match``/``MatchWithWarning`` and none has an unpaired circuit.
-
-**Coverage honesty.** ``coverage`` lists, per device class, what the runset
-declared in its layout netlist versus what it recognized (instances > 0) on
-each side. A runset that recognizes no device on either side yields
-``status: "inconclusive"`` (exit 4) with ``coverage.nothing_checked`` set --
-a clean-looking empty compare is not evidence.
-
-Runset validation uses the shared errors and categories from ``lvs_base``.
-The compare path imports runner helpers when it needs them.
+A readable cross-reference database supplies the comparison even when the
+driver exits nonzero. A nonzero exit without a usable database raises
+``LvsError``; the process exit is recorded in ``provenance.runset``.
+Coverage records declared and recognized device classes on both sides.
+An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import runset_launch
+from ._c_stdout import read_netlist
 from ._provenance import build_provenance, sha256_file
 from .env_provenance import repo_relative_path, repo_root_for
-from .lvs_base import (
-    POWER_STATUS_MATCH,
-    POWER_STATUS_MISMATCH,
-    LvsError,
-)
+from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
-from .lvs_runset_findings import _circuit_findings, _device_label, _paired_ok
+from .lvs_runset_findings import (
+    _classify,
+    _device_label,
+    _net_correspondence,
+    _paired_ok,
+)
+from .lvs_runset_name_binding import (
+    NAME_BINDING_OPTION,
+    name_binding_findings,
+    name_binding_script,
+    read_name_binding,
+    record_name_binding,
+    validate_name_binding_option,
+)
 from .lvs_runset_passthrough import passthrough_finding, reference_conversion_echo
 from .lvs_runset_ports import augment_verdict, strict_top_port_mode
+from .lvs_runset_power import (
+    POWER_CONNECTIVITY_DEFAULT,
+    PowerConnectivityOptions,
+    parse_power_connectivity,
+    runset_power_connectivity,
+)
+from .lvs_runset_power import (
+    POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
+)
+from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
 )
 from .runset_deck_vars import (
     normalize_deck_vars,
 )
-
-if TYPE_CHECKING:
-    import klayout.db as kdb
 
 RUNSET_ENGINE = "klayout-runset"
 
@@ -73,7 +69,12 @@ RUNSET_DEFAULT_TIMEOUT_S = 600.0
 
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = ("runset_timeout_s", "klayout_binary")
+_ALLOWED_OPTIONS = (
+    "runset_timeout_s",
+    "klayout_binary",
+    NAME_BINDING_OPTION,
+    "power_connectivity",
+)
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"
@@ -85,7 +86,6 @@ CATEGORY_RUNSET_INCOMPLETE = "runset.incomplete"
 
 
 def _existing_file(raw: Any, request_dir: str, label: str) -> str:
-
     if not isinstance(raw, str) or not raw:
         raise LvsError(f"engine '{RUNSET_ENGINE}' requires {label}")
     path = runset_launch.resolve_path(raw, request_dir)
@@ -95,7 +95,6 @@ def _existing_file(raw: Any, request_dir: str, label: str) -> str:
 
 
 def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
-
     return normalize_deck_vars(
         raw_vars,
         error_cls=LvsError,
@@ -106,7 +105,7 @@ def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
     )
 
 
-def _parse_options(raw: Any) -> dict[str, Any]:
+def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
 
     options = raw or {}
     if not isinstance(options, dict):
@@ -117,6 +116,8 @@ def _parse_options(raw: Any) -> dict[str, Any]:
             f"options.{bad[0]} is not supported by engine '{RUNSET_ENGINE}' "
             f"(supported: {', '.join(_ALLOWED_OPTIONS)})"
         )
+    validate_name_binding_option(options, layout)
+    parse_power_connectivity(options)
     return options
 
 
@@ -138,26 +139,8 @@ def _validate_request(
         reference,
         deck_file,
         _parse_deck_vars(request.get("deck_vars")),
-        _parse_options(request.get("options")),
+        _parse_options(request.get("options"), request["layout"]),
     )
-
-
-def _classify(
-    xref: kdb.NetlistCrossReference,
-) -> tuple[list[dict[str, Any]], bool, bool]:
-    """Walk the cross-reference. Returns ``(mismatches, any_error,
-    any_not_compared)``."""
-    mismatches: list[dict[str, Any]] = []
-    not_compared = False
-    for cp in xref.each_circuit_pair():
-        found, skipped = _circuit_findings(xref, cp)
-        mismatches.extend(found)
-        not_compared = not_compared or skipped
-    any_error = any(
-        m["severity"] == "error" and m["category"] != CATEGORY_RUNSET_INCOMPLETE
-        for m in mismatches
-    )
-    return mismatches, any_error, not_compared
 
 
 def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
@@ -179,122 +162,26 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
     return counts
 
 
-def _net_correspondence(xref: Any) -> list[dict[str, Any]]:
-    """Every net the runset's compare paired successfully, in ``klt lvs``'s
-    documented ``net_correspondence[]`` shape (issue #2870).
-    Item 11's LVS half proves a supply "took part in the compare" by finding
-    it paired here (``signoff_power_delivery._lvs_reference_carries_supplies``),
-    so this lists only *matched* nets -- same rule as the curated engine's
-    ``_build_net_correspondence``. Deduplicated on ``(circuit, layout,
-    reference)`` and sorted for a deterministic report."""
-    from .lvs import _name_or_none
-
-    rows: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
-    for cp in xref.each_circuit_pair():
-        circuit = cp.first() if cp.first() is not None else cp.second()
-        scope = circuit.name if circuit is not None else ""
-        for pair in xref.each_net_pair(cp):
-            if not _paired_ok(pair):
-                continue
-            layout_net = pair.first()
-            key = (scope, _name_or_none(layout_net), _name_or_none(pair.second()))
-            rows.setdefault(
-                key,
-                {
-                    "layout": key[1],
-                    "reference": key[2],
-                    "pin": bool(layout_net.pin_count() > 0),
-                },
-            )
-    return sorted(
-        rows.values(), key=lambda r: (r["reference"] or "", r["layout"] or "")
-    )
-
-
-#: ``power_pins_derivation.rule`` for this engine: no library pin-order data,
-#: so the power/ground universe is the extracted subcircuits' supply-named pins.
-POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS = "named-power-ground-pin-of-extracted-subcircuit"
-
-
-def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
-    """The ``power_connectivity`` block for the runset's own extracted netlist
-    (``LayoutVsSchematic.netlist()``, issue #3206), via the same :mod:`.lvs_power` walk
-    the ``klayout`` engine uses: every extracted subcircuit instance's power/ground pins
-    must reach one consistent net. ``unchecked`` (with a reason) when there is no
-    extracted netlist, or it holds no subcircuit instance with a supply-named pin -- a
-    flat transistor-level extraction has no instance pins to walk, and "no evidence" is
-    never reported as a clean verdict."""
-    from .lvs_power import (
-        _power_connectivity_findings,
-        _power_connectivity_unchecked,
-        _power_pin_connections,
-    )
-    from .socket_check import classify_pin_by_name
-
-    if netlist is None:
-        return _power_connectivity_unchecked(
-            f"engine '{RUNSET_ENGINE}' produced no extracted netlist in its "
-            ".lvsdb database to run the power/ground connectivity walk on"
-        )
-    masters: dict[str, set[str]] = {}
-    for circuit in netlist.each_circuit():
-        if not any(True for _ in circuit.each_ref()):
-            continue  # never instantiated (the top): no instance pins to walk
-        for pin in circuit.each_pin():
-            name = (pin.name() or "").upper()
-            if name and classify_pin_by_name(name)[1] in ("POWER", "GROUND"):
-                masters.setdefault(str(circuit.name).upper(), set()).add(name)
-    universe = frozenset(name for names in masters.values() for name in names)
-    derivation = {
-        "rule": POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
-        "masters": sorted(masters),
-        "master_count": len(masters),
-        "corroborated": False,
-        "reason": (
-            "the runset's extracted netlist carries no library pin-order "
-            "data, so power/ground pins are recognised by name only"
-        ),
-    }
-    rows = _power_pin_connections(netlist, universe) if universe else []
-    if not rows:
-        return _power_connectivity_unchecked(
-            "no subcircuit instance in the runset's extracted netlist "
-            "declares a power/ground-named pin -- the extraction carries no "
-            "instance-level power connectivity to check",
-            derivation if universe else None,
-        )
-
-    findings = _power_connectivity_findings(rows, None)
-    return {
-        "status": POWER_STATUS_MISMATCH if findings else POWER_STATUS_MATCH,
-        "reason": None,
-        "power_pins": sorted({row["pin"] for row in rows}),
-        "power_pins_derivation": derivation,
-        "instance_count": len({(row["circuit"], row["instance"]) for row in rows}),
-        "expected_nets": None,
-        "unchecked_expected_pins": [],
-        "excluded_pins": [],
-        "findings": findings,
-        "finding_count": len(findings),
-    }
-
-
-def _empty_extraction_verdict(l2n: Any, reference_path: str | None) -> dict[str, Any]:
-    """Verdict for a db with no cross-reference whose extracted netlist
-    holds no devices: the runset recognized nothing, so its compare step
-    never ran. The layout side is empty and every reference device is an
-    unmatched ``device.unmatched`` finding (issue #4081). The reference
-    netlist is the one stored in the db when present, else
-    ``reference_path`` parsed as SPICE; ``{}`` when no reference netlist
-    can be obtained (the caller then raises its "no cross-reference"
-    error)."""
+def _empty_extraction_verdict(
+    l2n: Any,
+    reference_path: str | None,
+    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
+) -> dict[str, Any]:
+    """Verdict for a db with no cross-reference whose extracted netlist holds no
+    devices: the runset recognized nothing, so its compare step never ran. The
+    layout side is empty and every reference device is an unmatched
+    ``device.unmatched`` finding (issue #4081). The reference netlist is the
+    one stored in the db when present, else ``reference_path`` parsed as SPICE,
+    its reader diagnostics forwarded to stderr (issue #9083), or ``{}`` when
+    none can be obtained. ``power`` is ``options.power_connectivity`` resolved
+    (issues #9021, #9022) and shapes the ``power_connectivity`` block."""
     import klayout.db as kdb
 
     reference = getattr(l2n, "reference", None)
     if reference is None and reference_path:
         try:
             reference = kdb.Netlist()
-            reference.read(reference_path, kdb.NetlistSpiceReader())
+            read_netlist(reference, reference_path, kdb.NetlistSpiceReader())
         except Exception:
             return {}
     if reference is None:
@@ -340,7 +227,9 @@ def _empty_extraction_verdict(l2n: Any, reference_path: str | None) -> dict[str,
     return {
         "status": STATUS_INCONCLUSIVE if nothing else STATUS_MISMATCH,
         "mismatches": mismatches,
-        "power_connectivity": runset_power_connectivity(layout_netlist),
+        "power_connectivity": runset_power_connectivity(
+            layout_netlist, power.enabled, power.expected_nets, power.domains
+        ),
         "coverage": _build_coverage(
             layout_declared,
             ref_declared,
@@ -365,7 +254,12 @@ def _empty_extraction_verdict(l2n: Any, reference_path: str | None) -> dict[str,
 
 
 def read_lvsdb_verdict(
-    lvsdb_path: str, reference_path: str | None = None, *, sg13g2: bool = False
+    lvsdb_path: str,
+    reference_path: str | None = None,
+    *,
+    sg13g2: bool = False,
+    pin_reference_path: str | None = None,
+    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
 ) -> dict[str, Any]:
     """Read ``lvsdb_path`` and derive the verdict, mismatches, census and
     coverage from its cross-reference. Raises ``LvsError`` when the
@@ -373,7 +267,10 @@ def read_lvsdb_verdict(
     with no cross-reference *and no extracted layout devices* (the runset
     recognized nothing, so it never compared) is graded instead: see
     :func:`_empty_extraction_verdict`. ``reference_path`` is the reference
-    SPICE, used when the db does not carry the reference netlist."""
+    SPICE, used when the db does not carry the reference netlist. When given,
+    ``pin_reference_path`` declares the required interface before deck transforms.
+    ``power`` is ``options.power_connectivity`` resolved (issues #9021, #9022)
+    and shapes the ``power_connectivity`` block."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -387,7 +284,7 @@ def read_lvsdb_verdict(
     if xref is None or xref.circuit_count() == 0:
         extracted = l2n.netlist()
         if extracted is not None and not _class_census(extracted)[1]:
-            verdict = _empty_extraction_verdict(l2n, reference_path)
+            verdict = _empty_extraction_verdict(l2n, reference_path, power)
             if verdict:
                 return verdict
         raise LvsError(
@@ -396,7 +293,10 @@ def read_lvsdb_verdict(
             "compare it to the schematic) -- no verdict is possible"
         )
 
-    mismatches, any_error, not_compared = _classify(xref)
+    layout_top = _first_circuit_name(xref, "first")
+    mismatches, any_error, not_compared = _classify(
+        xref, layout_top, pin_reference_path
+    )
     layout_declared, layout_counts, layout_unnamed = _class_census(xref.netlist_a())
     ref_declared, ref_counts, ref_unnamed = _class_census(xref.netlist_b())
     nothing = not (layout_counts or ref_counts)
@@ -427,7 +327,9 @@ def read_lvsdb_verdict(
         ),
         "status": status,
         "mismatches": mismatches,
-        "power_connectivity": runset_power_connectivity(l2n.netlist()),
+        "power_connectivity": runset_power_connectivity(
+            l2n.netlist(), power.enabled, power.expected_nets, power.domains
+        ),
         "coverage": _build_coverage(
             layout_declared,
             ref_declared,
@@ -438,14 +340,13 @@ def read_lvsdb_verdict(
         "device_census": {"layout": layout_counts, "reference": ref_counts},
         "counts": counts,
         "net_correspondence": _net_correspondence(xref),
-        "top": _first_circuit_name(xref, "first"),
+        "top": layout_top,
         "reference_top": _first_circuit_name(xref, "second"),
     }
 
 
 def _first_circuit_name(xref: Any, side: str) -> str | None:
-    """Name of the top circuit on ``side``: the first circuit pair's circuit
-    (the cross-reference lists the top-down order)."""
+    """Name of the first top circuit on the given side of the comparison."""
     netlist = xref.netlist_a() if side == "first" else xref.netlist_b()
     tops = list(netlist.top_circuits()) if netlist is not None else []
     return tops[0].name if tops else None
@@ -483,17 +384,22 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     )
 
     # Issue #5795: the caller's own --deck-file form, stashed by _merge_deck_flags.
-    deck_file_echo = request.pop(_DECK_FILE_GIVEN_KEY, None) or request.get("deck_file")
+    echo = request.pop(_DECK_FILE_GIVEN_KEY, None) or request.get("deck_file")
     layout, reference, deck_file, deck_vars, options = _validate_request(
         request, request_dir
     )
+    power = parse_power_connectivity(options)
+    # Tokenised like the DRC deck when the runset sits inside a PDK (#8493).
+    deck_file_echo = tokenise_pdk_path(echo, install_root_of(deck_file))
     top = request["layout"].get("top")
     timeout_s = float(options.get("runset_timeout_s", RUNSET_DEFAULT_TIMEOUT_S))
     binary = runset_launch.resolve_klayout_binary(
         options, request_dir, error_cls=LvsError
     )
 
+    from .lvs import layout_str_list
     from .lvs_passive_pairing import runset_report_field
+    from .lvs_runset_abstract import abstract_findings, prepare_abstract_inputs
     from .lvs_runset_reference import _unresolved_reference_calls, prepare_reference
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
@@ -501,10 +407,23 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         ref_sp, scan_top, source_top, passthrough = prepare_reference(
             reference, request, work_dir, deck_file
         )
+        pin_reference_path = (
+            ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
+        )
+        effective_layout, ref_sp, abstract_echo = prepare_abstract_inputs(
+            layout,
+            ref_sp,
+            top,
+            layout_str_list(request["layout"], "abstract_cells"),
+            deck_file,
+            work_dir,
+            deck_vars.get("metal_level", "6LM"),
+        )
+        script = name_binding_script(work_dir, deck_file, abstract_echo, options)
         lvsdb_path, completed = runset_launch.run_runset(
             binary=binary,
-            deck_file=deck_file,
-            layout=layout,
+            deck_file=script,
+            layout=effective_layout,
             reference=ref_sp,
             top=top,
             deck_vars=deck_vars,
@@ -517,7 +436,13 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 request["reference"].get("deck") == "sg13g2"
                 or os.path.basename(deck_file) == "sg13g2.lvs"
             )
-            verdict = read_lvsdb_verdict(lvsdb_path, ref_sp, sg13g2=diagnose_passives)
+            verdict = read_lvsdb_verdict(
+                lvsdb_path,
+                ref_sp,
+                sg13g2=diagnose_passives,
+                pin_reference_path=pin_reference_path,
+                power=power,
+            )
         except LvsError as exc:
             if completed.returncode == 0:
                 raise
@@ -528,16 +453,20 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             ) from exc
         augment_verdict(verdict, lvsdb_path)
         _attach_reference_source(verdict, ref_sp, deck_file)
-        unresolved = _unresolved_reference_calls(
-            ref_sp,
-            scan_top,
-            verdict["coverage"]["declared_device_classes"],
-            deck_file,
-            _unresolved_reference_subckt_calls,
-        ) + passthrough_finding(passthrough, verdict)
+        record = read_name_binding(script, deck_file)
+        unresolved = (
+            _unresolved_reference_calls(
+                ref_sp,
+                scan_top,
+                verdict["coverage"]["declared_device_classes"],
+                deck_file,
+                _unresolved_reference_subckt_calls,
+            )
+            + passthrough_finding(passthrough, verdict)
+            + abstract_findings(abstract_echo, lvsdb_path)
+            + name_binding_findings(record)
+        )
     finally:
-        import shutil
-
         shutil.rmtree(work_dir, ignore_errors=True)
 
     mismatches = verdict["mismatches"] + unresolved
@@ -570,11 +499,13 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "strict_top_port_mode": strict_top_port_mode(runset_output),
         "xref_log": verdict.pop("runset_xref_log", []),
     }
+    record_name_binding(abstract_echo, runset_block, record)
     provenance["runset"] = runset_block
 
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": RUNSET_ENGINE,
+        **abstract_echo,
         **reference_conversion_echo(request["reference"], passthrough),
         "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
         "reference": request["reference"]["netlist"],

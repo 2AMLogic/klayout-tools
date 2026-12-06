@@ -3,6 +3,7 @@
 import argparse
 
 from ..economy import EconomyError
+from ..economy_device_classes import check_device_class_args
 from ..economy_footprint import economy_report_with_footprint
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_table
 
@@ -63,6 +64,15 @@ def run(args: argparse.Namespace) -> int:
             exit_code=EXIT_USAGE_ERROR,
         )
     try:
+        check_device_class_args(args.deck, args.device_class_map, args.device_classes)
+    except EconomyError as exc:
+        return emit_error(
+            "economy",
+            str(exc),
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    try:
         report = economy_report_with_footprint(
             args.file,
             top=args.top,
@@ -78,12 +88,16 @@ def run(args: argparse.Namespace) -> int:
             ),
             area_eff_require_bbox_tightness=args.area_eff_require_bbox_tightness,
             what_if=args.what_if,
+            leases=args.leases,
             attribute=args.attribute,
             pnr_report=args.pnr_report,
             flatten_wrappers=args.flatten_wrappers,
             cell_footprint=args.cell_footprint,
             group_by_instance_prefix=args.group_by_instance_prefix,
             lef_paths=tuple(args.lef or ()),
+            device_classes=args.device_classes,
+            deck=args.deck,
+            device_class_map=args.device_class_map,
         )
     except EconomyError as exc:
         return emit_error("economy", str(exc), args.format)
@@ -119,6 +133,22 @@ def _print_what_if(what_if: dict | None) -> None:
         print(
             f"  broken: {bc['kind']}{label} on {bc['layer']}/{bc['datatype']} "
             f"from {bc['instance']['cell']}#{bc['instance']['index']}"
+        )
+
+
+def _print_leases(leases: dict | None) -> None:
+    if leases is None:
+        return
+    print(f"leases: {leases['status']} ({len(leases['leases'])} lease(s))")
+    for lease in leases["leases"]:
+        bounds = ", ".join(
+            f"{key[:-3]}={lease[key]:g}"
+            for key in ("min_um", "max_um")
+            if lease[key] is not None
+        )
+        print(
+            f"  {lease['name']}: {lease['between'][0]} -> {lease['between'][1]}  "
+            f"measured={lease['measured_um']:.3f} um  [{bounds}]  {lease['status']}"
         )
 
 
@@ -170,6 +200,25 @@ def _print_attribution(attribution: dict | None) -> None:
             "guard_ring",
         ):
             print(f"  {term}: {pnr[term]['area_um2']:.3f} um2  [{pnr[term]['source']}]")
+    print()
+
+
+def _print_device_classes(block: dict | None) -> None:
+    if block is None:
+        return
+    bbox_area = block["bbox_area_um2"]
+    print(
+        f"device_classes: source={block['source']} "
+        f"sums_to_total={block['sums_to_total']} "
+        f"residual={block['residual_um2']:.3f} um2"
+    )
+
+    def pct(area: float) -> str:
+        return f"{100.0 * area / bbox_area:.2f}" if bbox_area else "-"
+
+    rows = [(name, f"{area:.3f}", pct(area)) for name, area in block["classes"].items()]
+    rows.append(("total", f"{block['sum_um2']:.3f}", pct(block["sum_um2"])))
+    render_table(("class", "area_um2", "pct_of_bbox"), rows, left_aligned={0})
     print()
 
 
@@ -265,6 +314,8 @@ def _print_text(report: dict) -> None:
             f"margin={budget['margin_um2']:.3f} um2)"
         )
 
+    _print_leases(report.get("leases"))
+
     reference = report.get("reference")
     if reference is not None:
         print(
@@ -303,6 +354,7 @@ def _print_text(report: dict) -> None:
 
     _print_what_if(report.get("what_if"))
     _print_attribution(report.get("attribution"))
+    _print_device_classes(report.get("device_classes"))
     _print_footprint(report.get("cell_footprint"))
 
     cells = report["cells"]

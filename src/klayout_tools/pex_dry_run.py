@@ -20,7 +20,6 @@ from dataclasses import replace
 from typing import Any
 
 from . import env_provenance, pex_async
-from ._paths import _resolve_relative
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -35,11 +34,10 @@ from .pex import (
     SCHEMA_VERSION,
     PexError,
     _bound_testbenches,
-    _check_dut_declares_a_circuit,
-    _find_dut_include,
-    _load_testbench_request,
+    _load_testbench_requests,
     _require_single_dut,
     _resolve_reference_netlist_path,
+    _resolve_testbench_body,
     _validate_measure_mode,
 )
 from .pex_multi_top import _require_subckt_per_top
@@ -49,7 +47,6 @@ from .pex_resistance_graph import (
     _reject_resistance_network_without_graph,
 )
 from .pex_runset import PexExtractOptions
-from .pex_sim_evidence import schematic_probes
 from .sim import SimError, run_sim
 
 #: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
@@ -223,35 +220,6 @@ def _preflight_tops(
     return resolved[0], [{"top": name} for name in resolved]
 
 
-def _resolve_testbenches(
-    testbench_paths: Sequence[str],
-    timeout_s: float | None,
-) -> tuple[list[str], list[str]]:
-    """Validate schematic probes and resolve each testbench body and DUT."""
-    body_paths: list[str] = []
-    dut_paths: list[str] = []
-    for testbench_path in testbench_paths:
-        request = _load_testbench_request(testbench_path, timeout_s)
-        schematic_probes(request)
-        request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = _resolve_relative(request["netlist"], request_dir)
-        if not os.path.isfile(schematic_body_path):
-            raise PexError(
-                f"testbench '{testbench_path}': netlist not found: "
-                f"{schematic_body_path}"
-            )
-        with open(schematic_body_path, encoding="utf-8") as handle:
-            body_text = handle.read()
-        _include_line, dut_path = _find_dut_include(
-            body_text, os.path.dirname(schematic_body_path)
-        )
-        _check_dut_declares_a_circuit(testbench_path, dut_path)
-        body_paths.append(schematic_body_path)
-        dut_paths.append(dut_path)
-    _require_single_dut(dut_paths)
-    return body_paths, dut_paths
-
-
 def _resolved_deck_options(
     deck_name: str, deck_options: Mapping[str, str] | None
 ) -> dict[str, str]:
@@ -380,7 +348,7 @@ def run_pex_dry_run(
         os.path.dirname(os.path.abspath(layout_path))
     )
 
-    body_paths, dut_paths = _resolve_testbenches(testbench_paths, timeout_s)
+    requests, _ = _load_testbench_requests(testbench_paths, timeout_s)
     # Issue #7818: the 24 extraction options `_extraction_preflight` reads,
     # bundled once -- the flat keyword signature above is the public
     # contract and stays unchanged.
@@ -412,6 +380,13 @@ def run_pex_dry_run(
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
 
+    body_paths = []
+    dut_paths = []
+    for path, request in zip(testbench_paths, requests, strict=True):
+        body, dut = _resolve_testbench_body(path, request)
+        body_paths.append(body)
+        dut_paths.append(dut)
+    _require_single_dut(dut_paths)
     reference_netlist_path = _resolve_reference_netlist_path(
         extract_only, reference_netlist, dut_paths
     )

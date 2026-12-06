@@ -19,7 +19,12 @@ from .lvs_mismatch import _mismatch
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-_IMPLAUSIBLE_DIMENSION_UM = 1_000_000
+#: A parsed W or L at or above this (10 cm, above any reticle or die) is
+#: implausible and reported per device. The smallest sky130 and gf180mcu
+#: dimension (about 0.13 um) mis-scaled by 1e6 -- a library's ``w=130000u``
+#: read as absolute SI, issue #9069 -- lands at 1.3e5 um, under the former
+#: one-metre threshold, and was silent.
+_IMPLAUSIBLE_DIMENSION_UM = 100_000
 
 #: Issue #2461: the device-class families whose *geometry* sits entirely
 #: outside a default compare, keyed by the `klayout.db` class name (resolved
@@ -81,7 +86,8 @@ def _coverage_kind(device_class: Any, kdb_module: Any) -> str | None:
 def _implausible_dimensions(
     netlist: kdb.Netlist, circuits: Iterable[kdb.Circuit], side: str
 ) -> list[dict[str, Any]]:
-    """Flag metre-scale W/L on individual devices in the original hierarchy."""
+    """Flag implausible-scale W/L on individual devices in the original
+    hierarchy."""
     # KLayout and the custom MoM reader both expose W/L in micrometres.
     # Cache parameter IDs once per class for large transistor netlists.
     parameters = {
@@ -112,7 +118,15 @@ def _implausible_dimensions(
                         "warning",
                         f"{side} device {circuit.name}/{device_name} ({dc.name}) "
                         f"has {measured}. "
-                        "Check SPICE length suffixes (for example, 40U for 40 µm).",
+                        "Check SPICE length suffixes (for example, 40U for 40 µm)."
+                        + (
+                            " A suffixed literal is read as absolute SI (420000u "
+                            "is 420000 µm, not 0.42 µm); under reference.form "
+                            '"subckt-call" a library written for an ambient \'.option '
+                            "scale=1.0u' needs that line in the reference netlist."
+                            if side == "reference"
+                            else ""
+                        ),
                         side,
                         device={
                             "layout": None,

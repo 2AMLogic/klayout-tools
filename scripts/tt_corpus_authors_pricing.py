@@ -23,7 +23,7 @@ from typing import Any
 from tt_corpus_authors_artifacts import Excluded
 from tt_corpus_baseline import LIBRARY, measured_area, synthesize, write_request
 
-from klayout_tools.liberty_compare import LibertyCompareError, parse_liberty_text
+from klayout_tools.liberty_parse import LibertyParseError, parse_liberty_text
 
 AREA_TOLERANCE = Decimal("0.000001")
 EXCLUDED_FOR_COMPARABILITY = (
@@ -53,7 +53,7 @@ def load_liberty(path: Path, pins: dict[str, Any]) -> tuple[dict[str, Decimal], 
         )
     try:
         library = parse_liberty_text(data.decode("utf-8", "replace"), source=str(path))
-    except LibertyCompareError as exc:
+    except LibertyParseError as exc:
         raise ValueError(f"{path}: {exc}") from exc
     if library.args != [deck.get("name")]:
         raise ValueError(f"{path}: library {library.args} is not {deck.get('name')!r}")

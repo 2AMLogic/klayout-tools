@@ -25,14 +25,19 @@ from ._common_params import (
     declare_well_present,
     union_box,
 )
-from ._mos_array_ring_mv import declare_ring_mv_params, mv_cover_box, ring_well_box_um
+from ._mos_array_attrs import _MosArrayAttrs
+from ._mos_array_ring_mv import declare_ring_mv_params, mv_cover_box
 from ._mos_array_shapes import (
+    _insert_dummy_markers,
+    _insert_guard_ring,
     _insert_mos_cap_mark,
+    _insert_npc_marks,
+    _insert_sd_implant,
     _insert_unit_shapes,
+    _insert_well_tap,
     _mos_cap_enabled,
-    _unit_role_boxes,
 )
-from ._ring_shapes import _draw_composed_guard_ring
+from ._ring_frame_params import declare_ring_gap_params
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -52,13 +57,10 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     import klayout.db as kdb
 
     from klayout_tools.gen import (
-        _MOS_ARRAY_WELL_TAP_NET_LABEL,
         GATE_LENGTH_SAFE_MIN_UM,
         GUARD_RING_DEFAULT_PADDING_UM,
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
-        _close_implant_gaps,
-        _draw_npc_over_poly_contacts,
         _draw_pcell_tap_pads,
         _insert_boxes,
         _mos_array_layout,
@@ -66,7 +68,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     )
     from klayout_tools.gen_voltage_flavor import _draw_voltage_flavor_marks
 
-    class _MosArrayPCell(kdb.PCellDeclarationHelper):
+    class _MosArrayPCell(_MosArrayAttrs, kdb.PCellDeclarationHelper):
         """Matched MOS transistor array (spike section 4's family 1): a
         ``rows`` x ``cols`` grid of identical unit devices (see
         :func:`_mos_unit_layout`), with ``dummy`` extra unit-device columns
@@ -105,17 +107,6 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         devices in a row so they share one contacted S/D segment -- see
         :func:`_mos_array_layout`'s own docstring. ``False`` (the default)
         draws byte-for-byte unchanged geometry."""
-
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
-        mfg_grid_um: float
-        voltage_flavor_mark_layer: kdb.LayerInfo
-        voltage_flavor_mark_present: bool
-        voltage_flavor_mark_margin_um: float
-        voltage_flavor_extra_mark_layer: kdb.LayerInfo
-        voltage_flavor_extra_mark_present: bool
-
-        device_well_enclosure_um: float  # Installed by KLayout as a PCell parameter.
 
         def __init__(self) -> None:
             super().__init__()
@@ -169,13 +160,13 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "(default, no marker drawn) or a name the resolved PDK family's "
                 "role-layer table recognises (e.g. 'medium_voltage' on gf180mcu, "
                 "drawing its Dualgate marker; 'lvt' on sky130, drawing lvtn.drawing "
-                "for the low-Vt device). A name the family doesn't recognise draws "
-                "nothing and is reported via drc_hints.notes, never silently dropped",
+                "for the low-Vt device). An unrecognised name on a family with a "
+                "flavour table fails with GenError listing the accepted names",
                 default="",
             )
             self.param(
                 "mos_cap",
-                self.TypeBoolean,  # type: ignore[attr-defined]
+                self.TypeBoolean,
                 "Draw a MOS capacitor instead of a transistor: every "
                 "source/drain segment is strapped into one terminal and the "
                 "PDK's MOS-capacitor marker is drawn over the array (needs "
@@ -185,7 +176,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "mos_cap_mark_layer",
-                self.TypeLayer,  # type: ignore[attr-defined]
+                self.TypeLayer,
                 "PDK MOS-capacitor marker drawing layer (only used when mos_cap)",
                 default=kdb.LayerInfo(0, 0),
                 hidden=True,
@@ -260,26 +251,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "(issue #1493)",
                 default=False,
             )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the guard ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the guard-ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the guard-ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_gap_params(
+                self, ring_noun="guard ring", opening_noun="guard-ring opening"
             )
             self.param(
                 "ring_padding_um",
@@ -325,7 +298,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "share_sd",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Abut horizontally adjacent unit devices so each pair shares "
                 "one contacted S/D segment (U<i>_D and U<i+1>_S are the same "
                 "node); changes electrical topology (issue #3551). Requires "
@@ -336,7 +309,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "dogbone_terminals",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Allow w_um below the generator's enclosed-contact floor "
                 "(0.42um) down to the PDK's own active min width: each "
                 "source/drain terminal gets a locally widened active/contact "
@@ -347,7 +320,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "mirror",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Mirror every odd column about its vertical axis so facing "
                 "terminals alternate S|S / D|D (issue #3552); with share_sd "
                 "the abutted pairs share a like-terminal node. Unrelated to "
@@ -372,8 +345,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # the shared `active` role as a well tie (see
             # `_mos_array_well_tap_layout`'s own docstring). Resolved once,
             # up front, so `_mos_array_layout` computes (and
-            # `well_box_um` encloses) the exact same geometry this
-            # `produce_impl` draws below.
+            # `well_box_um` encloses) the exact same geometry
+            # `_insert_well_tap` draws below.
             draw_well_tap = (
                 self.flavor == "pfet"
                 and self.well_present
@@ -407,10 +380,9 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 top_endcap_um=self.top_endcap_um,
                 well_enclosure_um=self.device_well_enclosure_um,
                 tap_reach_um=_pcell_tap_reach_um(self),
-                # These PCell parameters are set dynamically.
-                share_sd=getattr(self, "share_sd"),  # noqa: B009
-                mirror=getattr(self, "mirror"),  # noqa: B009
-                dogbone_terminals=getattr(self, "dogbone_terminals"),  # noqa: B009
+                share_sd=self.share_sd,
+                mirror=self.mirror,
+                dogbone_terminals=self.dogbone_terminals,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(
@@ -428,103 +400,27 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 info["unit"]["total_len_um"],
             )
 
-            # Source/drain implant (issue #1577): drawn over every real *and*
-            # dummy unit device's own active body -- DF.12-style coverage
-            # rules apply to every drawn Comp shape, dummy columns included.
-            if self.sd_implant_present:
-                li_sd_implant = self.layout.layer(self.sd_implant_layer)
-                for c in info["cells"] + info["dummy_cells"]:
-                    _insert_boxes(
-                        self.cell,
-                        li_sd_implant,
-                        dbu,
-                        _unit_role_boxes(
-                            unit_boxes,
-                            "sd_implant",
-                            info["unit"]["total_len_um"],
-                            c.get("mirrored", False),
-                        ),
-                        c["x0_um"],
-                        c["y0_um"],
-                    )
-                _close_implant_gaps(
-                    self.cell,
-                    li_sd_implant,
-                    dbu,
-                    getattr(self, "sd_implant_min_space_um"),  # noqa: B009
-                )
+            _insert_sd_implant(self, self.cell, self.layout, info, unit_boxes, dbu)
 
             if self.flavor == "pfet" and self.well_present:
                 li_well = self.layout.layer(self.well_layer)
                 _insert_boxes(self.cell, li_well, dbu, [info["well_box_um"]])
 
-            if draw_well_tap and info["well_tap"] is not None:
-                well_tap = info["well_tap"]
-                _insert_boxes(self.cell, li_active, dbu, [well_tap["active"]])
-                _insert_boxes(self.cell, li_contact, dbu, [well_tap["contact"]])
-                _insert_boxes(self.cell, li_metal, dbu, [well_tap["metal"]])
-                # Exactly coincident with the tap pad's own active box --
-                # never a blanket over anything else -- so only the tap pad
-                # itself is n+ implanted, mirroring `well_island`'s own
-                # `well_tap_implant` ring precedent.
-                _insert_boxes(
-                    self.cell,
-                    self.layout.layer(self.well_tap_implant_layer),
-                    dbu,
-                    [well_tap["active"]],
-                )
-                # Fixed net-name label (issue #1473, see
-                # `_MOS_ARRAY_WELL_TAP_NET_LABEL`'s own docstring): without
-                # *some* drawn label, `klt extract` always synthesizes an
-                # anonymous `$<n>` net for this tie regardless of how well it
-                # is physically connected, so `unbiased_pmos_body_nets[]`
-                # would still fire even though the well is genuinely tied.
-                if self.metal_label_present:
-                    tap_cx, tap_cy = well_tap["xy"]
-                    self.cell.shapes(self.layout.layer(self.metal_label_layer)).insert(
-                        kdb.Text(
-                            _MOS_ARRAY_WELL_TAP_NET_LABEL,
-                            kdb.Trans(
-                                kdb.Vector(
-                                    int(round(tap_cx / dbu)), int(round(tap_cy / dbu))
-                                )
-                            ),
-                        )
-                    )
+            _insert_well_tap(
+                self,
+                self.cell,
+                self.layout,
+                info,
+                draw_well_tap,
+                li_active,
+                li_contact,
+                li_metal,
+                dbu,
+            )
 
-            # Automatically-sized tap/guard ring (issue #1493): composed the
-            # same way `diff_pair`/`esd_device`/`bjt_array` already compose
-            # `_ring_layout`, sized off `well_box_um` (the array's own
-            # shared-footprint box, computed above regardless of `flavor`).
-            ring_well_mark_box = None
-            if info["ring"] is not None and self.add_guard_ring:
-                # The ring's own well tie (independent of the device-array
-                # well drawn above, which already merges with it on the same
-                # `well_layer` -- mirrors `_diff_pair_layout`'s identical
-                # "both land on the same layer, so they simply merge" ring
-                # well-tie composition): only for `flavor == 'pfet'`, so the
-                # default `flavor='nfet'` case never encloses an NMOS array
-                # in a well the way #421's diff_pair regression test guards
-                # against.
-                if self.well_present and self.flavor == "pfet":
-                    ox, oy = info["ring_offset_um"]
-                    ring_well_mark_box = ring_well_box_um(
-                        self, info["ring"], ox, oy, dbu
-                    )
-                    _insert_boxes(
-                        self.cell,
-                        self.layout.layer(self.well_layer),
-                        dbu,
-                        [ring_well_mark_box],
-                    )
-                _draw_composed_guard_ring(
-                    self,
-                    self.layout.layer(self.tap_layer),
-                    li_metal,
-                    li_contact,
-                    dbu,
-                    info,
-                )
+            ring_well_mark_box = _insert_guard_ring(
+                self, self.cell, self.layout, info, li_metal, li_contact, dbu
+            )
 
             # Tap pads (issue #3648): on a family with a tap-distance rule the
             # ring-less array still gets well/substrate taps of its tie's
@@ -549,24 +445,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
             _insert_mos_cap_mark(self, info, dbu)
 
-            # Dummy-device marker (issue #491): drawn only over
-            # dummy_cells' gate footprint (unit_boxes["poly"], the exact
-            # geometry `klt extract`'s nfet_gate/pfet_gate regions are built
-            # from) -- never over a real cell -- so the deck's existing
-            # dummy-suppression guards (#295/#462) drop these gates from the
-            # extracted netlist instead of reporting them as unmatched
-            # devices under `klt lvs`.
-            if self.dummy_present and info["dummy_cells"]:
-                li_dummy = self.layout.layer(self.dummy_layer)
-                for c in info["dummy_cells"]:
-                    _insert_boxes(
-                        self.cell,
-                        li_dummy,
-                        dbu,
-                        unit_boxes["poly"],
-                        c["x0_um"],
-                        c["y0_um"],
-                    )
+            _insert_dummy_markers(self, self.cell, self.layout, info, unit_boxes, dbu)
 
             # Issue #2585: clamp every cut on a fixed-size cut/via layer down
             # to that size, inside the unchanged generic-budget layout.
@@ -578,15 +457,6 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.mfg_grid_um,
             )
 
-            if getattr(self, "npc_present"):  # noqa: B009
-                _draw_npc_over_poly_contacts(
-                    self.cell,
-                    self.layout.layer(getattr(self, "npc_layer")),  # noqa: B009
-                    li_contact,
-                    li_poly,
-                    dbu,
-                    getattr(self, "npc_margin_um"),  # noqa: B009
-                    getattr(self, "npc_min_space_um"),  # noqa: B009
-                )
+            _insert_npc_marks(self, self.cell, self.layout, li_contact, li_poly, dbu)
 
     return {"mos_array": _MosArrayPCell}

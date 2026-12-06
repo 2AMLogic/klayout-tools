@@ -12,9 +12,10 @@ exist to make that impossible:
   (``extract_finfet.finfet_device_class``), carrying a validated ``NFIN``;
 * :func:`configure_finfet_comparison` -- ``NFIN`` compared exactly, ``L`` to
   an absolute :data:`L_TOLERANCE_UM`, on both sides;
-* :func:`apply_finfet_bulk` -- the opt-in, disclosed comparison-side bulk
-  policy (``options.finfet_bulk``): ASAP7 standard cells draw no taps while
-  the reference CDL ties NMOS bulk to ``VSS`` and PMOS bulk to ``VDD``.
+* ``apply_finfet_bulk`` -- the opt-in, disclosed comparison-side bulk
+  policy (``options.finfet_bulk``; :mod:`klayout_tools.lvs_finfet_bulk`,
+  re-exported here): ASAP7 standard cells draw no taps while the reference
+  CDL ties NMOS bulk to ``VSS`` and PMOS bulk to ``VDD``.
 
 Series-order and parallel-stack normalisation is likewise opt-in
 (``options.normalize_stacks``, issue #8191, :mod:`lvs_stack_normalise`).
@@ -29,6 +30,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import LvsError
+from .lvs_finfet_bulk import (
+    BULK_POLARITIES,  # noqa: F401
+    apply_finfet_bulk,  # noqa: F401
+    apply_finfet_bulk_hierarchy,  # noqa: F401
+    bulk_disclosures,  # noqa: F401
+    finfet_bulk_replay_options,  # noqa: F401
+    parse_finfet_bulk,
+)
 from .lvs_stack_normalise import parse_normalize_stacks
 
 if TYPE_CHECKING:
@@ -38,10 +47,6 @@ if TYPE_CHECKING:
 #: and rescaled to um, which differs from the extractor's value only by float
 #: noise; 1e-5 um (0.01 nm) is far below any real gate-length difference.
 L_TOLERANCE_UM = 1e-5
-
-#: ``options.finfet_bulk`` polarities, and the device-class-name prefix that
-#: selects them (ASAP7 classes are ``nmos_<vt>`` / ``pmos_<vt>``).
-BULK_POLARITIES = ("nmos", "pmos")
 
 #: Options that would relax/remove the exact NFIN compare, or that rewrite the
 #: devices on one side only.
@@ -66,27 +71,6 @@ def is_finfet_layout(layout_spec: Mapping[str, Any]) -> bool:
     from .extract_finfet import is_finfet_deck_name
 
     return is_finfet_deck_name(layout_spec.get("deck"))
-
-
-def parse_finfet_bulk(options: Mapping[str, Any]) -> dict[str, str] | None:
-    """``options.finfet_bulk`` -> ``{"nmos": <layout net>, "pmos": <layout
-    net>}`` (either key optional) or ``None`` when omitted/``null``."""
-    value = options.get("finfet_bulk")
-    if value is None:
-        return None
-    if (
-        not isinstance(value, dict)
-        or not value
-        or any(key not in BULK_POLARITIES for key in value)
-        or any(not isinstance(name, str) or not name.strip() for name in value.values())
-    ):
-        raise LvsError(
-            "options.finfet_bulk must be a non-empty JSON object mapping "
-            f"{' and/or '.join(repr(p) for p in BULK_POLARITIES)} to the "
-            "layout net name the device bulk is asserted to sit on, e.g. "
-            '{"nmos": "VSS", "pmos": "VDD"}'
-        )
-    return {key: value[key].strip() for key in BULK_POLARITIES if key in value}
 
 
 def validate_finfet_request(
@@ -151,13 +135,14 @@ def _checked_nfin(value: Any, card: str) -> float:
 
 
 def _checked_positive(params: Mapping[str, Any], key: str, card: str) -> float:
+    invalid = f"FinFET device card {card} has no valid {key.lower()}= parameter"
     value = params.get(key)
+    if value is None:
+        raise LvsError(invalid)
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise LvsError(
-            f"FinFET device card {card} has no valid {key.lower()}= parameter"
-        ) from None
+        raise LvsError(invalid) from None
     if not math.isfinite(number) or number <= 0:
         raise LvsError(
             f"FinFET device card {card}: {key.lower()}={value!r} must be positive"
@@ -253,164 +238,6 @@ def configure_finfet_comparison(*netlists: kdb.Netlist) -> list[str]:
             )
             configured.add(device_class.name)
     return sorted(configured)
-
-
-def apply_finfet_bulk(
-    circuit: kdb.Circuit, spec: Mapping[str, str] | None
-) -> list[dict[str, Any]]:
-    """Apply ``options.finfet_bulk`` to the *layout* circuit and return one
-    disclosure record per requested polarity.
-
-    Per polarity, the bulk terminals of every device whose class name starts
-    with that polarity must land on exactly one net (the synthesized
-    substrate or drawn well); that net is joined with the single net the
-    caller named. Absent or ambiguous (several same-named) target nets, and
-    bulk terminals spread over several nets, are request errors -- never a
-    silent tie. Geometry is untouched; only the comparison netlist changes.
-    """
-    records: list[dict[str, Any]] = []
-    if not spec:
-        return records
-    available = sorted({net.name for net in circuit.each_net() if net.name})
-    for polarity, target_name in spec.items():
-        devices = [
-            device
-            for device in circuit.each_device()
-            if device.device_class().name.lower().startswith(polarity)
-            and device.device_class().has_terminal("B")
-        ]
-        record: dict[str, Any] = {
-            "circuit": circuit.name,
-            "polarity": polarity,
-            "net": target_name,
-            "device_count": len(devices),
-            "device_classes": sorted({d.device_class().name for d in devices}),
-            "bulk_net": None,
-            "status": "no_devices",
-        }
-        if devices:
-            bulk_nets = {}
-            for device in devices:
-                net = device.net_for_terminal(device.device_class().terminal_id("B"))
-                if net is None:
-                    raise LvsError(
-                        f"options.finfet_bulk['{polarity}']: a {polarity} "
-                        f"device ({device.expanded_name()}) has an unconnected "
-                        "bulk terminal; refusing to tie it by policy"
-                    )
-                bulk_nets[net.cluster_id if net.cluster_id else id(net)] = net
-            if len(bulk_nets) > 1:
-                names = sorted(n.expanded_name() for n in bulk_nets.values())
-                raise LvsError(
-                    f"options.finfet_bulk['{polarity}']: the {polarity} bulk "
-                    f"terminals land on {len(bulk_nets)} different nets "
-                    f"({', '.join(names)}); the bulk policy only ties a single "
-                    "unambiguous bulk net -- draw taps or fix the layout"
-                )
-            bulk_net = next(iter(bulk_nets.values()))
-            named = [n for n in circuit.each_net() if n.name == target_name]
-            # The bulk net itself may already carry the name (a labeled well);
-            # the join partner is then the *other* net of that name, if any.
-            others = [
-                n
-                for n in named
-                if n.cluster_id != bulk_net.cluster_id
-                or (n.expanded_name() != bulk_net.expanded_name())
-            ]
-            if not named:
-                shown = ", ".join(available) or "(none)"
-                raise LvsError(
-                    f"options.finfet_bulk['{polarity}']: layout net "
-                    f"'{target_name}' not found in circuit '{circuit.name}' "
-                    f"(named nets: {shown})"
-                )
-            if len(others) > 1:
-                raise LvsError(
-                    f"options.finfet_bulk['{polarity}']: layout net name "
-                    f"'{target_name}' is ambiguous ({len(others)} distinct "
-                    "nets besides the bulk net carry it); fix the supply "
-                    "fragmentation first -- the bulk policy never merges "
-                    "several nets by name"
-                )
-            record["bulk_net"] = bulk_net.expanded_name()
-            if not others:
-                record["status"] = "already_connected"
-            else:
-                circuit.join_nets(others[0], bulk_net)
-                record["status"] = "joined"
-        records.append(record)
-    return records
-
-
-def apply_finfet_bulk_hierarchy(
-    top: kdb.Circuit, spec: Mapping[str, str] | None
-) -> list[dict[str, Any]]:
-    """Apply ``options.finfet_bulk`` to ``top`` and every circuit beneath it.
-
-    Each circuit resolves the named net inside itself, so rail labels drawn in
-    a sub-cell are enough. A circuit without devices of a polarity is skipped;
-    a polarity with no devices anywhere is disclosed once as ``no_devices``
-    on ``top``. Must run before ``flatten_layout`` (flattening merges sub-cell
-    nets by connectivity, so the tie made here survives it).
-    """
-    if not spec:
-        return []
-    circuits: list[kdb.Circuit] = []
-    seen: set[str] = set()
-    pending = [top]
-    while pending:
-        circuit = pending.pop(0)
-        if circuit.name in seen:
-            continue
-        seen.add(circuit.name)
-        circuits.append(circuit)
-        pending.extend(sub.circuit_ref() for sub in circuit.each_subcircuit())
-    records: list[dict[str, Any]] = []
-    empty: dict[str, dict[str, Any]] = {}
-    for circuit in circuits:
-        for record in apply_finfet_bulk(circuit, spec):
-            if record["status"] == "no_devices":
-                empty.setdefault(record["polarity"], record)
-            else:
-                records.append(record)
-    tied = {record["polarity"] for record in records}
-    top_records = [r for p, r in empty.items() if p not in tied]
-    return top_records + records
-
-
-def bulk_disclosures(
-    records: list[dict[str, Any]], category: str
-) -> list[dict[str, Any]]:
-    """``severity: "warning"`` ``mismatches[]`` entries, one per polarity, so
-    a ``"match"`` reached under the policy is never silent."""
-    from .lvs_mismatch import _mismatch
-
-    entries = []
-    for record in records:
-        if record["status"] == "joined":
-            action = (
-                f"joined the {record['polarity']} bulk net "
-                f"'{record['bulk_net']}' onto layout net '{record['net']}'"
-            )
-        elif record["status"] == "already_connected":
-            action = (
-                f"found the {record['polarity']} bulk already on layout net "
-                f"'{record['net']}' (no join needed)"
-            )
-        else:
-            action = f"found no {record['polarity']} devices to tie"
-        entries.append(
-            _mismatch(
-                category,
-                "warning",
-                f"options.finfet_bulk {action} on {record['device_count']} "
-                "device(s) before comparing -- the bulk connectivity is a "
-                "caller assertion, not geometry read from the layout",
-                "layout",
-                details=dict(record),
-            )
-        )
-    return entries
 
 
 def slice_spice_to_top(text: str, top: str | None) -> str:
@@ -526,9 +353,3 @@ def sliced_reference_file(
 def reference_reader(finfet: bool, default_factory: Any) -> kdb.NetlistSpiceReader:
     """The FinFET (nfin-preserving) reader, else ``default_factory()``."""
     return make_finfet_reference_reader() if finfet else default_factory()
-
-
-def finfet_bulk_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
-    """``{"finfet_bulk": {...}}`` when the committed report echoed a policy."""
-    value = echoed.get("finfet_bulk")
-    return {"finfet_bulk": dict(value)} if isinstance(value, dict) else {}

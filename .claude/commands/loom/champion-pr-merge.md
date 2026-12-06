@@ -119,6 +119,90 @@ CAS Recheck prevent it at write time; this catches what still slips through.
 Either way `loom:pr` does not describe reality: remove it and let a fresh
 Judge pass decide again.
 
+**Stack members (#15970).** A PR whose base is another open PR's branch is a
+stack member: it merges only after its parent lands and its base is
+retargeted, whatever the branch is named. `loom-daemon forge pr-stack <N>`
+says so in code — any member of a chain answers with the same root — and
+names what state the chain's **root** is in. A stack whose root cannot
+progress is one item, the root, never one hold per member (the 2026-11-29
+incidents: twelve and eight approved members held one by one, each asking for
+a release that could land nothing, while nobody owned the draft at the
+bottom). The helper below posts one notice per chain, on the root, and
+nothing on the member; **Guide owns the root from there** (`guide.md` →
+"Stack Roots"). Define both helpers before Part 1's block; Part 1c runs the
+second.
+
+```bash
+# pr_stack_field <LINE> <KEY> — one `key=value` field of a LOOM-PR-STACK
+# line (every value is one shell word). Empty when the key is absent.
+pr_stack_field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+
+# champion_stack_root_notice <PR> (#15970) — is <PR> stacked on another open
+# PR, and can the root of that stack progress? Read-only apart from one
+# comment. Sets, for the caller:
+#   PR_STACK            stacked | no-stack | unreadable | legacy
+#   PR_STACK_ROOT       the root PR (stacked)
+#   PR_STACK_ROOT_STATE ok, or draft+unlabelled+conflicting in that order
+#   PR_STACK_LANE       who owns the root: unowned | review | approved |
+#                       changes-requested | claimed | held | frozen | external
+#   PR_STACK_MEMBERS, PR_STACK_LINES (+A/-D off the default branch), PR_STACK_TIP
+# When the root cannot progress, posts ONE notice ON THE ROOT, keyed on
+# (root, root head sha): a second pass on ANY member of the chain posts
+# nothing. It is not a hold — no label is written on any member and nothing
+# is offered for release, because no release lands a stack whose root cannot
+# merge. Comments only where Guide acts: an unowned root, or a draft root in
+# a lane; never on a held, frozen or external root.
+# `legacy` is exit 2 (a loom-daemon without the verb): the caller carries on
+# as before this rule existed, like the `2 ` arm below. Always returns 0;
+# `unreadable` means "skip this pass", not an error.
+champion_stack_root_notice() {
+  local pr="$1" line rc marker why
+  PR_STACK=unreadable PR_STACK_ROOT="" PR_STACK_ROOT_STATE="" PR_STACK_LANE="" PR_STACK_MEMBERS="" PR_STACK_LINES="" PR_STACK_TIP=""
+  line=$(loom-daemon forge pr-stack "$pr" 2>/dev/null); rc=$?
+  case "$rc:$line" in
+    "0:LOOM-PR-STACK state=no-stack"*) PR_STACK=no-stack; return 0 ;;
+    "0:LOOM-PR-STACK state=stacked "*) ;;
+    2:*) PR_STACK=legacy; return 0 ;;
+    *) echo "SKIP #$pr: pr-stack unanswered (exit $rc) — no merge, no comment this pass"; return 0 ;;
+  esac
+  PR_STACK=stacked
+  PR_STACK_ROOT=$(pr_stack_field "$line" root)
+  PR_STACK_ROOT_STATE=$(pr_stack_field "$line" root_state)
+  PR_STACK_LANE=$(pr_stack_field "$line" lane)
+  PR_STACK_MEMBERS=$(pr_stack_field "$line" members)
+  PR_STACK_LINES=$(pr_stack_field "$line" lines)
+  PR_STACK_TIP=$(pr_stack_field "$line" tip)
+  # Notice only where Guide acts (guide.md -> "Stack Roots"): an unowned root,
+  # or a draft root in a lane. held / frozen / external get nothing.
+  case "$PR_STACK_LANE" in
+    unowned) ;;
+    review|approved|changes-requested|claimed) case "$PR_STACK_ROOT_STATE" in *draft*) ;; *) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  [ -n "$PR_STACK_ROOT" ] && [ -n "$PR_STACK_ROOT_STATE" ] && [ "$PR_STACK_ROOT_STATE" != ok ] || return 0
+  marker="<!-- champion:stack-root root=$PR_STACK_ROOT head=$(pr_stack_field "$line" root_head) -->"
+  # Idempotency: a raw comment grep, like the stacked-skip marker below — it
+  # only suppresses a notice, it grants nothing (#5371: startswith, not a quote).
+  if [ "$("$GH_READ" pr view "$PR_STACK_ROOT" --json comments --jq "[.comments[].body] | any(startswith(\"$marker\"))")" = "true" ]; then
+    echo "Stack root #$PR_STACK_ROOT already flagged at this head — no comment"
+    return 0
+  fi
+  why=$(printf '%s' "$PR_STACK_ROOT_STATE" | sed -E 's/\+/, /g; s/, ([^,]+)$/ and \1/')
+  ./.loom/scripts/post-comment.sh "$PR_STACK_ROOT" --pr --body "$marker
+**Champion: a stack is waiting on its root**
+
+PR #$pr is one of $PR_STACK_MEMBERS open PRs stacked bottom-up on #$PR_STACK_ROOT. Nothing in the chain can merge until #$PR_STACK_ROOT lands, and it cannot progress on its own right now: it is $why (lane: $PR_STACK_LANE). The chain is $PR_STACK_LINES off the default branch at tip #$PR_STACK_TIP.
+
+This is not a hold: no label was added to any member and nothing needs releasing — Champion does not merge stack members either way. **Guide owns the root** (\`guide.md\` → "Stack Roots"): it marks a ready root ready for review, routes a conflicting one to Doctor, or asks the operator once per chain. Members merge bottom-up as each base is retargeted after its parent lands.
+
+---
+*Automated by Champion role*"
+  "$GH_READ" --clear-cache   # your own write must not be masked by your own cache
+}
+```
+
 **Verification / resolution command** (run once per candidate `loom:pr` PR,
 before Step 1 of the 6 criteria below):
 
@@ -139,6 +223,8 @@ case "$HRC $HC" in
   "0 "*" state=stacked-on-loom-branch "*)
     # Stacked child (#12761): never merged; say why once per head (#13737).
     # The work finder passes these as `stacked`, so only a targeted run lands here.
+    # #15970: first, a root that cannot progress is named once per chain, on the root.
+    champion_stack_root_notice "$PR_NUMBER"
     STACK_BASE=${HC##* detail=}
     STACK_HEAD=$("$GH_READ" pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
     STACK_MARKER="<!-- champion:stacked-skip base=$STACK_BASE head=$STACK_HEAD -->"
@@ -186,6 +272,43 @@ eligible again, not this loop continuing on to the 6 criteria below.
 
 `loom:pr` + `loom:blocked` is legal only as Champion's own hold (#11861):
 never strip `loom:pr` from it. The classifier above decides whose park it is.
+Part 2 is the one exception, and it is the guard's, not yours: a **stale**
+approval on Champion's own hold is retired with the hold kept (#15867, below).
+
+### Part 1c: Stacked on another open PR, any branch name (#15970)
+
+Part 1's `stacked-on-loom-branch` arm knows a stack only by a Loom branch
+name. An attended session stacks on any name (`feat/cryo-a` → `feat/cryo-b`
+→ …), and those members fell through to the criteria below: held one per
+member with a release that could land nothing, or merged into their parent's
+branch. The resolver closes that. Run it after Part 1's repairs and before
+Part 2 — a member's approval is not what decides anything here, so a stale
+one is left for the pass after its root lands.
+
+```bash
+champion_stack_root_notice "$PR_NUMBER"
+case "$PR_STACK" in
+  stacked)
+    # A member is never merged into its parent's branch; the root notice above
+    # is the one comment the chain gets. The ROOT is based on the default branch
+    # and goes on to the criteria like any PR (else a stack could never land).
+    if [ "$PR_NUMBER" = "$PR_STACK_ROOT" ]; then
+      echo "#$PR_NUMBER IS the root of its stack (members: $PR_STACK_MEMBERS) — on to Part 2"
+    else
+      echo "SKIP #$PR_NUMBER: stacked on root #$PR_STACK_ROOT (root: $PR_STACK_ROOT_STATE, lane: $PR_STACK_LANE) — merges after the root lands and the base is retargeted"
+      continue   # single-PR step: outcome=skipped reason=janitor_rc3
+    fi ;;
+  unreadable) continue ;;   # the helper said why; nothing merged, retry next tick
+esac
+# no-stack, or a legacy daemon without the verb: on to Part 2.
+```
+
+What this replaces, and why it is not a hold: `--release-hold` on a member
+whose parent is an unmerged draft merges nothing (GitHub refuses a draft, and
+the member's base is not the default branch), so the three holds the
+2026-11-29 incident produced were three operator items nobody could use. The
+root notice names the one PR that matters and hands it to Guide; it adds no
+label to any member, so nothing new reaches the operator from a stack.
 
 ### Part 2: Stale approval — the verdict predates the current head (#5686)
 
@@ -228,6 +351,30 @@ again.
 but deliberately **not** cleared by the guard (it will not un-park a PR a human
 or the capped-PR recovery pass deliberately held). They are still not merge-
 eligible: exit 12 means do not merge, cleared or not.
+
+**One hold is Champion's own, and there the guard does clear (#15867).** A held
+PR whose branch was refreshed after the hold — `state=champion-hold`, so
+`loom:pr` + `loom:blocked` and nothing else parked, a trusted
+`champion:hold-state head=<sha>` record standing, and the approval's verdict-sha
+naming a head that is gone — used to deadlock here: STALE, clear suppressed, so
+Judge never saw the new head, this pass never reached the hold's own re-record
+at the new head (#14833), and `merge-pr.sh --release-hold` refused forever on
+the head mismatch. The guard now retires that approval exactly as on an unheld
+PR — auto-merge disarmed, `loom:pr` swapped for `loom:review-requested`, the
+old/new SHA comment posted, with a note that the hold stays — and never writes
+`loom:blocked`. `CLEARED=1` in its output tells that from a suppressed clear;
+`continue` to the next PR either way. Judge's `pr-queue` serves a
+`loom:review-requested` + `loom:blocked` PR with a standing hold marker
+(#11861) and reviews the new head with the hold on; once Judge approves, the PR
+is `loom:pr` + `loom:blocked` at the new head, the guard answers `0`, and this
+pass reaches `merge-risk` / `critical-files`, whose release paths record the
+hold at that head or release it — the step `merge-pr.sh --release-hold` was
+waiting for. In between, do not re-add `loom:pr`, strip `loom:blocked`, or read
+the swap as a foreign park: the operator's standing decision is kept, and only
+an approval no tree can answer for is retired. Every other parked shape —
+another actor's `loom:blocked`, a person's `loom:operator` / `loom:frozen`
+beside it, a held rejection (Doctor's round trip), an approval with no marker
+(#9258) — is still suppressed exactly as before.
 
 ---
 
@@ -366,10 +513,16 @@ PR's entire changed-file list is an exact-match subset of `{WORK_LOG.md,
 WORK_PLAN.md, README.md}` (three root-level filenames, matched exactly —
 never a substring or nested path, so `docs/README.md` and
 `mcp-loom/README.md` do NOT qualify) **and the PR has no closing-issue
-reference** (#14182: `docs_only_fast_path_closing_check` in the code block
-below must return `ELIGIBLE` — it fails closed on any closing reference and
+reference** (#14182: `docs_only_fast_path_closing_check` in the sibling's code block
+must return `ELIGIBLE` — it fails closed on any closing reference and
 on a failed read, because a docs-only diff that auto-closes an issue on
-merge is not a docs-only change), the `merge-risk` criterion is satisfied without
+merge is not a docs-only change) **and any change to WORK_PLAN.md's
+`guide:plan-body` region carries the machine-rendered `written` receipt**
+(#15220: `docs_only_fast_path_plan_check` in the sibling's code block must
+return `ELIGIBLE` — it fails closed on a stamp-only region edit, free prose
+in place of the `WORK_PLAN check:` receipt line, a wrong or missing
+render-hash, and any failed read, because nothing mechanical stands behind
+a hand-written region), the `merge-risk` criterion is satisfied without
 judging the axes at all: there is no "load-bearing hunk" to name, blast
 radius is provably confined to non-executing docs, and `git revert -m 1
 <merge-sha>` undoes it. This is a shortcut on **this criterion
@@ -387,90 +540,31 @@ compromised or buggy Judge pass claiming "docs only" must not be sufficient
 to skip Champion's own check.
 
 ```bash
-# Mirrors judge.md's "Docs-Only Fast Path" allowlist exactly (mirrored, not
-# shared — a divergence between the two copies is a visible drift, not a
-# silent gap; see test-docs-only-fast-path.sh which pins both).
-DOCS_FAST_PATH_ALLOWLIST=("WORK_LOG.md" "WORK_PLAN.md" "README.md")
-# Archive files (#12636): ONLY the month-rotated archives, month 01-12, one
-# directory deep. Never a directory or *.md allowance.
-DOCS_FAST_PATH_ARCHIVE_RE='^(work_log/WORK_LOG|work_plan/WORK_PLAN)_[0-9]{4}-(0[1-9]|1[0-2])\.md$'
-
-docs_only_fast_path_check() {
-  local file matched
-  local saw_any=0
-  while IFS= read -r file; do
-    [ -z "$file" ] && continue
-    saw_any=1
-    matched=0
-    for allowed in "${DOCS_FAST_PATH_ALLOWLIST[@]}"; do
-      if [ "$file" = "$allowed" ]; then
-        matched=1
-        break
-      fi
-    done
-    if [ "$matched" -ne 1 ] && [[ "$file" =~ $DOCS_FAST_PATH_ARCHIVE_RE ]]; then
-      matched=1
-    fi
-    if [ "$matched" -ne 1 ]; then
-      echo "NOT ELIGIBLE: $file"
-      return 0
-    fi
-  done
-  if [ "$saw_any" -eq 0 ]; then
-    echo "NOT ELIGIBLE: empty file list"
-    return 0
-  fi
-  echo "ELIGIBLE"
-}
-
 # Plain `gh` — freshly fetched in THIS pass, same discipline as the evidence
-# read above.
+# read above. Always run, whether or not the sibling below loads: the
+# standing-authorization check reads $FAST_PATH_FILES too.
 FAST_PATH_FILES=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename')
-FAST_PATH_RESULT=$(printf '%s\n' "$FAST_PATH_FILES" | docs_only_fast_path_check)
-
-# Closing-link condition (#14182), mirrored from judge.md Step 3 (mirrored, not
-# shared; test-docs-only-fast-path.sh pins both copies). A docs-only diff that
-# auto-closes an issue on merge is not a docs-only change. Fails closed: a read
-# that errored or returned no "closers=" proof is NOT ELIGIBLE, never "no closers".
-docs_only_fast_path_closing_check() {
-  # $1 = PR number. Echoes "ELIGIBLE" only when the closing-reference read
-  # SUCCEEDED (positively proven by the "closers=" prefix) and returned an
-  # empty set. A failed or malformed read is NOT ELIGIBLE, never "no closers"
-  # (fail closed, #14182). Deliberately not forge_pr_close_targets: that helper
-  # swallows read errors into an empty list, which would read as "no closers".
-  local out refs
-  if ! out=$(gh pr view "$1" --json closingIssuesReferences \
-      --jq '"closers=" + ([.closingIssuesReferences[].number | tostring] | join(","))' 2>/dev/null); then
-    echo "NOT ELIGIBLE: closing-reference read failed"
-    return 0
-  fi
-  case "$out" in
-    closers=*) refs="${out#closers=}" ;;
-    *) echo "NOT ELIGIBLE: closing-reference read returned no proof"; return 0 ;;
-  esac
-  if [ -n "$refs" ]; then
-    echo "NOT ELIGIBLE: closes #${refs//,/, #}"
-    return 0
-  fi
-  echo "ELIGIBLE"
-}
-
-if [ "$FAST_PATH_RESULT" = "ELIGIBLE" ]; then
-  FAST_PATH_RESULT=$(docs_only_fast_path_closing_check "$PR_NUMBER")
-fi
-
-if [ "$FAST_PATH_RESULT" = "ELIGIBLE" ]; then
-  echo "PASS (docs-only fast path, #6134): merge risk covered without axis judgment — changed files: $FAST_PATH_FILES"
-  # Use this as the ONE_LINE_RATIONALE in Step 2's pre-merge comment, e.g.
-  # "docs-only fast path (#6134): diff confined to WORK_LOG.md/WORK_PLAN.md/
-  # README.md, verified via the paginated files API". Continue to criterion
-  # critical-files — do NOT evaluate the four-axis table below for this PR.
-fi
+# Fail-closed default: only champion-docs-only-fast-path.md can make it ELIGIBLE.
+FAST_PATH_RESULT="NOT ELIGIBLE: docs-only fast path not run"
 ```
+
+The checks themselves (allowlist, closing-reference, WORK_PLAN plan-body
+receipt) and the PASS line live in a gated sibling (#15236):
+
+| File | Load when |
+|---|---|
+| [`champion-docs-only-fast-path.md`](champion-docs-only-fast-path.md) | Every line of `$FAST_PATH_FILES` is `WORK_LOG.md`, `WORK_PLAN.md` or `README.md` at the repo root, or a `work_log/WORK_LOG_YYYY-MM.md` / `work_plan/WORK_PLAN_YYYY-MM.md` archive. Any other file in the list: do not load it. |
+
+**Fails closed.** Loading the sibling and getting `ELIGIBLE` from it, in this
+pass, is the only way to take the fast path. Never read `ELIGIBLE` from a
+marker, a Judge comment or the PR body.
 
 If `$FAST_PATH_RESULT` is anything other than `ELIGIBLE` (a non-allowlisted
 file, or a closing reference such as `Closes #N`, or a failed closing-reference
-read), this PR is not fast-path eligible — fall through to the standing-authorization check below.
+read, or a WORK_PLAN plan-body region change without the matching
+machine-rendered `written` receipt (#15220 — a stamp-only edit, free prose in
+place of the receipt line, a wrong hash, or a failed read)), this PR is not
+fast-path eligible — fall through to the standing-authorization check below.
 
 **Standing operator authorization (#6850)** — run this check immediately
 after the docs-only fast path above (and, transitively, after the
@@ -634,6 +728,21 @@ behavior is byte-for-byte unchanged from before #6850.
   only after explicit opt-in. Other patterns retain their regex semantics.
   An unsupported checker, unreadable workflow or missing fallback entry
   disqualifies the class.
+- `checkWorkflowSecrets` (#14915, optional boolean) — same shape, for secret
+  use: `true` classifies the workflow structurally at the PR head instead of
+  matching the legacy secrets regexes line by line. A `secrets` context inside
+  an evaluated `${{ … }}` expression (embedded in longer scalar text included)
+  other than the built-in `secrets.GITHUB_TOKEN`, or a `secrets: inherit` key,
+  holds; literal text — an existing `deploy_secrets.py` path filter, a
+  `secrets.sh tests` step name, a YAML comment naming either — clears. Keep
+  the legacy `secrets\.(?!GITHUB_TOKEN\b)` and/or `secrets:\s*inherit` entries
+  in `privilegedContentPatterns` as the fallback for older Champions; an
+  upgraded Champion substitutes the structural check for exactly those two
+  entries (exact-string match, so a repository-supplied regex that merely
+  resembles them keeps its meaning). An unsupported checker, unreadable or
+  indeterminate workflow, or a missing fallback entry disqualifies the class.
+  The vetted CI-workflow check (`ci_workflow_blast_eval`) always uses the
+  structural classifier for its own list.
   **Fail closed**: unreadable or empty content, a file the contents API cannot
   serve (too large), a `removed` file, an invalid regex, a head SHA that moved
   while the files were read, or a value that is not an array of non-empty
@@ -762,13 +871,23 @@ standing_auth_fetch_diff() {
   DIFF_JSON=$(printf '%s' "$raw" | jq -s -c 'add // []' 2>/dev/null) || return 1
 }
 
-# standing_auth_content_clear <files-json> <regexes> [<check-write-all>]  (#12954, #14648)
+# standing_auth_content_clear <files-json> <regexes> [<check-write-all>] [<check-secrets>]  (#12954, #14648, #14915)
 # 0 = every file in <files-json> was read at the PR head SHA and no line of it
 # matches any privilegedContentPatterns regex. Anything else (a removed or
 # unreadable or empty file, an invalid regex, a head SHA that moved) = 1.
+# check-secrets substitutes the structural secrets classifier (#14915) for
+# the two legacy secrets regexes, so literal text (a deploy_secrets.py path
+# filter, a secrets.sh tests step name, a YAML comment naming either) clears
+# while an evaluated ${{ secrets.NAME }} reference or `secrets: inherit`
+# still holds. Repository-supplied regexes keep their meaning otherwise.
 standing_auth_content_clear() {
-  local files_json="$1" regexes="$2" check_write_all="${3:-false}" sha1 sha2 path enc body rx rc
-  [ -n "$regexes" ] || [ "$check_write_all" = true ] || return 0
+  local files_json="$1" regexes="$2" check_write_all="${3:-false}" check_secrets="${4:-false}" sha1 sha2 path enc body rx rc
+  if [ "$check_secrets" = true ]; then
+    # Exact-string (grep -F) so the substitution never touches a
+    # repository-supplied regex that merely resembles the legacy entries.
+    regexes=$(printf '%s\n' "$regexes" | grep -Fvx -e 'secrets\.(?!GITHUB_TOKEN\b)' -e 'secrets:\s*inherit' || true)
+  fi
+  [ -n "$regexes" ] || [ "$check_write_all" = true ] || [ "$check_secrets" = true ] || return 0
   printf '%s' "$files_json" | jq -e 'length > 0 and all(.[]; (.status // "") != "removed")' >/dev/null 2>&1 || return 1
   while IFS= read -r rx; do
     [ -z "$rx" ] && continue
@@ -786,6 +905,12 @@ standing_auth_content_clear() {
     if [ "$check_write_all" = true ]; then
       case "$path" in .github/workflows/*.yml|.github/workflows/*.yaml) ;; *) return 1 ;; esac
       printf '%s' "$body" | "${LOOM_DAEMON_BIN:-loom-daemon}" forge workflow-write-all-check >/dev/null 2>&1 || return 1
+    fi
+    # Structural secret classification (#14915): an unsupported checker or
+    # an unreadable workflow fails closed with the same return 1.
+    if [ "$check_secrets" = true ]; then
+      case "$path" in .github/workflows/*.yml|.github/workflows/*.yaml) ;; *) return 1 ;; esac
+      printf '%s' "$body" | "${LOOM_DAEMON_BIN:-loom-daemon}" forge workflow-secrets-check >/dev/null 2>&1 || return 1
     fi
     while IFS= read -r rx; do
       [ -z "$rx" ] && continue
@@ -861,7 +986,7 @@ standing_auth_class_hits() {
 # read_ci_checks (greenCi) and, in "any" mode, FAST_PATH_FILES. In critical
 # mode $2 is the critical-files criterion's own $FILES and CRITICAL_PATTERNS its pattern list.
 standing_auth_eval() {
-  local mode="$1" crit_files="${2:-}" i NUM_CLASSES CLASS_ID PATTERNS CONDITIONS EXCLUDES FORBIDDEN PRIVILEGED CHECK_WORKFLOW_WRITE_ALL
+  local mode="$1" crit_files="${2:-}" i NUM_CLASSES CLASS_ID PATTERNS CONDITIONS EXCLUDES FORBIDDEN PRIVILEGED CHECK_WORKFLOW_WRITE_ALL CHECK_WORKFLOW_SECRETS
   local MATCH_FILES CHANGED_COUNT CRIT_DIFF="" CRIT_PATS_JSON CRIT_MATCH_FILES="" CFO ONLY_CRIT CLASS_FILES CLASS_DIFF
   local CLASS_HITS UNION_HITS="[]" USED_IDS="" CRIT_NAMES UNCOVERED
   local ADD_MIG ADD_MIG_STATE="" ADD_MIG_LIFTED=0 LOCKED_DEPS LOCKED_STATE="" LOCKED_USED=0
@@ -923,11 +1048,24 @@ standing_auth_eval() {
       | if has("checkWorkflowWriteAll") then
           .checkWorkflowWriteAll | if type == "boolean" then . else error("invalid workflow check") end
         else false end' "$CONFIG_FILE" 2>/dev/null) || continue
+    CHECK_WORKFLOW_SECRETS=$(jq -r --argjson i "$i" '
+      .champion.standingAuthorizations[$i]
+      | if has("checkWorkflowSecrets") then
+          .checkWorkflowSecrets | if type == "boolean" then . else error("invalid workflow check") end
+        else false end' "$CONFIG_FILE" 2>/dev/null) || continue
     PRIVILEGED=$(jq -r --argjson i "$i" --arg typed "$CHECK_WORKFLOW_WRITE_ALL" '
       .champion.standingAuthorizations[$i].privilegedContentPatterns // []
       | if $typed != "true" then .[]
         elif ([.[] | select(. == "write-all")] | length) == 1 then .[] | select(. != "write-all")
         else error("workflow check needs one legacy write-all guard") end' "$CONFIG_FILE" 2>/dev/null) || continue
+    if [ "$CHECK_WORKFLOW_SECRETS" = true ]; then
+      # #14915: the structural secrets classifier substitutes the two legacy
+      # secrets regexes (exact-string, like the write-all guard above); the
+      # opting-in class keeps them as the fallback for older Champions.
+      printf '%s' "$PRIVILEGED" | grep -Fxq -e 'secrets\.(?!GITHUB_TOKEN\b)' -e 'secrets:\s*inherit' \
+        || { STANDING_AUTH_WHY+="class '$CLASS_ID': checkWorkflowSecrets needs a legacy secrets guard"$'\n'; continue; }
+      PRIVILEGED=$(printf '%s' "$PRIVILEGED" | grep -Fvx -e 'secrets\.(?!GITHUB_TOKEN\b)' -e 'secrets:\s*inherit' || true)
+    fi
 
     # criticalFilesOnly (#12648): `null` (absent) or `false` is today's class.
     # `true` makes a class that waives the critical-files criterion for the critical-file hits
@@ -1105,10 +1243,10 @@ standing_auth_eval() {
     # privilegedContentPatterns (#12954): capability, read from each covered
     # file's full contents at the PR head SHA rather than from its name or its
     # changed lines. Any privileged line, or any unreadable file, disqualifies.
-    if [ -n "$PRIVILEGED" ] || [ "$CHECK_WORKFLOW_WRITE_ALL" = true ]; then
+    if [ -n "$PRIVILEGED" ] || [ "$CHECK_WORKFLOW_WRITE_ALL" = true ] || [ "$CHECK_WORKFLOW_SECRETS" = true ]; then
       [ -n "$DIFF_JSON" ] || standing_auth_fetch_diff || continue
       [ "$ONLY_CRIT" -eq 1 ] || CLASS_DIFF="$DIFF_JSON"
-      standing_auth_content_clear "$CLASS_DIFF" "$PRIVILEGED" "$CHECK_WORKFLOW_WRITE_ALL" || { STANDING_AUTH_WHY+="class '$CLASS_ID': privilegedContentPatterns hit or unreadable content in a covered file"$'\n'; continue; }
+      standing_auth_content_clear "$CLASS_DIFF" "$PRIVILEGED" "$CHECK_WORKFLOW_WRITE_ALL" "$CHECK_WORKFLOW_SECRETS" || { STANDING_AUTH_WHY+="class '$CLASS_ID': privilegedContentPatterns hit or unreadable content in a covered file"$'\n'; continue; }
     fi
 
     # File list matches this class and every condition is recognized --
@@ -1285,12 +1423,18 @@ A differing byte, a local-only file, a missing or unparsable tag, or any failed 
 # (`fleet_sync/workspace_resync/waiver.rs`), which also runs them when the daemon lands its own
 # resync PR (#13487). Exit 0 plus RESYNC_WAIVER=ELIGIBLE is the only eligible answer; a missing or
 # older binary, any other exit, or any other output is NOT ELIGIBLE (fail closed).
+# #15867: on a refusal the proof prints WHY on stderr (`not a resync PR`, a file outside the
+# install set, an unreadable tag); the first line of it is kept in RESYNC_WAIVER_REASON for the
+# hold bullet. Before, stderr went to /dev/null and every held PR read "exit 1", so an operator
+# could not tell an ineligible title from an off-surface file. The proof's output is unchanged.
 resync_waiver_eval() {
-  local out rc=0 line
+  local out rc=0 line errf why
   RESYNC_WAIVER_RESULT="NOT ELIGIBLE"; RESYNC_WAIVER_TAG=""; RESYNC_WAIVER_RECORD=""; RESYNC_WAIVER_REASON=""
-  out=$("${LOOM_DAEMON_BIN:-loom-daemon}" forge resync-waiver "$PR_NUMBER" 2>/dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then RESYNC_WAIVER_REASON="waiver proof did not hold (exit $rc)"; return 0; fi
-  printf '%s\n' "$out" | grep -qx 'RESYNC_WAIVER=ELIGIBLE' || { RESYNC_WAIVER_REASON="no ELIGIBLE answer"; return 0; }
+  errf=$(mktemp)
+  out=$("${LOOM_DAEMON_BIN:-loom-daemon}" forge resync-waiver "$PR_NUMBER" 2>"$errf") || rc=$?
+  why=$(grep -m1 . "$errf" 2>/dev/null | head -c 300); rm -f "$errf"
+  if [ "$rc" -ne 0 ]; then RESYNC_WAIVER_REASON="waiver proof did not hold (exit $rc)${why:+: $why}"; return 0; fi
+  printf '%s\n' "$out" | grep -qx 'RESYNC_WAIVER=ELIGIBLE' || { RESYNC_WAIVER_REASON="no ELIGIBLE answer${why:+: $why}"; return 0; }
   RESYNC_WAIVER_TAG=$(printf '%s\n' "$out" | sed -n 's/^RESYNC_WAIVER_TAG=//p' | head -n1)
   while IFS= read -r line; do RESYNC_WAIVER_RECORD="${RESYNC_WAIVER_RECORD}${line}"$'\n'; done \
     < <(printf '%s\n' "$out" | sed -n 's/^RESYNC_WAIVER_RECORD=//p')
@@ -1307,7 +1451,10 @@ Run it once per pass, when `merge-risk` reads a kept-set path as red (`PR_NUMBER
 above). On `ELIGIBLE`, the kept-set entries for these files are not red: judge the remaining axes
 as usual, and name the tag in the pre-merge comment (Step 2 renders `$RESYNC_BULLET` from
 `RESYNC_WAIVER_TAG` and `RESYNC_WAIVER_RECORD`). On `NOT ELIGIBLE`, hold under the kept set and cite
-`$RESYNC_WAIVER_REASON` in the hold bullet.
+`$RESYNC_WAIVER_REASON` verbatim in the hold bullet — it carries the proof's own reason (for
+example `not a resync PR` for a versionless `chore: resync installed Loom surfaces` PR, or the
+file the proof found outside the install set), which is what tells an operator whether the fix is
+a producer change or a file to move. Never restate it as only "waiver proof did not hold".
 
 **Vetted CI-workflow change (#12677, operator ruling 2026-10-17).** A change
 to a CI workflow is not red on blast radius *because it is a workflow* when
@@ -1319,7 +1466,12 @@ to a CI workflow is not red on blast radius *because it is a workflow* when
   classification is by capability, never by file name, so `ci.yml` with a
   `secrets.CLOUDFLARE_API_TOKEN` deploy step is red for any edit and an offline
   `claude-bot-deploy-plan.yml` is not. The list is the one #12954's
-  `privilegedContentPatterns` classes use; both tests read it from this block;
+  `privilegedContentPatterns` classes use; both tests read it from this block.
+  Secret use is classified structurally (#14915), not by line regex: a
+  `secrets` context inside an evaluated `${{ … }}` expression other than
+  `secrets.GITHUB_TOKEN`, or a `secrets: inherit` key, holds — while an
+  existing `deploy_secrets.py` path filter, a `secrets.sh tests` step name or
+  a comment naming either is literal text and clears;
 - every workflow file has a non-empty patch, and no added or removed workflow
   line matches, case-insensitively, the words `secrets`, `id-token`,
   `pull_request_target`, `workflow_run`, `github.token`, `GITHUB_TOKEN`; and
@@ -1345,6 +1497,9 @@ is red.
 # Both Champion workflow suites extract this list. For a standing class,
 # keep the legacy `write-all` regex alongside this list and set
 # `checkWorkflowWriteAll: true` to use the same structural permission check.
+# The two `secrets` entries are likewise substituted, entry for entry, by
+# `forge workflow-secrets-check` (#14915) — always here, and for a class
+# after `checkWorkflowSecrets: true`.
 PRIVILEGED_CONTENT_PATTERNS=(
   'secrets\.(?!GITHUB_TOKEN\b)' 'secrets:\s*inherit' '^\s*environment:'
   ':\s*write\b' 'id-token' 'pull_request_target' 'workflow_run'
@@ -1397,7 +1552,7 @@ ci_workflow_blast_eval() {
     [.[] | select(((.filename | ascii_downcase) | startswith(".github/workflows/")) and ((.status // "") != "removed"))]' 2>/dev/null) \
     || { WF_BLAST_REASON="workflow files unparseable"; return 0; }
   if [ "$CONTENT_FILES" != "[]" ]; then
-    standing_auth_content_clear "$CONTENT_FILES" "$(printf '%s\n' "${PRIVILEGED_CONTENT_PATTERNS[@]}")" true \
+    standing_auth_content_clear "$CONTENT_FILES" "$(printf '%s\n' "${PRIVILEGED_CONTENT_PATTERNS[@]}")" true true \
       || { WF_BLAST_REASON="a workflow's head contents are privileged or unreadable"; return 0; }
   fi
   # permissions (#13291): direction-aware. A removed line naming it is red (it
@@ -2097,12 +2252,11 @@ its critical-file caveat, or its role as sticky-hold release path (a).
 **Migration note (retired config knob)**: `champion.auto_merge_max_lines` is **no longer read** — an existing key in `.loom/config.json` is inert and can be deleted. A repo that used a low value to keep Champion conservative should rely instead on this criterion's conservative bias, hold individual PRs by removing `loom:pr`, or stop running the auto-merge pass.
 
 ### `critical-files`: Critical File Exclusion Check
-- [ ] No changes to critical configuration or infrastructure files, **except** a version-only diff hunk in one of the 6 version-bearing files (see "Version-only diff carve-out" below), a `Cargo.toml` / `package.json` edit with no suspect line (see "Suspect-line carve-out" below), or a workflow change with `WF_BLAST=green`
+- [ ] No changes to critical configuration or infrastructure files, **except** a version-only diff hunk in one of the 5 version-bearing files (see "Version-only diff carve-out" below), a `Cargo.toml` / `package.json` edit with no suspect line (see "Suspect-line carve-out" below), or a workflow change with `WF_BLAST=green`
 
 **Critical file patterns** (do NOT auto-merge if PR modifies any of these):
 - `Cargo.toml` - root dependency changes
 - `loom-daemon/Cargo.toml` - daemon dependency changes
-- `loom-api/Cargo.toml` - api dependency changes
 - `package.json` - npm dependency changes
 - `.github/workflows/*` - CI/CD pipeline changes
 - `*migrations/*` - database migration directories (Django/Alembic/Rails-style `migrations/` folders; the pattern has no leading `/`, so root-level layouts like Alembic/Flask-Migrate's `migrations/versions/*.py` match too) — **not** a bare `migration` substring, which false-positived on the intentional `docs/migration/` documentation directory (#5723)
@@ -2127,7 +2281,6 @@ FILES=$(gh api "repos/{owner}/{repo}/pulls/<number>/files" --paginate --jq '.[].
 CRITICAL_PATTERNS=(
   "Cargo.toml"
   "loom-daemon/Cargo.toml"
-  "loom-api/Cargo.toml"
   "package.json"
   ".github/workflows/"
   # Deliberately NO bare ".sql" (#9357) — "why doesn't my .sql file hold?":
@@ -2139,7 +2292,7 @@ CRITICAL_PATTERNS=(
   "_migration.py"
 )
 
-# Version-only diff carve-out (#6147): a version bump rewrites exactly these 6
+# Version-only diff carve-out (#6147): a version bump rewrites exactly these 5
 # files with nothing but a version-string change. Since #7743 it comes from a
 # post-merge workflow, not the PR (CI now forbids a hand-edit) — the carve-out
 # still applies: that commit lands with exactly this shape. Without this carve-out, every one of them trips a CRITICAL_PATTERNS
@@ -2148,7 +2301,7 @@ CRITICAL_PATTERNS=(
 # #6114, #6118, #6137, #6142, #6146) that permanently blocked auto-merge with
 # no override (`loom:auto-merge-ok` overrides only the merge-risk criterion, not critical-files).
 # The decision is `loom-daemon forge version-only-diff` (#9611): exit 0 ONLY
-# when $file is exactly one of the 6 version-bearing files (never a substring
+# when $file is exactly one of the 5 version-bearing files (never a substring
 # match), the paginated file-list read succeeded, the file has a non-empty
 # patch, and every changed (+/-) line is that format's version line. ANY
 # non-zero exit — not eligible, a forge error, 2 (a daemon predating the
@@ -2339,15 +2492,15 @@ echo "PASS: No critical files modified (or only version-only carve-out files)"
 textual check — it never becomes a judgment call, and it fails closed: when
 `loom-daemon forge version-only-diff` cannot prove a version-only diff, for any
 reason, the file fails the `critical-files` criterion (#9611). It applies file-by-file:
-a PR that touches `loom-api/Cargo.toml` with only the version bump AND
+a PR that touches `loom-daemon/Cargo.toml` with only the version bump AND
 `package.json` with a real new dependency still fails the `critical-files` criterion overall
-(on `package.json`), even though `loom-api/Cargo.toml` alone would have
+(on `package.json`), even though `loom-daemon/Cargo.toml` alone would have
 passed. The carve-out is independent of the `merge-risk` criterion — it only ever removes
 this one criterion's veto on the mechanical version-sync files; the PR's
 actual substantive changes (in whichever other files it touches) still go
 through the `merge-risk` criterion's normal merge-risk judgment as usual. Do **not**
 generalize this pattern to any other critical file or any other kind of
-"trivial-looking" diff — it is scoped to exactly these 6 filenames and
+"trivial-looking" diff — it is scoped to exactly these 5 filenames and
 exactly a version-string line change.
 
 **Suspect-line carve-out (#12999, operator ruling 2026-10-21)**: a critical-file hit is not a blanket veto on every edit to it. For a `Cargo.toml`-family or `package.json`-family hit that `version_only_diff` did not clear, the check-loop calls `suspect_critical_diff`, which wraps `loom-daemon forge suspect-critical-diff <pr> <file>`. Only a clean exit 0 with `SUSPECT=0` passes. It holds when a changed line is in a dependency, dev/build/target dependency, `[patch.*]`, `[replace]` or `[features]` table, is a `build =` / `links =` / `git =` / `registry =` / `path =` source key (a target table's own `path =` under `[[bin]]`, `[[bench]]`, `[[test]]`, `[[example]]` or `[lib]` is not one), or, in `package.json`, sits under `dependencies` / `devDependencies` / `optionalDependencies` / `peerDependencies` / `overrides` / `resolutions` or is a `preinstall` / `install` / `postinstall` / `prepare` script. A suspect hit emits the FAIL line with the matched line and its section, and passes that line on to the hold comment as `$CRITERION3_SUSPECT_LINE` / `$CRITERION3_SUSPECT_SECTION`. The verb takes an explicit `OWNER/REPO` (`--repo`, else resolved from the cwd; it never sends a `{owner}/{repo}` placeholder), and a forge read failure keeps its HTTP status and message in the verb's stderr, which the hold comment shows as `$CRITERION3_SUSPECT_ERROR`. Every other outcome is a hold: no patch, an unparseable hunk, an unreadable head file for a hunk whose section the patch does not show, a forge error, exit 2 from an older daemon, 126/127 for no binary. A `.github/workflows/*` hit passes only on `WF_BLAST=green` (the `merge-risk` criterion's `ci_workflow_blast_eval`); red, none, or an unreadable read holds. `migrations/` and `_migration.py` hits still hold on any change, unless an `additiveMigrations` class (#13102) applies. The carve-out never widens `CRITICAL_PATTERNS` and never judges anything but these two manifest families; `Cargo.lock` and `package-lock.json` keep today's version-only treatment.
@@ -3534,22 +3687,36 @@ if [[ "$MERGED_TITLE" =~ ^chore\(loom\):\ resync\ installed\ Loom\ to\ v([0-9]+\
 fi
 ```
 
-### Step 4: Verify Issue Auto-Close
+### Step 4: Issue closure is the daemon's; Champion only reads (#14905)
 
-After merge, verify linked issues were auto-closed by GitHub.
+**Champion no longer closes, reopens, or holds a linked issue.** The daemon's
+merge-observation pass (`loom-daemon`, `claim_reconciliation/pass_loop/merge_observation.rs`,
+#14902) does everything this step used to do, for **any** merge — this one, a
+queue merge, or one made on the forge — from a record pinned under
+`.loom/state/merge-bookkeeping/pr-<N>.json`, within one reconciliation tick:
 
-**Before confirming (or forcing) any linked issue's close, run the Out-of-Band
-Acceptance-Criteria Gate for that issue** (defined just below). Merging proves
-only what CI can check (not a live external source, a scheduled run, or an
-observation over time), so this is where "PR merged" becomes "issue done".
+- the **Out-of-Band Acceptance-Criteria Gate** below (`champion.outOfBandAcGate`
+  honored, current-head `loom:ac-verified` evidence, the `champion:ac-hold`
+  notice posted once per `(PR, head)`, `loom:operator` added, and a close GitHub
+  already made undone);
+- the negated-reference reopen (#1057), only for an issue **this** merge closed (#8942);
+- the belt-and-suspenders close of a linked issue that is still open;
+- the partial-increment reset, branch-derived close and closed-issue strip that
+  `merge-pr.sh` used to run, in their original order.
+
+Do not duplicate any of it here. A second writer would race the daemon's
+once-per-merge comment dedupe and its reopened-after-merge check.
+
+**Before unblocking dependents, check which linked issues are ready.** GitHub can
+already show an issue as closed while the daemon still has to reopen it for
+unverified acceptance criteria or a negated-only reference (#1057). Read the
+merged PR and its merge commit once, then check each target before Step 5.
 
 ```bash
 PR_NUMBER=$1
 
-# Per-repo switch (#12703): `champion.outOfBandAcGate`, resolved through the
-# daemon's config tiers (fleet / repo-class / .loom/config.json). Only an
-# explicit boolean `false` turns the gate off; absent, unreadable, a missing
-# verb or any non-boolean value keeps it ON (fail closed).
+# `champion.outOfBandAcGate` (#12703): only an explicit boolean `false` turns the
+# gate off; absent, unreadable, a missing verb or any non-boolean value keeps it ON.
 ac_gate_enabled() {
   local out
   command -v loom-daemon >/dev/null 2>&1 || return 0
@@ -3557,79 +3724,46 @@ ac_gate_enabled() {
   printf '%s' "$out" | jq -e '.found == true and .value == false' >/dev/null 2>&1 && return 1
   return 0
 }
-if ac_gate_enabled; then AC_GATE=on; else AC_GATE=off; fi
 
-# GitHub's own parser (closingIssuesReferences): the set it auto-closes on
-# merge. Ignores `Updates #N`, `See #N`, code fences, `Discloses #N` (#3267) —
-# but is NOT negation-aware, hence the #1057 check in the loop.
 source "$(git rev-parse --show-toplevel)/.loom/scripts/lib/forge-helpers.sh"
 forge_detect
 LINKED_ISSUES=$(forge_pr_close_targets "$PR_NUMBER")
+[ -z "$LINKED_ISSUES" ] && { echo "No linked issues found in PR body"; exit 0; }
 
-if [ -z "$LINKED_ISSUES" ]; then
-  echo "No linked issues found in PR body"
-  exit 0
+READY_TO_UNBLOCK=""
+# A failed read leaves the readiness list empty. An empty PR body is valid:
+# the squash commit alone can say "does not fix #N".
+REPO=$(forge_get_repo_nwo) || exit 1
+PR_JSON=$(forge_get_pr "$REPO" "$PR_NUMBER") || exit 1
+HEAD_SHA=$(jq -er '.head.sha | strings | select(length > 0)' <<<"$PR_JSON") || exit 1
+MERGE_SHA=$(jq -er 'select(.merged == true) | .merge_commit_sha | strings | select(length > 0)' <<<"$PR_JSON") || exit 1
+PR_BODY=$(jq -er '(.body // "") | strings' <<<"$PR_JSON") || exit 1
+if [ "$FORGE_TYPE" = gitea ]; then
+  COMMIT_JSON=$(gitea_api GET "repos/$REPO/git/commits/$MERGE_SHA") || exit 1
+else
+  COMMIT_JSON=$(gh api "repos/$REPO/commits/$MERGE_SHA") || exit 1
 fi
+MERGE_MESSAGE=$(jq -er '.commit.message | strings' <<<"$COMMIT_JSON") || exit 1
 
-# One REST read (#12242): the head SHA this merge landed (it survives the
-# merge; it is the tree any `loom:ac-verified` marker must name) and the merge
-# commit, empty unless merged.
-read -r HEAD_SHA M < <(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '"\(.head.sha) \(if .merged then .merge_commit_sha else "" end)"' 2>/dev/null)
-
-# #1057 negation-check input: PR body + (GitHub) merge-commit message.
-NEG_SRC=$(forge_get_pr_body "$(forge_get_repo_nwo)" "$PR_NUMBER" 2>/dev/null)
-[ -n "$NEG_SRC" ] && [ -n "$M" ] && NEG_SRC+=$'\n'$(gh api "repos/{owner}/{repo}/commits/$M" --jq .commit.message 2>/dev/null)
-
-# Per linked issue. Plain `gh` — NOT "$GH_READ": this runs right after your own
-# merge and gates writes, so it must see post-merge state ("Cached forge reads").
 for issue in $LINKED_ISSUES; do
-  # --- Out-of-Band Acceptance-Criteria Gate (#6883) ---
-  # Classify this issue's own acceptance criteria BEFORE acting on its state.
-  # Exit codes: 0 CLEAR / 10 NO-AC / 11 SATISFIED (current-SHA marker present)
-  #             12 UNVERIFIED / 13 STALE-MARKER / 1 ERROR.
-  # 0, 10 and 11 fall through to the unchanged close logic below.
-  # `champion.outOfBandAcGate=false` (#12703): skip the classifier entirely
-  # (exit 10 = NO-AC, which falls through to the unchanged close logic).
-  if [ "$AC_GATE" = "off" ]; then
-    AC_REPORT=""; AC_RC=10
-  else
-    AC_REPORT=$(./.loom/scripts/classify-ac-verification.sh \
-      --issue "$issue" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA")
-    AC_RC=$?
+  REF_RC=0
+  loom-daemon merge-pr-refs has-unnegated-closing-ref --issue "$issue" <<<"$PR_BODY"$'\n'"$MERGE_MESSAGE" || REF_RC=$?
+  # 3 means no textual match, e.g. a Development sidebar link. Only a
+  # readable, non-negated target may use GitHub's current CLOSED state.
+  case "$REF_RC" in 0|3) ;; *) continue ;; esac
+  if ac_gate_enabled; then
+    # Read-only classifier. 0 CLEAR / 10 NO-AC / 11 SATISFIED pass; 12 UNVERIFIED,
+    # 13 STALE-MARKER and 1 ERROR do NOT ("could not run" is not "criteria met").
+    AC_RC=0
+    ./.loom/scripts/classify-ac-verification.sh --issue "$issue" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" >/dev/null || AC_RC=$?
+    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: out-of-band AC unverified — NOT unblocking dependents (the daemon holds the close)"; continue ;; esac
   fi
-
-  # 1 (ERROR) is grouped with 12/13 deliberately: "the classifier could not
-  # run" is not "the criteria are met". Fail closed — see item 5 below.
-  if [ "$AC_RC" -eq 12 ] || [ "$AC_RC" -eq 13 ] || [ "$AC_RC" -eq 1 ]; then
-    echo "Issue #$issue has an unverified out-of-band acceptance criterion — HOLDING the close"
-    hold_issue_on_unverified_ac "$issue" "$PR_NUMBER" "$HEAD_SHA" "$AC_RC" "$AC_REPORT"
-    continue   # do NOT close, do NOT confirm — next linked issue
-  fi
-
-  # Tri-state (#1057): 0 unnegated, 1 negated-only, 3 no textual reference; 3
-  # and an older daemon's clap 2 fall through to the close. On 1, reopen ONLY if
-  # THIS merge closed it (#8942): closed-by-merge exit 0. 1 = no; else no answer.
-  printf '%s\n' "$NEG_SRC" | loom-daemon merge-pr-refs has-unnegated-closing-ref --issue "$issue"
-  if [ $? -eq 1 ] && [ -n "$NEG_SRC" ]; then
-    cbm() { loom-daemon merge-pr closed-by-merge --issue "$issue" --pr "$PR_NUMBER" "$@"; }
-    cbm <<<"$(gh api graphql -F o='{owner}' -F r='{repo}' -f query="$(cbm --print-query)")"
-    case $? in
-      0) gh issue reopen "$issue" --comment "Reopened: PR #$PR_NUMBER only references this issue negated (#1057)." ;;
-      1) ;;
-      *) echo "Issue #$issue: no closed-by-merge answer; NOT reopened (#8942)" ;;
-    esac
-    continue
-  fi
-
-  ISSUE_STATE=$(gh issue view "$issue" --json state --jq '.state' 2>&1)
-
-  if [ "$ISSUE_STATE" = "CLOSED" ]; then
-    echo "Issue #$issue is closed (auto-closed by PR merge)"
-  else
-    echo "Issue #$issue is still $ISSUE_STATE - closing manually..."
-    gh issue close "$issue" --comment "Closed by PR #$PR_NUMBER which was auto-merged by Champion."
-  fi
+  # Read the live state for this unblocking decision.
+  if [ "$(forge_get_issue_state "$REPO" "$issue")" = "CLOSED" ]; then READY_TO_UNBLOCK="$READY_TO_UNBLOCK $issue"; fi
 done
+# Step 5 runs only for $READY_TO_UNBLOCK. An issue still OPEN or skipped above is
+# picked up on a later pass, once the daemon has finished with it or a human has
+# cleared the hold.
 ```
 
 #### Out-of-Band Acceptance-Criteria Gate (#6883)
@@ -3654,8 +3788,9 @@ cannot distinguish from a correctly-passing filter.
 and does not want a human hold waiting on a confirmation of a real run sets it
 `false` through the normal config tiers (for the fleet state store: the repo's override
 in `fleet.yml`; no new plumbing, same resolution as `champion.standingAuthorizations`).
-First use case: 2AMLogic/loom-ui. With `false`, Step 4 runs neither the
-classifier nor `hold_issue_on_unverified_ac` for any linked issue: no
+First use case: 2AMLogic/loom-ui. With `false`, neither Step 4's read-only
+check nor the daemon's merge-observation pass runs the classifier or the hold for
+any linked issue: no
 `loom:operator` is added for an out-of-band criterion and the issue closes as
 normal. Only an explicit boolean `false` disables the gate; absent, unreadable,
 a missing `loom-daemon config` verb or a non-boolean value (including the
@@ -3679,7 +3814,7 @@ continuation lines, joined into one line.
 Test-plan execution is Judge's, and its posture there is explicitly non-blocking
 (`judge.md` → "Test Execution"); folding it in here would hold issues on steps
 this gate has no standing to gate. **An issue with no AC heading at all yields no
-items (exit `10`) and Step 4 behaves exactly as it did before this gate existed**
+items (exit `10`) and the issue is handled exactly as it was before this gate existed**
 — that is the common case and it must stay a no-op.
 
 **2. Classifying each item — a fixed phrase vocabulary, not judgment.** An item
@@ -3749,78 +3884,26 @@ the out-of-band step actually performed, and against which tree"**.
   the same fail-safe the verdict-SHA convention applies.
 
 **4. Hold behavior when a criterion is unverified.** On exit `12`, `13`, or `1`,
-Champion must **not** let the issue close. The PR stays merged — this gate is
-about the issue's state, never about reversing a merge. Define the helper below
-**before** running Step 4's loop (the loop calls it by name).
+the issue must **not** be left closed. The PR stays merged — this gate is about
+the issue's state, never about reversing a merge. Since #14905 the **daemon**
+performs the hold (`hold_for_unverified_ac` in `merge_observation.rs`); Champion
+does not. The hold is, in order:
 
-```bash
-# Hold the close on a linked issue whose AC needs out-of-band verification.
-# Idempotent: re-running a pass over the same PR must not re-post the comment.
-hold_issue_on_unverified_ac() {
-  local issue="$1" pr="$2" head_sha="$3" rc="$4" report="$5"
+1. reopen the issue if GitHub's own `Closes #N` linkage already closed it — the
+   load-bearing half, since by the time anything runs the silent close has
+   usually already happened;
+2. post one notice per `(PR, head SHA)` hold episode, idempotent on the marker
+   `<!-- champion:ac-hold pr=<N> sha=<head> -->`. It names the unmet criteria
+   verbatim and shows the `loom:ac-verified` marker **shape** with a `<head>`
+   placeholder — never a live `sha=<head>` literal, which the classifier would
+   read as evidence and self-satisfy the hold it just posted (#13900);
+3. add `loom:operator` (the engine has stopped until a human performs or attests
+   one step). Idempotent.
 
-  # Reopen if GitHub's own `Closes #N` linkage already closed it on merge.
-  # This is the load-bearing half: by the time Step 4 runs, the silent close
-  # has usually ALREADY happened, so holding means undoing it.
-  local state
-  state=$(gh issue view "$issue" --json state --jq '.state')
-  if [ "$state" = "CLOSED" ]; then
-    gh issue reopen "$issue"
-  fi
-
-  # Idempotency guard: one comment per (PR, head SHA) hold episode. The marker
-  # embeds both, so a plain `grep -F` cannot prefix-collide (cf. #5371).
-  # Cached ("$GH_READ") — an idempotency-marker grep, not a merge gate.
-  local marker="<!-- champion:ac-hold pr=$pr sha=$head_sha -->"
-  if "$GH_READ" issue view "$issue" --json comments \
-       --jq '.comments[].body' | grep -qF "$marker"; then
-    echo "Issue #$issue already carries the AC hold notice for $head_sha — not re-posting"
-  else
-    local reason quoted
-    case "$rc" in
-      12) reason="no \`loom:ac-verified\` marker was found on this issue or on PR #$pr" ;;
-      13) reason="a \`loom:ac-verified\` marker exists, but it names a different tree than the merged head \`$head_sha\`" ;;
-      *)  reason="the acceptance-criteria classifier could not complete, so this gate fails closed" ;;
-    esac
-    # Quote each unmet criterion VERBATIM so a human sees which is outstanding.
-    quoted=$(printf '%s\n' "$report" | awk -F'\t' 'NF{printf "> - [ ] %s\n>\n>   _(matched: `%s`)_\n", $2, $1}')
-    # The notice shows the marker SHAPE with a `<head>` placeholder and names
-    # the real head in prose -- never a live `sha=$head_sha` literal. The
-    # classifier scans this very comment (issue comments are the evidence
-    # corpus) for a marker, and a rendered literal would self-satisfy the hold
-    # it just posted (#13900). The placeholder is rejected by the extractor's
-    # hex requirement, so prose-quoting stays inert.
-    ./.loom/scripts/post-comment.sh "$issue" --body "$marker
-**Champion is holding this issue open.** PR #$pr merged, but this issue's own
-acceptance criteria include a step that CI structurally cannot perform, and
-$reason.
-
-Unmet criteria:
-
-$quoted
-
-A green suite is not evidence for these — merging proves the criteria CI can
-check, not a live-source, real-run, or over-time observation. See
-\`champion-pr-merge.md\` → \"Out-of-Band Acceptance-Criteria Gate\" (#6883).
-
-**To clear this**: perform the step, then post a comment on this issue (or on
-PR #$pr) saying what you ran and what you observed, ending with
-
-    <!-- loom:ac-verified sha=<head> -->
-
-where \`<head>\` is the merged head \`$head_sha\` (the full 40-char SHA or a
-7+-char abbreviation of it both match), and close the issue. If the criterion
-was never actually out-of-band, reword it
-so it no longer reads as live/scheduled/over-time and close normally.
-
-*Automated by Champion role*"
-  fi
-
-  # loom:operator (.loom/docs/label-state-machine.md): the engine has stopped
-  # until a human performs or attests one step. Idempotent, safe to reassert.
-  gh issue edit "$issue" --add-label "loom:operator"
-}
-```
+**To clear a hold**: perform the step, comment what you ran and observed, end
+with `<!-- loom:ac-verified sha=<head> -->` (full 40-char SHA or a 7+-char
+abbreviation of the merged head), and close the issue. If the criterion was never
+actually out-of-band, reword it so it no longer reads as live/scheduled/over-time.
 
 **5. Fail closed on `1` (ERROR), never open.** An unreadable issue, a missing
 script, or an unparseable body means the gate **could not be evaluated** — which
@@ -3845,11 +3928,10 @@ broader list would still miss the next phrasing while flagging ordinary prose.
 
 After verifying issue closure, check for blocked issues that can now be unblocked.
 
-**Run this only for issues that actually closed.** An issue held open by Step 4's
-Out-of-Band Acceptance-Criteria Gate is, by construction, *not* done — unblocking
-its dependents would propagate the same unsound "merged ⇒ done" inference one
-level further out. Skip it in this step and pick it up on a later pass, once a
-human has cleared the hold.
+**Run this only for issues in Step 4's `READY_TO_UNBLOCK` list.** Carry
+`LINKED_ISSUES` and `READY_TO_UNBLOCK` from that step into the check below.
+A dependent can name several issues from this merge. Each must pass Step 4
+even when another one triggered the scan.
 
 **Epic-aware dependency check (#5211).** This is *the* call site named first
 under "Affected Files" in issue #5211 — the bare `state != CLOSED` read below
@@ -3872,6 +3954,51 @@ Only `epic-complete-unpromoted` changes behavior here — the common
 `blocked-not-started` / `blocked-in-progress` / `not-epic` cases keep blocking
 exactly as before, so the correct common case is not weakened.
 
+**Hold, restore vs. grant (#15942, #15950, #16115).** "All dependencies
+resolved" is necessary, never sufficient: the `ALL_RESOLVED=true` branch below
+runs the same four gates, in the same order, as `guide.md` →
+`check_and_unblock`.
+
+1. **Reason-only park (#16111).** Resolved `Blocked by` records are not the
+   whole park: when the body also carries a park record naming no blocker
+   (`blocker == null`, not `transient`) with a later `at=` than every resolved
+   blocker, that later record is what the park is for now, and only a role or
+   a human lifts it. Guide's `check_and_unblock` reads it first and keeps the
+   hold (2am#8896); Step 5 without this gate lifted `loom:blocked` — and, on a
+   previously approved issue, restored `loom:issue` — when a *later* blocker's
+   PR merged over such a park (#16115). The jq verdict over
+   `loom-daemon park-record parse --json <<<"$BLOCKED_BODY"` is inlined
+   verbatim from `guide.md` → `check_and_unblock`
+   (`test-champion-pr-merge-unblock-gates.sh` pins it byte-identical to
+   Guide's); `hold` leaves `loom:blocked` in place — a skip line, no label
+   edit, no comment, gates 2–4 unrun. An undated, unparseable or `transient`
+   record never holds, and an unreadable `--json` is no hold signal: gates
+   2–4 still apply.
+2. **Superseding block (#4634/#7267).** An issue whose Builder opened a closing
+   PR that then went `loom:changes-requested`, `loom:blocked` or
+   `loom:operator`, or `CONFLICTING`/`DIRTY`, may be parked on a prerequisite;
+   when that merges, the body dependency has resolved but `loom:blocked` is
+   *currently* correct for a different reason. Guide's `has_superseding_block`
+   leaves the hold on; Step 5 without it cleared the hold — and,
+   because such an issue carried `loom:issue` before it was built, restored it
+   — under a PR that could not land (#15950). `has_superseding_block "$blocked"`
+   is inlined verbatim from `guide.md` → "Superseding Block Check"
+   (`test-champion-pr-merge-unblock-gates.sh` pins the two copies
+   byte-identical); `true` leaves `loom:blocked` in place — no label edit, no
+   comment, gates 3–4 unrun.
+3. **Split parent (#13635).** A tracker whose children are all closed is not
+   work; `loom:issue` in its history can be an operator's accidental
+   add/remove, so approval archaeology alone would promote it to a Builder.
+   `loom-daemon forge parent split-state --parent "$blocked"`: exit `1` (not
+   split) continues; any other exit removes only `loom:blocked` (fail closed).
+4. **Restore vs. grant.** Lifting `loom:blocked` never by itself grants
+   `loom:issue`: an issue parked by the Curator *before* approval
+   (`by=curator`, no `points:N`, no Champion evaluation) would otherwise jump
+   straight into the Builder queue. `was_previously_approved "$blocked"` is
+   inlined verbatim from `guide.md` → "Approval Archaeology" (same
+   byte-identity pin): `true` restores `loom:issue`; `false` removes only
+   `loom:blocked` and the issue re-enters curation/approval.
+
 ```bash
 PR_NUMBER=$1
 CLOSED_ISSUE=$2
@@ -3889,6 +4016,67 @@ if [ -z "$BLOCKED_ISSUES" ]; then
   echo "No issues found blocked by #$CLOSED_ISSUE"
   exit 0
 fi
+
+# guide.md → "Superseding Block Check", inlined VERBATIM so Step 5 and Guide's
+# check_and_unblock cannot diverge on what "blocked for another reason" means
+# (#15950): edit both copies together; test-champion-pr-merge-unblock-gates.sh
+# fails on any drift.
+has_superseding_block() {
+  local number="$1"
+  # Any PR that would close this issue (Closes #N / closingIssuesReferences)
+  # still OPEN is a superseding, CURRENT block reason — regardless of what
+  # the body's Dependencies section says — when ANY of the following holds:
+  #   1. it carries loom:changes-requested, loom:blocked or loom:operator
+  #      (a Champion hold or a human decision is pending), or
+  #   2. mergeable == "CONFLICTING", or mergeStateStatus is "DIRTY" or
+  #      "CONFLICTING" (it cannot currently land no matter what its labels
+  #      say).
+  # An open PR with no review-state label yet (still being built) and a
+  # clean merge state is conservatively treated as NOT superseding here;
+  # `check_and_unblock` still applies its own gates afterward.
+  local pr_numbers
+  pr_numbers=$(gh issue view "$number" --json closedByPullRequestsReferences \
+    --jq '.closedByPullRequestsReferences[].number' 2>/dev/null)
+
+  for pr in $pr_numbers; do
+    local pr_json
+    pr_json=$(gh pr view "$pr" --json state,labels,mergeable,mergeStateStatus 2>/dev/null) || continue
+    # NOTE: `printf '%s\n' "$VAR" | jq`, never `echo "$VAR" | jq` — zsh's
+    # `echo` builtin reinterprets `\n`/`\t` escapes by default, which
+    # corrupts captured `gh --json` output before jq ever parses it (#5094).
+    local pr_state=$(printf '%s\n' "$pr_json" | jq -r '.state')
+    if [ "$pr_state" != "OPEN" ]; then
+      continue
+    fi
+    local pr_blocked=$(printf '%s\n' "$pr_json" | jq -r \
+      '[.labels[].name] | any(. == "loom:changes-requested" or . == "loom:blocked" or . == "loom:operator")')
+    if [ "$pr_blocked" = "true" ]; then
+      echo "true"
+      return
+    fi
+    local pr_mergeable=$(printf '%s\n' "$pr_json" | jq -r '.mergeable')
+    local pr_merge_state=$(printf '%s\n' "$pr_json" | jq -r '.mergeStateStatus')
+    if [ "$pr_mergeable" = "CONFLICTING" ] || [ "$pr_merge_state" = "DIRTY" ] || [ "$pr_merge_state" = "CONFLICTING" ]; then
+      echo "true"
+      return
+    fi
+  done
+
+  echo "false"
+}
+
+# guide.md → "Approval Archaeology", inlined VERBATIM so Step 5 and Guide's
+# check_and_unblock cannot diverge on what "previously approved" means
+# (#15942): edit both copies together; test-champion-pr-merge-unblock-gates.sh
+# fails on any drift.
+was_previously_approved() {
+  local number="$1"
+  # True if `loom:issue` appears anywhere in the issue's label event history.
+  # Per-issue /events + --paginate (#8742: repo-wide walk = ~300 calls on a
+  # miss, ~6-day horizon); ascending; existence-only, so `head -1` suffices.
+  [ -n "$(gh api --paginate "repos/{owner}/{repo}/issues/${number}/events?per_page=100" \
+    --jq ".[] | select(.event == \"labeled\" and .label.name == \"loom:issue\") | 1" 2>/dev/null | head -1)" ] && echo true || echo false
+}
 
 for blocked in $BLOCKED_ISSUES; do
   echo "Checking if #$blocked can be unblocked..."
@@ -3928,6 +4116,11 @@ for blocked in $BLOCKED_ISSUES; do
   ALL_RESOLVED=true
   for ref in $ALL_DEPS; do
     parse_blocker_ref "$ref" "$THIS_REPO" || continue
+    if grep -Fxiq "$BLOCKER_REPO" <<<"$THIS_REPO" && grep -Fxq "$BLOCKER_NUM" <<<"${LINKED_ISSUES:?run Step 4 first}" &&
+       [[ " ${READY_TO_UNBLOCK?run Step 4 first} " != *" $BLOCKER_NUM "* ]]; then
+      ALL_RESOLVED=false
+      break
+    fi
     # Run champion-common.md → "Epic-Aware Blocker Check" Step 2 for
     # BLOCKER_REPO/BLOCKER_NUM here — it sets EPIC_BLOCK_STATE.
     case "$EPIC_BLOCK_STATE" in
@@ -3980,14 +4173,84 @@ for blocked in $BLOCKED_ISSUES; do
   fi
 
   if [ "$ALL_RESOLVED" = true ]; then
-    echo "  All dependencies resolved - unblocking #$blocked"
-    gh issue edit "$blocked" --remove-label "loom:blocked" --add-label "loom:issue"
-    ./.loom/scripts/post-comment.sh "$blocked" --body "**Unblocked** by PR #$PR_NUMBER (resolved #$CLOSED_ISSUE)
-
-All dependencies are now resolved. This issue is ready for implementation.
+    # Reason-only park gate (#16111): resolved `Blocked by` records are not
+    # the whole park when a record naming no blocker (`blocker == null`,
+    # not `transient`) was written AFTER them. That later record is what the
+    # park is for now, and only a role or a human lifts it (2am#8896:
+    # `attended: telemetry store`, parked 14:08 over blockers closed at
+    # 10:09). Newest `at=` wins, compared as parsed timestamps in the daemon's
+    # own `2026-11-30T14:08:39Z` shape, never line order. An undated or
+    # unparseable `at` counts for nothing, so an older leftover `(unstated)`
+    # record never holds (#14683); a `--transient` record keeps its own
+    # release path. Unreadable or non-JSON => no hold signal (the gates below
+    # still apply).
+    #
+    # guide.md → check_and_unblock's reason-only park gate: the jq verdict is
+    # inlined VERBATIM (#16115): edit both copies together;
+    # test-champion-pr-merge-unblock-gates.sh fails on any drift.
+    #
+    # `if / elif / else`, not `continue`: this branch is also eval'd
+    # standalone (outside its loop) by test-champion-pr-merge-unblock-gates.sh,
+    # where a bare `continue` errors and falls through into the gates below.
+    reason_park=$(loom-daemon park-record parse --json <<<"$BLOCKED_BODY" 2>/dev/null | jq -r '
+        def ts: .at // "" | try fromdateiso8601 catch empty;
+        ([.records[]? | select(.blocker == null and .transient == null) | ts] | max) as $r
+        | ([.records[]? | select(.blocker != null) | ts] | max) as $b
+        | if $r != null and ($b == null or $r > $b) then "hold" else "clear" end') || reason_park=''
+    if [ "$reason_park" = hold ]; then
+      echo "  Skipped #$blocked (body dependency resolved, but a newer reason-only park record remains — leaving loom:blocked)"
+    # Superseding-block gate (#4634/#7267): a resolved body dependency is NOT
+    # sufficient on its own — a closing PR that is still OPEN and blocked,
+    # operator-held or unmergeable keeps the hold, with no label edit and no
+    # comment.
+    elif [ "$(has_superseding_block "$blocked")" = "true" ]; then
+      echo "  Skipped #$blocked (body dependency resolved, but a linked PR is still open and blocked — leaving loom:blocked)"
+    else
+      echo "  All dependencies resolved - unblocking #$blocked"
+      # Resolved lifts `loom:blocked`; it never by itself grants `loom:issue`.
+      # guide.md → check_and_unblock's remaining gates, in its order (#15942).
+      #
+      # Split-parent gate (#13635): a tracker whose children are all closed is
+      # not work. `loom:issue` in its history can be an operator's accidental
+      # add/remove, so approval archaeology alone would promote it to a Builder.
+      # Exit 0 = split + all closed; 1 = not split; anything else = unreadable,
+      # which fails closed (no promotion).
+      split_out=$(loom-daemon forge parent split-state --parent "$blocked" 2>/dev/null); split_rc=$?
+      if [ "$split_rc" != "1" ]; then
+        gh issue edit "$blocked" --remove-label "loom:blocked"
+        if [ "$split_rc" = "0" ]; then
+          echo "  #$blocked: split parent, children all closed - loom:blocked removed, loom:issue NOT restored"
+          ./.loom/scripts/post-comment.sh "$blocked" --body "**Unblocked** by PR #$PR_NUMBER (resolved #$CLOSED_ISSUE): dependencies resolved, and this is a split tracker whose children are all closed (${split_out#SPLIT_ALL_CLOSED }). Not restoring \`loom:issue\`: the children carry the code, so a Builder has nothing to build. It re-enters intake/curation, where Curator can close it as already covered.
 
 ---
 *Automated by Champion role*"
+        else
+          echo "  #$blocked: children unreadable - loom:blocked removed, loom:issue NOT restored (fail closed)"
+          ./.loom/scripts/post-comment.sh "$blocked" --body "**Unblocked** by PR #$PR_NUMBER (resolved #$CLOSED_ISSUE). Could not read this issue's children, so \`loom:issue\` was not restored (fail closed); it re-enters intake/curation.
+
+---
+*Automated by Champion role*"
+        fi
+      elif [ "$(was_previously_approved "$blocked")" = "true" ]; then
+        # Approval archaeology: only an issue that carried `loom:issue` before it
+        # was blocked may have it RESTORED. Restoring re-queues it as approved.
+        gh issue edit "$blocked" --remove-label "loom:blocked" --add-label "loom:issue"
+        ./.loom/scripts/post-comment.sh "$blocked" --body "**Unblocked** by PR #$PR_NUMBER (resolved #$CLOSED_ISSUE). Restored \`loom:issue\` (previously approved). Ready for implementation.
+
+---
+*Automated by Champion role*"
+      else
+        # Blocked pre-approval (e.g. Curator-blocked): NOT promoted into the
+        # Builder queue — just clear loom:blocked and let it re-enter
+        # curation/approval.
+        echo "  #$blocked: not previously approved - loom:blocked removed, no loom:issue (re-enters curation/approval)"
+        gh issue edit "$blocked" --remove-label "loom:blocked"
+        ./.loom/scripts/post-comment.sh "$blocked" --body "**Unblocked** by PR #$PR_NUMBER (resolved #$CLOSED_ISSUE). Blocked before approval, so it re-enters curation/approval (\`loom:issue\` needs human/Champion approval).
+
+---
+*Automated by Champion role*"
+      fi
+    fi
   fi
 done
 ```

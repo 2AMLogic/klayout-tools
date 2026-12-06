@@ -42,9 +42,10 @@ class is not measured at all.
 
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from .drc_edge_band import _foundry_dbu
 
@@ -52,6 +53,22 @@ from .drc_edge_band import _foundry_dbu
 SELECTIONS = ("near", "far")
 
 _Spans = list[tuple[int, int, Any, Any]]
+_Covers = list[tuple[int, int]]
+
+
+class _Group(NamedTuple):
+    """One line of ``by_line`` as a corner lookup needs it: its direction, its
+    place in ``by_line``'s insertion order, its spans and the union of the
+    segment spans among them."""
+
+    ux: int
+    uy: int
+    order: int
+    spans: _Spans
+    covers: _Covers
+
+
+_Lines = dict[tuple[int, int], dict[int, _Group]]
 
 
 @dataclass(frozen=True)
@@ -263,14 +280,14 @@ def _one_per_portion(edge_pair_sets: list[Any]) -> Any:
         lo, hi = sorted((first.x1 * ux + first.y1 * uy, first.x2 * ux + first.y2 * uy))
         by_line.setdefault((ux, uy, offset), []).append((lo, hi, first, second))
     lone: dict[tuple[int, int], Any] = {}
+    lines = _line_index(by_line) if points else {}
     for first, second in points:
-        held = _holder(by_line, first)
+        held = _holder(lines, first)
         if held is None:
             lone.setdefault((first.x1, first.y1), second)
         else:
-            ux, uy, spans = held
-            along = first.x1 * ux + first.y1 * uy
-            spans.append((along, along, first, second))
+            along = first.x1 * held.ux + first.y1 * held.uy
+            held.spans.append((along, along, first, second))
     merged = kdb.EdgePairs()
     for spans in by_line.values():
         _fuse(spans, merged)
@@ -314,16 +331,46 @@ def _portion(spans: _Spans) -> tuple[Any, Any]:
     return kdb.Edge(start.x, start.y, end.x, end.y), longest[3]
 
 
-def _holder(by_line: dict[tuple[int, int, int], _Spans], point: Any) -> Any:
-    """``(ux, uy, spans)`` of the first line group a zero-length edge lies on
-    and inside a span of, or ``None``."""
-    for (ux, uy, offset), spans in by_line.items():
-        along = point.x1 * ux + point.y1 * uy
-        if point.x1 * uy - point.y1 * ux == offset and any(
-            lo <= along <= hi for lo, hi, *_ in spans
+def _holder(lines: _Lines, point: Any) -> _Group | None:
+    """The first line group in ``by_line`` insertion order that a zero-length
+    edge lies on and inside a span of, or ``None``.  A point has one line per
+    direction, so each direction's group is looked up by the point's offset
+    rather than every group being enumerated for every point."""
+    x, y = point.x1, point.y1
+    held: _Group | None = None
+    for (ux, uy), groups in lines.items():
+        group = groups.get(x * uy - y * ux)
+        if (
+            group is not None
+            and (held is None or group.order < held.order)
+            and _within(group.covers, x * ux + y * uy)
         ):
-            return ux, uy, spans
-    return None
+            held = group
+    return held
+
+
+def _line_index(by_line: dict[tuple[int, int, int], _Spans]) -> _Lines:
+    """``by_line`` regrouped for :func:`_holder`.  Built before any corner
+    joins a group: a corner's zero-length span lies inside the union of the
+    segment spans it joins, so that union stays valid as corners are added."""
+    lines: _Lines = {}
+    for order, ((ux, uy, offset), spans) in enumerate(by_line.items()):
+        covers: _Covers = []
+        for lo, hi in sorted(span[:2] for span in spans):
+            if covers and lo <= covers[-1][1]:
+                covers[-1] = (covers[-1][0], max(covers[-1][1], hi))
+            else:
+                covers.append((lo, hi))
+        lines.setdefault((ux, uy), {})[offset] = _Group(ux, uy, order, spans, covers)
+    return lines
+
+
+def _within(covers: _Covers, along: int) -> bool:
+    """Whether ``along`` lies in the union of ``covers``, a sorted list of
+    disjoint spans, endpoints included.  The last span starting at or before
+    ``along`` is the only candidate, so the question costs a binary search."""
+    index = bisect.bisect_right(covers, along, key=lambda cover: cover[0]) - 1
+    return index >= 0 and along <= covers[index][1]
 
 
 def _end_at(edge: Any, span_end: int, ux: int, uy: int) -> Any:

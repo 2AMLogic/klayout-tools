@@ -50,19 +50,11 @@ this same command** -- no separate refresh mechanism exists or is needed:
     python scripts/ingest-canary.py --repo 2AMLogic/sky130-bandgap
     python scripts/ingest-canary.py --repo 2AMLogic/gf180-bandgap
 
-Once a block's layout lands, this upgrades the entry to a normal
-`"ok"`/`"partial"` metrics record (layer/cell counts via the same `klt
-layers`/`klt cells` library functions `klt layout-metrics` uses) plus a
-fresh `renders.overview` render and `downloadable: true` -- same slug, same
-card, no hand-editing of `layout.json`. Both `sky130-bandgap` and
-`gf180-bandgap` exercise this path against their real, committed routed GDS
-as of issue #896 (`bandgap_core_routed.gds` under sky130-bandgap's
-`reports/LATEST`-pointed run directory, and `bandgap_top.gds` under
-gf180-bandgap's flatter `layout/bandgap_top/`) -- see
-`tests/test_ingest_canary.py::test_gds_found_upgrades_to_ok_status` for the
-synthetic-fixture unit coverage and
-`test_full_ingest_real_public_canary_with_layout` for the real-network
-integration coverage of both shapes.
+Once a block's layout lands, refresh adds layer and cell metrics, an overview,
+and the selected stream to the same card. Streams up to the 25 MiB Pages limit
+are downloadable. Larger streams stay in the block's output directory.
+See `tests/test_ingest_canary.py` for refresh coverage and
+`tests/test_ingest_canary_latest_pointer.py` for recorded components and GDS-less runs.
 
 `sim/` evidence is heterogeneous across repos (different harnesses, still
 evolving) -- see this module's docstrings on `_extract_bullet_nominal` /
@@ -88,7 +80,6 @@ Clones are cached (fetched, not re-cloned) under `.cache/canary-repos/`
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -104,6 +95,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "canary-repos"
 DEFAULT_BLOCKS_DIR = REPO_ROOT / "blocks"
 DEFAULT_MANIFEST = DEFAULT_BLOCKS_DIR / "canaries.json"
+MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024
 
 # A public repo of this org is a canary block when it is named `<pdk>-<name>`
 # for one of these PDK prefixes (`--check-manifest` / `--sync-manifest`). Value
@@ -126,6 +118,20 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_inventory import is_excluded_search_dir, layout_counts  # noqa: E402
+from _canary_layout_streams import (  # noqa: E402
+    file_within,
+    find_via_layout_evidence,
+    is_layout_name,
+    run_layout,
+    select_best_gds,
+)
+from _canary_pointer import (  # noqa: E402
+    components_under,
+    current_run,
+    layout_source,
+    recorded_component,
+)
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
@@ -145,25 +151,12 @@ from klayout_tools.render import RenderError, render_report  # noqa: E402,F401
 SCHEMA_VERSION = 1
 IN_DESIGN_STATUS = "in design — simulation evidence"
 
-_GDS_GLOBS = ("*.gds", "*.gds.gz", "*.oas")
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
-# Directory names never worth descending into while hunting for the block's
-# own layout GDS -- issue #896. `reports`/`fixed-offset-variants`/`mim-
-# overlay-feasibility` hold historical run archives or feasibility probes
-# (many GDS files, none of them the current block), `drc`/`lvs` hold DRC/LVS
-# *report* trees (which may themselves contain unrelated fixture GDS, e.g.
-# gf180-bandgap's `layout/drc/fixtures/trivial_poly_res.gds`), and
-# `renders` holds this same pipeline's own PNG output on a re-run.
-_EXCLUDED_SEARCH_DIR_NAMES = frozenset(
-    {"reports", "fixtures", "drc", "lvs", "renders", "output"}
-)
 # How many directory levels to descend below a `_LAYOUT_SEARCH_DIRS` entry
 # when no `reports/LATEST` pointer is found (gf180-bandgap's
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
 _MAX_SEARCH_DEPTH = 3
-_LATEST_POINTER_NAME = "LATEST"
-_ROUTED_GDS_RE = re.compile(r"_routed(?!.*_inner)", re.IGNORECASE)
 
 
 class IngestError(Exception):
@@ -724,84 +717,12 @@ def build_signals(sim_dir: Path) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 
-def _select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | None:
-    """Among multiple GDS candidates in one directory, prefer a
-    `*_routed*.gds` (excluding `*_inner*`) match -- the fully assembled,
-    pad-ring/guard-ring-closed block -- over sub-block exports like
-    `amp_input_pair.gds`/`pnp_ctat.gds` that a `compose`/`draw` step also
-    writes into the same report directory.
-
-    A single unambiguous candidate is used as-is, *unless* it is itself an
-    `_inner` variant under `strict` mode -- a lone `*_inner.gds` with no
-    sibling non-`_inner` file is a pre-pad-ring/guard-ring intermediate,
-    not something safe to stage as "the" block layout. With multiple
-    candidates and no `*_routed*` match: `strict=False` (the default, used
-    for a plain `layout/*.gds`-style directory) falls back to alphabetical
-    first, matching this function's original behavior. `strict=True` (used
-    for a `reports/<run>/` directory, which is known to routinely hold
-    heterogeneous sub-block exports alongside the assembled block) instead
-    returns `None` -- silently staging a sub-block export as "the layout"
-    would be worse than reporting `IN_DESIGN_STATUS` for that run and
-    trying the next search location.
-    """
-    if not candidates:
-        return None
-    routed = [p for p in candidates if _ROUTED_GDS_RE.search(p.stem)]
-    if routed:
-        return sorted(routed)[0]
-    if len(candidates) == 1:
-        sole = candidates[0]
-        if not (strict and "_inner" in sole.stem.lower()):
-            return sole
-    if strict:
-        return None
-    return sorted(candidates)[0]
-
-
-def _gds_candidates_in_dir(d: Path) -> list[Path]:
-    """Non-recursive GDS glob directly inside `d`."""
-    candidates: list[Path] = []
-    for pattern in _GDS_GLOBS:
-        candidates.extend(p for p in d.glob(pattern) if p.is_file())
-    return candidates
-
-
-def _find_via_latest_pointer(d: Path) -> Path | None:
-    """Follow a `<block>/reports/LATEST` pointer file when present (sky130-
-    bandgap's convention: `layout/bandgap-core/reports/LATEST` is a plain-
-    text file -- not a symlink -- naming the current timestamped run
-    directory, e.g. `20260811-221633-a0ee5e7`). Returns the best GDS found
-    directly inside that run directory, or `None` if no such pointer file
-    exists under `d` or it does not resolve to a real, non-empty directory.
-
-    Bounded to `reports/LATEST` two levels below `d` (`d/reports/LATEST` and
-    `d/<block>/reports/LATEST`) -- not an unbounded `**` glob -- so a large
-    canary repo's many other `reports/` trees (DRC/LVS report archives, not
-    layout run archives) can't slow this down or get matched by accident.
-    """
-    for pointer in sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
-        d.glob("*/reports/" + _LATEST_POINTER_NAME)
-    ):
-        if not pointer.is_file():
-            continue
-        run_name = pointer.read_text().strip()
-        if not run_name:
-            continue
-        run_dir = pointer.parent / run_name
-        if not run_dir.is_dir():
-            continue
-        best = _select_best_gds(_gds_candidates_in_dir(run_dir), strict=True)
-        if best is not None:
-            return best
-    return None
-
-
-def _find_via_recursive_search(d: Path) -> Path | None:
+def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
-    levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
-    archives, DRC/LVS fixture/report trees, this pipeline's own render
-    output), and return the best GDS among every candidate found this way.
-    Covers gf180-bandgap's flatter `layout/bandgap_top/bandgap_top.gds`
+    levels below `d`, skipping excluded subtrees (report
+    archives, DRC/LVS/ERC fixture and record trees, this pipeline's own
+    render output), and return the best GDS among every candidate found this
+    way. Covers gf180-bandgap's flatter `layout/bandgap_top/bandgap_top.gds`
     shape (one level below `layout/`, no `reports/LATEST` pointer) while
     still excluding `layout/drc/fixtures/trivial_poly_res/*.gds`."""
     root_depth = len(d.parts)
@@ -811,39 +732,52 @@ def _find_via_recursive_search(d: Path) -> Path | None:
         if depth >= _MAX_SEARCH_DEPTH:
             dirnames[:] = []
             continue
-        dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
+        dirnames[:] = [n for n in dirnames if not is_excluded_search_dir(n)]
         for name in filenames:
-            if any(fnmatch.fnmatch(name, pat) for pat in _GDS_GLOBS):
-                candidates.append(Path(dirpath) / name)
-    return _select_best_gds(candidates)
+            if is_layout_name(name):
+                path = Path(dirpath) / name
+                if file_within(path, repo_dir):
+                    candidates.append(path)
+    return select_best_gds(candidates)
 
 
-def find_layout_gds(repo_dir: Path) -> Path | None:
-    """Locate a layout stream under a canary repo's conventional `layout/`
-    directory (falling back to `gds/` then the repo root). `None` when
-    absent (a genuinely pre-layout canary).
+def _run_layout(component: Path, repo_dir: Path) -> tuple[Path | None, Path] | None:
+    """A resolved run is authoritative even when it has no usable stream."""
+    run = current_run(component, repo_dir)
+    if run is None:
+        return None
+    return run_layout(run), component
 
-    Two strategies, tried in order for each of `_LAYOUT_SEARCH_DIRS`:
 
-    1. Follow a `reports/LATEST` pointer file if present (sky130-bandgap's
-       convention -- see `_find_via_latest_pointer`).
-    2. A bounded recursive search excluding report/fixture/render subtrees
-       (covers gf180-bandgap's flatter shape, and the original flat
-       `layout/*.gds` case this function always supported).
-
-    Either way, when a directory holds multiple GDS candidates, a
-    `*_routed*.gds` (non-`_inner`) match is preferred over alphabetical
-    first (see `_select_best_gds`) -- otherwise a sub-block export like
-    `amp_input_pair.gds` could sort ahead of the fully assembled block.
-    """
-    for sub in _LAYOUT_SEARCH_DIRS:
-        d = repo_dir if sub == "." else repo_dir / sub
-        if not d.is_dir():
+def _locate_layout(
+    repo_dir: Path, prefer: Path | None
+) -> tuple[Path | None, Path | None]:
+    """Return the stream and the component whose run determined the answer."""
+    roots = [repo_dir / sub for sub in _LAYOUT_SEARCH_DIRS]
+    if prefer is not None and (prefer in roots or prefer.parent in roots):
+        if (result := _run_layout(prefer, repo_dir)) is not None:
+            return result
+    for root in roots:
+        if not root.is_dir():
             continue
-        found = _find_via_latest_pointer(d) or _find_via_recursive_search(d)
-        if found is not None:
-            return found
-    return None
+        for component in components_under(root):
+            if (result := _run_layout(component, repo_dir)) is not None:
+                return result
+        if (stream := _find_via_recursive_search(root, repo_dir)) is not None:
+            return stream, None
+    return find_via_layout_evidence(repo_dir), None
+
+
+def find_layout_gds(repo_dir: Path, prefer: Path | None = None) -> Path | None:
+    """Prefer the recorded run across layout/, gds/ and the repo root.
+    Otherwise try each root's current runs, then its bounded flat search.
+    A resolved run with no strict-usable stream returns None (its
+    build.json can designate the top when several exports remain). If every
+    location misses, try the exact path and digest in the repository's
+    passing layout evidence.
+    """
+    stream, _ = _locate_layout(repo_dir, prefer)
+    return stream
 
 
 def _stage_gds(gds_path: Path, block_dir: Path) -> Path:
@@ -946,17 +880,11 @@ def build_layout_json(
     if resolved_pdk is not None:
         layout["pdk"] = resolved_pdk
 
-    gds_path = find_layout_gds(repo_dir)
-    source_path = "."
+    prefer = recorded_component(repo_dir, block_dir, repo)  # refresh: same component
+    gds_path, component = _locate_layout(repo_dir, prefer)
     if gds_path is not None:
-        # Record exactly which file within the source repo this render/
-        # download came from (issue #896) -- e.g. a sky130-bandgap ingest
-        # resolves to `layout/bandgap-core/reports/<run>/bandgap_core_
-        # routed.gds`, not just "somewhere in the repo". Computed from the
-        # *original* clone-relative path, before staging copies it flat
-        # into `block_dir/output/`.
-        source_path = str(gds_path.relative_to(repo_dir))
         staged = gds_path if dry_run else _stage_gds(gds_path, block_dir)
+        downloadable = staged.stat().st_size <= MAX_PAGES_ASSET_BYTES
         parsed_ok = True
         try:
             layers = layers_report(str(staged))
@@ -974,6 +902,7 @@ def build_layout_json(
         if not dry_run:
             _attach_overview_render(slug, block_dir, staged, layout)
     else:
+        downloadable = True
         status = IN_DESIGN_STATUS
 
     readme_path = repo_dir / "README.md"
@@ -986,8 +915,8 @@ def build_layout_json(
     if signals:
         layout["signals"] = signals
 
-    layout["source"] = {"repo": repo, "ref": ref, "path": source_path}
-    layout["downloadable"] = True
+    layout["source"] = layout_source(repo, ref, repo_dir, gds_path, component)
+    layout["downloadable"] = downloadable
     layout["status"] = status
     return layout
 
@@ -1204,7 +1133,13 @@ def _run_manifest_maintenance(args: argparse.Namespace) -> int:
             )
             print(f"ingest-canary: wrote {len(synced)} entries to {manifest_path}")
         if args.check_manifest:
-            problems = check_manifest(load_manifest(manifest_path), public)
+            entries = load_manifest(manifest_path)
+            with_layout, without_layout = layout_counts(args.blocks_dir, entries)
+            print(
+                f"ingest-canary: with layout: {with_layout}, "
+                f"without layout: {without_layout}"
+            )
+            problems = check_manifest(entries, public)
             for problem in problems:
                 print(f"ingest-canary: {problem}", file=sys.stderr)
             if problems:
@@ -1265,9 +1200,8 @@ def main(argv: list[str] | None = None) -> int:
         "--check-manifest",
         action="store_true",
         help=(
-            "Drift check, no ingest: exit 1 when a public canary repo of "
-            f"{CANARY_ORG} is missing from the manifest (--manifest, default "
-            "blocks/canaries.json) or a listed repo is no longer public."
+            f"Check --manifest against the public {CANARY_ORG} canaries (exit 1 on "
+            "drift), and count entries with and without a layout in --blocks-dir."
         ),
     )
     parser.add_argument(

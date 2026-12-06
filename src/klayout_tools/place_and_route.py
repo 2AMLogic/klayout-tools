@@ -53,16 +53,7 @@ from ._openroad_engine import (
     run_openroad,
 )
 from ._openroad_io import read_metrics, write_script
-from ._paths import _count_spef_nets_annotated as _count_spef_nets_annotated
-from ._paths import _load_request_json, _reject_unknown_keys, validate_request_shape
-from ._paths import _tcl_net_list as _tcl_net_list
-
-# `_count_spef_nets_annotated`/`_tcl_net_list` are `_paths.py`-hosted helpers
-# that only the STA subsystem calls after the issue #1808 split; they are
-# imported here purely so `klayout_tools.place_and_route.<name>` keeps
-# resolving for callers that reach them by that path (the test suite does).
-# Same intent -- and same redundant `X as X` alias form -- as the
-# `place_and_route_sta` re-export block below.
+from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from ._report_verify import (
@@ -487,6 +478,7 @@ _ALLOWED_REQUEST_KEYS = (
     "library",
     "post_route_spef",
     "post_route_sdf",
+    "post_route_sdf_time_unit",
     "portable_paths",
     "output_dbu_um",
     "backend",
@@ -500,7 +492,7 @@ def load_request(
     request_path: str, *, threads: int | str | None = None
 ) -> dict[str, Any]:
     """Validate the request envelope and apply an optional CLI thread override."""
-    request = _load_request_json(request_path, PlaceAndRouteError)
+    request = load_request_json(request_path, PlaceAndRouteError)
     request = validate_request_shape(
         request,
         "request file",
@@ -509,7 +501,7 @@ def load_request(
     )
     # Issue #4230: a misspelt or foreign top-level key used to be dropped in
     # silence (same hole `klt synthesize` closed in #3466). Reject it.
-    _reject_unknown_keys(
+    reject_unknown_keys(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
@@ -529,7 +521,7 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
     outputs = request["outputs"]
     if not isinstance(outputs, dict):
         raise PlaceAndRouteError("request.outputs must be an object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
     )
     if "dir" in outputs:
@@ -863,21 +855,19 @@ def _validate_stage_prerequisites(
     stage_index: int,
     target_stage: str,
     cell_library: str,
-    clock_port: str | None,
     io_spec: dict[str, Any] | None,
     power: dict[str, Any] | None,
     library: dict[str, Any] | None = None,
     tech_lef: str | None = None,
-    clock_period_ns: float | None = None,
 ) -> None:
     """Fail with a clear request error when ``target_stage`` (or
     ``request.power``) needs inputs or per-library tables this request lacks
     (extracted from :func:`_run_single_corner`, issue #3507, to keep its
     cyclomatic complexity from growing)."""
-    # No clock is not an error (issue #5672): a missing `clock_period_ns` (and
-    # `clock_port`) is an unconstrained run -- the timing-driven passes are
-    # skipped and `timing_status` reads "unconstrained" -- so a timing-free
-    # (structural) Liberty can still reach place/route.
+    # No clock is not an error (issue #5672): a request without a clock is an
+    # unconstrained run -- the timing-driven passes are skipped and
+    # `timing_status` reads "unconstrained" -- so a timing-free (structural)
+    # Liberty can still reach place/route.
     if stage_index >= STAGE_ORDER.index("place") and io_spec is None:
         raise PlaceAndRouteError(
             f"request.io.layer_h/layer_v are required to reach target_stage "
@@ -967,9 +957,7 @@ def _run_single_corner(
     # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
     repo_root = find_repo_root(request_dir)
 
-    # Issue #7538: every corner-independent validation, extracted verbatim
-    # into `_validate_request_level` so `_run_rebuild_corners` can enforce
-    # the same request-level contract once, before any unit starts.
+    # Issue #7538: every corner-independent validation, in one shared place.
     (
         threads,
         engine,
@@ -1004,6 +992,8 @@ def _run_single_corner(
         output_dbu_um,
         post_route_sdf,
         multicycle,
+        post_route_sdf_time_unit,
+        timing_margins,
     ) = _validate_request_level(request, request_dir, corner_override=corner_override)
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -1047,12 +1037,10 @@ def _run_single_corner(
         stage_index=stage_index,
         target_stage=target_stage,
         cell_library=cell_library,
-        clock_port=clocks.port,
         io_spec=io_spec,
         power=power,
         library=library,
         tech_lef=tech_lef,
-        clock_period_ns=clocks.period_ns,
     )
 
     output_dir = _stage_root(request_dir, request)
@@ -1102,6 +1090,7 @@ def _run_single_corner(
             input_delay_ns=input_delay_ns,
             output_delay_ns=output_delay_ns,
             multicycle=multicycle,
+            timing_margins=timing_margins,
             power_activity=power_activity,
             cell_library=cell_library,
             seed=seed,
@@ -1383,9 +1372,9 @@ def _run_single_corner(
                     output_delay_ns=output_delay_ns,
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
-                    # Issue #1002: `write_sdf` inside that same session, right
-                    # after its `read_spef` -- see `_validate_post_route_sdf`.
+                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
+                    sdf_time_unit=post_route_sdf_time_unit,
                     repo_root=repo_root,
                 )
     else:
@@ -1634,6 +1623,8 @@ def _run_single_corner(
         # Additive field (issue #4914): what `estimated_power_mw` was
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
+        # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
+        "timing_repair": timing_margins.response_block(target_stage),
         # Additive field (issue #4716): the resolved global-placement /
         # global-route knobs actually applied (defaults included).
         "applied": {
@@ -1756,11 +1747,9 @@ def _run_single_corner(
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `request.post_route_spef`
         # was `true` *and* `stage_reached` is `"route"` -- the real-parasitics
-        # A/B counterpart to the top-level (`estimate_parasitics
-        # -global_routing`-derived) `worst_slack_ns`/etc. fields above. See
-        # `_post_route_spef_metrics`'s docstring for the field list. Its own
-        # `sdf_path` member (issue #1002) is `null` in turn unless
-        # `request.post_route_sdf` was also `true`.
+        # A/B counterpart to the top-level `estimate_parasitics`-derived
+        # `worst_slack_ns`/etc.; field list in `_post_route_spef_metrics`. Its
+        # `sdf_path` (#1002) and `sdf_time_unit` members (#8332) are opt-in.
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
@@ -1871,9 +1860,7 @@ def _run_rebuild_corners(
         raise PlaceAndRouteError("request.pdk.cell_library is required")
 
     # Issue #7538: one request-level defect, one raised error -- never N
-    # identical `corner_runs[].error` entries. The per-corner calls inside
-    # `_run_single_corner` re-run these cheap validations; the values are
-    # deliberately not threaded through.
+    # identical `corner_runs[].error` entries.
     _validate_request_level(request, request_dir)
 
     deck_hashes: dict[str, str | None] = {}

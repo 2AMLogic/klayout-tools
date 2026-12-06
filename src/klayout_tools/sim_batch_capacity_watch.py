@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
     from .sim_batch_contract import BatchError
 
 
@@ -29,6 +30,17 @@ def _heartbeat_interval_s() -> float:
     from .sim_batch import BATCH_HEARTBEAT_INTERVAL_S
 
     return BATCH_HEARTBEAT_INTERVAL_S
+
+
+def refusal_reason(exc: BatchError, capacity_wait_s: float) -> str:
+    """Why a capacity refusal ended a shard's launch with no retry to follow
+    (issue #8558): the budget ran out after waiting, the run's run-wide
+    deadline was already spent when the shard started, or no wait was set."""
+    if "exhausted" in str(exc):
+        return f"capacity wait budget of {capacity_wait_s:g}s exhausted"
+    if capacity_wait_s > 0:
+        return f"run-wide capacity wait budget of {capacity_wait_s:g}s exhausted"
+    return "no capacity wait budget (one attempt)"
 
 
 class _CapacityWatch:
@@ -153,6 +165,63 @@ class _CapacityWatch:
                 f"{self._total - self._finished} of {self._total} shards "
                 f"pending, {len(self._waiting)} waiting on a launch "
                 f"(last refusal: {reason})"
+            )
+
+    def launch_abandoned(
+        self, index: int, job_id: str, exc: BatchError, config: BatchConfig
+    ) -> None:
+        """Name a shard whose launch ended in a capacity refusal (issue
+        #8558), so it is never lost silently.
+
+        :meth:`refused` only reports a refusal being waited out; one raised
+        with no budget left to wait -- a run that set no ``capacity_wait_s``,
+        or a shard reached after the run-wide deadline -- never reaches it.
+        Every refusal that ends a shard's launch prints here, unthrottled:
+        the shard, its job id, the refusal code, and why nothing was waited
+        for (:func:`refusal_reason`, read off the run's ``config``). The shard
+        stays ``submitted`` in the shard map, so a later ``--resume`` launches
+        it."""
+        reason = refusal_reason(exc, config.capacity_wait_s)
+        self._emit(
+            f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}] "
+            f"-- {reason}; shard left submitted, not launched"
+        )
+
+    def per_shard_budget(self, max_concurrent: int | None) -> bool:
+        """Whether each shard's ``capacity_wait_s`` starts with its own
+        launch (issue #8558): only under a ``max_concurrent_jobs`` cap below
+        the shard count, which queues shards and dispatches them one at a
+        time. With every shard in flight at once they all compete for the
+        same fleet slots, and the run-wide deadline stands (#4018)."""
+        return max_concurrent is not None and max(1, max_concurrent) < self._total
+
+    def summary(self) -> None:
+        """The end-of-run launch summary (issue #8558): the progress line
+        once more, with shards that stayed ``submitted`` -- refused, never
+        launched -- counted on their own instead of as ``pending``.
+
+        The progress view's final line only prints once nothing is pending,
+        so a run whose shards were refused ended on whatever line was last,
+        and the shards it lost were not in it. That line can also print
+        *before* a refusal lands: a resumed run seeds a re-attached shard as
+        ``launched``, so collecting the others reads as nothing pending, and
+        only then is its expired job's replacement launch refused. The
+        summary therefore reads the shards' states at the end of the run, not
+        whether the final line already printed. Printed once at the end of a
+        run that leaves shards unlaunched; a run with none prints nothing
+        new (the progress view's lines stand, and a shard still ``launching``
+        at the end -- its outcome unknown -- is not one of these)."""
+        with self._lock:
+            if self._total <= 1:
+                return
+            never_launched = list(self._states.values()).count("submitted")
+            if not never_launched:
+                return
+            launched, launching, pending, collected = self._counts()
+            self._emit(
+                f"klt sim: shards {launched + collected}/{self._total} launched, "
+                f"{launching} launching, {pending - never_launched} pending, "
+                f"{never_launched} never launched, {collected} collected"
             )
 
     def launched(self, index: int) -> None:

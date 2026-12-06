@@ -8,6 +8,25 @@
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
     "file": {"type": "string"},
+    "provenance": {
+      "description": "Producer versions and the SHA-256 of the complete input stream. Earlier version-1 reports may omit this block.",
+      "type": "object",
+      "required": ["klt_version", "klt_git_commit", "klt_reinstall_spec", "klayout_version", "input"],
+      "properties": {
+        "klt_version": {"type": "string"},
+        "klt_git_commit": {"type": ["string", "null"]},
+        "klt_reinstall_spec": {"type": ["string", "null"]},
+        "klayout_version": {"type": ["string", "null"]},
+        "input": {
+          "type": "object",
+          "required": ["role", "content_hash"],
+          "properties": {
+            "role": {"const": "layout"},
+            "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        }
+      }
+    },
     "dbu_um": {"type": "number"},
     "top_cell": {"type": ["string", "null"]},
     "geometry_digest": {

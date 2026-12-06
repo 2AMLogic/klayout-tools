@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 
 from .place_and_route_base import STAGE_ORDER
+from .place_and_route_timing_repair import TimingRepairMargins
 
 
 def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) -> bool:
@@ -24,13 +25,17 @@ def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) 
     return clock_port is None and clock_period_ns is None
 
 
-def resizer_pass_lines(unconstrained: bool) -> list[str]:
+def resizer_pass_lines(
+    unconstrained: bool, margins: TimingRepairMargins | None = None
+) -> list[str]:
     """The ``place`` stage's timing-driven resizer passes. They have nothing
     to work from when no ``create_clock`` was emitted above, so under an
-    unconstrained run (issue #5672) they are skipped."""
+    unconstrained run (issue #5672) they are skipped. ``repair_timing``
+    carries the requested ``-setup_margin``/``-hold_margin`` flags (issue
+    #8464); with neither requested the line is the bare ``repair_timing``."""
     if unconstrained:
         return []
-    return ["repair_design", "repair_timing"]
+    return ["repair_design", (margins or TimingRepairMargins()).repair_timing_line()]
 
 
 def unconstrained_warnings(
@@ -63,8 +68,15 @@ def cts_stage_lines(
     wire_rc_lines: list[str],
     output_dir: str,
     hdl_toplevel: str,
+    margins: TimingRepairMargins | None = None,
 ) -> list[str]:
-    """Only clock nets with registered fanout are candidates for TritonCTS (#1506)."""
+    """Only clock nets with registered fanout are candidates for TritonCTS (#1506).
+
+    ``repair_timing -hold`` also carries the requested ``-setup_margin``/
+    ``-hold_margin`` flags (issue #8464): the setup margin protects the
+    slack ``place`` built from hold-buffer insertion, the hold margin sets
+    the target hold slack. With neither requested the line is the bare
+    ``repair_timing -hold``."""
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -101,7 +113,7 @@ def cts_stage_lines(
         # which `detailed_placement` below then legalizes alongside
         # CTS's own buffers -- one legalization pass covers both.
         "estimate_parasitics -placement",
-        "repair_timing -hold",
+        (margins or TimingRepairMargins()).repair_timing_line("-hold"),
         "} else {",
         'puts "klt place-and-route: declared clocks have no '
         "sequential (registered) fanout -- skipping "
