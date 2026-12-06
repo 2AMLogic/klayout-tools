@@ -214,6 +214,7 @@ from .extract_abstract import (
     nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
+from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
 
 # Final report assembly moved out of `run_extract` (issue #5196).
@@ -3164,6 +3165,7 @@ def extract_netlist_from_layout(
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_cell_lef_paths: tuple[str, ...] = (),
+    abstract_cell_pins: DeclaredPins | None = None,
     mom_net: str | None = None,
     mom_background_permittivity: float = MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY,
     def_net_names: bool = False,
@@ -3248,9 +3250,9 @@ def extract_netlist_from_layout(
     ``{"cell", "instance_count", "pin_count", "resolution_source",
     "lef_path"}``. Always a list, empty when ``abstract_cell_patterns`` is
     empty (the default) -- byte-identical to today's behavior in that case.
-    ``abstract_cell_lef_paths`` is consulted only as the *fallback* pin
-    source, when a matched cell type draws no in-cell pin label -- see
-    :func:`_resolve_abstract_cell_pins`.
+    ``abstract_cell_lef_paths`` is the *fallback* pin source (#620) and
+    ``abstract_cell_pins`` the pin texts a stripped cell is missing (#9145,
+    :func:`~klayout_tools.extract_abstract_pins.apply_declared_pin_labels`).
 
     ``pdk_info`` (issue #2658) is the caller's resolved
     :func:`~klayout_tools.pdk.find_pdk` dict, or ``None`` when neither
@@ -3385,8 +3387,8 @@ def extract_netlist_from_layout(
     (``join_same_named_nets``) and skips dead metal (``detect_dead_metal``, #8453).
 
     Raises :class:`ExtractError` for a bad file, unknown deck, invalid
-    ``deck_options``/``label_layers`` entry, or missing/ambiguous top cell, with
-    the same semantics as :func:`run_extract`.
+    ``deck_options``/``label_layers``/``abstract_cell_pins`` entry, or a
+    missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
     """
     # The preflight checks are shared with the engine-free PEX dry run.
     deck, layout, top_cell = preflight_layout(
@@ -3445,17 +3447,14 @@ def extract_netlist_from_layout(
         )
 
     # `--abstract-cells` (issue #620): resolved *before* `_extract_netlist`
-    # runs, by mutating `layout` in place -- see
-    # `_erase_abstracted_cell_geometry`'s docstring for why erasing each
-    # matched cell type's own device-recognition geometry here (rather than
-    # masking `Region` objects deep inside `_extract_netlist`) is both
-    # simpler and correct for every device class, including ones
-    # `_extract_netlist` re-reads straight from `layout` (bipolar/diode/
-    # capacitor), not just the ones it threads through local `Region`
-    # variables (MOS/resistor). `lef_macros` is loaded once here (an
-    # `--abstract-cell-lef` path is a filesystem read, not layout data),
-    # even though it is consulted per matched cell type inside
-    # `_wire_abstract_cells`.
+    # runs, by mutating `layout` in place -- `_erase_abstracted_cell_geometry`
+    # explains why erasing each matched cell type's own device-recognition
+    # geometry here is simpler and correct for every device class, including
+    # the ones `_extract_netlist` re-reads straight from `layout`.
+    # `lef_macros` is loaded once here (a filesystem read, not layout data),
+    # though `_wire_abstract_cells` consults it per matched cell type.
+    # Issue #9145: `abstract_cell_pins` is validated against this selection,
+    # even an empty one, then drawn into each matched cell before the reads.
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] = []
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
     abstract_cell_local_candidates: dict[
@@ -3467,10 +3466,11 @@ def extract_netlist_from_layout(
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None
     abstract_well_tie_cover: kdb.Region | None = None
     terminal_poly_cover: kdb.Region | None = None
-    if abstract_cell_patterns:
+    if abstract_cell_patterns or abstract_cell_pins:
         abstract_instances = _collect_abstract_instances(
             layout, top_cell, abstract_cell_patterns
         )
+        apply_declared_pin_labels(layout, deck, abstract_instances, abstract_cell_pins)
         if abstract_instances:
             mask_layers = _abstract_cell_mask_layers(deck)
             matched_cell_indices = dict.fromkeys(
