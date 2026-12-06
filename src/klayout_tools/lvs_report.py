@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_netgen_sources import (
     tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
 )
@@ -65,6 +66,7 @@ def assemble_lvs_report(
     body_verification: Any,
     anchor_top_level_pins: Any,
     anchored_pins: Any,
+    derived_anchors: Any = None,
     device_parameter_coverage: Any,
     counts: Any,
     device_classes: Any,
@@ -330,6 +332,7 @@ def assemble_lvs_report(
             # Issue #8191: the effective boolean (`false` when omitted). The
             # applied normalisations are disclosed in `mismatches[]`.
             "normalize_stacks": opts.normalize_stacks,
+            **({"derive_net_anchors": True} if opts.derive_net_anchors else {}),
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
         # to `NetlistComparer.equivalent_pins()` for this run, keyed by
@@ -407,6 +410,7 @@ def assemble_lvs_report(
             "enabled": anchor_top_level_pins and engine == "klayout",
             "anchored_pin_count": len(anchored_pins),
         },
+        **derived_net_anchors_block(derived_anchors),
         # Issue #2461: per participating resistor/capacitor device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the

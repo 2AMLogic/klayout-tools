@@ -178,13 +178,17 @@ _A_SIDE = (kdb.Box(1700, 300, 1900, 700), kdb.Box(1600, 200, 2000, 800))
 _Y_SIDE = (kdb.Box(100, 300, 300, 700), kdb.Box(0, 200, 400, 800))
 
 
-def _two_buffer_gds(path: Path) -> str:
+def _two_buffer_gds(path: Path, *, cut: bool = False) -> str:
     """Two abstracted ``SC_BUF`` instances in series (issue #5322), on the
     sky130 layers ``test_extract._make_abstract_leaf_cell`` draws: ``IN``
     lands on the first instance's ``A``, ``OUT`` on the second's ``Y``, and
     one *unlabelled* met1 wire joins the first instance's ``Y`` to the
     second's ``A``. The wire runs over the top of both instances so it
-    touches neither labelled pad, and no drawn label reaches it."""
+    touches neither labelled pad, and no drawn label reaches it.
+
+    ``cut`` (issue #9146) breaks the horizontal met1 bridge with a gap, so
+    the wire becomes two dangling fragments and the second instance's input
+    is driven by nothing."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_extract as te
 
@@ -212,7 +216,11 @@ def _two_buffer_gds(path: Path) -> str:
     pad(second, _A_SIDE, None)
     pad(second, _Y_SIDE, "OUT")
     met1.insert(kdb.Box(0, 200, 400, 2400))
-    met1.insert(kdb.Box(0, 2000, 7000, 2400))
+    if cut:
+        met1.insert(kdb.Box(0, 2000, 3000, 2400))
+        met1.insert(kdb.Box(4000, 2000, 7000, 2400))
+    else:
+        met1.insert(kdb.Box(0, 2000, 7000, 2400))
     met1.insert(kdb.Box(6600, 300, 7000, 2400))
     return te._write_gds(layout, path)
 
@@ -245,11 +253,13 @@ def _two_buffer_lvs(
     *,
     same_nets: list | None = None,
     anchor_top_level_pins: bool | None = None,
+    reference_text: str = _TWO_BUFFER_REFERENCE,
+    extra_options: dict | None = None,
 ):
     """Run the two-buffer GDS request through the CLI; returns ``(exit code,
     parsed stdout on a verdict, parsed stderr on an application error)``."""
     reference = tmp_path / "ref.spice"
-    reference.write_text(_TWO_BUFFER_REFERENCE)
+    reference.write_text(reference_text)
     request: dict = {
         "layout": {
             "file": gds,
@@ -265,6 +275,8 @@ def _two_buffer_lvs(
         request["hints"] = {"same_nets": same_nets}
     if anchor_top_level_pins is not None:
         request["options"]["anchor_top_level_pins"] = anchor_top_level_pins
+    if extra_options:
+        request["options"].update(extra_options)
     request_path = tmp_path / "request.json"
     request_path.write_text(json.dumps(request))
 
