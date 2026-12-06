@@ -1,13 +1,84 @@
 # Repo-owned files inside `.loom/`
 
 `.loom/` is a Loom-managed tree, but it is not *exclusively* Loom's. Some of it
-is an **extension point**: `.loom/hooks/post-worktree.sh`, for example, is a
-file Loom never ships and always invokes (`worktree.sh` runs it after creating
-a worktree), so a repo that wants per-worktree setup is *expected* to add its
-own file there.
+is an **extension point**: a `post-worktree.sh` hook, for example, is a file
+Loom never ships and always invokes (`worktree.sh` runs it after creating a
+worktree), so a repo that wants per-worktree setup is *expected* to add its
+own.
 
 This page states the ownership rule the installer applies, and how a repo
 declares "this file is mine" so an upgrade cannot delete it.
+
+## Where a repo's own hooks and roles live: `.loom-project/`
+
+Since #16396 the home for a file the **repo** owns is the consumer-owned
+`.loom-project/` at the repo root — the same tier as
+`.loom-project/project.json` — not `.loom/`:
+
+| File | Home |
+|---|---|
+| A hook the repo writes (`post-worktree.sh`, a customized copy of `defaults/hooks/guard-readonly-dirs.sh.template`) | `.loom-project/hooks/<name>` |
+| A custom role and its metadata | `.loom-project/roles/<name>.md` / `<name>.json` |
+
+`.loom/hooks/` and `.loom/roles/` are directories a linked install (epic
+#16387) replaces with symlinks into a read-only tree, which cannot hold them.
+For consumer hooks, `worktree.sh`, `pr-worktree.sh` and `hook-wiring.sh`
+use the project copy first and report a shadowed legacy copy. Shipped hook
+names use the managed guard lookup even when the installation is incomplete.
+Role prompt, model, tool policy and runtime admission lookups also prefer the
+project role.
+
+**Migration is automatic and idempotent.** `loom-daemon init` and
+`resync-installed.sh` move top-level repo-owned files to `.loom-project/`.
+They drop a duplicate legacy file only when the destination is a regular
+file with identical contents and permissions. Other existing entries are
+kept and reported. Migration skips symlinked source and destination
+directories. Each directory migrates only when the release inventory
+(`defaults/.loom-hook-role-files`) and every file it lists for that directory
+are readable. Paths recorded in the previous install's `installed_files`
+stay out of the migration. When Git would ignore the destination of a tracked
+hook or role, migration reports the destination and keeps the tracked source.
+Git-ignored local hooks and roles also stay at their original paths and out
+of the staging recipe. Directory-local `.gitignore` files stay in place so
+the same rules apply when you stage and commit the migration.
+
+The following files keep their existing locations to preserve registrations.
+
+- Files pinned in `.loom/resync-ignore`. Move the file, update its callers
+  and drop the pin together.
+- Role prompts targeted by a slash-command link anywhere under `.claude/commands/`.
+  Move the prompt and update the link together. A project role without a
+  matching slash command launches through an agent-local Claude skill.
+- Files named by a command in `.claude/settings.json` or
+  `.claude/settings.local.json`. Staged resync also checks these settings in
+  the primary and invoking checkouts.
+
+Hooks can load helpers relative to their own path. When a consumer hook file
+must stay at its legacy path, or the directory contains a consumer-owned
+subdirectory or symlink, init and resync keep its hook siblings there too.
+A hook or helper also stays under `.loom/hooks/` if it contains `../` or
+`scripts/lib/`, or names a shipped hook on a line other than a comment.
+This preserves library imports and calls to siblings such as
+`methodology-inject.sh`. If your hook constructs
+its managed paths entirely at runtime, pin it in `.loom/resync-ignore`
+until you update its imports.
+
+Init and resync check inline Markdown links, images and reference definitions
+in tracked and non-ignored working files (`.md` and `.markdown`). A role file
+stays in place when a link points to it or a link in its prompt depends on
+its current directory. The report names the document, line and target so you
+can update the references when moving the role. A hook linked from a role
+prompt also keeps its path. Prompts used by a legacy symlink alias keep their paths too.
+
+Staged resync checks destination entries and Git ignore rules in the invoking
+and primary checkouts before proposing a move. This preserves local overrides
+when you apply the staging commit. It also checks both checkouts for Markdown
+references, local helpers and aliases.
+
+`.loom-project/` is not a resync surface: a move shows up as the repo's own
+change to commit. Under `resync-installed.sh --output`, the staged recipe's
+`git add --` allowlist includes exactly the paths that run moved (both halves
+of each move), and nothing else under `.loom-project/` is ever staged for you.
 
 ## The rule
 

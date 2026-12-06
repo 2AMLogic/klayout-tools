@@ -39,6 +39,7 @@ test-build-gate-runner.sh
 test-build-gate-timeout.sh
 test-build-rs-watchset.sh
 test-build-slot.sh
+test-builder-tracker-marker-skip.sh
 test-cargo-test-daemon-guard.sh
 test-champion-capped-hold-routing.sh
 test-champion-ci-checks-no-checks-signal.sh
@@ -97,6 +98,7 @@ test-classify-ac-verification.sh
 test-classify-error.sh
 test-clean-stale-binary.sh
 test-clean-stale-building-labels.sh
+test-commit-attribution.sh
 test-config-resolver.sh
 test-config-tiers-cli-migration.sh
 test-cpu-budget.sh
@@ -110,6 +112,7 @@ test-create-pr-superseded-issue.sh
 test-create-pr-version-check.sh
 test-critical-file-hold-tick.sh
 test-curator-rightsizing.sh
+test-dco-gate-routing.sh
 test-default-branch.sh
 test-dependency-parse.sh
 test-detect-unlabeled-epics.sh
@@ -134,7 +137,6 @@ test-guard-codex-bridge.sh
 test-guard-hook-schema.sh
 test-guide-docs-pinned-paths.sh
 test-guide-docs-pr-exclude-refresh.sh
-test-guide-docs-pr-race.sh
 test-guide-docs-telemetry.sh
 test-guide-operator-attention-fold.sh
 test-guide-awaiting-revision-park.sh
@@ -145,7 +147,6 @@ test-guide-plan-body-stable-sort.sh
 test-guide-pool-pressure-defer.sh
 # #13892: Guide docs tick runs a repo-provided post-stage hook and stages its
 # printed paths by exact path; any hook failure is fail-closed. Hermetic.
-test-guide-post-stage-hook.sh
 test-guide-superseding-block-merge-state.sh
 test-guide-work-log-rotation.sh
 test-guide-unblock-open-crossrepo.sh
@@ -165,10 +166,10 @@ test-guide-work-plan-held-approved-reason.sh
 test-guide-work-plan-held-issue-suffix.sh
 test-guide-work-plan-held-unbucketed-count.sh
 test-guide-work-plan-inventory-read-guard.sh
+test-guide-work-plan-never-list.sh
 test-guide-work-plan-operator-hold-exclude.sh
 test-guide-work-plan-provenance.sh
 test-guide-work-plan-ready-open-pr-exclude.sh
-test-guide-work-plan-receipt.sh
 test-guide-work-plan-roadmap-convention.sh
 test-guide-work-plan-stamp.sh
 test-hard-exclusion-labels.sh
@@ -213,7 +214,6 @@ test-random-file.sh
 test-rebase-stacked-children.sh
 test-record-noop-release.sh
 test-recover-orphaned-shepherds-diagnostics.sh
-test-repo-mismatch-fallback.sh
 test-require-daemon-bin.sh
 test-require-daemon-bin-provenance.sh
 test-resolve-config-checked.sh
@@ -225,6 +225,7 @@ test-resync-installed-gitignore-stub.sh
 test-resync-installed-guard-check.sh
 test-resync-installed-host-optout.sh
 test-resync-installed-labels-block.sh
+test-resync-installed-linked-dirs.sh
 test-resync-installed-local-fix-guard.sh
 test-resync-installed-manifest-prune.sh
 test-resync-installed-retired-dry-run.sh
@@ -237,6 +238,7 @@ test-resync-installed-source.sh
 test-resync-installed.sh
 test-resync-installed-payload-fallback.sh
 test-resync-installed-user-scope.sh
+test-resync-migrate-project-owned.sh
 test-resync-pr-upstream-defects.sh
 test-review-feedback-reconciliation.sh
 test-run-ci-suites-daemon-guard.sh
@@ -274,6 +276,8 @@ test-sync-labels-repo-flag.sh
 test-sync-labels-write-failures.sh
 test-verdict-staleness-guard.sh
 test-verify-install-scope.sh
+test-verify-install-scope-tmpfail.sh
+test-version-bump-notify-failure.sh
 test-version-bump-workflow-identity.sh
 test-version-check-gate-callsites.sh
 test-version-check-gate.sh
@@ -285,6 +289,7 @@ test-worktree-hookspath.sh
 test-worktree-refused-claim-no-lease.sh
 test-worktree-root-override.sh
 test-worktree-sentinel.sh
+test-worktree-unclaimed-recovery.sh
 
 # tests/hooks/ (repo root) — Claude-path guard suites, wired since #4769.
 tests/hooks/test-guard-cross-tool-champion.sh
@@ -298,9 +303,11 @@ tests/hooks/test-guard-destructive-decision-log.sh
 tests/hooks/test-guard-destructive-force-scope.sh
 tests/hooks/test-guard-destructive-heredoc-subst.sh
 tests/hooks/test-guard-destructive-masking.sh
+tests/hooks/test-guard-destructive-masker-failed.sh
 tests/hooks/test-guard-destructive-matching-precision.sh
 tests/hooks/test-guard-destructive-mkdir-confinement.sh
 tests/hooks/test-guard-destructive-mktemp-canon.sh
+tests/hooks/test-guard-destructive-peer-worktree.sh
 tests/hooks/test-guard-destructive-primary-checkout.sh
 tests/hooks/test-guard-destructive-readonly-fastpath.sh
 tests/hooks/test-guard-destructive-rm-scope.sh
@@ -312,6 +319,7 @@ tests/hooks/test-guard-guide-step3-admissible.sh
 tests/hooks/test-guard-confinement-evidence.sh
 tests/hooks/test-guard-loom-workflow.sh
 tests/hooks/test-guard-worktree-edit-bash-parity.sh
+tests/hooks/test-guard-awk-portability.sh
 # Not a Claude-path guard, but the same repo-root tests/hooks/ location and
 # hermetic-fixture pattern (throwaway `git worktree add` trees, fake binaries,
 # no network/forge calls) — covers .loom/hooks/post-worktree.sh's redirected-
@@ -360,6 +368,7 @@ tests/install/test-setup-branch-protection-required-checks.sh
 tests/install/test-setup-repository-settings-merge-method.sh
 tests/install/test-uninstall-clean-preserves-unmanaged-hooks.sh
 tests/install/test-uninstall-labels-block.sh
+tests/install/test-uninstall-linked-mode.sh
 tests/install/test-uninstall-preserve-siblings.sh
 tests/install/test-uninstall-settings-permissions.sh
 tests/install/test-uninstall-shim-cleanup.sh
@@ -410,3 +419,9 @@ test-resolve-role-model.sh
 # spawn-worker.sh handoff, self-pin precedence, malformed/failing --version, and
 # skip-switch immunity. Hermetic: controlled daemon/CLI stubs only.
 test-spawn-agy-daemon-floor.sh
+# #16347: scripts/ci-result-gate.sh — the pass/fail rule behind `CI Result`,
+# the one required check. Runs the real gate with EVENT_NAME/NEEDS_JSON
+# fixtures and asserts exit code + the named problem line. Hermetic: bash +
+# jq only. SKIPs (exit 0) in an installed copy, where the repo-root gate is
+# not shipped.
+test-ci-result-gate.sh

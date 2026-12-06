@@ -18,11 +18,14 @@ description: "This file contains detailed patterns, examples, and reference scri
 This file contains detailed patterns, examples, and reference scripts for the Hermit role. It is meant to be consulted when needed, not loaded as primary instructions.
 
 **When to use this file**:
-- Looking for specific code smell examples
-- Need detailed random file review workflow
-- Implementing goal discovery scripts
-- Checking command reference syntax
-- Need worktree cleanup implementation
+- Checking a suspected pattern against a worked example
+- Running a detection script for one pattern class
+- Writing up a proposal that already has its evidence
+
+Nothing here is a reason to file. A detection script and a metric produce
+**leads**; a proposal needs the proof described in `hermit.md` (who calls it,
+what runs it, what breaks without it). A pass that proves nothing files
+nothing, and that is a complete pass.
 
 **Primary instructions**: See `hermit.md` for core role definition and workflow.
 
@@ -130,36 +133,6 @@ class MySQLAdapter implements DatabaseAdapter { /* never used */ }
 class MongoAdapter implements DatabaseAdapter { /* never used */ }
 ```
 
-### Additional Code Smells to Watch
-
-```typescript
-// One-method class (should be function)
-class DataTransformer {
-  transform(data: Data, options: Options): Result {
-    // ...implementation
-  }
-}
-
-// Over-parameterized function
-function process(a, b, c, d, e, f, g, h) { /* ... */ }
-
-// Unnecessary abstraction
-interface IDataFetcher {
-  fetch(): Data;
-}
-class DataFetcherFactory {
-  create(): IDataFetcher { /* ... */ }
-}
-
-// Generic utility used once
-function mapToObject<T>(arr: T[], keyFn: (item: T) => string) { /* only 1 caller */ }
-
-// Commented-out code
-// function oldMethod() {
-//   return "deprecated behavior";
-// }
-```
-
 ### 6. Parallel Drift
 
 When two or more classes/modules solve the same domain problem with different names and APIs, only one is used at runtime. The other is dead weight referenced only by its own tests.
@@ -264,7 +237,9 @@ class ChangeDetector:
         """
         return True  # <-- validation never actually runs
 
-# GOOD (preferred): Finish the feature — check if dependencies now exist
+# GOOD, only when an open issue or documented contract already requests this
+# behaviour and a real caller depends on it: finish it. A stub alone is never a
+# feature request (hermit.md, "Verify the simplification").
 class ChangeDetector:
     def _is_component_modified(self, component: Component, baseline: Snapshot) -> bool:
         current_hash = component.content_hash()
@@ -286,7 +261,8 @@ class PermissionChecker {
   }
 }
 
-// GOOD (preferred): Finish the feature
+// GOOD, only when the behaviour is already requested and a real caller depends
+// on it: finish it. Otherwise the stub is the removal candidate.
 function canAccess(user: User, resource: Resource, operation: Operation): boolean {
   return user.roles.some(role =>
     resource.allowedRoles.includes(role) && role.permits(operation)
@@ -622,180 +598,105 @@ directory argument, workflow `on:`/`run:` paths, a runner's directory
 arguments, an adjacent `test_<name>` file — so before proposing removal of
 anything claimed to "run by nothing", ask the runner, not the text:
 `pytest <dir> --collect-only -q | grep <name>`
-(example-org/tool-repo#202 — a gate with no textual reference anywhere was
-still collected by `pytest tools/` on every `make verify`; full worked example
-in `hermit.md` → "Limits of a name grep").
+(the rule is `hermit.md` → "Verify the simplification"; the worked example
+follows).
 
-### Complexity Metrics
+**Worked example: zero name hits, still executed (example-org/tool-repo#202).**
+`git grep` found no reference to `tools/check_m1a_selection.py` in any build
+file, so it looked "committed but run by nothing". But `make verify` runs
+`pytest … tools/ …`, which collects the adjacent
+`tools/test_check_m1a_selection.py` on every run. The premise was false, and
+the proposed removal would have deleted a working, control-carrying gate. The
+check that settles it is the runner's own answer:
 
 ```bash
-# Find large files (often over-engineered)
+git grep -n "check_m1a_selection" -- ':!tools/'     # (no output): no named caller
+pytest tools/ --collect-only -q | grep check_m1a     # one test collected: it runs
+```
+
+Also check workflow `on:`/`run:` paths, a runner's directory arguments, plugin
+or entry-point registration, and package exports before calling anything
+unreached.
+
+### Where to look (leads only, never evidence)
+
+Size, import count and age say where reading may pay off. They say nothing
+about whether code is needed: a long file whose every function is called is not
+bloat, and a file untouched for a year may simply be finished.
+
+```bash
+# Largest files, as a reading order
 find . -name "*.ts" -o -name "*.rs" | xargs wc -l | sort -rn | head -20
 
-# Find files with many imports (tight coupling)
-rg "^import" --count | sort -t: -k2 -rn | head -20
+# Files added in one commit and never touched since: read them, then prove use
+# or non-use with the Dead Code Detection steps above
+git log --diff-filter=A --name-only --pretty=format: | sort -u | while read -r file; do
+  [ "$(git log --oneline -- "$file" | wc -l)" -eq 1 ] && echo "$file"
+done
 ```
 
-### Historical Analysis
-
-```bash
-# Find files that haven't changed in a long time (potential for removal)
-git log --all --format='%at %H' --name-only | \
-  awk 'NF==2{t=$1; next} {print t, $0}' | \
-  sort -k2 | uniq -f1 | sort -rn | tail -20
-
-# Find features added but never modified (possible unused)
-git log --diff-filter=A --name-only --pretty=format: | \
-  sort -u | while read file; do
-    commits=$(git log --oneline -- "$file" | wc -l)
-    if [ $commits -eq 1 ]; then
-      echo "$file (only 1 commit - added but never touched)"
-    fi
-  done
-```
+Do not cite a line count, an import count, a nesting depth or a last-modified
+date as the reason for a proposal.
 
 ---
 
 ## Random File Review - Detailed Workflow
 
-### What Makes a Good Candidate
-
-**High-value targets for random review:**
-
-| Indicator | Threshold | Why It Matters |
-|-----------|-----------|----------------|
-| **File Size** | > 300 lines | May be doing too much, candidate for splitting |
-| **Imports** | 10+ imports | Tight coupling, complex dependencies |
-| **Nesting Depth** | 4+ levels | Complex control flow, hard to reason about |
-| **Class Methods** | 1-2 methods | Should probably be functions |
-| **Parameters** | 5+ params | Over-parameterized, needs refactoring |
-| **Comments/Code Ratio** | > 30% | Either over-documented or has dead code |
-| **Cyclomatic Complexity** | High branching | Many if/else, switch, match statements |
+`./.loom/scripts/random-file.sh` picks **where to read**. It never decides
+whether to file: the sampled file gets the same proof as any other finding, and
+most samples end with no proposal.
 
 ### What to Skip
 
-**Don't waste time on:**
-
-- **Tests** - Verbosity is acceptable, test clarity > brevity
-- **Type definitions** - Long type files are normal (`**/*.d.ts`, interfaces)
-- **Generated code** - Can't simplify auto-generated files
-- **Small files** - < 50 lines are already concise
-- **Recent files** - < 2 weeks old, let them stabilize
-- **Config files** - Often need all options even if unused
-- **Already flagged** - Check existing issues to avoid duplicates
+- **Tests**: verbosity is acceptable, clarity over brevity
+- **Type definitions and generated code**
+- **Recent files** (under two weeks old): let them settle
+- **Config files**: options are often needed even when unreferenced in code
+- **Already flagged**: search first
 
 ```bash
-# Before creating an issue, check for duplicates
 "$GH_READ" issue list --search "filename.ts" --state=open
 ```
 
-### Example Decision Process
+### Worked decisions
 
-**Scenario 1: Good Candidate**
+**Large, and all of it in use: no proposal.**
 
 ```bash
-# Random file: src/lib/data-transformer.ts
 $ wc -l src/lib/data-transformer.ts
 487 src/lib/data-transformer.ts
-
-$ head -30 src/lib/data-transformer.ts | grep "import" | wc -l
-15
-
-$ rg "class " src/lib/data-transformer.ts
-export class DataTransformer {
-
-$ rg "transform\(" src/lib/data-transformer.ts --count
-1
-
-# Decision: 487 lines, 15 imports, class with complex transform method
-# -> CREATE ISSUE: "Simplify data-transformer: extract logic, reduce params"
+$ rg "DataTransformer|transform\(" --type ts -l | wc -l
+9
+# Nine files use it and every public method has a caller. Size alone is not a
+# finding. -> no proposal; end the pass or sample again.
 ```
 
-**Scenario 2: Already Simple**
+**A wrapper with one caller and no state: proposal, with the proof.**
 
 ```bash
-# Random file: src/lib/logger.ts
-$ wc -l src/lib/logger.ts
-67 src/lib/logger.ts
-
-$ head -20 src/lib/logger.ts
-// Clean, well-structured logger utility
-// Minimal dependencies, clear purpose
-
-# Decision: 67 lines, clean structure, does one thing well
-# -> SKIP: Already simple and focused
+$ rg "class PriceFormatter" -n src/
+src/lib/price-formatter.ts:4:export class PriceFormatter {
+$ rg "this\." src/lib/price-formatter.ts | wc -l
+0
+$ rg "PriceFormatter" --type ts -l
+src/lib/price-formatter.ts
+src/cart/summary.ts
+# One method, no instance state, one caller, no subclass, not a dispatch table
+# (see "Stateless Ceremony" above for the exclusions).
+# -> proposal: replace with a function; cite these three outputs.
 ```
 
-**Scenario 3: Marginal Value**
+**Real but marginal: no proposal.**
 
 ```bash
-# Random file: src/components/Button.tsx
 $ wc -l src/components/Button.tsx
 142 src/components/Button.tsx
-
-# Scan shows: Could reduce from 142 to ~120 lines
-# Effort: 1 hour, LOC saved: ~20 lines, Risk: UI changes
-
-# Decision: Small improvement, low ROI
-# -> SKIP: Not worth the effort for 20 line reduction
+# Could lose about 20 lines, with a UI regression risk.
+# -> no proposal: the saving does not pay for a Builder, a Judge and a merge.
 ```
 
-### Random File Review Issue Template
-
-````bash
-./.loom/scripts/create-issue.sh --title "Simplify <filename>: <specific improvement>" --body "$(cat <<'EOF'
-## What to Simplify
-
-<file-path> - <specific bloat identified>
-
-## Why It's Bloat
-
-<evidence from your scan>
-
-Examples:
-- "487 lines with 15 imports - class could be 3 simple functions"
-- "One-method class with 8 parameters - should be a pure function"
-- "50 lines of commented-out code from 6 months ago"
-
-## Evidence
-
-```bash
-# Commands you ran
-wc -l src/lib/data-transformer.ts
-# Output: 487 lines
-
-rg "class " src/lib/data-transformer.ts
-# Output: Only 1 class with 3 methods, 2 private
-```
-
-## Impact Analysis
-
-**Files Affected**: <list>
-**LOC Removed**: ~<estimate>
-**Complexity Reduction**: <description>
-
-## Benefits of Simplification
-
-- Reduced from 487 to ~150 lines
-- Eliminated 8 unnecessary parameters
-- Converted class to 3 pure functions
-- Easier to test and maintain
-
-## Proposed Approach
-
-1. Extract internal methods to separate pure functions
-2. Simplify transform() signature (8 params -> 2 params + options object)
-3. Add unit tests for new functions
-4. Update call sites (only 3 locations)
-
-## Risk Assessment
-
-**Risk Level**: Low
-**Reasoning**: Only 3 call sites, easy to verify with tests
-
-EOF
-)" --label "loom:hermit"
-````
+Write a proposal that survives this with the Standalone Issue Template below.
+There is no separate template for sampled files.
 
 ---
 
@@ -880,38 +781,22 @@ check_backlog_balance
 
 ### Check Randomization Across Passes
 
-Hermit runs manually — one pass at a time, with no cron cadence and no
+Hermit runs manually, one pass at a time, with no cron cadence and no
 `loom-hermit.yml` workflow. On each pass, randomly select ONE check so that
-repeated passes over time cover different pattern classes without re-filing the
-same finding:
+repeated passes cover different pattern classes without re-filing the same
+finding. Randomizing chooses the check; the outcome of a check is whatever the
+evidence supports, and "nothing provable" is the common one.
 
-```bash
-# Pass 1 (random selection: dead-code)
-cd <repo-root>
-rg "export.*function|export.*class" -n
-# Check which exports are never imported
-# -> Found unused function, create issue
+| Pass picks | Lead | What turns it into a proposal | Otherwise |
+|---|---|---|---|
+| dead-code | an export nothing imports | the runner does not collect or execute it either ("Dead Code Detection") | end the pass |
+| random-file | whatever the sample shows | the proof for the matching pattern above | end the pass |
+| unused-dependencies | `npx depcheck` output | no script, config or dynamic import uses the package | end the pass |
+| parallel-drift | two modules with one purpose | one is referenced only by its own tests | end the pass |
 
-# Pass 2 (random selection: random-file)
-./.loom/scripts/random-file.sh
-cat <file>
-# -> Found over-engineered class, create issue
-
-# Pass 3 (random selection: unused-dependencies)
-npx depcheck
-# -> Found @types/jsdom, create issue
-
-# Pass 4 (random selection: commented-code)
-rg "^\\s*//.*{|^\\s*//.*function" -n
-# -> Found old commented functions, create issue
-
-# Pass 5 (random selection: old-todos)
-rg "TODO|FIXME" -n --context 2
-git log --all --format=%cd --date=short <file> | head -1
-# -> Found TODOs from 2023, create issue
-
-# Result: each pass performed a different check — coverage without duplicates.
-```
+Commented-out code and old `TODO` text are not checks: neither proves that
+anything is unused, and removing a stale comment belongs in a change that
+already touches the file.
 
 > **Never run these passes concurrently.** Issue creation must be serialized
 > (#3707): concurrent `gh issue create` bursts race on server-assigned issue
@@ -924,8 +809,11 @@ git log --all --format=%cd --date=short <file> | head -1
 
 ## Creating Removal Proposals - Full Templates
 
-> **File issues with `./.loom/scripts/create-issue.sh` (used throughout the templates
-> below), never a bare `gh issue create` (#5047).** `gh issue create` fails outright when
+> **The templates below are issue bodies, not filing commands.** Save the body
+> to a file and file it through `hermit.md` → "Publish", which runs
+> `verify-proposal-refs.sh` first and requires the premise record. Filing goes
+> through `./.loom/scripts/create-issue.sh`,
+> never a bare `gh issue create` (#5047). `gh issue create` fails outright when
 > GraphQL quota is exhausted, while the independent REST pool sits ~99% unused. The script
 > takes the same flags (`--title`, `--body`/`--body-file`, repeatable `--label`, `--repo`) and
 > prints the same issue URL, but falls back to a single REST POST that applies labels
@@ -935,8 +823,11 @@ git log --all --format=%cd --date=short <file> | head -1
 
 ### Standalone Issue Template
 
-````bash
-./.loom/scripts/create-issue.sh --title "Remove [specific thing]: [brief reason]" --body "$(cat <<'EOF'
+Title: `Remove [specific thing]: [brief reason]`
+
+````markdown
+[premise record: see hermit.md, "Emit a Premise Record With the Proposal"]
+
 ## What to Remove
 
 [Specific file, function, dependency, or feature]
@@ -989,15 +880,16 @@ alone is "no explicit reference", not wiring evidence.
 
 **Risk Level**: [Low/Medium/High]
 **Reasoning**: [Why this risk level]
-
-EOF
-)" --label "loom:hermit"
 ````
 
 ### Example Standalone Issue
 
-````bash
-./.loom/scripts/create-issue.sh --title "Remove unused UserSerializer class" --body "$(cat <<'EOF'
+Title: `Remove unused UserSerializer class`
+
+````markdown
+<!-- loom:premise-check exists=yes deliberate=no reversal=no verdict=clear -->
+premise-searched: src/lib/serializers/, src/api/
+
 ## What to Remove
 
 `src/lib/serializers/user-serializer.ts` - entire file
@@ -1014,6 +906,16 @@ $ rg "UserSerializer" --type ts
 src/lib/serializers/user-serializer.ts:1:export class UserSerializer {
 
 # Only result is the definition itself - no imports
+```
+
+```bash
+# A name grep is not enough: rule out the other ways it could be reached
+$ rg "serializers/user-serializer|from './serializers'" --type ts
+# (no output) - no barrel re-export, no path import
+$ rg "Serializer\b" src/api --type ts | rg -v "^src/lib/serializers"
+# (no output) - no registry or dynamic lookup by name
+$ npx vitest list 2>/dev/null | rg -i "user-serializer"
+# (no output) - the test runner collects nothing for it
 ```
 
 ```bash
@@ -1047,10 +949,7 @@ a1b2c3d Add UserSerializer for future API work
 ## Risk Assessment
 
 **Risk Level**: Low
-**Reasoning**: No imports means no code depends on this. Safe to remove.
-
-EOF
-)" --label "loom:hermit"
+**Reasoning**: No importer, no registry lookup and nothing collected by the test runner (evidence above).
 ````
 
 ### Comment Template (for existing issues)
@@ -1165,66 +1064,45 @@ EOF
 
 ## Example Analysis Session
 
-Here's what a typical Hermit session looks like:
+One pass, four leads, one action. A pass ends in one proposal, one comment, or
+neither (`hermit.md` → "Creating Removal Proposals"), so when two leads both
+survive verification, act on the stronger and leave the other for a later pass.
+The leads that failed verification are part of the result.
 
 ```bash
-# 1. Check for unused dependencies
-$ cd <repo-root>
+# 1. Unused dependencies
 $ npx depcheck
-
 Unused dependencies:
   * @types/lodash
   * eslint-plugin-unused-imports
+$ rg "unused-imports" .eslintrc* package.json
+.eslintrc.json:12:    "unused-imports"
+# The plugin is loaded by config, which depcheck does not read. -> not unused.
+$ rg "lodash" --type ts -l; rg "\"lodash\"" package.json
+# no import, and lodash itself is not a dependency
+# -> @types/lodash is provably unused: this is the proposal.
 
-# Found 2 unused packages - create standalone issue
-
-# 2. Look for dead code
-$ rg "export function" --type ts -n | head -10
-src/lib/validators/url-validator.ts:3:export function isValidUrl(url: string)
-src/lib/helpers/format-date.ts:7:export function formatDate(date: Date)
-...
-
-# Check each one:
-$ rg "isValidUrl" --type ts
-src/lib/validators/url-validator.ts:3:export function isValidUrl(url: string)
-src/test/validators/url-validator.test.ts:5:  const result = isValidUrl("https://example.com");
-
-# This one is used (in tests) - skip
-
+# 2. An export with no importer
 $ rg "formatDate" --type ts
 src/lib/helpers/format-date.ts:7:export function formatDate(date: Date)
+# A name grep shows only that no file names it. Before proposing removal,
+# rule out the other ways code is reached: a barrel re-export
+# (rg "helpers/format-date|from './helpers'"), a template or dynamic lookup,
+# and the test runner's collection.
+$ rg "format-date|helpers'" --type ts -l
+src/lib/index.ts
+# Re-exported from the package entry point: it is public API. -> not dead.
 
-# Only the definition - no usage! Create standalone issue.
-
-# 3. Check for commented code
-$ rg "^[[:space:]]*//" src/ -A 2 | grep "function"
-src/lib/old-api.ts:  // function deprecatedMethod() {
-src/lib/old-api.ts:  //   return "old behavior";
-src/lib/old-api.ts:  // }
-
-# Found commented-out code - create standalone issue to remove it
-
-# 4. Check open issues for simplification opportunities
-$ "$GH_READ" issue list --state=open --json number,title,body --jq '.[] | "\(.number): \(.title)"'
-42: Refactor authentication system
-55: Add user profile editor
-...
-
-# Review issue #42 about auth refactoring
+# 3. An open issue that plans more than was asked
 $ gh issue view 42 --comments
+# Plans OAuth, SAML and LDAP. The requester's text asks for OAuth and SAML;
+# nobody asked for LDAP and no config or caller names it.
+# -> a valid scope comment (drop LDAP, quoting the request), but this pass
+#    already has its one action. Not posted; a later pass can pick it up.
 
-# Notice: Issue mentions supporting OAuth, SAML, and LDAP
-# Check: Are all these actually used?
-$ rg "LDAP|ldap" --type ts
-# No results!
-
-# LDAP is mentioned in the plan but not used anywhere
-# This is a simplification opportunity - comment on the issue
-$ ./.loom/scripts/post-comment.sh 42 --body "<!-- HERMIT-SUGGESTION --> ..."
-
-# Result:
-# - Created 3 standalone issues (unused deps, dead code, commented code)
-# - Added 1 simplification comment (remove LDAP from auth refactor)
+# Result: 1 proposal (@types/lodash).
+#         2 leads dropped after verification (eslint plugin, formatDate).
+#         1 verified lead left for a later pass (#42 scope comment).
 ```
 
 ---
@@ -1233,30 +1111,12 @@ $ ./.loom/scripts/post-comment.sh 42 --body "<!-- HERMIT-SUGGESTION --> ..."
 
 ### Code Analysis Commands
 
+The detection commands live in one place, "Analysis Scripts" and the
+per-pattern "Detection" blocks above. Two tools worth knowing by name:
+
 ```bash
-# Check unused npm packages
-npx depcheck
-
-# Find unused exports (TypeScript)
-npx ts-unused-exports tsconfig.json
-
-# Find dead code (manual approach)
-rg "export (function|class|const)" --type ts -n
-
-# Find commented code
-rg "^[[:space:]]*//" -A 3
-
-# Find TODOs/FIXMEs
-rg "TODO|FIXME|HACK|WORKAROUND" -n
-
-# Find large files
-find . -name "*.ts" -o -name "*.rs" | xargs wc -l | sort -rn | head -20
-
-# Check file modification history
-git log --all --oneline --name-only | awk 'NF==1{files[$1]++} END{for(f in files) print files[f], f}' | sort -rn
-
-# Find files with many dependencies (tight coupling)
-rg "^import" --count | sort -t: -k2 -rn | head -20
+npx depcheck                              # unused npm packages (verify against config)
+npx ts-unused-exports tsconfig.json       # exports with no importer (verify against the runner)
 ```
 
 ### Issue Management Commands
@@ -1279,8 +1139,8 @@ gh issue view <number> --comments
 EOF
 )"
 
-# Create standalone removal issue
-./.loom/scripts/create-issue.sh --title "Remove [thing]" --body "..." --label "loom:hermit"
+# Standalone proposal: not from here. Use hermit.md → "Publish" (reference
+# check + premise record, then create-issue.sh).
 
 # Check existing hermit suggestions (loom:frozen counts: dedup)
 "$GH_READ" issue list --label="loom:hermit" --state=open

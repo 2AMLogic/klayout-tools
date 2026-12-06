@@ -106,7 +106,7 @@ appear under a `loom.sweep` span whose identity does follow both rules.
 | `loom.daemon.tree_state` | every span | `clean`, `dirty` or `unknown`: whether tracked files matched that SHA at build time — the SHA pins the code only for a `clean` build |
 | `loom.install.version` | sweep span | `loom_version` from the workspace's `.loom/install-metadata.json` |
 | `loom.install.revision` | sweep span | `loom_commit` from the same file |
-| `loom.prompts.digest` | sweep span | `sha256:` over every file under `.claude/commands/loom/` and `.loom/roles/` (sorted path, length, bytes), taken at dispatch |
+| `loom.prompts.digest` | sweep span | `sha256:` over every file under `.claude/commands/loom/`, `.loom/roles/` and `.loom-project/roles/` (sorted path, length, bytes), taken at dispatch |
 
 Why all three: the daemon SHA identifies the code that dispatched and recorded
 the work, but a sweep child runs the prompts **installed in the workspace**,

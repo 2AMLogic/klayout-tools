@@ -352,6 +352,113 @@ assert_eq "12" "$CAP_RC" "_next run_ underscore emphasis is a boundary (#14004)"
 # The classifier-side anchoring of the marker (hex SHA only, full comment form)
 # stays covered by this file's marker tests above.
 
+# -------- Test 24: whole-item `out-of-band: none` declaration (#16385) --------
+echo "Test 24: a whole-item 'out-of-band: none; all criteria are CI-checkable' declaration is not out-of-band"
+# Row 1 of #16385's reproduction table: the AC section of kicad-tools #10971
+# verbatim (h3 heading, no blank line after it). The Test Plan checklist that
+# follows carries a `Manual verification:` item that stays outside the AC section.
+run_classify "### Acceptance Criteria
+- [ ] A fixture with identical six-section centerlines on F.Cu/In1.Cu/In2.Cu/B.Cu, two short sections per layer inside the first source land, resolves with every segment on the path and \`audit.fully_covered\`, in both path directions.
+- [ ] The entry group reports one narrowest actual entry width per fully connected layer (four layers), and \`PathAmpacityRule\` no longer assigns the full load to two front sections.
+- [ ] A layer with no continuous entry from the pad centre to the shared landing adds no capacity (its width is absent from \`layer_widths()\`), whether the missing layer is inner or outer.
+- [ ] A narrow inner entry lowers the reported total accordingly (each layer judged on its narrowest piece).
+- [ ] Existing #10300 controls (two-layer split entry, Kelvin sense stub, missing/narrow back entry) keep their verdicts.
+- [ ] Out-of-band: none; all criteria are CI-checkable.
+
+### Implementation Guidance
+Generalize the two-layer F/B condition.
+
+### Test Plan
+- [ ] Manual verification: \`kct\`/\`audit_current_paths\` on the four-layer fixture reports full coverage, both directions."
+assert_eq "0" "$CAP_RC" "row 1 (original #10971 body): the declaration is not an out-of-band criterion"
+assert_eq "" "$CAP_OUT" "row 1 reports nothing (the Test Plan below it is not swept)"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable."
+assert_eq "0" "$CAP_RC" "row 2 (bare declaration) exits 0"
+assert_eq "" "$CAP_OUT" "row 2 prints nothing"
+run_classify "## Acceptance Criteria
+
+- [ ] \`cargo test\` passes with the new selector"
+assert_eq "0" "$CAP_RC" "row 3 (ordinary unit-test criterion) exits 0"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm delivery on the next scheduled run."
+assert_eq "12" "$CAP_RC" "row 4 (scheduled-run criterion) still exits 12"
+assert_contains "scheduled run" "$CAP_OUT" "row 4 reports the scheduled-run phrase"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable.
+- [ ] Confirm delivery on the next scheduled run."
+assert_eq "12" "$CAP_RC" "row 5 (declaration + scheduled-run bullet) still exits 12"
+assert_contains "Confirm delivery on the next scheduled run" "$CAP_OUT" "row 5 reports the scheduled-run bullet"
+assert_not_contains "Out-of-band: none" "$CAP_OUT" "row 5 quotes only the real instruction, not the declaration"
+assert_eq "1" "$(printf '%s\n' "$CAP_OUT" | grep -c .)" "row 5 reports exactly one criterion"
+run_classify "## Acceptance Criteria
+
+- [ ] No external check is needed for the unit tests; confirm delivery on the next scheduled run."
+assert_eq "12" "$CAP_RC" "row 6 (no-external-check-then-scheduled-run one-liner) still exits 12"
+assert_contains "scheduled run" "$CAP_OUT" "row 6 reports the one-liner"
+
+# -------- Test 25: the exemption is applied to the normalized item text --------
+echo "Test 25: checkbox state, wrapped lines and emphasis markup do not hide the declaration"
+run_classify "## Acceptance Criteria
+
+- [x] Out-of-band: none; all criteria are CI-checkable."
+assert_eq "0" "$CAP_RC" "declaration in a checked box is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are
+      CI-checkable."
+assert_eq "0" "$CAP_RC" "declaration wrapped across two lines is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] **Out-of-band: none; all criteria are CI-checkable.**"
+assert_eq "0" "$CAP_RC" "bold-wrapped declaration is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] \`Out-of-band: none; all criteria are CI-checkable.\`"
+assert_eq "0" "$CAP_RC" "backtick-wrapped declaration is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] _out-of-band: none; all criteria are ci-checkable_"
+assert_eq "0" "$CAP_RC" "underscore-wrapped, lower-case declaration is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none, all criteria are CI-checkable"
+assert_eq "0" "$CAP_RC" "optional ',' after 'none' and no trailing '.' are exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none. All criteria are CI-checkable"
+assert_eq "0" "$CAP_RC" "optional '.' after 'none' is exempt"
+
+# -------- Test 26: the exemption is whole-item only --------
+echo "Test 26: any text beyond the declaration keeps the item in the vocabulary"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable, except as noted below"
+assert_eq "12" "$CAP_RC" "declaration plus a trailing clause in the SAME item still exits 12"
+assert_contains "out-of-band" "$CAP_OUT" "the near-declaration still reports its group-4 phrase"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable; confirm delivery on the next scheduled run"
+assert_eq "12" "$CAP_RC" "declaration plus a real instruction in the SAME item still exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none"
+assert_eq "12" "$CAP_RC" "a bare 'out-of-band: none' without the full declaration still exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; some criteria are CI-checkable"
+assert_eq "12" "$CAP_RC" "a declaration with a changed word still exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: noneall criteria are CI-checkable"
+assert_eq "12" "$CAP_RC" "no separator between 'none' and 'all' is not the declaration"
+_NONE_RE="${OUT_OF_BAND_NONE_RE:-}"
+assert_eq '^' "${_NONE_RE:0:1}" "the exemption regex is anchored at start (whole-item)"
+assert_eq '$' "${_NONE_RE: -1}" "the exemption regex is anchored at end (whole-item)"
+
 # -------- Summary --------
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
