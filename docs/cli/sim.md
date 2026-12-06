@@ -1601,7 +1601,12 @@ must be the one submitted (a `request_sha256` or fingerprint mismatch is
 `error.code: "resume_fingerprint_mismatch"`, raised before any shard is read;
 the fingerprint covers Monte Carlo drawn seeds, so a changed `monte_carlo.seed`
 is refused even for a map with no `request_sha256`, #8390). `--attach` only re-attaches: a
-shard whose job is gone is reported as lost, other shards are still reported,
+shard whose job is gone is reported as lost, a shard recorded as `launching`
+that has a `job.json` but never publishes a `status.json` stops waiting after
+600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
+instead of `batch.poll_timeout_s` and reports its units unrun
+(`batch_poll_timeout`, same as a poll timeout; `--resume` on the same `-o`
+directory then harvests completed shards and re-submits the unrun units), other shards are still reported,
 and nothing is resubmitted. A map written by a `--hosts N` / `remote.hosts: N`
 run attaches the same way ([#5777](https://github.com/2AMLogic/klayout-tools/issues/5777)):
 pass the request (and `--hosts`, if it was given at submit) the shards were
@@ -1674,7 +1679,9 @@ shards (`--max-units-per-job`) and `--collect-partial` plus `--resume`.
 `--wait-for-capacity`), the shards not yet reached stay `pending` in
 `batch-shards.json`. Re-run the **same** `--submit-only` command: it reuses the
 map and submits only the `pending` shards (launched shards are never
-resubmitted).
+resubmitted; a shard stopped in `launching` is not re-launched, and `--attach`
+or `--resume` bounds its no-`status.json` wait to 600 s,
+[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)).
 
 *Sibling requests need distinct `-o` directories.* A directory holds one
 `batch-shards.json`, so each sharded request needs its own `-o` directory. A
@@ -2765,7 +2772,9 @@ digest, dispatch re-attaches through the `--attach` path: a `done` job is
 collected, a live one is polled, a shard still in `state: "submitted"` is
 **launched** first -- but only while
 the fleet has published no `status.json` for it, and never from `launching` or
-`launched` (a possibly-launched job is polled, not launched again) -- and only a
+`launched` (a possibly-launched job is polled, not launched again; a
+`launching` shard that never publishes `status.json` times out after 600 s
+instead of `batch.poll_timeout_s`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)) -- and only a
 shard with no usable job (never submitted, outputs gone, or a terminally
 `failed` job, or one still `interrupted` after Spot reclaimed it -- the prior run
 already waited out `interrupted_grace_s`, so the resume reports it after about one
