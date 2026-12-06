@@ -11,11 +11,13 @@ the suite.
 import itertools
 import json
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES
+from helpers.pdk_install_fixtures import make_install
 from helpers.sky130_drc_landings import insert_licon_with_li1_landing
 from klayout_tools import gen, pdk
 from klayout_tools.cli import main
@@ -23,12 +25,7 @@ from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators, load_params_arg
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 def _assert_gds_geometry_equal(path_a, path_b):
@@ -5133,6 +5130,7 @@ def test_cap_array_hidden_geometry_params_are_not_request_facing():
         "connect",
         "top_via_pitch_um",
         "stack",
+        "sites",
     }
 
 
@@ -5265,18 +5263,6 @@ def test_cap_array_pitch_without_parallel_rejected(tmp_path, pdk_root):
                 "generator": "cap_array",
                 "pdk": {"variant": "sky130A", "root": str(pdk_root)},
                 "params": {"top_via_pitch_um": 1.0},
-                "options": {"output": str(tmp_path / "out.gds")},
-            }
-        )
-
-
-def test_cap_array_parallel_rejected_on_unverified_family(tmp_path, both_pdk_root):
-    with pytest.raises(GenError, match="only verified"):
-        generate(
-            {
-                "generator": "cap_array",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"connect": "parallel"},
                 "options": {"output": str(tmp_path / "out.gds")},
             }
         )
@@ -11575,9 +11561,9 @@ def test_sky130_short_gate_pad_and_ring_well_clear_magic_rules(
     tmp_path, pdk_root, l_um, gate_contact
 ):
     """Issue #3115: Magic's sky130 `poly.4` (poly to unrelated diffusion,
-    0.075um) and `diff/tap.10` (nwell overlap of n-tap, 0.18um) -- neither in
-    the curated deck -- are met for a `flavor="pfet"` diff_pair with a guard
-    ring, for gate lengths below and at/above the 0.42um landing-pad width."""
+    0.075um, not in the curated deck) and `difftap.10` (nwell overlap of n-tap,
+    0.18um -- `tap.enclosed.nwell.1` since #9037) are met for a `flavor="pfet"`
+    diff_pair with a guard ring, below and at/above the 0.42um landing-pad width."""
     import klayout.db as kdb
 
     output = tmp_path / "dp.gds"

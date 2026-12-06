@@ -79,10 +79,13 @@ def test_valid_direct_landings_keep_the_no_drop_answer():
     # A poly backbone landing on a bare-poly gate pin (the gate-bus shape).
     assert _resolve_via_drop_layer(deck, _POLY, _POLY) == (None, None)
     assert _resolve_via_drop_layer(deck, deck.tap, deck.tap) == (None, None)
-    # A pin on a layer the deck models in no conductor role (no generator
-    # reports one) keeps the pre-#454 behaviour.
-    assert _resolve_via_drop_layer(deck, _POLY, deck.nwell) == (None, None)
-    assert _resolve_via_drop_layer(deck, _LI1, deck.nwell) == (None, None)
+
+
+@pytest.mark.parametrize("backbone", [_LI1, _POLY])
+def test_bare_nwell_pin_requires_a_contacted_well_tap(backbone):
+    deck = get_extraction_deck("sky130")
+    ladder, error = _resolve_via_drop_layer(deck, backbone, deck.nwell)
+    assert ladder is None and "well tap" in (error or "")
 
 
 def test_metal_backbone_rejections_are_unchanged():

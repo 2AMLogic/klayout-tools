@@ -226,7 +226,7 @@ def test_pre_change_shard_map_with_includes_is_refused(tmp_path, monkeypatch):
     """A map whose fingerprint was computed without the closure (as every
     pre-#8395 map was) cannot prove its includes, even unchanged ones."""
     with monkeypatch.context() as patch:
-        patch.setattr(sim_checkpoint, "netlist_closure_key", lambda *a, **k: [])
+        patch.setattr(sim_checkpoint, "offhost_closure_key", lambda *a, **k: [])
         run, _ = _partial_shard_map(tmp_path, monkeypatch, drop_request_sha256=False)
 
     with pytest.raises(sim.SimError) as err:

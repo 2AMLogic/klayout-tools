@@ -1,0 +1,1 @@
+- `klt stats --format json` now records the input file's SHA-256, the `klt` build identity, and the KLayout Python module version with each measurement (#8844).

@@ -12,7 +12,7 @@ from ._jsonnum import is_finite_number
 from ._paths import resolve_relative
 from ._request_fields import check_known_fields
 from .gen_compose_base import GenComposeError
-from .gen_compose_port_access import _parse_layer_pair
+from .gen_compose_port_access import parse_layer_pair
 
 #: Top-level request fields (``schema`` is accepted by ``check_known_fields``).
 _KNOWN_FIELDS = ("layout", "pdk", "routing", "nets", "options")
@@ -111,7 +111,7 @@ def _parse_position_pin(pin: dict[str, Any], cell: str, where: str) -> dict[str,
     layer = pin.get("layer")
     if layer is not None:
         try:
-            layer = _parse_layer_pair(layer, f"{where}.layer")
+            layer = parse_layer_pair(layer, f"{where}.layer")
         except GenComposeError as exc:
             raise RouteError(str(exc)) from exc
     x_um, y_um = float(pin["x_um"]), float(pin["y_um"])

@@ -16,10 +16,12 @@ from typing import Any
 from ._jsonnum import is_finite_number, is_int
 from ._paths import parse_layer_datatype, reject_unknown_keys, validate_via_entries
 from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
+    _parse_anchor,
     _parse_isolation_boxes,
     _parse_tap_boxes,
     _parse_um_boxes,
     _parse_well_boxes,
+    _tie_through,
     validate_common_native_substrate,
 )
 
@@ -127,6 +129,7 @@ _TIE_KEYS = (
     "well_excludes_boxes",
     "well_requires_cells",
     "well_excludes_cells",
+    "anchor",
 )
 _TIES_DISCLOSURE_KEYS = ("reason", "kind", "undeclared_classes")
 _ANTENNA_LIMIT_KEYS = ("layer", "max_ratio", "source")
@@ -959,28 +962,6 @@ def _parse_well_declaration(
     }
 
 
-def _tie_through(
-    entry: dict[str, Any],
-    connect_to: str,
-    via_roles: dict[str, tuple[str, str]],
-    spec_path: str,
-    index: int,
-) -> str | None:
-    """Resolve an optional contact by name against the validated via endpoints."""
-    if "through" not in entry:
-        return None
-    name = entry["through"]
-    field = f"spec '{spec_path}': ties[{index}].through"
-    if not isinstance(name, str) or not name.strip() or name not in via_roles:
-        raise ErcError(f"{field} must name a declared via (got {name!r})")
-    if connect_to not in via_roles[name]:
-        raise ErcError(
-            f"{field} via {name!r} must include connect_to {connect_to!r} "
-            "in its between roles"
-        )
-    return name
-
-
 def _validate_ties(
     spec: dict[str, Any],
     spec_path: str,
@@ -1026,6 +1007,10 @@ def _validate_ties(
     additionally named in ``erc_coverage.checked_by_well_assertion`` (see
     :func:`_connectivity_coverage`), which a purely marker-driven selection
     stays out of.
+
+    ``anchor`` (optional object, issue #9067) names the tie's ``net`` by a
+    conductor instead of by label text, for a bias net no stream text names;
+    see :func:`_parse_anchor`.
     """
     via_roles = {via["name"]: via["between"] for via in vias}
     raw = spec.get("ties", [])
@@ -1070,6 +1055,7 @@ def _validate_ties(
         net = str(entry["net"]).strip()
         if not net:
             raise ErcError(f"spec '{spec_path}': ties[{i}].net must be non-empty")
+        anchor = _parse_anchor(entry, spec_path, i, stackup_names)
 
         entries.append(
             {
@@ -1084,6 +1070,7 @@ def _validate_ties(
                 "connect_to": connect_to,
                 "through": _tie_through(entry, connect_to, via_roles, spec_path, i),
                 "net": net,
+                "anchor": anchor,
             }
         )
     validate_common_native_substrate(spec, spec_path, entries)

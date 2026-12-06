@@ -22,6 +22,11 @@ from __future__ import annotations
 from typing import Any
 
 from .gen_base import WELL_ENCLOSURE_MARGIN_UM, GenError
+from .gen_cap_bank import (
+    _check_cap_parallel_supported,
+    cap_bank_geometry,
+    cap_bank_pcell_params,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
     # (file-size ratchet); re-exported here so `gen`'s
@@ -63,6 +68,7 @@ from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
     _check_metal_res_variant,
     _metal_res_landing_floors_um,
 )
+from .gen_res_sab import _PDK_RES_SAB_UM, _res_sab_geometry_um
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -465,15 +471,15 @@ def _voltage_flavor_mark_margin_um(family: str) -> float:
 #: Per-family nwell enclosure margin (um) of the n-tap guard ring
 #: (:data:`WELL_ENCLOSURE_MARGIN_UM` for a family absent here, byte-for-byte).
 #:
-#: ``sky130`` only (issue #3115): the PDK's ``diff/tap.10`` (nwell overlap of
-#: n-tap) is 0.18um, which this repo's curated sky130 deck does not
-#: transcribe; 0.2um clears it with headroom.
+#: ``sky130`` only (issue #3115): the PDK's ``difftap.10`` (nwell overlap of
+#: n-tap) is 0.18um -- the curated deck's ``tap.enclosed.nwell.1`` (#9037);
+#: 0.2um clears it with headroom.
 #:
 #: ``sg13g2`` and ``sg13cmos5l`` (issue #4426): IHP ``NW.e`` (NWell enclosure
 #: of N+ Activ well tie, deck rule ``nwell.enclosing.nactiv.1``) is 0.24um in
 #: both decks; 0.25um matches ``WELL_TAP_ENCLOSURE_MARGIN_UM`` (issue #3573).
 _PDK_RING_WELL_MARGIN_UM: dict[str, float] = {
-    "sky130": 0.2,  # diff/tap.10 (nwell overlap of n-tap) is 0.18um
+    "sky130": 0.2,  # difftap.10 (nwell overlap of n-tap) is 0.18um
     "sg13g2": 0.25,  # NW.e (nwell enclosure of N+ Activ) is 0.24um
     "sg13cmos5l": 0.25,  # NW.e (nwell enclosure of N+ Activ) is 0.24um
 }
@@ -893,44 +899,6 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
         (95, 20): 0.095,  # npc  -- sky130A.tech cifoutput "xpc surrounds ... 0.095um"
     },
 }
-
-
-#: gf180mcu salicide-block (SAB) geometry for ``res_array``'s poly body (issue
-#: #3000), keyed by family. The runset's ``sab.drc`` constrains an unsalicided
-#: poly resistor in two directions the body-only marker box violated:
-#:
-#: - ``contact_space_um``: ``SB.4``, SAB-to-contact space >= 0.15um. The SAB is
-#:   drawn on the body segment, so the end head is lengthened until the
-#:   contact edge sits this far from the body (the generic enclosure margin
-#:   left 0.10um). Body length, and so the extracted ``L``, is unchanged.
-#: - ``side_extension_um``: ``SB.9``/``SB.10`` -- the SAB must run >= 0.22um
-#:   past the poly body's long edges (a SAB edge flush with the poly edge is
-#:   what ``SB.10`` flagged). Folded rows are 0.4um apart, so the extended
-#:   SABs of adjacent rows overlap and merge instead of tripping ``SB.2``.
-#:
-#: Values are from the open GF180MCU DRM / ``sab.drc`` (SB.4: 0.15um,
-#: SB.9/SB.10: 0.22um). A family absent here draws the body-only SAB.
-_PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
-    "gf180mcu": {
-        "layer": (49, 0),
-        "contact_space_um": 0.15,
-        "side_extension_um": 0.22,
-    },
-}
-
-
-def _res_sab_geometry_um(
-    family: str, flavor: str, metal_level: int = 0
-) -> tuple[float, float]:
-    """``(contact_space_um, side_extension_um)`` of the poly-body salicide
-    block for ``family`` (see :data:`_PDK_RES_SAB_UM`), or ``(0.0, 0.0)`` for
-    a family without one or a ``metal_level`` (metal-body) request."""
-    entry = _PDK_RES_SAB_UM.get(family)
-    if entry is None or metal_level:
-        return (0.0, 0.0)
-    if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
-        return (0.0, 0.0)
-    return (entry["contact_space_um"], entry["side_extension_um"])
 
 
 #: PDK families whose poly resistors follow the ``abutting_heads`` topology
@@ -2029,7 +1997,12 @@ def _resistor_layer_params(
     # Issue #2449: a precision-poly flavour draws its own rectangular cut, so
     # the layer-keyed ordinary fixed-size clamp (0.17um) must not shrink it.
     end_w_um, end_h_um = _res_end_contact_um(family, flavor)
-    sab_contact_space_um, sab_side_ext_um = _res_sab_geometry_um(family, flavor)
+    sab_contact_space_um, sab_side_ext_um = _res_sab_geometry_um(
+        family,
+        flavor,
+        length_um=params["length_um"],
+        width_um=params["width_um"],
+    )
     resolved = {
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
@@ -2059,7 +2032,8 @@ def _resistor_layer_params(
             if pair is not None and end_w_um > 0.0
             else 0.0
         )
-        # Issue #3000: the SAB runs past the poly body's long edges.
+        # Issue #3000: the SAB runs past the poly body's long edges, by
+        # enough for SB.13's minimum area (#9085).
         resolved[f"res_flavor_{i}_side_extension_um"] = (
             sab_side_ext_um
             if pair is not None and pair == _PDK_RES_SAB_UM.get(family, {}).get("layer")
@@ -2131,29 +2105,6 @@ def _check_cap_stack_supported(family: str, params: dict[str, Any]) -> None:
         )
 
 
-def _check_cap_parallel_supported(family: str, params: dict[str, Any]) -> None:
-    """Reject ``connect="parallel"`` on a family it is not verified on, or a
-    unit plate side outside that family's characterised range (issue #3022).
-    A no-op for ``connect="independent"``."""
-    if params.get("connect", "independent") != "parallel":
-        return
-    unit_range = _PDK_CAP_PARALLEL_UNIT_RANGE_UM.get(family)
-    if unit_range is None:
-        raise GenError(
-            "generator 'cap_array': params.connect='parallel' is only verified "
-            f"on {', '.join(sorted(_PDK_CAP_PARALLEL_UNIT_RANGE_UM))}, not on "
-            f"PDK family '{family}'"
-        )
-    lo, hi = unit_range
-    for name in ("plate_w_um", "plate_h_um"):
-        if not lo <= params[name] <= hi:
-            raise GenError(
-                f"generator 'cap_array': params.{name} must be within the "
-                f"{family} MiM characterised unit range {lo}-{hi}um for "
-                f"connect='parallel' (got {params[name]})"
-            )
-
-
 def _cap_array_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2180,12 +2131,16 @@ def _cap_array_layer_params(
       masks that must cover the top plate for this family's own MiM device
       class to be recognised -- positionally handed to the PCell exactly like
       ``res_array``'s own ``res_flavor_<i>_*`` slots, with a family needing
-      fewer masks leaving its tail slots absent."""
+      fewer masks leaving its tail slots absent;
+    - the separate-plate bank's ``cap_bank_*`` floors and ``cap_bank_present``
+      (issue #8882), resolved from the variant for ``connect="parallel"``,
+      inactive defaults otherwise."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
+    variant = pdk_info["variant"]
     _check_cap_stack_supported(family, params)
-    _check_cap_parallel_supported(family, params)
+    _check_cap_parallel_supported(variant, family, params)
     layers = _cap_family_layers(family)
     top_via = layers["cap_top_via"]
     top_via_metal = layers["cap_top_via_metal"]
@@ -2225,6 +2180,13 @@ def _cap_array_layer_params(
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
         resolved[f"cap_top_requires_{i}_present"] = pair is not None
+    resolved.update(
+        cap_bank_pcell_params(
+            cap_bank_geometry(variant, params.get("stack", 1))
+            if params.get("connect", "independent") == "parallel"
+            else None
+        )
+    )
     return resolved
 
 
@@ -2420,7 +2382,8 @@ def _bjt_layer_params(
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491), the same
     optional PDK dummy-device marker :func:`_device_layer_params` resolves --
-    see that function's docstring.
+    see that function's docstring, and ``well_margin_um``: the shared base well's
+    margin past the units, the n-tap ring's own (:func:`_ring_well_margin_um`, #9050).
 
     Also resolves ``ring_implant_layer``/``ring_implant_present`` (issue
     #1580, :func:`_ring_tap_implant_layer`) for the collector ring's own
@@ -2439,8 +2402,7 @@ def _bjt_layer_params(
     (issue #3587, once ``comp.coverage.1`` / ``DF.12`` started flagging bare
     ``Comp``): a P+ implant over each emitter pad and an N+ implant over each
     base-tie pad, resolved as ``unit_emitter_implant_layer``,
-    ``unit_base_implant_layer`` and ``unit_implant_margin_um`` (``0.0`` = none
-    drawn).
+    ``unit_base_implant_layer`` and ``unit_implant_margin_um`` (``0.0`` = none drawn).
     """
     import klayout.db as kdb
 
@@ -2452,7 +2414,6 @@ def _bjt_layer_params(
     ring_implant = _ring_tap_implant_layer(family, well_tie=False)
     emitter_implant = _role_layer_info(family, "pplus")
     base_implant = _role_layer_info(family, "nplus")
-    unit_implant_margin = _bjt_unit_implant_margin_um(family)
     return {
         "active_layer": _role_layer_info(family, "active"),
         "contact_layer": _role_layer_info(family, "contact"),
@@ -2475,7 +2436,8 @@ def _bjt_layer_params(
         "unit_base_implant_layer": (
             base_implant if base_implant is not None else kdb.LayerInfo(0, 0)
         ),
-        "unit_implant_margin_um": unit_implant_margin,
+        "unit_implant_margin_um": _bjt_unit_implant_margin_um(family),
+        "well_margin_um": _ring_well_margin_um(family),
         "bjt_mark_layer": mark if mark is not None else kdb.LayerInfo(0, 0),
         "bjt_mark_present": mark is not None,
         "ring_implant_layer": (

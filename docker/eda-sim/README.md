@@ -107,7 +107,7 @@ a future edit cannot quietly reintroduce drift.
 | ngspice | `47` (floor `min_major: 46`) | floor + configure flags from `gf180-sar-adc`/`gf180-trng`; **version and sha256 re-derived here**, see below |
 | xschem | tag `3.4.7` → commit `92dd8fe5…` | `gf180-sar-adc`'s `sim/toolchain.json`; tag→commit re-verified against the upstream GitHub API 2026-09-09 |
 | ciel | `2.6.1` | `gf180-trng`'s `CIEL_VERSION`; latest on PyPI 2026-09-09 |
-| klayout-tools | `0.4.0` | latest PyPI release of this repo 2026-09-09 |
+| klayout-tools | `0.10.0` | latest PyPI release of this repo 2026-12-06; carries `klt sim --command-approvals` |
 | open_pdks (both families) | `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` | `gf180-trng`'s `PDK_VERSION` |
 
 **Bumping a pin = editing `pdk-versions.json`** (and bumping `image.version` in

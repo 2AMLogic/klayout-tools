@@ -2039,6 +2039,19 @@ jobs:
     # job keeps its ASAP7 name -- a required-check context may be keyed on it
     # -- so the misnomer is accepted rather than risked.
     #
+    # It likewise runs, under the same guard, the four ASAP7 generator and
+    # repair modules whose deck checks gate on the binary (issue #9057):
+    # tests/test_gen_asap7.py and tests/test_gen_asap7_taps.py -- the finfet
+    # and tap DRC-clean sweeps, over a structural tmp `asap7_root` with no
+    # PDK data; tests/test_place_and_route_power_stack.py -- the power-stack
+    # repair's differential oracle against the real deck (issue #6909); and
+    # tests/test_drc_asap7_end_caps.py -- the end-cap seeded corpus against
+    # the deck. Before #9057 no job ran them with the binary, so their 56
+    # binary-gated instances skipped on every leg and read as a pass
+    # (84 passed / 56 skipped, pytest exit 0, with no `klayout` on PATH).
+    # All four pass on the apt 0.28.16 this job installs, so none is left
+    # out.
+    #
     # Its own job rather than an apt step in `test`: installing the binary
     # there would also switch on every other real-binary tier of the suite
     # across the whole matrix.
@@ -2046,6 +2059,13 @@ jobs:
     # No row in .github/ci-wall-clock-budget.json yet: an unbudgeted job
     # falls back to `default_job_budget_seconds` (600 s), the documented path
     # for a job with no measured baseline (docs/guides/ci-wall-clock-budget.md).
+    # #9057's extra pytest step gets no row either. Before it the job's compute
+    # was 124-138 s (median 133 s over 15 merge_group runs on 2026-12-05, a day
+    # its rolling budget was 269 s). Measured on a hosted runner, PR #9065's run
+    # (47576930397) put the step at 152.43 s, more than the 104 s `ASAP7 deck
+    # fixtures` step (klayout-engine step: 25 s): a 306 s job wall, 298 s of it
+    # compute, inside that run's 334 s rolling budget (median 126 s, n=15). The
+    # rolling budget absorbs it, so still no row; `timeout-minutes: 10` holds.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2184,16 +2204,53 @@ jobs:
           fi
           echo "klayout-engine DRC tests ran to completion (not skipped)."
 
+      - name: Run the ASAP7 generator and repair tests against the real binary
+        # The four modules of issue #9057: tests/test_gen_asap7.py (22
+        # binary-gated instances), tests/test_gen_asap7_taps.py (27),
+        # tests/test_place_and_route_power_stack.py (6) and
+        # tests/test_drc_asap7_end_caps.py (1). Their binary-gated tests
+        # check generated or repaired geometry with the packaged ASAP7 deck
+        # through the real binary, and skip silently -- pytest exits 0 --
+        # on any leg without one. No job ran them with the binary before
+        # #9057, so a regression in them read as a pass
+        # (.loom/docs/ci-principles.md, rule 6): with no `klayout` on PATH
+        # the line below reports 84 passed / 56 skipped and exits 0. None
+        # needs the lambdapdk payload this job does not fetch. Whole files
+        # run, so their 84 non-gated instances run here a second time; they
+        # cost a few seconds. A separate step with its own log, `-vv` and
+        # `shell: bash` for the reasons spelled out at the klayout-engine
+        # step above.
+        shell: bash
+        run: |
+          uv run --frozen --extra dev pytest tests/test_gen_asap7.py tests/test_gen_asap7_taps.py tests/test_place_and_route_power_stack.py tests/test_drc_asap7_end_caps.py -vv -rs \
+            | tee pytest-asap7-gen-repair.log
+
+      - name: Assert the ASAP7 generator and repair tests actually ran (no silent skip)
+        # The klayout-engine guard above's twin, over the log of the step
+        # above only. It can be this strict because `shutil.which("klayout")`
+        # is the only skip gate in all four modules, so any skip here means
+        # the binary this job installs went missing. Checked against both
+        # logs: with no `klayout` on PATH the step's line reports 56 skipped
+        # and this grep matches; with the binary it reports 140 passed and
+        # the grep finds nothing.
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-asap7-gen-repair.log; then
+            echo "::error::the ASAP7 generator and repair modules reported SKIPPED tests -- the klayout binary was not on PATH or a test's gate was unmet; see pytest-asap7-gen-repair.log." >&2
+            exit 1
+          fi
+          echo "ASAP7 generator and repair tests ran to completion (not skipped)."
+
   native-extraction-cross-check:
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     name: Native extraction cross-checks (real PDK decks)
-    # Issue #8443. Three test files pin the curated decks against the open
+    # Issue #8443. These tests check the curated decks against the open
     # PDKs' own foundry runsets -- the only mechanism that does:
     #   tests/test_lvs_native_extraction_cross_check.py  (sky130A, sky130.lvs)
     #   tests/test_lvs_native_extraction_cross_check_gf180mcu.py (gf180mcuD,
     #     gf180mcu.lvs)
     #   tests/test_golden_deck.py                        (sky130A, sky130A.lydrc)
+    #   The GF180D Schottky native comparison uses the same pinned gf180mcu.lvs.
     # Each one gates on a `klayout` CLI binary plus a real PDK install, and
     # the `test` job has neither (the wheel ships no CLI, and its PDK_ROOT is
     # a liberty-only subset), so all 274 of their tests were collected and
@@ -2201,9 +2258,17 @@ jobs:
     # was asserted by a test CI never executed. This job installs the binary
     # (the same cached apt 0.28.16 .deb closure `asap7-drc-deck` uses) and
     # provisions both PDKs at the repo's pinned open_pdks commit with ciel,
-    # then runs the three files and FAILS if any test in them skips, so a
+    # then runs the cross-checks and FAILS if any test skips, so a
     # provisioning regression turns the job red instead of leaving a green
     # job that tested nothing.
+    #
+    # Issue #9030: the job also runs the two klayout-runset LVS suites,
+    #   tests/test_lvs_runset_name_binding.py
+    #   tests/test_lvs_runset_abstract.py
+    # They gate on the same binary and -- through `_foundry()` in the
+    # abstract file, which both use -- on the stock `gf180mcu_fd_io`
+    # library. No job ran them either, so a red name-binding test reached
+    # main unnoticed (#8903, surfaced as #9029).
     #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
@@ -2218,6 +2283,18 @@ jobs:
     # under load (296 s quiet), so the step roughly doubles under
     # contention; the job's row in .github/ci-wall-clock-budget.json is
     # sized from the CI figure with that tail in mind.
+    #
+    # Before the two runset suites were added (#9030) the job measured
+    # 245-368 s over 14 PR and merge-group runs on 2026-12-05, the pytest
+    # step 274-283 s in the two runs whose step timings were read. The
+    # suites add 36 tests, which took 119-195 s of pytest on a shared
+    # worker host under load (KLayout 0.30.12), so the job was expected to
+    # land roughly 400-550 s: inside the 900 s row, which is left alone.
+    # Measured on the first CI run with them (PR #9043, run 47529150800,
+    # 2026-12-05, GitHub-hosted ubuntu-24.04, cold PDK cache, warm
+    # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
+    # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
+    # offline .deb install, 6 s the cold ciel fetch + unpack.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2225,15 +2302,19 @@ jobs:
       # (ciel 2.6.1, open_pdks f6eeac7d...). A bump there is a bump here.
       CIEL_VERSION: "2.6.1"
       OPEN_PDKS_COMMIT: f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7
-      # Smallest -l set per family that still lets `klayout_tools.pdk`
-      # resolve the variant: the decks live in ciel's `common` payload
-      # (libs.tech), and the three files read no libs.ref cell -- measured
-      # against a scratch install holding only these two libraries: 274
-      # passed, 0 skipped. Cold fetch is 184 MB (sky130 common 6.4 MB +
-      # sky130_fd_pr 14 MB; gf180mcu common 163 MB + gf180mcu_fd_pr 51 KB),
-      # 894 MB on disk for sky130A+sky130B+gf180mcuA..D.
+      # Smallest -l set per family that still lets the job's tests resolve
+      # what they gate on. The decks live in ciel's `common` payload
+      # (libs.tech) and the three native-deck files read no libs.ref cell;
+      # `gf180mcu_fd_io` is for the two klayout-runset suites (#9030), whose
+      # `_foundry()` reads the stock IO library's gds/cdl/lef under libs.ref
+      # and skips without it -- measured against a scratch install holding
+      # only these three libraries: 312 passed, 0 skipped (276 native-deck +
+      # 36 runset). Cold fetch is 208 MB (sky130 common 6.4 MB + sky130_fd_pr
+      # 14 MB; gf180mcu common 163 MB + gf180mcu_fd_pr 51 KB +
+      # gf180mcu_fd_io 24 MB), 894 MB on disk for sky130A+sky130B+gf180mcuA..D
+      # plus 39 MB of gf180mcu_fd_io in each gf180mcu variant.
       SKY130_LIBS: sky130_fd_pr
-      GF180MCU_LIBS: gf180mcu_fd_pr
+      GF180MCU_LIBS: gf180mcu_fd_pr gf180mcu_fd_io
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2331,6 +2412,14 @@ jobs:
         # and 1 s to enable both PDKs (4 s total). We keep the cache because
         # it fits the 300 MiB budget in #8475 and the warm run took less time
         # to provision both PDKs than the 5 s cold enable in run 46793829995.
+        # That entry predates `gf180mcu_fd_io` (#9030), which rolls the key:
+        # the library is 39 MB on disk in each gf180mcu variant and 7.8 MB
+        # through `tar | zstd -3` (measured locally, 2026-12-05), so the
+        # entry should grow by at most ~30 MiB, to about 212 MiB: still
+        # inside the budget. The first main-branch save under the new key
+        # (run 47538132241, 2026-12-05) is 215,968,462 bytes compressed
+        # (206.0 MiB), 24.2 MiB over the 2026-12-02 entry: within that
+        # ~30 MiB bound, and inside the budget.
         id: pdk-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -2389,32 +2478,39 @@ jobs:
         # `shell: bash` is load-bearing: it selects `bash -eo pipefail`, and
         # without pipefail the step below the `| tee` would report tee's exit
         # status (always 0), letting a real deck disagreement go green.
+        # The two klayout-runset suites (#9030) ride in the same invocation
+        # so the guard below covers them with no guard code of their own.
         shell: bash
         timeout-minutes: 15
         run: |
           uv run --frozen --extra dev pytest \
             tests/test_lvs_native_extraction_cross_check.py \
             tests/test_lvs_native_extraction_cross_check_gf180mcu.py \
+            tests/test_extract_gf180mcu_sc_diode.py::test_native_deck_measures_cathode_fingers_on_same_stream \
             tests/test_golden_deck.py \
+            tests/test_lvs_runset_name_binding.py \
+            tests/test_lvs_runset_abstract.py \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 
       - name: Assert the cross-checks actually ran (no silent skip)
         # pytest exits 0 on a skip, and this job exists to satisfy both halves
-        # of the three files' gate (a `klayout` binary, a real PDK install) --
+        # of the gate (a `klayout` binary, a real PDK install) --
         # so a skip here means provisioning silently regressed: exactly the
         # "green job that tested nothing" this job was added to end. Same
         # log-grep gate as the FastCap and PyPEEC asserts in the `native` job
         # (#2307: it observes what pytest did, not a re-derivation of its
         # inputs). The positive half is checked too: a run with zero passes
-        # is not a run.
+        # is not a run. For the klayout-runset suites (#9030) this guard is
+        # the only no-skip check: their gates are the same binary and, in
+        # `_foundry()`, the `gf180mcu_fd_io` library in GF180MCU_LIBS.
         run: |
           if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-native-extraction-cross-check.log; then
-            echo "::error::a native-deck cross-check test was SKIPPED, not run -- the klayout binary or the pinned PDK store did not satisfy its gate." >&2
+            echo "::error::a native-deck cross-check or klayout-runset test was SKIPPED, not run -- the klayout binary or the pinned PDK store did not satisfy its gate." >&2
             exit 1
           fi
           if ! grep -Eq "[0-9]+ passed" pytest-native-extraction-cross-check.log; then
-            echo "::error::no native-deck cross-check test passed -- the suite did not execute." >&2
+            echo "::error::no native-deck cross-check or klayout-runset test passed -- the suite did not execute." >&2
             exit 1
           fi
           grep -E "[0-9]+ passed" pytest-native-extraction-cross-check.log | tail -1

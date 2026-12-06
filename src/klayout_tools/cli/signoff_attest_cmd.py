@@ -29,6 +29,7 @@ from ..signoff_attest_text import attestation_check_line as _attestation_check_l
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
+from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
 #: ``--attest`` passed and its envelope still reproduces and passes.
 EXIT_PASS = 0
@@ -53,6 +54,18 @@ def tool_pin_usage_error(args: argparse.Namespace) -> int | None:
     return None
 
 
+def usage_error(args: argparse.Namespace) -> int | None:
+    """The exit code of the first flag misuse every mode shares, or ``None``:
+    ``--cwd``/``--timeout-s`` without ``--record-run`` (issue #9121), then an
+    inapplicable ``--update-tool-pin``. Gated ahead of every mode's dispatch,
+    because ``--diff-reports``, ``--repin`` and ``--attest`` all return before
+    their own flag checks would see those two."""
+    problem = record_run_option_problem(args)
+    if problem is not None:
+        return emit_error("signoff", problem, args.format, EXIT_USAGE_ERROR)
+    return tool_pin_usage_error(args)
+
+
 def maybe_run_attest(
     args: argparse.Namespace,
     manifest_source: str | None,
@@ -64,7 +77,13 @@ def maybe_run_attest(
     or a flag misuse (refuse it: the non-``--attest`` pairings that make no
     sense, per :func:`~.signoff_output.non_attest_problem`), and ``None``
     otherwise so the caller can fall through to the other modes.
+
+    ``--record-run`` rides on this dispatch (issue #8481): it is the ledger's
+    producer, run through the same command path as an attested check, and
+    its own refusals are its module's (:mod:`.signoff_record_run_cmd`).
     """
+    if getattr(args, "record_run", False):
+        return run_record_run(args)
     if getattr(args, "attest", None) is not None:
         return _run_attest(args, manifest_source, fleet_source)
     problem = non_attest_problem(args, manifest_source, fleet_source)

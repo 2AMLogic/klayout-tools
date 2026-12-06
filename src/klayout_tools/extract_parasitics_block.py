@@ -6,8 +6,7 @@ when parasitics were extracted (``--mom-net`` cross-check,
 and the additive ``parasitics_report[...]`` fields). Returns the
 ``parasitics_report`` (``None`` when parasitics were not requested).
 
-The stage appends diagnostics to ``warnings``. It resolves the MoM ground
-cross-check through the extraction orchestrator when needed.
+The stage appends diagnostics to ``warnings``.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from .extract_base import (
     substrate_tie_mode,
     substrate_tie_written_ohms,
 )
+from .extract_mom_crosscheck import _mom_ground_entry_for_crosscheck
 from .extract_netselect import _report_net_selectors, _selects_critical
 from .extract_progress import stage
 from .extract_validate import _attach_resistance_paths
@@ -80,7 +80,6 @@ def build_parasitics_report(
 ) -> dict[str, Any] | None:
     import klayout.db as kdb
 
-    from .extract import _mom_ground_entry_for_crosscheck
     from .extract_parasitics import (
         PARASITICS_MODEL_REVISION,
         _inject_parasitics,

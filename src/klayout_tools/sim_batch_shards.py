@@ -337,6 +337,7 @@ def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
         attach=True,
         index=index,
         launch_if_unlaunched=prior.get("state") == "submitted",
+        launching=prior.get("state") == "launching",
     )
     sim_batch._mark_collected(manifest, index, attached)
     return sim_batch._mark_resumed(attached, True)

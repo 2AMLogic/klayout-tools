@@ -27,6 +27,7 @@ emit (exit 1) if any collected value would carry a local identifier.
 options:
   -h, --help show this help message and exit
   --path LABEL=PATH a path to record under LABEL, normalised repo-relative (e.g. --path netlist=sim/bandgap/bandgap.spice). Repeatable.
+  --repo-root PATH the repo root each --path entry is normalised against, for a caller that cannot cd into the checkout a record belongs to (default: discovered automatically). Relative --path values still resolve from the current directory.
   --format {text,json} output format (default: text)
 
 --- klt env-provenance scan ---

@@ -69,6 +69,13 @@ from .gen_base import (
     WELL_ENCLOSURE_MARGIN_UM,
     GenError,
 )
+from .gen_cap_bank import (
+    cap_array_cells,
+    cap_bank_layout,
+    cap_bank_spacing,
+)
+from .gen_cap_describe import cap_sites_default_num
+from .gen_cap_parallel import _cap_parallel_layout
 from .gen_cap_vpp import (
     _cap_vpp_array_describe,
     _cap_vpp_array_layer_params,
@@ -165,7 +172,6 @@ from .gen_layer_params import (
 )
 from .gen_layer_params import (
     CAP_BOTTOM_PLATE_MARGIN_UM,
-    CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
     GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
     GUARD_RING_DEFAULT_PADDING_UM,
@@ -306,7 +312,11 @@ _PCELL_LIBRARY_NAME = "klt_gen_reference"
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
-from .gen_res_metal_floors import _landing_pad_um, _res_column_pitch_um  # noqa: E402
+from .gen_res_metal_floors import (  # noqa: E402
+    _landing_pad_um,
+    _res_column_pitch_um,
+    _res_dummy_cells,
+)
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
     _grid_snapped,  # noqa: F401 -- re-exported
@@ -1667,6 +1677,7 @@ def _res_array_layout(
     poly_heads_only: bool = False,
     landing_min_um: float = 0.0,
     landing_grid_um: float = 0.0,
+    dbu_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1711,6 +1722,10 @@ def _res_array_layout(
     ``marker_contact_space_um`` (#3000) and ``landing_*`` (#8363) forward
     likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
+
+    ``dbu_um`` (issue #9076), the layout's database unit, is the grid the column
+    pitch rounds *up* onto when no landing grid governs it (``0.0`` = unsnapped;
+    see :func:`_res_column_pitch_um`). The grid used is reported as ``pitch_grid_um``.
     """
     unit = _res_unit_layout(
         length_um,
@@ -1725,10 +1740,11 @@ def _res_array_layout(
         landing_min_um,
         landing_grid_um,
     )
+    pitch_grid_um = landing_grid_um if landing_min_um else dbu_um
     pitch, effective_spacing_um = _res_column_pitch_um(
         unit["total_len_um"],
         max(spacing_um, min_spacing_um),
-        landing_grid_um if landing_min_um else 0.0,
+        pitch_grid_um,
     )
     # The same-layer clearance also applies between pads in folded rows.
     row_pitch = unit["pad_height_um"] + max(MIN_SAME_LAYER_SPACING_UM, min_spacing_um)
@@ -1756,22 +1772,9 @@ def _res_array_layout(
             }
         )
 
-    dummy_cells = []
-    first_row, first_column, first_direction = _row_and_column(0)
-    last_row, last_column, last_direction = _row_and_column(num - 1)
-    for dc in range(1, dummy + 1):
-        dummy_cells.append(
-            {
-                "x0_um": (first_column - first_direction * dc) * pitch,
-                "y0_um": first_row * row_pitch,
-            }
-        )
-        dummy_cells.append(
-            {
-                "x0_um": (last_column + last_direction * dc) * pitch,
-                "y0_um": last_row * row_pitch,
-            }
-        )
+    dummy_cells = _res_dummy_cells(
+        _row_and_column(0), _row_and_column(num - 1), dummy, pitch, row_pitch
+    )
     # Issue #2997: the `series=true` joint jumpers -- one box (absolute um)
     # per `R<i>_B` -> `R<i + 1>_A` pair, bridging the gap between the two
     # physically-adjacent end pads. Computed unconditionally (cheap, pure
@@ -1825,6 +1828,7 @@ def _res_array_layout(
     return {
         "unit": unit,
         "pitch_um": pitch,
+        "pitch_grid_um": pitch_grid_um,
         "row_pitch_um": row_pitch,
         "cols_per_row": cols_per_row,
         "cells": cells,
@@ -1840,49 +1844,21 @@ def _cap_unit_layout(
     top_via_metal_min_w_um: float = 0.0,
     top_via_min_w_um: float = 0.0,
     bottom_plate_margin_min_um: float = 0.0,
+    top_escape_clearance_min_um: float = 0.0,
 ) -> dict[str, Any]:
-    """One unit MiM capacitor cell: a ``plate_w_um`` x ``plate_h_um``
-    top-plate mark (sky130's ``capm``) centred over a larger bottom-plate
-    conductor (``met3``), with a top-plate via + local-metal landing pad
-    (``via3``/``met4``) centred on the top plate -- the capacitor sibling of
-    :func:`_res_unit_layout`, with a single centred via/pad standing in for
-    that function's two end contacts (a MiM cap has no resistive body to
-    keep a via clear of, so the via lands in the middle of the plate rather
-    than at either end).
+    """Draw one MiM capacitor with a top-plate mark over a larger bottom
+    conductor and a centred top-plate via and metal landing pad.
 
-    The three ``*_min_*`` arguments are per-PDK-family geometry *floors*
-    (issues #1455/#1555, resolved by :func:`_cap_geometry_min_um` from
-    :data:`_PDK_CAP_GEOMETRY_MIN_UM`), each applied as ``max(generic,
-    floor)`` so the default ``0.0`` leaves a family that overrides nothing --
-    sky130 -- byte-for-byte unchanged:
+    Each geometry dimension uses the greater of its generic value and the
+    family floor from :func:`_cap_geometry_min_um`. The bottom-plate margin
+    encloses the mark (including gf180mcu's virtual bottom plate). The via
+    metal encloses the actual via cut, even when the family widens that cut.
 
-    - ``top_via_metal_min_w_um`` widens the drawn landing pad (and the escape
-      stub/pad drawn on the same layer) past the generic
-      ``CONTACT_SIZE_UM + 2*ENCLOSURE_MARGIN_UM`` when a family's own
-      top-plate-via-metal layer carries a coarser minimum-width rule
-      (sg13g2's ``TopMetal1``, 1.64um vs. sky130's ``met4``, 0.3um).
-    - ``top_via_min_w_um`` widens the drawn via past ``CONTACT_SIZE_UM`` when
-      the family's top-plate via has a coarser minimum size than the
-      *contact* rule that constant was sized against (gf180mcu's ``Via4``,
-      0.26um).
-    - ``bottom_plate_margin_min_um`` widens the bottom plate past
-      ``CAP_BOTTOM_PLATE_MARGIN_UM`` for a family whose bottom plate is the
-      DRM's oversized "virtual bottom plate" rather than an ordinary
-      conductor (gf180mcu's ``Metal4``, drawn at
-      ``CapacitorDevice.bottom_plate_oversize_um`` = 1.06um so the drawn
-      shape *is* the derived virtual plate).
-
-    On top of the via-enclosing landing pad centred on the plate (which sits
-    directly over the bottom plate -- unroutable in isolation, issue #1494),
-    this also draws a same-layer escape: a stub running north from that
-    centred pad, clear past the bottom plate's own top edge by
-    :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`, ending in a second landing pad
-    (``top_escape_xy``) whose own bounding box no longer touches -- let alone
-    overlaps -- the bottom plate. A via stack landed at ``top_escape_xy``
-    using the family's own metal/via stack can step straight down without
-    ever crossing the bottom plate's footprint, unlike the centred
-    ``top_xy`` (kept for reference/backward compatibility) that a further
-    via step would silently short to the bottom plate."""
+    A stub on the via metal runs north to a second pad. Its near edge clears
+    the bottom conductor by at least :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`.
+    A ladder at ``top_escape_xy`` can descend past the plate. The centred
+    ``top_xy`` is retained for reference only (issues #1494 and #8914).
+    """
     margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
     bottom_w = plate_w_um + 2 * margin
     bottom_h = plate_h_um + 2 * margin
@@ -1906,7 +1882,8 @@ def _cap_unit_layout(
     # north from the centred pad's top edge to a landing pad entirely beyond
     # `bottom_h` -- i.e. entirely outside the bottom plate's own bounding
     # box, not merely touching it.
-    escape_pad_cy = bottom_h + CAP_TOP_ESCAPE_CLEARANCE_UM + pad_half
+    escape_clearance = max(CAP_TOP_ESCAPE_CLEARANCE_UM, top_escape_clearance_min_um)
+    escape_pad_cy = bottom_h + escape_clearance + pad_half
     escape_pad_box = _snap_square_box_um(cx, escape_pad_cy, pad_half, _GRID_DBU_UM)
     escape_stub_box = (
         cx - pad_half,
@@ -1957,6 +1934,9 @@ def _cap_array_layout(
     top_via_pitch_um: float = 0.0,
     stack: int = 1,
     stack_geometry: dict[str, float] | None = None,
+    top_escape_clearance_min_um: float = 0.0,
+    sites: list[Any] | None = None,
+    bank_geometry: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """``num`` matched unit MiM capacitors (see :func:`_cap_unit_layout`) in
     a single row, spaced ``spacing_um`` apart -- the capacitor sibling of
@@ -1966,9 +1946,8 @@ def _cap_array_layout(
     natural `res_array`-parity follow-ups, not correctness gaps -- a MiM
     cap array with only a handful of matched units rarely needs either).
 
-    ``top_via_metal_min_w_um``/``top_via_min_w_um``/
-    ``bottom_plate_margin_min_um`` are forwarded to :func:`_cap_unit_layout`
-    unchanged (issues #1455/#1555).
+    The unit and parallel layouts use the same via, bottom-plate and escape
+    clearance floors. The stacked bank uses the parallel escape for C_MID.
 
     ``min_spacing_um`` (issue #1555) is this PDK family's own floor under the
     requested ``spacing_um``: gf180mcu's ``mim.space.1`` (MIMTM.1) requires
@@ -1986,24 +1965,43 @@ def _cap_array_layout(
     returns exactly the dict it always did. ``stack=2`` (issue #3332, needs
     ``connect="parallel"`` and the family's ``stack_geometry``) additionally
     returns a ``"stack"`` entry: the second MiM level over the same footprint
-    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`)."""
+    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`).
+
+    ``bank_geometry`` (issue #8882, gf180mcuD) replaces both with a
+    ``"bank"`` entry: one bottom plate per unit on the ``sites`` grid, tied
+    on the landing metal (:func:`~klayout_tools.gen_cap_bank.cap_bank_layout`)."""
     unit = _cap_unit_layout(
         plate_w_um,
         plate_h_um,
         top_via_metal_min_w_um,
         top_via_min_w_um,
         bottom_plate_margin_min_um,
+        top_escape_clearance_min_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
+    if bank_geometry is not None:
+        effective_spacing_um = cap_bank_spacing(effective_spacing_um, bank_geometry)
     pitch = unit["total_w_um"] + effective_spacing_um
-    cells = [{"idx": i, "x0_um": i * pitch, "y0_um": 0.0} for i in range(num)]
+    row_pitch = unit["total_h_um"] + effective_spacing_um
+    cells = cap_array_cells(
+        num, pitch, row_pitch, sites or [], bank_geometry is not None
+    )
     result: dict[str, Any] = {
         "unit": unit,
         "pitch_um": pitch,
         "cells": cells,
         "spacing_um": effective_spacing_um,
     }
-    if connect == "parallel":
+    if bank_geometry is not None:
+        result["bank"] = cap_bank_layout(
+            unit,
+            cells,
+            effective_spacing_um,
+            top_via_pitch_um,
+            max(CONTACT_SIZE_UM, top_via_min_w_um),
+            bank_geometry,
+        )
+    elif connect == "parallel":
         result["parallel"] = _cap_parallel_layout(
             plate_w_um,
             plate_h_um,
@@ -2013,6 +2011,7 @@ def _cap_array_layout(
             top_via_min_w_um,
             bottom_plate_margin_min_um,
             top_via_pitch_um,
+            top_escape_clearance_min_um,
         )
         if stack == 2 and stack_geometry is not None:
             from .gen_cap_stack import _cap_stack_layout
@@ -2027,92 +2026,6 @@ def _cap_array_layout(
                 stack_geometry,
             )
     return result
-
-
-def _cap_parallel_layout(
-    plate_w_um: float,
-    plate_h_um: float,
-    unit: dict[str, Any],
-    cells: list[dict[str, Any]],
-    top_via_metal_min_w_um: float,
-    top_via_min_w_um: float,
-    bottom_plate_margin_min_um: float,
-    top_via_pitch_um: float,
-) -> dict[str, Any]:
-    """Boxes (absolute ``cap_array`` coordinates, um) wiring ``cells`` into one
-    two-terminal capacitor (issue #3022): a single bottom plate under every
-    unit, each unit's own top plate carrying a grid of top-plate vias, and one
-    top-plate-metal strap over all the via grids that also runs a stub north
-    to a landing pad clear of the bottom plate -- the bank's one routable top
-    terminal, the parallel analogue of :func:`_cap_unit_layout`'s escape pad.
-
-    The via grid is ``top_via_pitch_um`` apart (``0.0`` = twice the drawn via
-    side), inset :data:`CAP_PARALLEL_VIA_EDGE_INSET_UM` from the plate edge and
-    centred on the plate, so every unit has the same grid and the strap is one
-    rectangle at the plate's mid-height."""
-    margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
-    via_side = max(CONTACT_SIZE_UM, top_via_min_w_um)
-    pad_side = max(via_side + 2 * ENCLOSURE_MARGIN_UM, top_via_metal_min_w_um)
-    enc = (pad_side - via_side) / 2.0
-    pitch = top_via_pitch_um if top_via_pitch_um > 0.0 else 2.0 * via_side
-    room_x = plate_w_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    room_y = plate_h_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    nx = max(1, int(room_x / pitch + 1e-9) + 1)
-    ny = max(1, int(room_y / pitch + 1e-9) + 1)
-
-    bank_w = cells[-1]["x0_um"] + unit["total_w_um"]
-    bottom_h = unit["total_h_um"]
-    cy = bottom_h / 2.0
-    half = via_side / 2.0
-    vias: list[tuple[float, float, float, float]] = []
-    top_plates: list[tuple[float, float, float, float]] = []
-    for c in cells:
-        ucx = c["x0_um"] + unit["total_w_um"] / 2.0
-        top_plates.append(
-            (
-                c["x0_um"] + margin,
-                margin,
-                c["x0_um"] + margin + plate_w_um,
-                margin + plate_h_um,
-            )
-        )
-        for ix in range(nx):
-            for iy in range(ny):
-                vx = ucx + (ix - (nx - 1) / 2.0) * pitch
-                vy = cy + (iy - (ny - 1) / 2.0) * pitch
-                vias.append(_snap_square_box_um(vx, vy, half, _GRID_DBU_UM))
-    first_cx = cells[0]["x0_um"] + unit["total_w_um"] / 2.0
-    last_cx = cells[-1]["x0_um"] + unit["total_w_um"] / 2.0
-    grid_half_w = ((nx - 1) * pitch) / 2.0 + half + enc
-    grid_half_h = ((ny - 1) * pitch) / 2.0 + half + enc
-    strap = (
-        first_cx - grid_half_w,
-        cy - grid_half_h,
-        last_cx + grid_half_w,
-        cy + grid_half_h,
-    )
-
-    cxb = bank_w / 2.0
-    pad_half = pad_side / 2.0
-    escape_pad_cy = bottom_h + CAP_TOP_ESCAPE_CLEARANCE_UM + pad_half
-    escape_pad_box = _snap_square_box_um(cxb, escape_pad_cy, pad_half, _GRID_DBU_UM)
-    escape_stub_box = (cxb - pad_half, strap[3], cxb + pad_half, escape_pad_box[1])
-
-    return {
-        "boxes_um": {
-            "bottom_plate": [(0.0, 0.0, bank_w, bottom_h)],
-            "top_plate": top_plates,
-            "top_via": vias,
-            "top_via_metal": [strap, escape_stub_box, escape_pad_box],
-        },
-        "total_w_um": bank_w,
-        "total_h_um": bottom_h,
-        "vias_per_unit": nx * ny,
-        "top_via_pitch_um": pitch,
-        "top_pad_w_um": pad_side,
-        "bot_xy": (margin / 2.0, cy),
-        "top_escape_xy": (cxb, escape_pad_cy),
-    }
 
 
 def _auto_ring_inner_size_um(info: dict[str, Any]) -> tuple[float, float]:
@@ -2406,6 +2319,7 @@ def _bjt_array_layout(
     ring_gap_um: float = 0.0,
     ring_gap_offset_um: float = 0.0,
     unit_implant_margin_um: float = 0.0,
+    well_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` common-centroid (or plain-array) grid of
     :func:`_bjt_unit_layout` unit devices, with ``dummy`` flanking columns
@@ -2425,6 +2339,9 @@ def _bjt_array_layout(
     emitter/base-tie implant beyond its pad (``0.0`` = no unit implants, the
     layout is unchanged). When set, the ring is pushed out further so its own
     implant keeps the same-type implant spacing (NP.2/PP.2) from the units'.
+    ``well_margin_um`` (#9050) is the well's margin around the units: their base-tie
+    pads are flush ``tap`` shapes, so it is Nwell's whole enclosure of them. With
+    unit implants drawn, a wider well narrows the ring's gap rather than moving it.
     """
     unit = _bjt_unit_layout(emitter_um)
     col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
@@ -2434,12 +2351,8 @@ def _bjt_array_layout(
         overhang = _bjt_unit_implant_overhang_um(
             unit_implant_margin_um, row_pitch, unit["height_um"]
         )
-        needed = (
-            MIN_SAME_LAYER_SPACING_UM
-            + unit_implant_margin_um
-            + overhang
-            - WELL_ENCLOSURE_MARGIN_UM
-        )
+        needed = MIN_SAME_LAYER_SPACING_UM + unit_implant_margin_um + overhang
+        needed -= well_margin_um
         collector_gap = max(collector_gap, math.ceil(needed * 100) / 100)
 
     order = (
@@ -2473,7 +2386,7 @@ def _bjt_array_layout(
     min_y0 = min(c["y0_um"] for c in all_cells)
     max_y1 = max(c["y0_um"] + unit["height_um"] for c in all_cells)
 
-    margin = WELL_ENCLOSURE_MARGIN_UM
+    margin = well_margin_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
 
     ring = None
@@ -3356,6 +3269,8 @@ def _resolve_params(
         _esd_device_resolve_total_width(raw_params, resolved)
     if spec.name == "res_array":
         _res_runs_defaults(raw_params, resolved)  # issue #8605
+    if spec.name == "cap_array":
+        cap_sites_default_num(raw_params, resolved)  # issue #8882
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":

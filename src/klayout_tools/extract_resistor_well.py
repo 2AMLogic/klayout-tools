@@ -14,9 +14,10 @@ terminal.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ._layout import region as _region
+from .pdk_models import MOS_FLAVOUR_PROPERTY
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -69,6 +70,59 @@ def _well_tap(layout: kdb.Layout, top_cell: kdb.Cell, well: ResistorWell) -> kdb
     return tap
 
 
+def _mos_body_layers(
+    l2n: kdb.LayoutToNetlist,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    flavour_body: Mapping[str, kdb.Region],
+) -> set[tuple[int, int]]:
+    """Well layers of flavoured PMOS devices extracted into ``top_cell``."""
+    netlist = l2n.netlist()
+    circuit = None if netlist is None else netlist.circuit_by_name(top_cell.name)
+    if circuit is None:
+        return set()
+    extracted = {
+        device.property(MOS_FLAVOUR_PROPERTY)
+        for device in circuit.each_device()
+        if device.device_class().name == deck.pfet_class
+    }
+    return {
+        flavour.body
+        for flavour in deck.mos_flavours
+        if flavour.body is not None
+        and flavour.flavour in extracted
+        and flavour.flavour in flavour_body
+        and not flavour_body[flavour.flavour].is_empty()
+    }
+
+
+def _needed_wells(
+    deck: ExtractionDeck,
+    recognised: Iterable[ResistorDevice | tuple[Any, ...]],
+    mos_layers: set[tuple[int, int]],
+) -> list[ResistorWell]:
+    """Distinct inside-well declarations needed by ``recognised`` resistors or
+    extracted flavoured PMOS bodies (#8896), preserving declaration order."""
+    wells: list[ResistorWell] = []
+    for item in recognised:
+        spec = item[0] if isinstance(item, tuple) else item
+        well = spec.well
+        if well is not None and well.inside and well not in wells:
+            wells.append(well)
+    if not mos_layers:
+        return wells
+    for spec in deck.resistors:
+        well = spec.well
+        if (
+            well is not None
+            and well.inside
+            and well.layer in mos_layers
+            and well not in wells
+        ):
+            wells.append(well)
+    return wells
+
+
 def register_resistor_wells(
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
@@ -76,24 +130,25 @@ def register_resistor_wells(
     deck: ExtractionDeck,
     contact: kdb.Region,
     flavour_body: Mapping[str, kdb.Region],
-    recognised: Iterable[ResistorDevice],
+    recognised: Iterable[ResistorDevice | tuple[Any, ...]],
+    *,
+    diode_wells: Iterable[ResistorWell] = (),
 ) -> dict[ResistorWell, tuple[kdb.Region, kdb.Region]]:
     """Register and connect the conductor of each distinct inside-well
-    declaration among the ``recognised`` resistor entries (those with a
-    body). Returns ``{declaration: (conductor, tap)}``. A layout with no
-    inside-well body registers nothing, so its nets are unchanged.
+    declaration needed by a recognised resistor, a MOS body on the same
+    well layer, or a Schottky cathode. Returns ``{well: (conductor, tap)}``.
 
-    The conductor is connected to its tap, the tap to ``contact``. A MOS
+    The conductor is connected to its tap, the tap to ``contact``. Every MOS
     flavour whose ``body`` is the same layer (gf180mcu's LDPMOS DNWELL,
-    #4570) is joined too, so a well shared by both devices stays one net.
-    The returned regions must stay referenced while ``l2n`` is alive.
+    #4570) is joined to the conductor, so a standalone deep-well PMOS or a
+    well shared with an inside-well resistor stays one tapped net. The
+    returned regions must stay referenced while ``l2n`` is alive.
     """
+    mos_layers = _mos_body_layers(l2n, top_cell, deck, flavour_body)
     wells: dict[ResistorWell, tuple[kdb.Region, kdb.Region]] = {}
-    for spec in recognised:
-        well = spec.well
-        if well is None or not well.inside or well in wells:
-            continue
-        index = len(wells)
+    # A Schottky cathode can share the same physical well as a resistor or MOS.
+    needed = dict.fromkeys([*_needed_wells(deck, recognised, mos_layers), *diode_wells])
+    for index, well in enumerate(needed):
         conductor = _region(layout, top_cell, well.layer)
         tap = _well_tap(layout, top_cell, well)
         l2n.register(conductor, f"res_well{index}")

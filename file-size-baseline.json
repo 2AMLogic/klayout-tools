@@ -176,10 +176,6 @@
       "lines": 1004
     },
     {
-      "path": "src/klayout_tools/coverage.py",
-      "lines": 529
-    },
-    {
       "path": "src/klayout_tools/decks/__init__.py",
       "lines": 679
     },
@@ -316,10 +312,6 @@
       "lines": 1557
     },
     {
-      "path": "src/klayout_tools/lvs_finfet.py",
-      "lines": 534
-    },
-    {
       "path": "src/klayout_tools/lvs_mismatch.py",
       "lines": 2193
     },
@@ -377,7 +369,7 @@
     },
     {
       "path": "src/klayout_tools/pex.py",
-      "lines": 3580
+      "lines": 3002
     },
     {
       "path": "src/klayout_tools/place_and_route.py",
@@ -449,7 +441,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8343
+      "lines": 7707
     },
     {
       "path": "src/klayout_tools/sim_batch.py",

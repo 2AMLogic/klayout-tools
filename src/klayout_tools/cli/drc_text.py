@@ -63,7 +63,8 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
     """One line summarizing a caller-vouched rule-category assertion
     (issues #2697/#2806), plus the missing/unexpected names of an
     unsatisfied set assertion (only reachable via --allow-deck-errors; a
-    strict mismatch is an error, not a report)."""
+    strict mismatch is an error, not a report) and the names a passed
+    negative control proved (issue #8979)."""
     if not assertion:
         return
     verdict = "satisfied" if assertion.get("satisfied") else "not satisfied"
@@ -76,6 +77,8 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
         for label in ("missing", "unexpected"):
             for name in assertion.get(f"{label}_names") or []:
                 print(f"  {label}: {name}")
+        for name in assertion.get("proven_by_negative_control") or []:
+            print(f"  proven by negative control: {name}")
     else:
         print(
             f"rule-category count assertion: {verdict} "

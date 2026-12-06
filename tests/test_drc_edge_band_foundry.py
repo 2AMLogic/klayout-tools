@@ -1,6 +1,8 @@
-"""gf180mcu ``nplus.enclosing.comp.1`` against the pinned ``NP.5d`` statements,
-side by side: the well-depth split's markers (issue #7955) and the ``Pplus``
-edge mask both well-depth statements apply (issue #7987).
+"""gf180mcu ``nplus.enclosing.comp.1`` against the foundry Nplus statements.
+
+The DNWELL fixtures pin the marker polygons from the fd_pv 2ff7c8a runset
+(issue #8930). The pure-Nwell fixtures cover the well-depth split (#7955)
+and its ``Pplus`` edge mask (#7987).
 
 Each foundry helper transcribes ``rule_decks/main.drc`` and ``nplus.drc`` at
 revision 10ee7fc7 and runs them through the ``klayout.db`` primitives their
@@ -107,6 +109,94 @@ def _marker_boxes(report, rule=RULE):
         bbox = violation["bbox"]
         boxes[(bbox["left"], bbox["bottom"], bbox["right"], bbox["top"])] += 1
     return boxes
+
+
+def _square_projection_boxes(margin):
+    return [
+        (-margin, 0, 0, 1000),
+        (0, -margin, 1000, 0),
+        (0, 1000, 1000, 1000 + margin),
+        (1000, 0, 1000 + margin, 1000),
+    ]
+
+
+_DEEP_WELL = {"layer": DNWELL, "box": [-2000, -2000, 4000, 4000]}
+_LVPWELL = (204, 0)
+_NEAR_WELL = {"layer": _LVPWELL, "box": [1250, -1000, 3200, 2000]}
+_MIXED_BOXES = [(821, -80, 1000, 0), (821, 1000, 1000, 1080), (1000, 0, 1080, 1000)]
+
+
+# Marker rectangles from gf180mcu.drc (fd_pv 2ff7c8a, gf180mcuD, decks=nplus).
+@pytest.mark.parametrize(
+    ("margin", "context", "boxes"),
+    [
+        pytest.param(80, [_DEEP_WELL], [], id="far"),
+        pytest.param(10, [_DEEP_WELL], _square_projection_boxes(10), id="far-short"),
+        pytest.param(80, [_DEEP_WELL, _NEAR_WELL], _MIXED_BOXES, id="mixed"),
+        pytest.param(80, [], _square_projection_boxes(80), id="outside-dnwell"),
+        pytest.param(
+            80,
+            [_DEEP_WELL, {"layer": _LVPWELL, "box": [-500, -500, 2000, 2000]}],
+            _square_projection_boxes(80),
+            id="inside-lvpwell",
+        ),
+        pytest.param(
+            10,
+            [_DEEP_WELL, {"layer": PPLUS, "box": [1000, 250, 1500, 750]}],
+            [
+                *_square_projection_boxes(10)[:3],
+                (1000, 0, 1010, 250),
+                (1000, 750, 1010, 1000),
+            ],
+            id="partly-masked-checked-edge",
+        ),
+        pytest.param(
+            10,
+            [_DEEP_WELL, {"layer": PPLUS, "box": [1010, 0, 1500, 1000]}],
+            _square_projection_boxes(10),
+            id="unmasked-implant-edge",
+        ),
+        # The tap qualifies for NP.5c, but its implant crosses DNWELL. Only
+        # the right implant edge faces the tap from outside the wells (NP.5b).
+        pytest.param(
+            10,
+            [{"layer": DNWELL, "box": [-2000, -2000, 1005, 4000]}],
+            [(1000, 0, 1010, 1000)],
+            id="implant-crosses-dnwell",
+        ),
+        # NP.5b and NP.5ci both see the right implant edge inside LVPWELL.
+        pytest.param(
+            80,
+            [_DEEP_WELL, {"layer": _LVPWELL, "box": [1050, -1000, 3200, 2000]}],
+            [
+                (621, -80, 1000, 0),
+                (621, 1000, 1000, 1080),
+                (1000, 0, 1080, 1000),
+                (1000, 0, 1080, 1000),
+            ],
+            id="implant-overlaps-lvpwell",
+        ),
+        pytest.param(
+            80,
+            [{"layer": DNWELL, "box": [-2000, -2000, 1120, 4000]}, _NEAR_WELL],
+            [],
+            id="lvpwell-clear-of-dnwell",
+        ),
+    ],
+)
+def test_dnwell_marker_polygons_match_the_foundry(tmp_path, margin, context, boxes):
+    shapes = _tap_shapes(margin, None) + context
+    report = _run(tmp_path, shapes)
+
+    assert RULE in report["coverage"]["rules_checked"]
+    # Each projection marker joins parallel, facing stretches. Compare all
+    # four vertices, including the 821 nm cut, and preserve duplicate pairs.
+    actual = Counter(tuple(sorted(map(tuple, v["polygon"]))) for v in _markers(report))
+    expected = Counter(
+        ((left, bottom), (left, top), (right, bottom), (right, top))
+        for left, bottom, right, top in boxes
+    )
+    assert actual == expected
 
 
 #: Taps wholly inside a pure Nwell (no DNWELL), by (Comp box, Nplus margin,
@@ -310,11 +400,10 @@ def test_pplus_markers_match_the_foundry_np5d_expressions(tmp_path, shapes, _exp
     assert _marker_boxes(report) == _foundry_np5d_boxes(build_layout(shapes))
 
 
-def test_mask_layers_on_a_separation_rule_fails_loudly(tmp_path, monkeypatch):
-    """The mask is defined on the ``enclosed`` check's two edge operands. A
-    ``separation`` rule declaring one is a deck-authoring mistake and is
-    rejected like ``strict_layers`` on an ``enclosed`` rule, layers absent
-    or not."""
+@pytest.mark.parametrize("field", ["mask_layers", "lvpwell_layers"])
+def test_enclosure_layers_on_a_separation_rule_fail_loudly(
+    tmp_path, monkeypatch, field
+):
     path = _banded_rule(
         tmp_path,
         monkeypatch,
@@ -324,11 +413,11 @@ def test_mask_layers_on_a_separation_rule_fails_loudly(tmp_path, monkeypatch):
             exclude_layers=(),
             band_width_um=0.429,
             inner_threshold_dbu=20,
-            mask_layers=((40, 0),),
+            **{field: ((40, 0),)},
         ),
     )
 
-    with pytest.raises(DrcError, match="mask_layers is only meaningful on 'enclosed'"):
+    with pytest.raises(DrcError, match=rf"{field} .*'enclosed'"):
         run_drc(path, "synthetic")
 
 

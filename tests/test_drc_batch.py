@@ -42,9 +42,10 @@ CORPUS = (
 )
 #: Recorded on issue #8360 for all eight committed sky130 corpus layouts, and
 #: re-recorded on issue #8101 when `decks/sky130.py`'s docstrings moved from
-#: `_PDK_ROLE_LAYERS` to `PDK_ROLE_LAYERS` (the deck identity covers its bytes).
+#: `_PDK_ROLE_LAYERS` to `PDK_ROLE_LAYERS` (the deck identity covers its bytes),
+#: and again on issue #9037 when `decks/sky130_tap.py` added `difftap.10`.
 SKY130_DECK_HASH = (
-    "sha256:325e3e3961a67f0ea98be5aa5157fff686d63cad5943c2c18bcc8ac5d0f2f1fc"
+    "sha256:cd1b585b69182eb6f9c540b988208779842f9431589af6598e9f3cb8391e4135"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

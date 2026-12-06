@@ -7,10 +7,12 @@ names each object by its sha256, plus whatever Markdown summary the repo
 writes beside it. `klt` and a reviewer then check the bytes by hash.
 
 ```
-klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N]
-    [--media-type T] [--producer-tool T] [--producer-version V]
-    [--commit SHA] [--broker URL] [--format text|json]
+klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N |
+    --name-prefix PREFIX [--name-root DIR]] [--media-type T] [--producer-tool T]
+    [--producer-version V] [--commit SHA] [--broker URL] [--format text|json]
 klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
+    [--format text|json]
+klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
     [--format text|json]
 klt artifact verify MANIFEST [--broker URL] [--format text|json]
 klt artifact verify MANIFEST[#SELECTOR] --local [--root DIR]
@@ -98,7 +100,9 @@ optional. An unknown field or a malformed one fails the whole manifest.
 - `get` and `verify` accept the `artifact:` scheme only. Any other `uri`,
   `s3://` included, fails the manifest with `invalid_manifest`.
 - `name` defaults to the file's path relative to its git checkout, or to the
-  bare file name outside a checkout. It is never an absolute path.
+  bare file name outside a checkout. It is never an absolute path. `put
+  --name-prefix` sets it instead to `PREFIX/` plus the path relative to
+  `--name-root` (see [`put`](#put)).
 - `producer.commit` defaults to `git rev-parse HEAD` in the current directory,
   and is `null` outside a checkout.
 - `put --manifest PATH` merges into the file, creating it if needed. An entry
@@ -112,6 +116,55 @@ per file. It exits `0` when every file is stored or was already present.
 `--format json`: `{schema_version: 1, status: "stored", manifest, entries,
 objects: [{sha256, key, uploaded}]}`. `uploaded` is `false` for an object that
 was already stored.
+
+### A stalled upload is retried
+
+A presigned PUT that fails in transit, because the store stops answering or the
+connection is reset, is tried again on a fresh connection, the file rewound to
+its first byte, up to 3 attempts in all. Before the second attempt `klt` sleeps
+a random time up to 1 s and before the third up to 4 s (full jitter, as for a
+429), so a stall costs one transfer timeout, not the whole publish. A small PUT
+is idempotent, an object being named by its sha256, so a retry after a lost
+answer stores the same bytes.
+
+Nothing else is retried. A non-200 answer from the store, such as a 403 on an
+expired presigned URL or a 500, is raised at once, and a `GET` is still
+attempted once, because a sink that has already received bytes cannot be fed
+them twice. When the attempts run out the error is the same `transfer_failed`
+with exit `1`; in `--format json` it carries `attempts: 3`. A store rejection
+carries `http_status` and `store_code` instead and no `attempts`.
+
+The retry is per upload. With several files, the first one whose upload cannot
+be completed still stops the run with exit `1`: the files before it are stored,
+and the manifest is not written.
+
+### Naming many files (`--name-prefix`)
+
+```
+klt artifact put FILE... --name-prefix PREFIX [--name-root DIR] [--manifest PATH]
+```
+
+`--name` names one file, so a collection whose entries must be named
+`<collection>/<id>/corners/<name>.log`, the layout a consumer then selects by
+with `get MANIFEST#NAME`, took one `put` and one interpreter start per object.
+`--name-prefix` stores any number of files in one run and names each one
+`PREFIX/<the file's path relative to DIR>`:
+
+- `DIR` is `--name-root`, else the current directory. Both it and each file are
+  resolved first, so a symlink is followed and the name does not depend on how
+  the file was spelled on the command line.
+- The prefix and the path are joined by exactly one `/`: `--name-prefix
+  coll/run-1` and `--name-prefix coll/run-1/` name alike. An empty prefix names
+  by the relative path alone.
+- Before the broker is asked anything, `put` exits `2` when a file does not lie
+  under `DIR`, when two files would get one name, when `--name-prefix` is given
+  with `--name`, or when `--name-root` is given without `--name-prefix`.
+  Nothing is uploaded and the manifest is not touched.
+
+This is the writer-side twin of
+[`get --all`](#restoring-a-whole-manifest---all): store a run with
+`--name-prefix <collection>/<id>/ --name-root <staged>` and bring it back with
+`klt artifact get MANIFEST --all -o <collection>/<id>`.
 
 ## `get`
 
@@ -151,6 +204,89 @@ clean checkout can restore an object at its manifest entry name with
 go to stderr. With `--format json`, the success payload is
 `{schema_version: 1, status: "verified", sha256, size, key, name, output}`.
 
+### Restoring a whole manifest (`--all`)
+
+```
+klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force]
+```
+
+`--all` restores every entry of `MANIFEST` in one process, each at its
+manifest `name` under `DIR` — the layout `klt artifact get MANIFEST#NAME -o
+NAME` gives one entry at a time — so a manifest of N entries costs N broker
+round trips through one broker client instead of N interpreter starts.
+`--all` is explicit, never inferred from `-o`: without it `get MANIFEST`
+still restores a single object, and a one-entry manifest still restores that
+one file to `-o OUT`.
+
+- Every entry goes through the check of the single-object form: the bytes are
+  written only when they re-hash to the manifest's digest, the broker key's
+  and the entry's size. A failing entry is recorded and the run goes on to
+  the next one; nothing unverified is written for it and no temporary file is
+  left behind.
+- An entry whose file at `DIR/<name>` already re-hashes to its `sha256` and
+  `size` is left alone (`present`). That is what makes an interrupted
+  restore resumable: run the same command again and only what is missing or
+  mismatched is fetched.
+- A file that exists but does not re-hash to its entry is replaced only with
+  `--force`; without it that entry is `output_exists` and counts as failed.
+- `--prefix NAME/` restores only the entries whose `name` starts with
+  `PREFIX`, each still at its full manifest name under `DIR`. A prefix that
+  selects no entry is an error (`entry_not_found`), as is an empty manifest:
+  nothing selected never reads as success.
+- Before the first fetch, the whole run is refused if a selected `name` would
+  resolve outside `DIR` — an absolute path, a `..` climb, or a symlink escape
+  (`name_escapes_root`, the `verify --local` check) — or if two selected
+  entries with different `sha256` would restore to the same file
+  (`duplicate_name`).
+
+A long restore writes the same stderr heartbeat as `verify` (issue #8985): a
+run still going after 30 s writes `klt artifact get: <done> of <total>
+entries restored` to stderr every 30 s, in either format. stdout still
+carries the report alone.
+
+As with `verify_manifest` below,
+`klayout_tools.artifact_restore.restore_manifest(client, path, output)` takes
+any object with the broker client's `fetch_into` method in place of a
+`BrokerClient`, so the restore can be exercised offline the same way; its
+optional `progress` argument receives the heartbeat lines.
+
+Per-entry `status`:
+
+| Status | Meaning |
+|---|---|
+| `restored` | Fetched, verified and written |
+| `present` | The file was already there and re-hashed to the entry; not fetched |
+| `missing` | The broker answered 404 for the object |
+| `hash_mismatch`, `key_mismatch`, `size_mismatch` | The fetched bytes failed verification; nothing written |
+| `output_exists` | A file that does not re-hash to the entry is already at `DIR/<name>` and `--force` was not given; left untouched |
+| `no_name` | The entry has no `name`, so there is nowhere to write it |
+
+Exit codes for `--all`:
+
+- `0` — every selected entry is `restored` or `present`.
+- `3` — the run completed and at least one entry is not (`missing`, a
+  mismatch, `output_exists` or `no_name`); the report says which.
+- `1` — the run did not complete: a malformed or unreadable manifest, an
+  empty selection (`entry_not_found`), `name_escapes_root`,
+  `duplicate_name`, an entry the client cannot fetch (`bad_kind`), an output
+  path that cannot be written (`write_failed`), or — as for a single `get` —
+  no broker configured, a broker refusal other than a missing object, a rate
+  limit that outlasted the retries, or an unreachable broker. Entries
+  restored before the failure are on disk and verified; re-run to resume.
+- `2` — usage: `--all` with a `#SELECTOR`, a bare sha256 or an `artifact:`
+  URI, `--all` with `-o -`, or `--prefix` without `--all`.
+
+`--format json`: `{schema_version: 1, status: "ok"|"failed", manifest, output,
+entry_count, failed_count, entries: [{sha256, name, size, status, path}]}`.
+`output` is `DIR` as given and each `path` the entry's file under it (`null`
+for `no_name`). `--format text` prints one line per entry and a summary line:
+
+```
+restored       9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  sim/run1/report.json
+present        fd16a5d1f2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4147  sim/run1/summary.json
+sim/artifacts.manifest.json -> out: ok (0 of 2 failed)
+```
+
 ## `verify`
 
 `verify` stats each entry, then fetches it and re-hashes it. It exits `0` when
@@ -159,6 +295,30 @@ every entry is `ok`. It exits `3` when any entry is `missing`, `size_mismatch`,
 broker refusal other than a missing object. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
+
+### Progress on a long verify (issue #8985)
+
+Entries are checked one at a time, and the report is written only once the
+last one has been checked, so a large manifest can run for many minutes with
+nothing on stdout. To tell a slow verify from a hung one, a broker-backed
+`verify` still going after 30 s writes one line to **stderr** every 30 s:
+
+```
+klt artifact verify: 120 of 553 entries checked
+```
+
+- The lines go to **stderr only**, in `--format text` and `--format json`
+  alike. stdout still carries the report alone, and the exit codes are
+  unchanged.
+- The heartbeat is time-based. A line follows an entry only once at least 30 s
+  have passed since the start or the previous line, so a run that finishes
+  inside 30 s writes nothing to stderr. The clock is read after an entry
+  completes, so a single slow entry — or a rate-limit backoff inside one (see
+  [Rate limiting](#rate-limiting)) — is silent until it returns.
+- A run that later ends in the `--format json` error envelope can have
+  heartbeat lines ahead of it on stderr, as with `klt extract` today: read the
+  envelope from its first `{`.
+- `verify --local` writes no heartbeat: it reads local files and is fast.
 
 ### Local verification (`--local`)
 
@@ -274,18 +434,22 @@ python artifact_verify.py MANIFEST --broker URL [--format text|json]
 copying that one file out of a `klayout-tools` release tag, or out of the
 installed wheel's `klayout_tools/` directory. It runs under `python -I` with
 no `klt`, no `klayout` and no third-party packages, emits the same
-`--format json` report and uses the same exit codes (`0`/`1`/`2`/`3`, same
-meanings as above) as `klt artifact verify`. There is no second
-implementation to drift: `klt artifact verify` imports this same module, and
-`tests/test_artifact_verify.py` runs a vendored copy under `python -I` and
-diffs its report against the verb's.
+`--format json` report, writes the same progress lines on stderr, and uses the
+same exit codes (`0`/`1`/`2`/`3`, same meanings as above) as `klt artifact
+verify`. There is no second implementation to drift: `klt artifact verify`
+imports this same module, and `tests/test_artifact_verify.py` runs a vendored
+copy under `python -I` and diffs its report against the verb's.
 
 ### Offline CI: an injected fake broker client
 
 `verify_manifest(client, path)` accepts any object with the broker client's
 `presign` and `fetch_into` methods in place of a `BrokerClient`, so a repo's
 CI can exercise the exact verification code with no broker reachable and no
-socket opened. A minimal fake:
+socket opened. The function itself prints nothing. To get the heartbeat lines
+above, pass a third argument, `progress`: a callable that receives one line
+(with no trailing newline) each time the heartbeat fires. `klt artifact
+verify` and the standalone script pass a writer that prints each line to
+stderr. A minimal fake:
 
 ```python
 from artifact_verify import Presigned, verify_manifest
@@ -391,11 +555,13 @@ Campaign outputs are cited the same way.
 
 | Code | Meaning |
 |---|---|
-| `0` | Done: stored, fetched and verified, every entry ok, or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`) or an entry name escaping the verify root (`name_escapes_root`) |
+| `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
-| `3` | `verify` only: at least one checked entry is missing or mismatched (broker-backed or `--local`) |
+| `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
-path, vendorable standalone as above) plus `klayout_tools.artifact_objects`
-(put/get/delete), re-exported through the latter.
+path, vendorable standalone as above), `klayout_tools.artifact_objects`
+(put/get/delete) and `klayout_tools.artifact_restore` (`get --all`, built on
+`artifact_objects.fetch_to`); `artifact_verify` is re-exported through
+`artifact_objects`.

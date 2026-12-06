@@ -810,7 +810,7 @@ def test_deck_devices_reports_the_deck_content_hash_and_declaration_order():
 
     names = [entry["name"] for entry in report["device_classes"]]
     assert names[:2] == ["nfet", "pfet"]
-    assert names[-2:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0"]
+    assert names[-3:] == ["diode_nd2ps_06v0", "diode_pd2nw_06v0", "sc_diode"]
 
 
 def test_deck_devices_covers_every_declared_device_class_of_every_deck():

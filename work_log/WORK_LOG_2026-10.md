@@ -2,6 +2,53 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-06
+
+- **PR #2788**: feat(erc): report label-layer text counts in provenance.label_layers
+- **Issue #2415** (closed): klt erc: the empty-label_layer condition is stderr-only, so a signoff consumer still cannot detect a report resting on an empty label layer
+- **PR #2785**: feat(extract): warn when a MOS flavour marker layer has no shapes (#2417)
+- **PR #2784**: feat(erc): disclose how much drawn tap geometry a well_boxes assertion covers
+- **PR #2779**: fix(place-and-route): use IHP sg13g2.map in DEF->GDS merge; routed sg13g2 GDS now klt-drc clean (#2444)
+- **PR #2778**: fix(gen): snap sky130 cut centres onto the manufacturing grid
+- **PR #2777**: docs(extract): design terminal-aware resistance graph for parallel fragments (#2391)
+- **PR #2776**: feat(drc): backfill threshold_max_dbu on sg13g2 cont/via1-4 + sky130 via (#2388)
+- **PR #2775**: docs(design): executable spike for GF180MCU DF.12-DF.14 (#2371)
+- **PR #2774**: fix(place-and-route): apply set_dont_use from shared synthesis table (#2378)
+- **PR #2763**: feat(synthesize): add netlist_sha256 to response (#2452)
+- **Issue #2648** (closed): bug: klt gen places sky130 gate-contact licon1 cuts off the 0.005um manufacturing grid
+- **Issue #2452** (closed): synthesize response has no engine build identity (and no netlist digest): two installs at the same engine_version can map differently, undetectably
+- **Issue #2444** (closed): klt drc --deck sg13g2: a routed sg13g2_stdcell layout reports ~2.5k violations that OpenROAD's own route DRC does not (measured, with and without request.power)
+- **Issue #2427** (closed): klt erc: a ties[].well_boxes assertion is never re-checked against the device-bearing area it claims to cover
+- **Issue #2417** (closed): Friction: klt extract --pdk is silent when a deck declares voltage-marker MOS flavours but the layout has zero marker polygons — wrong-flavour binding surfaces only as a far-downstream simulator fatal
+- **Issue #2391** (closed): extract: design terminal-aware resistance graphs for parallel fragments and strapped layers
+- **Issue #2378** (closed): place-and-route: resizer/CTS can insert cells synthesis already excludes (no DONT_USE), aborting detailed_route with DRT-0085
+- **Issue #2371** (closed): gf180mcu: validate DF.12–DF.14 geometry and record an implementation-ready design
+
+### 2026-10-05
+
+- **PR #2756**: design-agent: characterize a reusable switched sky130 charge pump for the device PLL
+- **PR #2755**: feat(erc,power,mom): reject unrecognised spec-file keys (#2243)
+- **PR #2754**: fix(lvs): explain omitted reference.form on --rerun reference parse failure
+- **PR #2752**: docs(erc): profile klt erc on routed dense sky130 layouts (#2229)
+- **PR #2750**: docs(erc): design spike for well/substrate-tap net continuity
+- **PR #2691**: feat(signoff): publish opt-in evidence kind -> T1 item mapping
+- **Issue #2757** (closed): Champion: Merge-Risk Hold Digest
+- **Issue #2743** (closed): design-agent: characterize a reusable switched sky130 charge pump for the device PLL
+- **Issue #2698** (closed): gen-compose router: via drops at the fixed 0.22um contact constant violate PDKs whose via rules are min-AND-max
+- **Issue #2655** (closed): Friction: klt signoff's opt-in evidence-kind -> T1-item mapping is only in signoff.py's private constants, so --help and the checklist module agree on a wrong negative answer
+- **Issue #2250** (closed): klt lvs --check --rerun: explain omitted reference.form when reference parsing fails
+- **Issue #2243** (closed): Friction: klt erc/power spec validators silently drop unrecognized keys, so a spec written for a newer klt runs green with weaker semantics on an older one
+- **Issue #2229** (closed): klt erc: profile a real dense layout to settle whether extraction or the per-gate accumulation dominates
+- **Issue #2192** (closed): ERC: design spike for well/substrate-tap net continuity
+
+### 2026-10-04
+
+- **PR #2742**: design-agent: add unscored sky130 device-level relaxation VCO (device-vco)
+- **PR #2683**: fix(tests): make sky130 op-sanity integration test resilient to host contention
+- **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
+- **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
+- **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
+
 ### 2026-10-03
 
 - **PR #2737**: feat(mom): oriented segment paths for mixed-axis conductors

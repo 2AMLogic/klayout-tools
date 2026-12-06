@@ -102,12 +102,7 @@ def test_verilog_top_must_be_declared_in_sources(tmp_path):
 
 @pytest.mark.parametrize(
     "option,value",
-    [
-        ("coverage", True),
-        ("trace", True),
-        ("random_seed", 1),
-        ("initial_state", {"mode": "x"}),
-    ],
+    [("coverage", True), ("trace", True), ("random_seed", 1)],
 )
 def test_cocotb_only_options_are_rejected(tmp_path, option, value):
     request = _edit(_stage(tmp_path), **{f"options.{option}": value})

@@ -35,7 +35,9 @@ expression looks at -- a ``PCOMP`` inside both ``DNWELL`` and ``LVPWELL``
 (``PP.5ci``/``PP.5cii``), one straddling a ``DNWELL`` boundary, or an edge
 portion inside the band that coincides with an ``Nplus`` edge -- keep the
 rule's previous measurement: its own threshold with the engine's default
-metric, against the ``Pplus`` edge portions those expressions drop.
+metric, against the unbutted ``Pplus`` edge portions neither expression
+keeps (``NCOMP``-coincident portions dropped too), so a butted edge in this
+class is not measured at all.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ import bisect
 import math
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+
+from .drc_edge_band import _foundry_dbu
 
 #: Which share of the checked edges a rule holds at its own ``threshold_dbu``.
 SELECTIONS = ("near", "far")
@@ -136,6 +140,10 @@ def validate_implant_extension(rule: Any) -> None:
             f"rule '{rule.id}': extension_spec cannot be combined with "
             "require_containment"
         )
+    if spec.selection == "far" and rule.butted_spec is None:
+        raise DrcError(
+            f"rule '{rule.id}': extension_spec selection 'far' requires a butted_spec"
+        )
 
 
 def run_implant_extension(
@@ -159,15 +167,16 @@ def run_implant_extension(
     deep_well = _merged_region(cell, layout, spec.dnwell)
     # A "pure" well: `nwell.not_interacting(dnwell)` in `main.drc`, whole-polygon.
     nwell = _merged_region(cell, layout, spec.nwell)
-    band = nwell.not_interacting(deep_well).sized(round(spec.band_um / layout.dbu))
+    band = nwell.not_interacting(deep_well).sized(
+        _foundry_dbu(spec.band_um, layout.dbu)
+    )
     # `pp_5d_pcomp`: PP.5d measures only a PCOMP wholly outside DNWELL.
     outside = checked.outside(deep_well).edges()
     far_edges = outside - band
-    distance = round(rule.threshold_dbu * setup.dbu_scale)
+    distance = _foundry_dbu(rule.threshold_dbu * setup.nominal_dbu_um, layout.dbu)
     escaped = _escaped(rule, checked, implant)
 
-    if spec.selection == "far" and rule.butted_spec is not None:
-        distance = math.floor(0.5 + rule.threshold_dbu * setup.dbu_scale)
+    if spec.selection == "far":
         return _far_pairs(
             cell,
             layout,
@@ -177,9 +186,6 @@ def run_implant_extension(
             band,
             distance,
         ), escaped
-
-    if spec.selection == "far":
-        return far_edges.enclosed_check(implant_edges, distance), escaped
 
     nplus = _merged_region(cell, layout, spec.nplus)
     lvpwell = _merged_region(cell, layout, spec.lvpwell)

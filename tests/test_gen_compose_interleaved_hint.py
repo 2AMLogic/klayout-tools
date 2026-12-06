@@ -206,10 +206,8 @@ def test_exhausted_same_block_lanes_reason_names_the_explicit_plane_levers(
     reasons = _crossing_leg_reasons(report)
     assert len(reasons) == 2
     for reason in reasons:
-        # Unchanged from before #7003 ...
-        assert "crosses already-routed net 'A'" in reason
+        assert "overlaps already-routed net 'A'" in reason
         assert _DETOUR_NOTE in reason
-        # ... plus the pointer (#7003).
         assert _PLANE_LEVER in reason
         assert _WAYPOINTS_LEVER in reason
 
@@ -232,7 +230,7 @@ def test_pointer_stays_off_the_plain_route_vs_route_rejection(tmp_path, pdk_root
     reasons = _crossing_leg_reasons(report)
     assert len(reasons) == 2
     for reason in reasons:
-        assert "crosses already-routed net 'A'" in reason
+        assert "overlaps already-routed net 'A'" in reason
         assert _DETOUR_NOTE not in reason
         assert _PLANE_LEVER not in reason
 
@@ -254,7 +252,7 @@ def test_pointer_stays_off_the_behind_the_pin_rejection(tmp_path, pdk_root):
     assert behind
     for reason in behind:
         original, _, _climb = reason.partition(_CLIMB_SUFFIX)
-        assert "crosses already-routed net" not in original
+        assert "already-routed net" not in original
         assert _PLANE_LEVER not in reason
 
 

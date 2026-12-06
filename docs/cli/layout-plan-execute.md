@@ -21,11 +21,11 @@ klt layout-plan execute request.json --format json
 ```
 
 `klt layout-plan execute <request>` reads a `klt.layout_plan.request/1`
-JSON file and calls `execute_layout_plan_document()` with the request
-file's directory as `request_dir` (so a relative `netlist.path` resolves
-as it does for [`klt gen-compose`](gen-compose.md)). `--format json` emits
-the response below unchanged through the shared envelope
-([`json-contract.md`](../json-contract.md)); `--format text` is a summary.
+JSON file and passes the decoded request to `execute_layout_plan_document()`.
+It uses the file's directory as `request_dir` to resolve relative
+`netlist.path` values as [`klt gen-compose`](gen-compose.md) does.
+The default (`--format text`) prints a summary. With `--format json` the
+command writes the full response to stdout using the [JSON contract](../json-contract.md).
 It adds no routing, placement or geometry logic, and no `--output` /
 `--work-dir` flags — set `options.output` in the request.
 
@@ -33,8 +33,8 @@ It adds no routing, placement or geometry logic, and no `--output` /
 | --- | --- |
 | 0 | Executed; every net routed and mapped |
 | 1 | Unreadable request file, invalid JSON, plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError`), or execution failure (`LayoutPlanExecuteError`) |
-| 2 | Usage error from argparse (missing path, bad `--format`) |
-| 3 | Placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty; full payload still on stdout |
+| 2 | Usage error from argparse: the `request` argument omitted, or an unsupported `--format` value — exits before the request file is read |
+| 3 | All groups placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
 
 Existing limits apply unchanged: topologies are generator-keyed and there
 is no "row of unlike devices" topology — see
@@ -477,6 +477,7 @@ execution's terminal step *is* a composition:
 | `unrouted_nets[]` | array\<string\> | Straight from `gen-compose.compose()` — every placed group, but this net's pins could not all be connected (includes both `status: "partial"` and `status: "unrouted"` nets, #1169 — see [`gen-compose.md`](gen-compose.md) for the distinction). |
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
 | `unmapped_netlist_nets[]` | array\<string\> | **The one field with no `gen-compose` analogue.** Every digest net that resolved to *zero* `device_groups[]` ports — including a deliberately unrouted supply net (`VDD`/`VSS`-style) or a BJT collector terminal, which stays deliberately unmapped — a MOS bulk net is bound group-level since #5546, so it only lands here when its group reported no tie port; see "Connectivity derivation". Always present, empty when every netlist net touching a declared group's devices resolved to at least one port. No `netlist.ignore_nets[]`-style opt-out exists — a caller judges an entry here benign or not; nothing is silently dropped. |
+| `well_taps` | object | Present only when a routed endpoint sat on the PDK's well layer (#8879; additive). Straight from `gen-compose.compose()`: `applied` (`{net: [{block, port}]}` -- the well ties the fallback drew; copy each net's list into `connectivity[].well_taps` to replay through `klt gen-compose`), `suggested`, `failed[]` and `stack`. See [Well-tap repair for a bare well pin](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, a `cap_array` plate the netlist could not size (zero/inconsistent `A`/`P`) or was not derived for (a `connect: "parallel"`/`stack: 2` bank, #8615), abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
@@ -559,6 +560,21 @@ explicitly applies the generator's gate, family and width checks.
 **Scope.** Routing runs between the generated groups' ports exactly as in
 `gen-compose`; there is no "row of unlike devices" topology, and each
 single-device `mos_array`/`res_array`/`cap_array` group is one unit.
+
+If the ordinary route leaves a net open, the executor tries per-net layer
+assignments in the same order as `gen-compose` suggestion mode. The budget
+is 32 compositions including the original route. Explicit per-net planes
+stay fixed. Each complete candidate must match the plan's reference netlist
+under LVS and pass the curated DRC deck with zero violations. If none passes,
+the output and routing diagnostics describe the original partial layout.
+
+A net left open at a bare well pin is also offered the family's well tie
+(#8879, [`connectivity[].well_taps` in
+`gen-compose`](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)).
+The repaired request is the first candidate, explicit per-net planes still
+stay fixed, and the same LVS-plus-DRC acceptance applies: `klt lvs` must
+match with every body verified. The response's `well_taps` block records an
+accepted tie.
 
 **Automatic plane climb (#6920).** A leg the fixed one-jog backbone cannot
 route on the plan's routing plane — the behind-the-pin (#1895) class a
@@ -805,8 +821,8 @@ the supply; the pfet groups' own rings are what tie their bodies.
 ### 3. Read the result: exit `3`, `unrouted_reasons[]`, `unmapped_netlist_nets[]`
 
 Exit `3` means every group was **placed** and the GDS written, but some
-connectivity is missing; the full payload is still on stdout, so gate on
-the arrays, not the code.
+connectivity is missing. Use `--format json` to read the following arrays
+from the full response on stdout. The default output is a text summary.
 
 - **`unrouted_nets[]` / `unrouted_reasons[]`** — one `{"net", "reason"}`
   per net the router could not fully connect. Look the net up in `nets[]`:
@@ -925,12 +941,26 @@ that only extraction and LVS report.
 
 ## Exit codes
 
+The exit codes of the shipped `klt layout-plan execute` command, matching
+its table under "Command line" above:
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Every device group generated, every row/abutment placed, every resolvable net routed, and `unmapped_netlist_nets[]` is empty. |
-| `1` | `LayoutPlanExecuteError` (or a propagated `klayout_tools.layout_plan.LayoutPlanError` from Phase B's own validation) — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
-| `2` | Reserved for a future CLI subcommand's own argparse usage-error layer — this phase adds none. |
-| `3` | Partial success — `partial_success(response)` is `True`: every group placed, but `unrouted_nets[]` and/or `unmapped_netlist_nets[]` is non-empty. `exit_code_for(response)` returns this. |
+| `1` | Application error, reported through the shared error envelope: an unreadable request file or invalid JSON; a plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError` from Phase B's own validation); or a `LayoutPlanExecuteError` — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
+| `2` | Usage error from argparse, before the request file is read: the `request` argument omitted, or an unsupported `--format` value. |
+| `3` | Partial success. Every group was placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
+
+Argparse exits with `2` before the handler runs on a usage error.
+The handler (`run_execute` in `src/klayout_tools/cli/layout_plan_cmd.py`)
+reads and parses the request file. It returns `1` if either step fails.
+It then passes the decoded request to `execute_layout_plan_document()`.
+Python callers can catch `LayoutPlanError` for validation failures
+(including its subclass `LayoutPlanUsageError`) and `LayoutPlanExecuteError`
+for execution failures, as shown in "Using it" above. The handler maps
+both to `1`. When the library returns a response, the handler prints it in
+the selected format and returns `exit_code_for(response)`, which is `3`
+when `partial_success(response)` is true and `0` otherwise.
 
 **Gate on the payload (e.g. `unrouted_nets[]`/`unmapped_netlist_nets[]`),
 not the exit code.** These codes are additive — a future release may add a
@@ -1077,7 +1107,9 @@ than only in a PR description:
   group whose devices want different markers warns and uses the first
   device's. A `plain-element` netlist names no model, so nothing is derived
   for it. Other PDK families and sky130's read-only `hvt` model have no
-  derived marker.
+  derived marker; a group whose devices were called as `…_01v8_hvt` is drawn
+  with the unmarked default and one `warnings[]` entry names the `hvt` model
+  flavour and says no marker could be drawn for it (#9058).
 
 ## See also
 

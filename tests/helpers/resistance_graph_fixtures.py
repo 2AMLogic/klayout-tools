@@ -6,8 +6,6 @@ deck-curation state of ``ParasiticsDeck.cuts`` / ``.poly_contact``:
 
 - sky130 mixed contact: a poly->li1 (licon) **and** a li1->met1 (mcon)
   landing in one net, both curated, with the two nominal values unequal;
-- gf180mcu poly contact: one poly->metal0 landing on a deck that curates no
-  ``poly_contact`` (its ``cuts`` cover only inter-metal pairs);
 - sg13g2 two level: one metal0->metal1 landing on a deck that publishes no
   ``cuts`` at all.
 
@@ -50,23 +48,6 @@ def make_sky130_mixed_contact_layout() -> kdb.Layout:
     _draw(top, layout, 67, 44, kdb.Box(300, 0, 470, 170))  # mcon landing
     _draw(top, layout, 68, 44, kdb.Box(1830, 0, 2000, 170))  # via: met1 terminal
     _label(top, layout, 67, 5, "VB", 1000, 85)
-    return layout
-
-
-def make_gf180mcu_poly_contact_layout() -> kdb.Layout:
-    """One gf180mcu net: a Poly2 strip contacted up to Metal1 by a single
-    `Contact` cut, terminals via Contact cuts that touch only one side
-    (Poly2-only at the poly far end, Metal1-only at the Metal1 far end).
-    gf180mcu curates no poly-contact resistance, so the poly->metal0
-    landing stays `via_resistance_unknown`."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-    _draw(top, layout, 30, 0, kdb.Box(0, 0, 4000, 300))  # Poly2.drawing
-    _draw(top, layout, 34, 0, kdb.Box(3000, 0, 5000, 300))  # Metal1.drawing
-    _draw(top, layout, 33, 0, kdb.Box(0, 0, 300, 300))  # Contact: Poly2 terminal
-    _draw(top, layout, 33, 0, kdb.Box(3700, 0, 4000, 300))  # Contact landing
-    _draw(top, layout, 33, 0, kdb.Box(4700, 0, 5000, 300))  # Contact: M1 terminal
-    _label(top, layout, 34, 10, "A", 3200, 150)
     return layout
 
 

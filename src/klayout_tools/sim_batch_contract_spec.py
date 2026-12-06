@@ -29,6 +29,7 @@ from . import (
     sim_twoport,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
+from .sim_crossings_reduce import pulse_width_measurements
 
 # job.json (2am's shell-command contract)
 
@@ -112,7 +113,6 @@ class BatchJobSpec:
     inputs: tuple[BatchJobInput, ...] = ()
     image_profile: str | None = None
     max_launch_attempts: int | None = None
-
     # Client-side provenance for kept netlists. Never serialized into job.json.
     include_sources: dict[str, str] = field(
         default_factory=dict, compare=False, repr=False
@@ -188,6 +188,7 @@ def _runner_gate_release(version: str) -> str | None:
 #: ``crossings_value_from`` (``measurements[].crossings.value_from``, #6913)
 #: likewise first ships in ``0.9.3``; an older runner would reject the unknown
 #: key (at best) or grade the raw crossing count, hence mandatory.
+#: ``crossings_pulse_width`` (#9115) lands after v0.10.0, so its floor is 0.10.1.
 #: Scanned mismatch_params (#5486) and exclusive_bounds (#7645) require 0.9.3.
 def _step_measurements(request: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for step in request.get("analysis_steps") or []:
@@ -265,6 +266,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
             for spec in request.get("measurements") or []
         ),
     ),
+    "crossings_pulse_width": ((0, 10, 1), _declared(pulse_width_measurements)),
     "post_commands": (
         (0, 9, 3),
         lambda request: sim_post_commands.is_declared(request.get("analysis")),
@@ -339,6 +341,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "snm",
         "slope_band",
         "crossings_value_from",
+        "crossings_pulse_width",
         "exclusive_bounds",
         "osdi_pdk_relative",
         "search",
@@ -413,6 +416,10 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
         "temperature_param" in (request.get("corners") or {})
     ),
     "options.ngspice_init": _uses_option("ngspice_init"),
+    # Deck-list-scoped (issue #9024): a use only when the request is a deck list too.
+    "decks[] options.ngspice_init": lambda request: (
+        bool(request.get("decks")) and _uses_option("ngspice_init")(request)
+    ),
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),
@@ -491,10 +498,3 @@ def _missing_runner_features(
         elif step_probe != "supported" and not missing:
             return None
     return missing
-
-
-#: Filename the worker capture writes under ``$EDA_OUTPUT_DIR`` (issue #2834):
-#: what the *job instance* actually resolved -- simulator binary and banner,
-#: PDK variant revision stamp, CPU model, ``OMP_NUM_THREADS``, a worker-local
-#: image manifest when present. Written by the same runner preflight that
-#: writes :data:`BATCH_RUNNER_IDENTITY_FILENAME`; absent on older workers.

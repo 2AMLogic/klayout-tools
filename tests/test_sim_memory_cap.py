@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -97,6 +98,44 @@ def test_falls_back_to_mem_total(tmp_path):
 
 def test_unreadable_meminfo_is_none(tmp_path):
     assert mc.read_available_bytes(str(tmp_path / "absent")) is None
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["local", "local-parallel"])
+@pytest.mark.parametrize(
+    "probe_abort",
+    [None, {"code": "timeout_budget_unreachable", "message": "probe cancelled sweep"}],
+    ids=["dispatch", "cancel"],
+)
+def test_local_backend_memory_setup(tmp_path, monkeypatch, parallel, probe_abort):
+    monkeypatch.setenv(mc.MAX_WORKERS_ENV, "1")
+    resolve = Mock(wraps=mc.resolve_max_workers)
+    read_memory = Mock(wraps=mc.read_meminfo_bytes)
+    monkeypatch.setattr(mc, "resolve_max_workers", resolve)
+    monkeypatch.setattr(mc, "read_meminfo_bytes", read_memory)
+    monkeypatch.setattr(mc, "MEMINFO_PATH", _meminfo(tmp_path, total_kib=33554432))
+    run_corner = Mock(return_value=({}, None))
+    monkeypatch.setattr(sim, "_run_corner_with_retry", run_corner)
+    points = [sim.CornerPoint(None, {}, t) for t in (10, 20, 30)]
+
+    sim._run_local(
+        parallel=parallel,
+        corner_points=points,
+        probe_abort=probe_abort,
+        netlist_path="body.spice",
+        models_lib=None,
+        analysis={"kind": "op"},
+        measurements_spec=[],
+        timeout_s=10,
+        keep_artifacts=False,
+        want_waveforms=False,
+        artifacts_dir=str(tmp_path),
+        max_workers=3,
+        request={},
+    )
+
+    assert resolve.call_count == (1 if parallel else 0)
+    assert read_memory.call_count == (1 if probe_abort is None else 0)
+    assert run_corner.call_count == (len(points) if probe_abort is None else 0)
 
 
 # -- the formula ------------------------------------------------------------ #

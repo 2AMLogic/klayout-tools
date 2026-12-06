@@ -138,7 +138,7 @@ from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
 from .sim_batch_log import read_collected_log
-from .sim_batch_netlist import BatchNetlist, job_netlist
+from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_reattach import (
@@ -153,6 +153,7 @@ from .sim_batch_reattach import (
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
+from .sim_batch_runner_version import _enforce_published_runner_version
 from .sim_batch_transport import (
     _RETRYABLE_LAUNCH_CODES,
     LAUNCH_LIMIT_EXHAUSTED,
@@ -160,6 +161,11 @@ from .sim_batch_transport import (
     _classify_launch_failure,
     _run_checked,
     _verify_launch_limit,
+)
+from .sim_batch_unstarted import (
+    _check_never_started,
+    _format_never_started,  # noqa: F401
+    _report_if_unstarted,
 )
 from .sim_batch_version_remedy import older_client_remedy
 from .sim_batch_warn import warn_over_serial_bound_once
@@ -193,6 +199,7 @@ from .sim_batch_contract import (  # noqa: F401
     _BATCH_STDERR_TAIL_BYTES,
     _CAPACITY_BACKOFF_BASE_S,
     _CAPACITY_BACKOFF_CAP_S,
+    _LAUNCHING_UNSTARTED_LIMIT_S,
     _POLL_PROGRESS_EVERY,
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_CONCURRENCY_CAP_CODE,
@@ -348,6 +355,8 @@ class BatchConfig:
     job_timeout_s: float | None = None
     #: ``request.batch.interrupted_grace_s`` (issue #2992); ``0`` disables.
     interrupted_grace_s: float = DEFAULT_INTERRUPTED_GRACE_S
+    #: Poll cap with no ``status.json`` (issue #9100); ``None`` uses provision slack.
+    unstarted_limit_s: float | None = None
     #: Pre-launch ``warn`` diagnostic for request features the published image's
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
@@ -659,9 +668,10 @@ def resolve_batch_config(
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
-    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch``.
-    A pin excluded by every published engine version also fails before any
-    upload or launch (#5851). Read-only callers skip both with ``check_runner=False``.
+    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
+    unknown runner only warns on stderr, issue #9009). A pin excluded by
+    every published engine version also fails before any upload or launch
+    (#5851). Read-only callers skip both with ``check_runner=False``.
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -740,7 +750,7 @@ def resolve_batch_config(
     # `hosts > 1` run), before any S3 write or launch.
     if check_runner:
         assessment = _assess_published_runner(request, config)
-        _enforce_published_runner_version(assessment)
+        _enforce_published_runner_version(request, assessment)
         diagnostic = _enforce_published_runner_features(request, assessment)
         config = replace(
             config, feature_diagnostic=diagnostic, runner_images=assessment["images"]
@@ -843,30 +853,6 @@ def _assess_published_runner(
         "releases differ, so the runner-side version gate would reject the job"
     ) + older_client_remedy(client_release, releases)
     return assessment
-
-
-def _enforce_published_runner_version(assessment: dict[str, Any]) -> None:
-    """Act on :func:`_assess_published_runner` before any S3 write or
-    launch: under ``runner_version_check: "enforce"`` a known mismatch is
-    one request-level :class:`~klayout_tools.sim.SimError` with code
-    :data:`BATCH_RUNNER_MISMATCH_CODE` -- nothing is submitted, so no
-    instance launches and no per-corner ``batch_job_failed`` diagnostics
-    exist. Under ``"warn"`` the same message goes to stderr and the request
-    is submitted as before. ``unknown``/``match`` do nothing here; the
-    runner-side preflight (issue #2719) still decides on the job instance."""
-    if assessment["status"] != "mismatch":
-        return
-    message = assessment["message"]
-    if assessment["check"] == "enforce":
-        raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched (rebuild "
-            "the runner image, use a client of the runner's major.minor, or "
-            'set request.batch.runner_version_check to "warn" to submit '
-            "anyway; see docs/cli/sim.md)",
-            code=BATCH_RUNNER_MISMATCH_CODE,
-        )
-    _warn.warn(f"klt sim: warning: {message}; submitting anyway")
 
 
 def _feature_diagnostic(
@@ -1444,61 +1430,6 @@ def _format_progress(
     return f"klt: batch job {job_id} state={state} elapsed={elapsed_s:.0f}s" + (
         f" instance={instance}" if instance else ""
     )
-
-
-def _format_never_started(job_id: str, elapsed_s: float) -> str:
-    """The ``--attach`` diagnostic for a job with no ``status.json`` yet."""
-    return (
-        f"klt sim: batch job {job_id} was never started: it has a job.json "
-        f"but no status.json after {elapsed_s:.0f}s, so no instance has "
-        "booted for it. Its launch was probably refused (for example "
-        "batch_concurrency_cap while earlier jobs sit pending) or never "
-        "issued; still waiting, but it may never run"
-    )
-
-
-def _check_never_started(
-    config: BatchConfig, job_id: str, last_state: str | None, elapsed: float
-) -> None:
-    """Raise :class:`BatchPollTimeout` when no ``status.json`` was ever
-    observed within :data:`_BATCH_PROVISION_SLACK_S` (and the overall poll
-    budget has not itself elapsed, which reports the ordinary timeout)."""
-    if (
-        last_state is None
-        and elapsed >= _BATCH_PROVISION_SLACK_S
-        and elapsed < config.poll_timeout_s
-    ):
-        raise BatchPollTimeout(
-            f"job {job_id} never started: no status.json after "
-            f"{_BATCH_PROVISION_SLACK_S:g}s (last observed state: "
-            "no status.json yet)",
-            last_state=None,
-        )
-
-
-def _report_if_unstarted(
-    grace_s: float | None,
-    *,
-    reported: bool,
-    last_state: str | None,
-    status: dict[str, Any] | None,
-    job_id: str,
-    elapsed: float,
-) -> bool:
-    """Print the never-started diagnostic once ``grace_s`` has passed with no
-    ``status.json`` ever observed (issue #4291); return the updated
-    ``reported`` flag. Kept out of :func:`poll_status` for its complexity
-    budget."""
-    due = (
-        grace_s is not None
-        and not reported
-        and last_state is None
-        and status is None
-        and elapsed >= grace_s
-    )
-    if due:
-        print(_format_never_started(job_id, elapsed), file=sys.stderr)
-    return reported or due
 
 
 def poll_status(
@@ -2838,6 +2769,7 @@ def _run_batch_job(
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     batch_netlist: BatchNetlist | None = None,
+    captured_netlist: sim_staging.StagedNetlist | None = None,
     on_phase: Callable[[str], None] | None = None,
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
@@ -2855,7 +2787,8 @@ def _run_batch_job(
     (#3896). Spot-reclaimed jobs keep polling. The phase hook records submit,
     launch and capacity refusal (#4018); launch_kwargs is passed to launch_job.
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
-    a fleet run stamps ``interrupted_at`` into its shard map).
+    a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
+    ``captured_netlist`` is the closure its fleet staged once (#8947).
 
     The returned environment also carries client-observed wall-clock
     timestamps (``client_submitted_at``, ``client_launched_at``,
@@ -2921,7 +2854,8 @@ def _run_batch_job(
         timeout_s=timeout_s,
         keep_artifacts=keep_artifacts,
         want_waveforms=want_waveforms,
-        captured_netlist=batch_netlist.require_staged() if batch_netlist else None,
+        captured_netlist=captured_netlist
+        or (batch_netlist.require_staged() if batch_netlist else None),
         explicit_points=_points_to_push(request, corner_points, explicit_points),
         request_dir=request_dir,
     )
@@ -3245,6 +3179,7 @@ def _run_batch(
                 shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
+                batch_netlist=batch_netlist,
             )
         except BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -3417,6 +3352,7 @@ class _BatchFleetRun:
         request_dir: str | None,
         attach_only: bool = False,
         collect_partial: bool = False,
+        captured_netlist: sim_staging.StagedNetlist | None = None,
     ) -> None:
         self.attach_only = attach_only
         self.collect_partial = collect_partial
@@ -3434,6 +3370,7 @@ class _BatchFleetRun:
         self.request = request
         self.measurements_spec = measurements_spec
         self.request_dir = request_dir
+        self.captured_netlist = captured_netlist
         self.started = time.monotonic()
         self.abort = threading.Event()
         self.budget_spent = threading.Event()
@@ -3491,6 +3428,7 @@ class _BatchFleetRun:
         attach: bool,
         index: int | None = None,
         launch_if_unlaunched: bool = False,
+        launching: bool = False,
         resumed: bool = False,
     ) -> _ShardResult:
         # Each retained artifact directory maps back to its job's S3 prefix.
@@ -3500,6 +3438,10 @@ class _BatchFleetRun:
             else self.artifacts_dir
         )
         shard_config = self.shard_config()
+        if launching:
+            shard_config = replace(
+                shard_config, unstarted_limit_s=_LAUNCHING_UNSTARTED_LIMIT_S
+            )
         if resumed:
             # An interrupted shard already spent its grace on the prior run.
             shard_config = _resume_attach_config(
@@ -3526,6 +3468,7 @@ class _BatchFleetRun:
                 on_state=_interrupted_state_hook(self.manifest, index),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
+                captured_netlist=None if attach else self.captured_netlist,
             )
             return _require_shard_environment(result)
         except BatchError as exc:
@@ -3619,6 +3562,7 @@ class _BatchFleetRun:
                     # Only an entry that says "submitted" (launch never
                     # started) is launched; older maps carry no state.
                     launch_if_unlaunched=prior.get("state") == "submitted",
+                    launching=prior.get("state") == "launching",
                     resumed=True,
                 ),
                 job_id=str(prior["job_id"]),
@@ -3666,6 +3610,7 @@ def _run_batch_fleet(
     resume: bool = False,
     attach_only: bool = False,
     collect_partial: bool = False,
+    batch_netlist: BatchNetlist | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
@@ -3706,6 +3651,9 @@ def _run_batch_fleet(
     ``collect_partial`` (``--collect-partial``) reads each shard's status once
     instead of waiting: terminal shards merge, the rest are lost units listed
     in ``environment.remote.unfinished_shards``.
+
+    ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
+    fresh shard's job is built from the bytes it captured.
     """
     from . import sim_batch_shard_map, sim_batch_shards
 
@@ -3721,8 +3669,9 @@ def _run_batch_fleet(
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
     )
+    staged: sim_staging.StagedNetlist | None = None
     if not attach_only:
-        _stage_job_closure_once(request, netlist_path, request_dir)
+        staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
         _prerecord_shards(manifest, shards, retain=True)
 
     fleet = _BatchFleetRun(
@@ -3739,6 +3688,7 @@ def _run_batch_fleet(
         request_dir=request_dir,
         attach_only=attach_only,
         collect_partial=collect_partial,
+        captured_netlist=staged,
     )
 
     prev_handlers: dict[int, Any] = {}
@@ -3790,22 +3740,6 @@ def _run_batch_fleet(
         sim_batch_shards.warn_unlaunched(manifest, hosts)
 
 
-def _stage_job_closure_once(
-    request: dict[str, Any], netlist_path: str, request_dir: str | None
-) -> None:
-    """Stage (and discard) the whole job closure once, before any shard's
-    first S3 write: an unstageable include or model input (issue #2668) must
-    refuse the submit, not surface as K lost shards after some uploaded."""
-    sim_staging.stage_sim_job(
-        request,
-        netlist_path,
-        request_dir=request_dir,
-        netlist_staged_name=BATCH_NETLIST_FILENAME,
-        reserved_names=(BATCH_REQUEST_FILENAME,),
-        backend="batch",
-    )
-
-
 def _submit_batch_shards(
     *,
     config: BatchConfig,
@@ -3821,6 +3755,7 @@ def _submit_batch_shards(
     request_identity: dict[str, Any],
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
+    batch_netlist: BatchNetlist | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Submit and launch every shard of a split request without waiting
     (issue #4620): the submit half of :func:`_run_batch_fleet`. Each shard is
@@ -3828,7 +3763,8 @@ def _submit_batch_shards(
     as it advances, so ``--attach <map>`` can wait for and merge them later.
     Returns the per-shard identities and the map's path. A failed submit or
     launch raises :class:`BatchError`; shards already launched stay recorded
-    and keep running."""
+    and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
+    """
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
     manifest = _open_shard_manifest(
@@ -3842,7 +3778,7 @@ def _submit_batch_shards(
     )
     assert manifest is not None
     shards = _shard_corner_points(corner_points, hosts)
-    _stage_job_closure_once(request, netlist_path, request_dir)
+    staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
     _prerecord_shards(manifest, shards)
     identities: list[dict[str, Any]] = []
     unit_start = 0
@@ -3871,6 +3807,7 @@ def _submit_batch_shards(
                 timeout_s=timeout_s,
                 keep_artifacts=keep_artifacts,
                 want_waveforms=want_waveforms,
+                captured_netlist=staged,
                 explicit_points=_points_to_push(request, points, points),
                 request_dir=request_dir,
             )

@@ -22,17 +22,9 @@ are dropped. The emitted resistors must reproduce the input pair matrix to
 1e-6 relative tolerance in a grounded DC solve. A disconnected network keeps
 its legacy model, as does an inaccurate reduction of an ill-conditioned matrix.
 
-:func:`map_device_terminals` grounds the emission on real nets: a graph
-terminal is a geometry-derived ``"<kind>@<x_um>,<y_um>"`` name (a cut box
-center), while the netlist side holds device-terminal refs whose only
-position proxy is the owning device's placement (``Device.trans.disp``,
-micrometres -- the same coarseness the star/ladder resistance split already
-relies on). Each device terminal is matched to its nearest graph terminal,
-one-to-one; a count mismatch, an assignment farther than the graph
-terminals' own pairwise spread (a device nowhere near this net's geometry),
-or one geometry cannot decide (terminals of one device share its single
-position, so their assignment would rest on iteration order alone) reports
-``terminal_mismatch`` and the net keeps its legacy network.
+:func:`map_device_terminals` reserves graph ports with known extracted
+owners before matching the remaining terminals by device placement.
+Ambiguous matches keep the legacy network with ``terminal_mismatch``.
 
 :func:`network_written_report` classifies, per net, which network the
 emitted netlist actually carried (``reduced`` / ``scalar`` / ``legacy``) and
@@ -40,14 +32,12 @@ why any fallback happened, reusing the ``resistance_source_reason``
 vocabulary of issues #5747/#2983 and adding only ``terminal_mismatch``,
 ``mom_rlc_override`` and ``parasitic_variant``, which it cannot express.
 
-Everything here is pure arithmetic on plain lists -- no klayout import, no
-extract-module import -- so the module stays a leaf.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -154,24 +144,20 @@ def _has_tied_competitor(
 def map_device_terminals(
     graph_terminals: Sequence[str],
     device_positions: Sequence[tuple[float, float]],
+    *,
+    assigned: Collection[tuple[int, int]] = (),
 ) -> tuple[TerminalMapping | None, str | None]:
-    """Match each device terminal to its nearest graph terminal one-to-one.
-
-    Returns ``(mapping, None)`` on success or ``(None, "terminal_mismatch")``
-    when the two sides disagree in count, a terminal name carries no
-    position, the greedy nearest assignment puts some device farther from
-    its terminal than the graph terminals' own pairwise spread (a device
-    whose placement is nowhere near this net), or the assignment is not
-    uniquely determined by geometry. The last is the co-located case: the
-    device side holds one position per *device*, so two terminals of one
-    device (a diode-connected MOS with gate and drain on the net) are
-    indistinguishable and the match between them would be decided by
-    iteration order alone, silently putting one terminal's arm resistance
-    in the other's current path -- see :func:`_has_tied_competitor`. The
-    assignment is the globally greedy one over distances sorted with index
-    tie-breaks, so it is deterministic whenever it is reported at all.
+    """Keep extracted (device index, graph index) pairs fixed and match the
+    remaining terminals by nearest placement. Refuse conflicts, geometric
+    ties, or placements farther away than the full graph's span.
     """
     if not graph_terminals or len(graph_terminals) != len(device_positions):
+        return None, "terminal_mismatch"
+    graph_of = dict(assigned)
+    taken = set(graph_of.values())
+    if not (len(graph_of) == len(taken) == len(assigned)):
+        return None, "terminal_mismatch"
+    if not (graph_of.keys() | taken) <= set(range(len(graph_terminals))):
         return None, "terminal_mismatch"
     positions = [parse_graph_terminal_position(name) for name in graph_terminals]
     if any(p is None for p in positions):
@@ -185,10 +171,10 @@ def map_device_terminals(
             graph_index,
         )
         for device_index, (dx, dy) in enumerate(device_positions)
+        if device_index not in graph_of
         for graph_index, (gx, gy) in enumerate(terminal_positions)
+        if graph_index not in taken
     )
-    graph_of: dict[int, int] = {}
-    taken: set[int] = set()
     for position, (distance, device_index, graph_index) in enumerate(candidates):
         if device_index in graph_of or graph_index in taken:
             continue
@@ -203,6 +189,32 @@ def map_device_terminals(
     return (
         TerminalMapping(tuple(graph_of[i] for i in range(len(device_positions)))),
         None,
+    )
+
+
+def _map_extracted_terminals(
+    graph_terminals: Sequence[str],
+    refs: list[Any],
+    owners: Sequence[tuple[int, int, str]],
+) -> tuple[TerminalMapping | None, str | None]:
+    from .extract_terminal_topology import _terminal_star_positions_um
+
+    assigned: set[tuple[int, int]] = set()
+    if owners:
+        ref_indices = {
+            (ref.device().id(), ref.terminal_id()): i for i, ref in enumerate(refs)
+        }
+        port_indices = {name: i for i, name in enumerate(graph_terminals)}
+        try:
+            assigned = {
+                (ref_indices[device, pin], port_indices[name])
+                for device, pin, name in owners
+            }
+        except KeyError:
+            # A face's owner or its port is absent from the emitted net.
+            return None, "terminal_mismatch"
+    return map_device_terminals(
+        graph_terminals, _terminal_star_positions_um(refs), assigned=assigned
     )
 
 
@@ -446,26 +458,13 @@ def reduced_network_plan(
     ``(network, mapping)``, plus the additive ``resistance_graph.network``
     report block stamped onto the net's graph report.
 
-    ``network`` is non-``None`` only when the net's graph solved ``ok`` with
-    three or more terminals (``terminal_count_not_two``), every pair value
-    is finite, and every device terminal maps one-to-one onto a graph
-    terminal -- the conditions under which :func:`_inject_parasitics` may
-    replace the star with the Kron-reduced terminal network. A net that is
-    not a candidate (mode off, no graph block, ``unsupported``/``skipped``
-    graph, a two-terminal graph net, a ``--mom-rlc-resistance-ohm``
-    override or a ``--parasitic-variant`` drop, which must win) reports
-    ``legacy`` with the fallback reason its report already carries except
-    where the mode itself caused it (``mom_rlc_override`` /
-    ``parasitic_variant`` / ``terminal_mismatch`` / the reduction's own
-    ``singular_system`` / ``pair_resistance_unavailable``), and keeps its
-    star/Gamma-shunt path. Kept module-level, out of
-    :func:`_inject_parasitics` (complexity-baselined), like
-    :func:`_lumped_resistance_ohm` beside it.
+    Only a solved multi-terminal graph with a verified terminal mapping and
+    reduction replaces the star. MoM and parasitic-variant overrides take
+    precedence. All other nets retain their existing model and report why.
     """
     if not emit_resistance_network:
         return None, None
     graph_report = entry.get("resistance_graph")
-    from .extract_terminal_topology import _terminal_star_positions_um
 
     reason: str | None = None
     network: ReducedNetwork | None = None
@@ -477,9 +476,10 @@ def reduced_network_plan(
     elif isinstance(graph_report, dict):
         if graph_report.get("status") == "ok" and terminal_refs:
             if graph_report.get("resistance_source_reason") == "terminal_count_not_two":
-                mapping, reason = map_device_terminals(
+                mapping, reason = _map_extracted_terminals(
                     graph_report["terminals"],
-                    _terminal_star_positions_um(terminal_refs),
+                    terminal_refs,
+                    entry.get("_device_port_owners", ()),
                 )
                 if mapping is not None:
                     network, reason = reduce_terminal_network(

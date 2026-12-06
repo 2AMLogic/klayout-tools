@@ -253,6 +253,44 @@ def add_signoff_parser(
             "declare 'depends_on' paths; --attest 2 may declare layout 'checks'."
         ),
     )
+    signoff_parser.add_argument(
+        "--record-run",
+        action="store_true",
+        help=(
+            "run one command the way --attest runs a declared check and "
+            "record the observed result in the ledger directory named by "
+            "$KLT_SIGNOFF_ATTEST_LEDGER, so a later --attest/--check in the "
+            "same CI job accepts it on a provably unchanged tree instead of "
+            "launching the suite again (issue #8481): klt signoff "
+            "--record-run -- npm test. The command is everything after '--'; "
+            "--cwd and --timeout-s declare its working directory and time "
+            "budget exactly as an inventory would. Always launches, never "
+            "reuses. Exit 0 if the command exited 0, 3 otherwise, 2 for a "
+            "flag conflict, missing command or invalid --cwd/--timeout-s, 1 "
+            "if the ledger variable is unset or the checkout has no HEAD. "
+            "Mutually exclusive with every other mode flag. See "
+            "docs/cli/signoff.md."
+        ),
+    )
+    signoff_parser.add_argument(
+        "--cwd",
+        metavar="DIR",
+        help=(
+            "with --record-run: the command's working directory, "
+            "repository-relative like an inventory command's cwd (default: "
+            "the repository root). Refused with every other mode."
+        ),
+    )
+    signoff_parser.add_argument(
+        "--timeout-s",
+        metavar="SECONDS",
+        type=float,
+        help=(
+            "with --record-run: the command's time limit in seconds, "
+            "positive and at most 21600 like an inventory command's "
+            "timeout_s (default: 1800). Refused with every other mode."
+        ),
+    )
     add_skip_local_only_argument(signoff_parser)
     signoff_parser.add_argument(
         "--input",

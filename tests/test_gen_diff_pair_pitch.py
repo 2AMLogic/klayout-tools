@@ -12,17 +12,15 @@ search-space constants are pointed away from the host by default (the
 installed on the machine running the suite.
 """
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.gen import GenError, generate
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 def _assert_gds_geometry_equal(path_a, path_b):

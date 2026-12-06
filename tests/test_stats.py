@@ -382,10 +382,10 @@ def test_json_contract(tmp_path, capsys):
 
     assert main(["stats", str(path), "--per-layer", "--format", "json"]) == 0
     data = json.loads(capsys.readouterr().out)
-
     assert set(data.keys()) == {
         "schema_version",
         "file",
+        "provenance",
         "dbu_um",
         "top_cell",
         "geometry_digest",

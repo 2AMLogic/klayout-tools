@@ -13,6 +13,7 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .coverage import build_check_coverage, work_id
+from .drc_klayout_assertion import COVERAGE_ASSERTION_PROVEN_KEY
 from .drc_klayout_selection import selection_coverage
 
 
@@ -108,10 +109,17 @@ def _klayout_engine_coverage(
     not execution instrumentation, unless the caller's satisfied
     ``expected_rule_categories`` assertion vouches for them (issue #2697);
     otherwise only finding-producing rules are checked and the
-    ``unmeasured_rule_execution`` sentinel keeps coverage unknown."""
+    ``unmeasured_rule_execution`` sentinel keeps coverage unknown. Under a
+    satisfied set assertion the names its passed negative control proved
+    (issue #8979) are checked work too; an unsatisfied one proves nothing."""
     asserted = bool(coverage_assertion and coverage_assertion["satisfied"])
+    proven = (
+        set(coverage_assertion.get(COVERAGE_ASSERTION_PROVEN_KEY) or [])
+        if asserted and coverage_assertion is not None
+        else set()
+    )
     checked = (
-        sorted(set(rule_counts) | set(rule_categories))
+        sorted(set(rule_counts) | set(rule_categories) | proven)
         if asserted
         else sorted(rule_counts)
     )

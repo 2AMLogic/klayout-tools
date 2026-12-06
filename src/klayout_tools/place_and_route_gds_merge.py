@@ -114,6 +114,64 @@ def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
         layout.dbu = base_dbu / factor
 
 
+def read_routed_def(
+    def_path: str,
+    lef_files: list[str],
+    layer_map_path: str | None,
+    database_microns: int | None,
+    *,
+    routes_only: bool = False,
+    read_lef_with_def: bool = True,
+) -> tuple[Any, dict[str, Any]]:
+    """Read the DEF with its physical layer map and technology database unit."""
+    import klayout.db as kdb
+
+    opts = kdb.LoadLayoutOptions()
+    lefdef_config = opts.lefdef_config
+    lefdef_config.lef_files = lef_files
+    lefdef_config.read_lef_with_def = read_lef_with_def
+    if database_microns is not None:
+        lefdef_config.dbu = 1.0 / database_microns
+
+    if routes_only:
+        # Read only wires and via masters. The placed source owns every device
+        # and the caller binds its formal ports on physical conductors.
+        lefdef_config.produce_pins = False
+        lefdef_config.produce_labels = False
+        lefdef_config.produce_lef_pins = False
+        lefdef_config.produce_lef_labels = False
+        lefdef_config.produce_obstructions = False
+        lefdef_config.produce_cell_outlines = False
+        lefdef_config.produce_blockages = False
+        lefdef_config.produce_placement_blockages = False
+        lefdef_config.produce_fills = False
+        lefdef_config.produce_regions = False
+
+    main_layout = kdb.Layout()
+    _reject_def_empty_statements(def_path)
+    try:
+        # Keep the PDK map unchanged; the derived map lives only for the read.
+        with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:
+            staged_path = os.path.join(tmp, "layer.map")
+            pin_conductor_info = _stage_pin_conductor_layer_map(
+                layer_map_path, staged_path
+            )
+            if layer_map_path is not None:
+                lefdef_config.map_file = (
+                    staged_path
+                    if pin_conductor_info["status"] == "staged"
+                    else layer_map_path
+                )
+            with native_stdout_to_stderr():
+                main_layout.read(def_path, opts)
+    except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
+        raise PlaceAndRouteError(
+            f"could not read DEF '{def_path}' for GDS merge: {exc}"
+        ) from exc
+
+    return main_layout, pin_conductor_info
+
+
 def _merge_def_to_gds(
     *,
     def_path: str,
@@ -189,37 +247,13 @@ def _merge_def_to_gds(
     cell_gds = _resolve_gds_view(pdk_info, cell_library)
     layer_map_path, layer_map_resolution = resolve_klayout_layer_map(pdk_info)
 
-    opts = kdb.LoadLayoutOptions()
-    lefdef_config = opts.lefdef_config
-    lefdef_config.lef_files = [tech_lef, cell_lef, *(macro["lef"] for macro in macros)]
-    # Match DATABASE MICRONS to preserve vias, defaulting to the reader DBU.
-    # Keep the full header for the DIEAREA site-height guard (#1032).
     tech_lef_header = read_lef_header(tech_lef)
-    database_microns = tech_lef_header["database_microns"]
-    if database_microns is not None:
-        lefdef_config.dbu = 1.0 / database_microns
-
-    main_layout = kdb.Layout()
-    _reject_def_empty_statements(def_path)
-    try:
-        # Keep the PDK map unchanged; the derived map lives only for the read.
-        with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:
-            staged_path = os.path.join(tmp, "layer.map")
-            pin_conductor_info = _stage_pin_conductor_layer_map(
-                layer_map_path, staged_path
-            )
-            if layer_map_path is not None:
-                lefdef_config.map_file = (
-                    staged_path
-                    if pin_conductor_info["status"] == "staged"
-                    else layer_map_path
-                )
-            with native_stdout_to_stderr():
-                main_layout.read(def_path, opts)
-    except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
-        raise PlaceAndRouteError(
-            f"could not read DEF '{def_path}' for GDS merge: {exc}"
-        ) from exc
+    main_layout, pin_conductor_info = read_routed_def(
+        def_path,
+        [tech_lef, cell_lef, *(macro["lef"] for macro in macros)],
+        layer_map_path,
+        tech_lef_header["database_microns"],
+    )
 
     top_cell = main_layout.cell(hdl_toplevel)
     if top_cell is None:

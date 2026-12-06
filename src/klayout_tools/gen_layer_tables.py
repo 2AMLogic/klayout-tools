@@ -82,15 +82,10 @@ SD_PAD_GATE_GAP_MIN_UM = 0.25
 #: question either.
 CAP_BOTTOM_PLATE_MARGIN_UM = 0.5
 
-#: Clearance (um) `cap_array`'s top-plate escape pad (issue #1494) keeps
-#: beyond the bottom plate's own top edge before landing. Like
-#: `CAP_BOTTOM_PLATE_MARGIN_UM` itself, this is an implementation choice, not
-#: a transcribed DRC rule (no curated deck constrains an escape pad's
-#: clearance from an unrelated layer) -- reusing that same margin value keeps
-#: the escape pad's own bounding box well clear of the bottom plate's sheet,
-#: the exact silent-short hazard issue #1494 diagnosed (a via stepping down
-#: at the *reported* port position must never be able to land on the bottom
-#: plate).
+#: Generic distance (um) from the bottom plate's north edge to the near
+#: edge of the top-plate escape pad. A via ladder can descend at the pad
+#: without shorting the bottom plate (#1494). A family can increase this
+#: distance with ``cap_top_escape_clearance_min_um`` (#8914).
 CAP_TOP_ESCAPE_CLEARANCE_UM = CAP_BOTTOM_PLATE_MARGIN_UM
 
 #: Distance (um) `cap_array`'s ``connect="parallel"`` top-plate via grid
@@ -907,17 +902,9 @@ PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
     },
 }
 
-#: Per-PDK-family geometry **floors** (um) for `cap_array`'s drawn MiM stack,
-#: keyed the same way :data:`_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` keys its own
-#: per-family geometry override. Every value is applied as a ``max(generic,
-#: floor)``, never as a replacement, so a family absent from this table (or
-#: absent a given key) draws exactly the generic geometry
-#: :func:`_cap_unit_layout` computes from `CAP_BOTTOM_PLATE_MARGIN_UM`/
-#: `CONTACT_SIZE_UM`/`ENCLOSURE_MARGIN_UM` -- sky130's output is
-#: byte-for-byte unchanged by anything here.
-#:
-#: Keys (all optional per family, ``0.0`` when absent -- see
-#: :func:`_cap_geometry_min_um`):
+#: Per-family geometry floors (um) for the drawn MiM stack. Missing keys
+#: resolve to 0.0 in :func:`_cap_geometry_min_um`. Each dimension uses
+#: ``max(generic, floor)``.
 #:
 #: - ``cap_bottom_plate_margin_min_um`` -- how far the bottom-plate conductor
 #:   must extend past the top plate on every side.
@@ -926,9 +913,17 @@ PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:   via's landing pad (and of the escape stub/pad drawn on the same layer).
 #: - ``cap_min_spacing_um`` -- minimum spacing between adjacent unit cells,
 #:   floored under `params.spacing_um`.
+#: - ``cap_top_escape_clearance_min_um`` -- minimum distance from the bottom
+#:   plate's top edge to the near edge of the top-plate escape pad,
+#:   floored under :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`.
 #:
 #: Per-family provenance:
 #:
+#: - ``sky130`` (#8914): `sky130A_mr.drc` rule `capm.2b_a` requires 1.2um
+#:   between a disjoint met3 pad and ``(capm and met3).sized(0.14)``.
+#:   With a 1.0um escape clearance the ladder's met3 pad clears the derived
+#:   plate by 1.325um (``1.0 + 0.21 - 0.245 + 0.5 - 0.14``, formerly
+#:   0.825um). The curated sky130 deck omits this rule.
 #: - ``sg13g2`` (issues #1455/#2576): two floors --
 #:
 #:   - ``cap_top_via_metal_min_w_um`` 1.64um (issue #1455) --
@@ -947,7 +942,7 @@ PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:     `cap_bottom_plate` entries), so MIM.c governs exactly this margin, and
 #:     the generic `CAP_BOTTOM_PLATE_MARGIN_UM` (0.5um) misses it by 0.1um --
 #:     every pre-#2576 sg13g2 `cap_array` stream carried that shortfall at
-#:     any `plate_w_um`/`plate_h_um`. Unlike every other floor in this table,
+#:     any `plate_w_um`/`plate_h_um`. Like the sky130 escape clearance,
 #:     it is transcribed from the **PDK's own signoff deck** rather than from
 #:     this repo's curated `klayout_tools.decks.sg13g2` `DECK`, because that
 #:     curated deck carries no `MIM` rule group at all: `klt drc --deck
@@ -990,6 +985,7 @@ PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:     so without this floor every multi-unit gf180mcu request would violate
 #:     `klt drc --deck gf180mcu`.
 _PDK_CAP_GEOMETRY_MIN_UM: dict[str, dict[str, float]] = {
+    "sky130": {"cap_top_escape_clearance_min_um": 1.0},
     "sg13g2": {
         # MIM.c ("Min. Metal5 enclosure of MIM is 0.60 um") -- the drawn
         # `Metal5` bottom plate's own enclosure of the `MIM` top plate, which
@@ -1016,4 +1012,5 @@ _CAP_GEOMETRY_MIN_KEYS = (
     "cap_top_via_min_w_um",
     "cap_top_via_metal_min_w_um",
     "cap_min_spacing_um",
+    "cap_top_escape_clearance_min_um",
 )

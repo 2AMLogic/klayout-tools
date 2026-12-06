@@ -124,6 +124,7 @@ from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._c_stdout import read_netlist
 from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, resolve_relative
@@ -335,6 +336,7 @@ from .lvs_report import assemble_lvs_report
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
+from .lvs_same_nets import resolve_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
@@ -1138,7 +1140,7 @@ def run_lvs(
     independent ``Netlist.dup()`` attempts :func:`_combine_devices_safely`
     makes per side before falling back to ``device.combine_incomplete`` /
     ``"inconclusive"``. Defaults to :data:`_COMBINE_DEVICES_MAX_ATTEMPTS`
-    (``5``, unchanged from before this option existed) when omitted. A
+    (``25``, raised from ``5`` in issue #8977) when omitted. A
     caller observing retry exhaustion more often than that default predicts
     can raise it to trade runtime for a lower observed exhaustion rate; a
     caller iterating on a small netlist can lower it for faster feedback.
@@ -2698,7 +2700,7 @@ def _resolve_layout(
             ),
         )
         try:
-            netlist.read(read_layout_path, reader)
+            read_netlist(netlist, read_layout_path, reader)
         except Exception as exc:
             raise LvsError(
                 f"could not parse layout netlist '{layout_netlist_path}': {exc}"
@@ -2850,13 +2852,11 @@ def read_reference_netlist(
 
     A prepared gate-level reference carries the converted SPICE and bindings.
 
-    Note: on genuinely malformed input, ``NetlistSpiceReader`` does not raise
-    -- it prints a ``"Warning: Line ignored..."`` diagnostic (to the
-    process's real stdout, a pre-existing KLayout engine behaviour this
-    module does not attempt to suppress) and returns an empty netlist (zero
-    circuits). That surfaces reliably as :class:`LvsError` a moment later, in
-    :func:`select_circuit`'s "no top circuit" check -- exercised directly in
-    ``tests/test_lvs.py``.
+    Note: on malformed input ``NetlistSpiceReader`` does not raise -- it prints
+    a ``"Warning: Line ignored..."`` diagnostic and returns an empty netlist
+    (zero circuits), surfacing as :class:`LvsError` in :func:`select_circuit`.
+    That line, like ``"Control statement ignored"`` for a skipped card, goes to
+    fd 1, so each read runs in ``native_stdout_to_stderr`` and lands on stderr.
     """
     import klayout.db as kdb
 
@@ -2971,7 +2971,7 @@ def read_reference_netlist(
         ),
     )
     try:
-        netlist.read(read_path, reader)
+        read_netlist(netlist, read_path, reader)
     except Exception as exc:
         message = _reference_parse_message(path, exc)
         raise _ReferenceNetlistParseError(message) from exc
@@ -3676,11 +3676,14 @@ def _apply_hints(
     """Wire ``request.hints`` into the comparer, per spike section 2b.
 
     ``same_nets``: ``[[layout_net_name, reference_net_name], ...]`` -- ties a
-    named net in the layout's top circuit to a named net in the reference's
-    top circuit (``NetlistComparer.same_nets(circuit_a, circuit_b, net_a,
-    net_b, must_match=True)``). A hint naming a net that does not exist on
-    the stated side is a malformed request (:class:`LvsError`), not a silent
-    no-op -- a typo'd hint should be visible, not swallowed.
+    net in the layout's top circuit to a named net in the reference's top
+    circuit (``NetlistComparer.same_nets(circuit_a, circuit_b, net_a, net_b,
+    must_match=True)``). The nets each pair names are resolved by
+    :func:`klayout_tools.lvs_same_nets.resolve_same_nets_hints`, which binds
+    an unnamed layout net addressed by its ``$<cluster id>`` expanded name
+    too (issue #5322). A hint naming a net that does not exist on the stated
+    side is a malformed request (:class:`LvsError`), not a silent no-op -- a
+    typo'd hint should be visible, not swallowed.
 
     ``equivalent_pins``: ``{"<subcircuit name>": [[pin_a, pin_b], ...], ...}``
     -- declares a group of swappable pins on the *reference*-side circuit of
@@ -3711,21 +3714,9 @@ def _apply_hints(
       :class:`LvsError` propagates out of this function first).
     """
     same_nets_declared: list[tuple[str, str]] = []
-    same_nets = hints.get("same_nets") or []
-    for entry in same_nets:
-        if not isinstance(entry, list) or len(entry) != 2:
-            raise LvsError(
-                "hints.same_nets entries must be [layout_net, reference_net]"
-            )
-        layout_name, reference_name = entry
-        net_a = layout_circuit.net_by_name(layout_name)
-        if net_a is None:
-            raise LvsError(f"hints.same_nets: layout net '{layout_name}' not found")
-        net_b = reference_circuit.net_by_name(reference_name)
-        if net_b is None:
-            raise LvsError(
-                f"hints.same_nets: reference net '{reference_name}' not found"
-            )
+    for net_a, net_b in resolve_same_nets_hints(
+        hints.get("same_nets") or [], layout_circuit, reference_circuit
+    ):
         comparer.same_nets(layout_circuit, reference_circuit, net_a, net_b, True)
         same_nets_declared.append((net_a.expanded_name(), net_b.expanded_name()))
 

@@ -2593,10 +2593,10 @@ with `consider_dn_dw_features=true`:
   source/channel/drain, not a tap, so a transistor in the well never shorts
   through it. A tap under `Nwell` 21/0 still counts. Two DNWELL islands give two `w` nets; a DNWELL
   bridge merges them. Without a tap, `w` is an anonymous net of its own.
-  The same DNWELL also joins the LDPMOS body (issue #4570), so one physical
-  well is one net. The well conductor and tap are set up only when a `_dw`
-  body is recognised; a layout with no inside-well resistor keeps the nets it
-  had before #8355.
+  The same DNWELL also joins the LDPMOS body (issues #4570, #8896), so one
+  physical well is one net even when no `_dw` resistor is present. The well
+  conductor and tap are set up only when a `_dw` body or an LDPMOS body on
+  `DNWELL` is extracted; a layout with neither keeps its nets.
 - **No SAB inside the well.** The runset's `ppolyf_u[_6p0]_dw_h` has no
   `.and(sab)`, so the `_dw` classes do not require `SAB` 49/0. The
   outside-well classes still do.
@@ -3073,14 +3073,36 @@ Points worth knowing:
   `tap` nor `well_label` — so that terminal is a floating, anonymous net
   unless the well node picks up a name some other way. Exactly the same gap
   as the BJT base terminal's, documented above.
-- **Deliberately unmodelled flavours.** Only the two 6V (`Dualgate`-marked)
-  flavours are wired. The 3.3V (`_03v3`) variants, both `_dn` (deep-nwell)
-  variants, and the `diode_nw2ps_*`/`diode_pw2dw_*`/`diode_dw2ps_*`/
-  `sc_diode` families key off layers this curated deck does not model
-  (`v5_xtor`, `dnwell`, `lvpwell`, `well_diode_mk`, `schottky_diode`);
-  geometry they would claim stays **unrecognised** (a loud LVS mismatch)
-  rather than being extracted as the wrong device. See
-  `decks/gf180mcu.py`'s provenance note for the full list.
+- **Other PN junction flavours.** The 3.3V (`_03v3`) and deep-nwell (`_dn`)
+  variants and the `diode_nw2ps_*`, `diode_pw2dw_*` and `diode_dw2ps_*`
+  well-diode families are outside the curated deck's coverage.
+
+**GF180D Schottky diode (`sc_diode`).** Inside marker 241/0 and deep N-well
+12/0, each unimplanted COMP finger forms a Schottky anode. The adjacent
+Nplus COMP fingers tap the common cathode well. Both terminals reach Metal1
+through contact cuts. A labeled Metal1 bus with its contacts removed stays
+electrically open.
+
+The curated deck emits one `D1 A K sc_diode A=12.4P P=41.24U` card per
+0.62 × 20 µm anode finger. JSON reports each junction's area in µm² and
+perimeter in µm. One finger gives 12.4 µm² and 41.24 µm. Four parallel
+fingers give 49.6 µm² and 164.96 µm. For ngspice, the PEX adapter writes
+`area=12.4p pj=41.24u` (m² and m) on each card for the GF180D
+`.model sc_diode d`. The Xschem symbol expresses the same device with
+per-finger geometry and `m`. Each extracted card already represents one
+finger, so its multiplicity is one. For a four-finger LVS reference with
+`options.combine_devices: true`, use `D1 A K sc_diode A=12.4P P=41.24U m=4`.
+KLayout's reader uses the `A` and `P` spellings for geometry comparison.
+[GF180 design manual](https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_10_14.html) ·
+[Characterized device geometry](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/model_parameters/LV/LV_3.html)
+
+The native LVS deck measures each **cathode** finger (0.36 × 20 µm).
+With the open_pdks `f6eeac7` deck and KLayout 0.30.12 in flat netlist-only
+mode, the same layouts produced two and five cards, respectively, each
+with `A=7.2P P=40.72U`, cathode on K and anode on an unnamed internal net.
+The reporter's four-finger run with the `2fdf40d` deck and KLayout 0.30.13
+resolved both A and K on its five cathode-sized cards.
+[Native comparison in issue #8920](https://github.com/2AMLogic/klayout-tools/issues/8920)
 
 **sky130** (issue #3803): eight diode classes transcribed from `sky130.lvs`'s
 diode derivations -- `diode_pw2nd_05v5`, `..._05v5_lvt`, `..._05v5_nvt`,
@@ -3113,7 +3135,7 @@ a prerequisite the others do not:
 
 | Deck | Markerless *and* predicate-free | Marker-gated and/or predicate-gated |
 | ---- | ------------------------------- | ----------------------------------- |
-| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the two `ppolyf_*` poly resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0 or `Resistor` 62/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0) |
+| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the two `ppolyf_*` poly resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0 or `Resistor` 62/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
 | `sky130` | `nfet`, both `cap_mim` classes | `pfet`, `pnp`, the eight `diode_pw2nd_*`/`diode_pd2nw_*` diodes (`areaid.diode` 81/23 **plus** `nsdm`/`psdm` and an `hvi`/`lvtn`/`hvtp` flavour predicate), every `res_*` resistor (marker-gated — one shared 66/13 marker for the three `res_*_po`, a per-level 68/13…72/13 one for each `res_generic_m*`; `res_high_po`/`res_xhigh_po` also carry implant `requires`) |
 | `sg13g2` | `nfet`, `cap_cmim` | `pfet`, `rfcmim`, both `cap_cmom*` MoM caps, every resistor, `dantenna`/`dpantenna` |
 | `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, every resistor |
@@ -3530,9 +3552,12 @@ class and bind `nfet_10v0_asym`/`pfet_10v0_asym` under `--pdk`. Unlike the other
 their source and drain are **not interchangeable**: the drain is the
 marker-covered (`MVSD`/`MVPSD`) side, the gate is cut back by the marker, and
 the source/drain nets (and `AS`/`AD`/`PS`/`PD`) follow that side even in a
-mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
-KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
-compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
+mirrored layout. The GF180D `psd_ldmos` rule closes the PFET diffusion by
+0.29 µm and takes each polygon's extents before subtracting the gates.
+Both fingers then measure the same drain and each receives half its area
+and perimeter. At open_pdks `f6eeac7` the native runset orders S/D
+geometrically, so compare junctions by physical net on a mirrored finger.
+The shuttle runset at `2fdf40d` assigns the marked drain to D on both fingers.
 
 **N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
 its claimed active *minus* `DNWELL` (12/0), as the foundry runset's
@@ -4863,6 +4888,24 @@ reconciliation entirely, byte-for-byte identical to extraction before this
 flag existed. `klt lvs` exposes the same control as the
 `layout.pin_source_cells` request field (a JSON array of cell name strings
 — see [`docs/cli/lvs.md`](lvs.md)).
+
+**Declared names follow the same labels (issue #8807).** With
+`--pin-source-cells`, the labels drawn in the named cells also decide which
+*declared* name each surviving pin carries — for `--rename-declared-pins`, the
+`declared_pin_short` finding (and `klt lvs`'s `pin.declared_short`), and the
+"matched 2+ physically disconnected nets" warning. A label drawn inside a
+non-abstracted child cell is not a pin source, so it can neither short two
+declared names nor duplicate one: two separate conductors that both carry an
+internal `VDD` label, one of them also labelled `VDD_SUB_B` in the
+pin-source cell, extract as two pins named `VDD` and `VDD_SUB_B`. Two
+*different* declared labels from the named cells on one conductor are still
+a short that names both pins; the same label repeated on one conductor counts
+once; the same label on two disconnected promoted conductors still gets the
+duplicate-name warning. That warning is reported after the `--pin-source-cells`
+demotion, so only surviving pins count. A surviving pin with no label of its
+own in a named cell (kept only because its joined name equals a probed pin's)
+keeps the joined-name match. Without `--pin-source-cells` every joined label
+counts, as before.
 
 ## Net-name collisions from internally-repeated sub-cells (issue #1540)
 
@@ -6268,16 +6311,15 @@ both cuts and metal sheet resistance (`LayerRC.sheet_res_high_ohm_sq` /
 `sheet_res_low_ohm_sq`). Corners are named `nominal` / `high` / `low`
 (`CutRC.resistance(corner)`, `LayerRC.sheet_res(corner)`); a corner the PDK
 does not publish is `None`, never zero. Cut values are per layer: gf180mcu
-prices every cut at 4.5 ohm nominal (15 ohm high-R, 3.3x), sky130 ranges from
-0.38 ohm (`via4`) to 9.3 ohm (`mcon`). **A published 0 ohm is stored as
+prices every inter-metal cut at 4.5 ohm nominal (15 ohm high-R, 3.3x).
+The sky130 inter-metal values range from 0.38 ohm (`via4`) to 9.3 ohm (`mcon`). **A published 0 ohm is stored as
 published** (gf180mcu's low-R corner prices every cut at 0): `klt power`
 treats a `resistance_ohm: 0` edge as an ideal short, so the low-R corner
 means ideal-short cuts and nothing is clamped. `sg13g2` and `sg13cmos5l` are
 not yet curated for cuts; `describe_cut_resistance_gaps(deck, n_metals)`
 reports every uncurated adjacent metal pair rather than leaving it silently
-zero. These tables are data only for now: neither `klt extract` nor `klt power`
-reads them (deck defaulting for `klt power` is tracked in #3400, via-array
-cut-count scaling in #3401).
+zero. Both `klt extract --resistance-graph` and `klt power --deck` use these
+inter-metal values.
 
 `sg13g2`'s `PARASITICS` table covers its full seven-level metal stack
 (Metal1-TopMetal2, `EXTRACTION_DECK.metals[0:7]`) and all six adjacent-pair
@@ -8614,16 +8656,34 @@ without the flag — output is byte-identical to a run that never had it):
   exceed the decomposition or node caps and report `graph_too_large`, keeping
   the legacy scalar; the `--resistance-graph-max-*` flags below raise those
   caps.
-- Each landing's per-cut resistance resolves from the deck (issue #6917):
-  `poly`->`metals[0]` from `ParasiticsDeck.poly_contact` (sky130 curates the
-  licon at 152 ohm nominal), `metals[i]`->`metals[i+1]` from
-  `ParasiticsDeck.cuts` (issue #3053) at the selected parasitic corner, nominal
-  by default. `--resistance-graph-r-cut OHM` overrides
-  every landing uniformly (`0` = ideal via). A landing type the deck does not
-  curate (gf180mcu's poly contact, every sg13g2 cut) reports
-  `via_resistance_unknown` rather than an assumed ideal via. Diffusion has no
-  coefficient in the shipped decks, so a contact onto diffusion is a
-  terminal, not a landing.
+- The graph uses each landing's per-cut resistance at the selected extraction
+  corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
+  contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for
+  adjacent metals. For example, sky130 uses 152 Ω for its nominal poly-to-li1
+  contact. `--resistance-graph-r-cut OHM` overrides every landing
+  uniformly, including an explicit zero for an ideal cut. An uncharacterized
+  landing, such as SG13G2 Via1, reports `via_resistance_unknown` and falls
+  back to the legacy estimate.
+- GF180 uses the following GF180D Magic extraction rows, in Ω per cut. The
+  source is `gf180mcuD/libs.tech/magic/gf180mcuD.tech` at Ciel
+  `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, lines 3350–3358,
+  3399–3407 and 3448–3456.
+
+  | Landing | Magic row | Nominal | High R (`hrhc`, `hrlc`) | Low R (`lrhc`, `lrlc`) |
+  | --- | --- | ---: | ---: | ---: |
+  | Poly2–M1 | `pc` | 8.0 | 15 | 0 |
+  | N+ MOS source/drain–M1 | `ndc` | 6.3 | 15 | 0 |
+  | P+ MOS source/drain–M1 | `pdc` | 5.2 | 15 | 0 |
+  | M1–M2 through M4–M5 | `m2c`, `m3c`, `via3`, `via4` | 4.5 | 15 | 0 |
+
+  The graph uses Magic’s 8 Ω nominal Poly2 value. The electrical specification
+  gives 5.9 Ω typical for a 0.22 × 0.22 µm salicided poly contact and agrees
+  with the two nominal diffusion values. Each contacted MOS diffusion is
+  equipotential up to its device face. All edges where a source or drain meets
+  its gate form one graph terminal. Two devices sharing diffusion each retain
+  their own terminal. Each physical cut connects M1 to that diffusion, and the
+  MOS model supplies the junction capacitance.
+  [GF180 electrical specifications §5.2](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/spice/elec_specs/elec_specs_5_2.html)
 - Terminals come from geometry (landings onto an unmodelled role and
   device-body cut edges), not from `terminals[]` device pins, which carry only
   a per-device position.

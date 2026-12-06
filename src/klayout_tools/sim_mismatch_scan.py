@@ -16,6 +16,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from ._spice_number import parse as _spice_literal
+from ._spice_text import fold_spice_continuations
 from .sim_errors import SimError
 
 #: Suffix that marks a mismatch-sigma ``.param`` in a scanned library.
@@ -42,17 +43,6 @@ def _read(field: str, path: str) -> list[str]:
             return handle.read().splitlines()
     except OSError as exc:
         raise SimError(f"{field} cannot read model library {path}: {exc}") from exc
-
-
-def _logical_lines(raw: list[str]) -> list[str]:
-    """``raw`` with SPICE ``+`` continuations folded onto their own line."""
-    out: list[str] = []
-    for line in raw:
-        if line.lstrip().startswith("+") and out:
-            out[-1] += " " + line.lstrip()[1:]
-        else:
-            out.append(line)
-    return out
 
 
 def _section_sigma_params(field: str, path: str, section: str) -> dict[str, float]:
@@ -83,7 +73,7 @@ def _walk_section(
     if key in seen:
         return
     seen.add(key)
-    lines = _top_level(_logical_lines(_read(field, path)))
+    lines = _top_level(fold_spice_continuations(_read(field, path)))
     inside = False
     for line in lines:
         start = _LIB_START_RE.match(line)
@@ -139,7 +129,7 @@ def _walk_file(field: str, path: str, found: dict[str, float], seen: set[Any]) -
             f"{field} cannot read model library {path} (included by the "
             "selected mismatch section) on this host"
         )
-    for line in _top_level(_logical_lines(_read(field, path))):
+    for line in _top_level(fold_spice_continuations(_read(field, path))):
         include = _INCLUDE_RE.match(line)
         if include is not None:
             _walk_file(field, _join(path, include.group(1)), found, seen)

@@ -210,7 +210,8 @@ def test_find_same_root_reached_twice_is_not_ambiguity(tmp_path, monkeypatch):
     assert report["ambiguous_roots"] == []
 
 
-def test_ambiguity_warning_names_chosen_and_skipped_roots():
+def test_ambiguity_warning_names_chosen_and_skipped_roots(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/u")  # the roots' home: shown as `~` (#8975)
     warning = pdk.ambiguity_warning(
         {
             "root": "/home/u/.ciel",
@@ -221,11 +222,10 @@ def test_ambiguity_warning_names_chosen_and_skipped_roots():
             ],
         }
     )
-
     assert warning is not None
     assert warning.startswith("klt: warning: 2 installs provide PDK variant")
-    assert "read /home/u/.ciel" in warning
-    assert "skipped /home/u/.volare (search root: ~/.volare)" in warning
+    assert "read ~/.ciel" in warning
+    assert "skipped ~/.volare (search root: ~/.volare)" in warning
     # Names the remedy, not just the hazard.
     assert "--pdk-root" in warning
 

@@ -47,21 +47,22 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, NamedTuple
 
+from . import gen_compose_well_tap as _well_tap
 from .decks import ExtractionDeck
 from .gen_compose_layer_rules import (
     _is_gf180_9k_11k_top,
     _port_own_layer,
     _route_spacing_rule,
     min_width_um_for_layer,
+    routing_planes_above,
 )
 from .gen_compose_plane_change import RouteConflict, _leg_conflict_reason
 
 #: Rejection-reason fragments a higher plane can lift. The #1895 far-side
 #: ("from behind") family and the block-interior crossings come from
-#: ``gen_compose_routing._obstacle_rejection_reason``; the three
-#: already-routed-net fragments from ``gen_compose_pad_conflicts`` -- the
-#: route-vs-route gate ``route_bundle()`` itself runs. The pad-contact marker
-#: covers a landing pad touching another net's block on the current plane.
+#: ``gen_compose_routing._obstacle_rejection_reason``. The route and pad
+#: conflicts come from ``gen_compose_pad_conflicts``. A spacing conflict can
+#: carry its own climb decision when the drawn pad changes its description.
 #:
 #: The self-net classes (``#433``'s pad footprint, ``#453``'s degenerate
 #: same-facing jog and drawn-metal overlap, ``#1527``'s own-block escape,
@@ -74,16 +75,11 @@ from .gen_compose_plane_change import RouteConflict, _leg_conflict_reason
 #: one against the candidate plane's own geometry exactly as the climb's
 #: full re-run contract requires (#6912).
 #:
-#: The ring classes (``#199`` case 2's closed ring, ``#434``'s
-#: opening-crossing family) were deliberately left out of the #6920 climb
-#: on the theory they were "a property of the pin pair, not of the plane".
-#: They are plane-conditional since #1960: ``_leg_plane_clears_ring``
-#: proves a backbone drawn on a plane at least one via above the ring's
-#: own conductor -- with every via-drop landing pad clear of the ring's
-#: trace -- shares no conductor with the loop, and the retry runs it with
-#: the climbed plane as the route layer (#6912: an own-ringed ``mos_array``
-#: group in a mixed row is otherwise unroutable, the exact "needs no
-#: floorplan change at all" escape #1960 documented for ``gen-compose``).
+#: The #199 closed-ring and #434 opening-crossing cases are plane-conditional
+#: since #1960. ``_leg_plane_clears_ring`` proves the higher backbone and all
+#: its landing pads share no conductor with the ring. A climbed retry repeats
+#: that check on the candidate plane, allowing an own-ringed ``mos_array``
+#: group in a mixed row to route without a floorplan change (#6912).
 #: Still left alone: a too-narrow channel, an unresolvable via drop, and a
 #: gapped ring that reports too few side ports to check at all.
 _CLIMBABLE_REASON_MARKERS = (
@@ -106,7 +102,11 @@ _CLIMBABLE_REASON_MARKERS = (
 )
 
 
-def _climbable(reason: str | None) -> bool:
+def _climbable(reason: RouteConflict | str | None) -> bool:
+    if isinstance(reason, RouteConflict):
+        if reason.climbable is not None:
+            return reason.climbable
+        reason = reason.reason
     if not reason:
         return False
     return any(marker in reason for marker in _CLIMBABLE_REASON_MARKERS) or (
@@ -248,17 +248,9 @@ class PlaneClimbContext(NamedTuple):
         """The deck's own metals-stack planes strictly above this net's
         ``route_layer``, in stack order; empty when the net's plane is not a
         metals-stack member (or no deck was given)."""
-        if (
-            self.extraction_deck is None
-            or self.route_layer is None
-            or self.route_layer not in self.extraction_deck.metals
-        ):
-            return ()
-        start = self.extraction_deck.metals.index(self.route_layer)
-        # The family deck describes the five-metal C/D stack. A and B
-        # ship only three and four routing metals respectively.
-        limit = {"gf180mcuA": 3, "gf180mcuB": 4}.get(self.pdk_variant or "")
-        return self.extraction_deck.metals[start + 1 : limit]
+        return routing_planes_above(
+            self.extraction_deck, self.route_layer, self.pdk_variant
+        )
 
     def retry_rejected_leg(
         self,
@@ -281,10 +273,11 @@ class PlaneClimbContext(NamedTuple):
                 conflict = RouteConflict(
                     f"{conflict.reason}; cross-block fallback {fallback.reason}",
                     conflict.blocking_net or fallback.blocking_net,
+                    _climbable(conflict) or _climbable(fallback),
                 )
             tried_cross = True
         climbed, rejections = self.climb_leg(
-            i, j, waypoints, width_um, conflict.reason, tried_cross
+            i, j, waypoints, width_um, conflict, tried_cross
         )
         if climbed is not None:
             return climbed, None
@@ -306,7 +299,7 @@ class PlaneClimbContext(NamedTuple):
         j: int,
         leg_waypoints_um: list[tuple[float, float]] | None,
         leg_width_um: float,
-        reason: str | None,
+        reason: RouteConflict | str | None,
         tried_cross: bool,
     ) -> tuple[dict[str, Any] | None, tuple[_ClimbRejection, ...]]:
         """Automatic metals-stack plane climb (issue #6920): retry the
@@ -340,8 +333,6 @@ class PlaneClimbContext(NamedTuple):
 
     def _can_land(self, index: int, plane: tuple[int, int]) -> bool:
         """A climb needs either a same-plane port or a physical via ladder."""
-        from .gen_compose_routing import _resolve_via_drop_layer
-
         pin = self.pins[index]
         port = self.blocks[pin["block"]]["ports"][pin["port"]]
         source = _port_own_layer(port)
@@ -349,8 +340,10 @@ class PlaneClimbContext(NamedTuple):
             return False
         if source == plane:
             return True
-        ladder, _ = _resolve_via_drop_layer(self.extraction_deck, plane, source)
-        return bool(ladder)
+        # #8879: a port armed for a well tap climbs through the deck's tie.
+        return bool(
+            _well_tap.pin_ladder(self.extraction_deck, plane, source, port).ladder
+        )
 
     def _pad_is_clear(
         self,

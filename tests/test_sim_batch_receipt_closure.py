@@ -117,10 +117,14 @@ def _runner_report(load_ohms: int, staged: list[str], *, closure=True) -> str:
     )
 
 
-def _divider(tmp_path, monkeypatch, *, nested=False) -> tuple[_FakeRunner, Path, str]:
+def _divider(
+    tmp_path, monkeypatch, *, nested=False, host_default=False
+) -> tuple[_FakeRunner, Path, str]:
     """The divider as an unsharded three-corner ``batch`` request over the
     fake transport. ``nested`` moves ``load.inc`` under ``sub/`` so the staged
-    ``parts.inc`` is a rewritten intermediate."""
+    ``parts.inc`` is a rewritten intermediate. ``host_default`` (issue #8915)
+    leaves the request with no ``backend`` field, so only
+    ``$KLT_SIM_BACKEND=batch`` selects the backend."""
     _write_divider(tmp_path)
     if nested:
         (tmp_path / "sub").mkdir()
@@ -144,6 +148,9 @@ def _divider(tmp_path, monkeypatch, *, nested=False) -> tuple[_FakeRunner, Path,
         options={"timeout_s": 25},
     )
     del request["models"]
+    if host_default:
+        del request["backend"]
+        monkeypatch.setenv(sim.BACKEND_ENV, "batch")
     return runner, _write_request(tmp_path, request), str(tmp_path / "out")
 
 
@@ -267,13 +274,24 @@ def test_copied_matching_receipt_verifies_a_receiptless_artifacts_dir(
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("host_default", [False, True], ids=["request", "env"])
 @pytest.mark.parametrize("edited", [False, True])
 def test_resume_reattaches_only_to_a_receipt_with_the_same_closure(
-    tmp_path, monkeypatch, edited
+    tmp_path, monkeypatch, edited, host_default
 ):
     """A genuine blocking receipt is eligible for implicit reuse; a changed
-    closure must launch afresh and grade the edited deck, not re-attach."""
-    runner, path, artifacts = _divider(tmp_path, monkeypatch)
+    closure must launch afresh and grade the edited deck, not re-attach.
+
+    Under the host default alone (issue #8915) the receipt in the output
+    directory is what keeps the resume on ``batch``: the same job is
+    re-attached and nothing launched, or a changed closure launches afresh --
+    as for ``request.backend`` -- never a run on the submitting host."""
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the local backend must not be reached")
+
+    monkeypatch.setitem(sim._BACKENDS, "local", must_not_run)
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, host_default=host_default)
     runner.outputs = {"report.json": _runner_report(1000, _staged(1000))}
     sim.run_sim(str(path), artifacts_dir=artifacts)
     stale = _receipt(artifacts)["job_id"]
@@ -288,6 +306,12 @@ def test_resume_reattaches_only_to_a_receipt_with_the_same_closure(
 
     resumed = sim.run_sim(str(path), artifacts_dir=artifacts, resume=True)
 
+    assert resumed["environment"]["backend"] == {
+        "resolved": "batch",
+        "source": "env" if host_default else "request",
+        "requested": "batch",
+    }
+    assert (resumed["environment"]["remote"]["job_id"] == stale) is not edited
     assert len(runner.argvs_matching("launch")) == launches + int(edited)
     assert _vout(resumed) == pytest.approx(VOUT[900 if edited else 1000], abs=1e-5)
     assert resumed["status"] == ("fail" if edited else "pass")

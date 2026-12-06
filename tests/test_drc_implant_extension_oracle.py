@@ -93,7 +93,9 @@ def _foundry_pp5(cell, layout):
 
 def _curated_pp5(cell, layout):
     """The two rules' ``EdgePairs``, straight from the engine's runner."""
-    setup = SimpleNamespace(layout=layout, dbu_scale=0.001 / layout.dbu)
+    setup = SimpleNamespace(
+        layout=layout, nominal_dbu_um=0.001, dbu_scale=0.001 / layout.dbu
+    )
     deck = {rule.id: rule for rule in get_deck("gf180mcu")}
     comp = kdb.Region(cell.begin_shapes_rec(layout.find_layer(*COMP)))
     pplus = kdb.Region(cell.begin_shapes_rec(layout.find_layer(*PPLUS))).merged()

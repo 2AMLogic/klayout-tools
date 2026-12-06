@@ -25,7 +25,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.layout_plan_execute import (
@@ -47,12 +47,7 @@ from test_gen_compose_cap_ladder import (
 _NETLIST = Path(__file__).parent / "data" / "glitch_filter_mixed_sky130.spice"
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -74,12 +69,8 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            # Pinned to the 5 x 5 default: the netlist sizes this capacitor
-            # 9 x 9 (W=9 L=9), which #8615 now derives -- and at that size
-            # the router leaves VDD33 unrouted at every row spacing tried
-            # (#8625). The pin keeps this file's routing/LVS/DRC acceptance
-            # on the case it was written for; the divergence warning it
-            # produces is asserted in the routes test below.
+            # Keep the original 5 x 5 case as the already-routed control.
+            # The fallback test below uses the netlist's unmodified 9 x 9 plate.
             "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
@@ -215,19 +206,14 @@ def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
     assert response["unmapped_netlist_nets"] == []
 
 
-def test_mixed_block_netlist_sized_cap_names_the_failed_plane_climb(tmp_path, pdk_root):
-    # #8625: with the MIM cap drawn at its netlist 9 x 9 um plate, VDD33 is
-    # left unrouted (exit 3). The automatic plane climb does run for the
-    # stranded leg, but every plane is rejected against the already-routed
-    # `RC`, and the climb used to discard those rejections -- so the reason
-    # carried only the pre-climb "route to a layer_role with a metal2/via
-    # stack" advice the router had just followed and failed. The reason now
-    # keeps that verdict *and* names, per plane, the conflict that rejected
-    # the climb, on every surface the leg's reason flows to.
+def test_refused_trials_preserve_the_original_failed_plane_climb(
+    tmp_path, pdk_root, monkeypatch
+):
+    from klayout_tools import layout_plan_route_fallback as fallback
+
+    monkeypatch.setattr(fallback, "run_lvs", lambda *_: {"status": "mismatch"})
     request = _request(tmp_path, pdk_root)
-    for group in request["device_groups"]:
-        if group["id"] == "c1":
-            group["params"] = {"num": 1, "plate_w_um": 9.0, "plate_h_um": 9.0}
+    request["device_groups"][1]["params"] = {"num": 1}
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 3
     assert response["unrouted_nets"] == ["VDD33"]
@@ -242,10 +228,12 @@ def test_mixed_block_netlist_sized_cap_names_the_failed_plane_climb(tmp_path, pd
     ]
     verdict, climb = stranded["reason"].split("; plane climb: ", 1)
     assert verdict.startswith("self-net backbone crosses 1.545um through block 'p1'")
+    # RC's met1 edge at y=5.085 leaves 0.085um to the pad's lower edge at
+    # y=5.17, below the 0.14um rule. The 0.42um pad gives a 0.505um pitch.
     assert climb == (
         "(68, 20) rejected: crosses already-routed net 'RC'; "
         "(69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at "
-        "(25.18, 2.4) on layer (68, 20)) sits 1.78um (terminal pitch, "
+        "(25.64, 5.38) on layer (68, 20)) sits 0.505um (terminal pitch, "
         "centre-to-centre) from already-routed net 'RC' on that plane ..."
     )
     # The nearest plane's already-routed net is the leg's structured blocker.
@@ -453,23 +441,15 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
 def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
     tmp_path, pdk_root
 ):
-    """#8616: the capacitor's `C0_BOT` met3 landing pad is wholly inside the
-    placed bottom plate, and each pin's met3 landing pad is drawn once.
-
-    Pre-fix the pad was centred on `C0_BOT` at the plate's very edge
-    (0.245um of it outside -- one `m3.3ab` under the PDK's own
-    `sky130A.lydrc`, which the curated deck does not model), and the top
-    cell carried 2 identical copies of it and 6 of the `C0_TOP` pad (one
-    per hop, per leg sharing the pin).
+    """The ladder draws one met3 pad per pin. The bottom pad stays inside
+    the placed plate (#8616) and the top pad clears the derived plate (#8914).
     """
     request = _request(tmp_path, pdk_root)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
     gds = request["options"]["output"]
 
-    # Where the block's own capacitor terminals ended up in the composed
-    # frame: a real `klt gen cap_array` with the group's resolved params,
-    # placed like the block was.
+    # Measure at the generated capacitor terminals in the placed frame.
     caps_group = next(g for g in response["device_groups"] if g["id"] == "c1")
     caps = _gen_block(
         tmp_path, pdk_root, "cap_array", "c1_ports", **caps_group["resolved_params"]
@@ -485,8 +465,16 @@ def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
     assert len(bot_pads) == 1, bot_pads
     _assert_pad_inside_plate(bot_pads[0], plate)
 
-    # One met3 landing pad at `C0_TOP` too (down from six), and no met3
-    # landing pad in the composed top cell duplicates another.
-    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    (top_pad,) = _boxes_containing(layout, top, _MET3, pins["C0_TOP"])
     met3_boxes = _top_cell_boxes(layout, top, _MET3)
     assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes
+
+    # sky130A_mr.drc, capm.2b_a: grow the capm/met3 overlap by 0.14um
+    # and measure from its north edge to the ladder pad in the written GDS.
+    capm = kdb.Region(_placed_block_boxes(layout, top, "c1", (89, 44)))
+    derived = (capm & kdb.Region(plate)).sized(round(0.14 / layout.dbu))
+    assert not derived.is_empty()
+    keepout = round(1.2 / layout.dbu)
+    gap = top_pad.bottom - derived.bbox().top
+    assert gap > keepout, f"{gap} dbu from the derived bottom plate; need > {keepout}"
+    assert kdb.Region(top_pad).separation_check(derived, keepout).is_empty()

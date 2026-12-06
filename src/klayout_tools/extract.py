@@ -138,7 +138,7 @@ import functools
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 # Imported as modules, never by name: extract_runset (issue #5481) defers
@@ -151,6 +151,11 @@ from ._jsonnum import is_int
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from ._layout import texts as _texts
+
+# The empty-net purge shared with LVS (issue #8841), under the name
+# `_extract_netlist`'s `--abstract-cells` branch already uses; that call site
+# carries the reason this stage purges.
+from ._netlist_purge import purge_unconnected_nets as _purge_truly_floating_nets
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
@@ -282,6 +287,20 @@ from .extract_flavour import (
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
+from .extract_mom_crosscheck import _EPS0_F_PER_M as _EPS0_F_PER_M
+from .extract_mom_crosscheck import (
+    _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
+)
+from .extract_mom_crosscheck import (
+    MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY as MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY,
+)
+from .extract_mom_crosscheck import _mom_crosscheck_gap_um as _mom_crosscheck_gap_um
+from .extract_mom_crosscheck import (
+    _mom_ground_capacitance_for_net as _mom_ground_capacitance_for_net,
+)
+from .extract_mom_crosscheck import (
+    _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
+)
 from .extract_mos_capacitor import _resolve_mos_capacitors
 from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_target
 from .extract_netlist_target import (
@@ -316,11 +335,12 @@ from .extract_passive_regions import (
     _build_mom_capacitor_extractor,
     _capacitor_top_via_exclusions,
     _detect_unclaimed_resistor_markers,
-    _diode_terminal_region,
     _exclude_capacitor_top_via_overlap,
     _resolve_resistors,
     _unselected_capacitor_variant_warnings,
     capacitor_plate_regions,
+    connect_diode_terminals,
+    diode_junction_regions,
 )
 from .extract_passive_regions import (
     capacitor_top_via_overlap_region as capacitor_top_via_overlap_region,
@@ -331,6 +351,11 @@ from .extract_passive_regions import (
 from .extract_passive_regions import resistor_body_region as resistor_body_region
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_pin_clusters import _promoted_pin_nets_by_cluster
+from .extract_pin_source import (
+    declared_pin_hits,
+    duplicate_pin_warnings,
+    note_selected_label,
+)
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
 from .extract_progress import StageTimer, active_timer, stage
 from .extract_progress import _staged as _staged
@@ -383,12 +408,11 @@ from .extract_report_canonicalize import (
     normalized_netlist_sha256 as normalized_netlist_sha256,
 )
 from .extract_resistor_well import register_resistor_wells, resistor_bulk
-from .extract_spef import (
-    DefNetConnections,
-    _renamed_def_name,
-)
 from .extract_spef import ExtractError as ExtractError
 from .extract_spef import def_net_instance_pins as def_net_instance_pins
+from .extract_spef_block import (
+    _remap_def_net_connections as _remap_def_net_connections,
+)
 from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
@@ -449,257 +473,6 @@ SPICE_GLOBAL_GROUND_NODE = _SPICE_GLOBAL_GROUND_NODE
 
 assert all(is_registered(name) for name in _METRIC_NAME_BY_FIELD.values())
 assert all(is_registered(name) for name in _PARASITICS_METRIC_NAME_BY_FIELD.values())
-
-
-#: Relative permittivity assumed for the `klt mom` cross-check
-#: (`--mom-net`, issue #798): SiO2's textbook value, the same
-#: ``background_permittivity`` `docs/cli/mom.md`'s own worked examples use.
-#: The cross-check needs *some* single value (the deck's curated
-#: ``cap_area_ff_um2``/``cap_perim_ff_um`` coefficients do not themselves
-#: carry a declared permittivity -- see `_mom_ground_capacitance_for_net`'s
-#: docstring for how it is used to invert an implied z-gap from them), and
-#: this keeps it identical to `klt mom`'s own existing convention rather
-#: than inventing a second one.
-MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY = 3.9
-
-#: Vacuum permittivity, F/m (CODATA 2018) -- mirrors
-#: `tests/test_mom_validation.py`'s own `EPS0_F_PER_M`, the constant this
-#: repo's `klt mom` validation already grades the solver against.
-_EPS0_F_PER_M = 8.854_187_812_8e-12
-
-#: How far beyond a net shape's own bounding box the synthesized ground
-#: plate (`_mom_ground_capacitance_for_net`) extends, as a multiple of that
-#: shape's own implied z-gap. A ground plate exactly the same size as the
-#: net's own footprint loses a large share of the net's edge field lines to
-#: open space rather than terminating them on the plate below -- the deck's
-#: own `cap_area_ff_um2` coefficient implicitly assumes an effectively
-#: infinite plane, the same assumption a real PDK's field-solver-derived
-#: coefficient table is built from (see `docs/design/extract-fidelity-
-#: roadmap.md` section 2.2). `3.0` is not a free parameter tuned to match
-#: any particular net -- it was chosen from a convergence sweep run during
-#: this feature's implementation (issue #798's PR description records the
-#: measured numbers): the self-capacitance of a representative
-#: single-shape net moves by less than 0.3% between `2x` and `5x` padding
-#: at a fixed panel size, so `3x` sits solidly in the "additional padding no
-#: longer changes the answer" regime without materially growing the panel
-#: count.
-_MOM_CROSSCHECK_GROUND_PAD_FACTOR = 3.0
-
-
-def _mom_crosscheck_gap_um(cap_area_ff_um2: float, eps_r: float) -> float:
-    """Invert the parallel-plate formula ``C/A = eps0 * eps_r / d`` to the
-    z-gap ``d`` (in um) a PDK's own ``cap_area_ff_um2`` coefficient implies
-    at relative permittivity ``eps_r``.
-
-    This is the exact formula ``tests/test_mom_validation.py``'s
-    ``parallel_plate_ff`` (the closed form `klt mom` is graded against)
-    computes capacitance *from* -- ``parallel_plate_ff(area, gap, eps_r) ==
-    EPS0_F_PER_M * eps_r * (area / gap) * 1e9``, i.e. ``C/A == EPS0_F_PER_M *
-    1e9 * eps_r / gap``, solved here for ``gap`` given a *known* ``C/A``
-    (the deck's own curated coefficient) instead of a known ``gap``. It does
-    not claim to recover the real physical li1/met1-to-substrate distance
-    (this repo's decks curate no such stackup height -- see
-    :class:`~klayout_tools.decks.ParasiticsDeck`); it is the spacing an
-    idealised, infinite parallel plate at relative permittivity ``eps_r``
-    would need to reproduce that coefficient's area term. See
-    `_mom_ground_capacitance_for_net`'s docstring for how it is used.
-    """
-    return _EPS0_F_PER_M * 1e9 * eps_r / cap_area_ff_um2
-
-
-def _mom_ground_capacitance_for_net(
-    l2n: kdb.LayoutToNetlist,
-    net: kdb.Net,
-    dbu: float,
-    parasitics_deck: ParasiticsDeck,
-    metal_index: list[int],
-    background_permittivity: float = MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY,
-) -> dict[str, Any]:
-    """Cross-check one net's lumped-RC ground capacitance against `klt
-    mom`'s Method-of-Moments field solver (issue #798, Phase 1b of epic
-    #701) -- ``klt extract --mom-net <net>``'s implementation.
-
-    For each of the deck's ``metals`` roles with a curated
-    :class:`~klayout_tools.decks.LayerRC` and non-empty geometry on
-    ``net`` (read via ``l2n.polygons_of_net``, the same per-net/per-layer
-    API :func:`_compute_parasitics` uses), every constituent shape's
-    axis-aligned bounding box becomes one `klt mom` conductor panel for
-    ``net``, at an idealised z-height derived from *that role's own*
-    ``cap_area_ff_um2`` coefficient (see :func:`_mom_crosscheck_gap_um`) --
-    a role with a larger area-capacitance coefficient implies a closer
-    (smaller-gap) plane, a smaller coefficient a farther one, exactly the
-    inverse relationship the parallel-plate formula states. A second
-    conductor, ``"gnd"``, is synthesized directly beneath each such shape:
-    a plate at ``z=0`` covering that shape's own bbox padded by
-    :data:`_MOM_CROSSCHECK_GROUND_PAD_FACTOR` times its implied gap in every
-    direction (see that constant's docstring for why a same-size plate
-    underestimates the capacitance a real, effectively-infinite ground
-    plane would show). `klt mom`'s solver is then run on this synthesized
-    two-conductor request directly (:func:`~klayout_tools.mom.
-    solve_capacitance_matrix`, no GDS/spec-file round trip), and the
-    ``"net"``/``"net"`` diagonal of the returned Maxwell capacitance matrix
-    -- the capacitance between ``net`` and ``gnd`` in this isolated
-    two-conductor system, the same reading `docs/cli/mom.md`'s own
-    parallel-plate worked example uses -- is this net's MoM-derived ground
-    capacitance.
-
-    **Scope, stated plainly (this is a cross-check, not a general-purpose
-    field solve):** only the deck's ``metals`` roles are modelled -- a net
-    whose lumped-RC ground capacitance also draws on the ``poly``/
-    ``diffusion`` roles (when a deck curates them; sky130 curates no
-    ``diffusion`` role at all, see ``decks/sky130.py``) is not fully
-    represented here, and this function always says so in its returned
-    ``warnings``. The synthesized ``gnd`` plate is a *modelling choice*
-    (an idealised infinite-plane stand-in), not a measurement of this
-    layout's real substrate/well geometry -- exactly the same idealisation
-    the lumped-RC coefficient it is compared against already makes (see
-    `docs/design/extract-fidelity-roadmap.md` section 2.2's description of
-    how a PDK's own area/fringe coefficient table is derived).
-
-    Returns ``{"net", "net_id", "mom_capacitance_ff",
-    "background_permittivity", "panel_size_um", "panel_count",
-    "ground_pad_factor", "warnings"}``. ``net_id`` is ``net.cluster_id`` --
-    the identity of the exact net *object* whose geometry was solved, which
-    ``net`` (a layout label) does **not** pin down: several genuinely
-    distinct, un-strapped islands can share one label (issue #765/#811), so
-    the caller resolves this solve back to its ``_compute_parasitics`` ground
-    entry by ``net_id`` rather than re-matching by name (see
-    :func:`_mom_ground_entry_for_crosscheck`).
-    ``mom_capacitance_ff`` is ``None`` (with an explanatory ``warnings``
-    entry, never a silent zero) when ``net`` has no ground-eligible geometry
-    on any curated ``metals`` role. Raises :class:`~klayout_tools.mom.
-    MomError` (via ``solve_capacitance_matrix``) for a missing/unbuilt
-    ``klt_mom_native`` extension or a solver-level failure (a singular
-    matrix, or the panel-count guard) -- the caller (`run_extract`) turns
-    that into a clean :class:`ExtractError`, matching how every other
-    engine-dependency failure in this module is surfaced.
-    """
-    from . import mom as mom_module
-
-    net_boxes: list[dict[str, float]] = []
-    gnd_boxes: list[dict[str, float]] = []
-    min_gap_um: float | None = None
-    warning_notes = [
-        "the `--mom-net` cross-check covers only the deck's `metals` roles "
-        "(e.g. li1..met5 for sky130) -- a `poly`/`diffusion` ground-"
-        "capacitance role, when curated, is not included in this "
-        "comparison, and the synthesized ground plate is an idealised "
-        "stand-in, not a measurement of this layout's real substrate/well "
-        "geometry; see docs/cli/extract.md's `--mom-net` section"
-    ]
-
-    for i, layer_rc in enumerate(parasitics_deck.metals):
-        if layer_rc is None or i >= len(metal_index):
-            continue
-        region = l2n.polygons_of_net(net, metal_index[i])
-        if region.is_empty():
-            continue
-        gap_um = _mom_crosscheck_gap_um(
-            layer_rc.cap_area_ff_um2, background_permittivity
-        )
-        min_gap_um = gap_um if min_gap_um is None else min(min_gap_um, gap_um)
-        pad_um = _MOM_CROSSCHECK_GROUND_PAD_FACTOR * gap_um
-        region.merged_semantics = False
-        for polygon in region.each():
-            box = polygon.bbox()
-            x0_um = box.left * dbu
-            y0_um = box.bottom * dbu
-            x1_um = box.right * dbu
-            y1_um = box.top * dbu
-            net_boxes.append(
-                {
-                    "x0_um": x0_um,
-                    "y0_um": y0_um,
-                    "x1_um": x1_um,
-                    "y1_um": y1_um,
-                    "z0_um": gap_um,
-                    "z1_um": gap_um,
-                }
-            )
-            gnd_boxes.append(
-                {
-                    "x0_um": x0_um - pad_um,
-                    "y0_um": y0_um - pad_um,
-                    "x1_um": x1_um + pad_um,
-                    "y1_um": y1_um + pad_um,
-                    "z0_um": 0.0,
-                    "z1_um": 0.0,
-                }
-            )
-
-    if not net_boxes or min_gap_um is None:
-        return {
-            "net": spice_safe_net_name(net.expanded_name()),
-            "net_id": net.cluster_id,
-            "mom_capacitance_ff": None,
-            "background_permittivity": background_permittivity,
-            "panel_size_um": None,
-            "panel_count": None,
-            "ground_pad_factor": _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
-            "warnings": [
-                "net has no ground-eligible geometry on any of the deck's "
-                "curated `metals` roles -- no `klt mom` cross-check is "
-                "possible"
-            ],
-        }
-
-    panel_size_um = min(mom_module.DEFAULT_PANEL_SIZE_UM, min_gap_um / 4.0)
-    try:
-        response = mom_module.solve_capacitance_matrix(
-            [
-                {"name": "net", "boxes": net_boxes},
-                {"name": "gnd", "boxes": gnd_boxes},
-            ],
-            background_permittivity,
-            panel_size_um=panel_size_um,
-        )
-    except mom_module.MomError as exc:
-        # Re-raised as `ExtractError` (this module's own engine-failure
-        # exception) rather than left as `MomError`: every other
-        # engine-dependency failure `run_extract` can hit (an unresolvable
-        # PDK, a bad deck) surfaces as `ExtractError`, and `run_extract`
-        # does not otherwise know to catch `MomError` -- see this function's
-        # docstring.
-        raise ExtractError(f"--mom-net cross-check failed: {exc}") from exc
-    net_index = response["conductors"].index("net")
-    mom_capacitance_ff = response["capacitance_matrix_ff"][net_index][net_index]
-
-    return {
-        "net": spice_safe_net_name(net.expanded_name()),
-        "net_id": net.cluster_id,
-        "mom_capacitance_ff": round(mom_capacitance_ff, 6),
-        "background_permittivity": background_permittivity,
-        "panel_size_um": round(panel_size_um, 6),
-        "panel_count": response["panel_count"],
-        "ground_pad_factor": _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
-        "warnings": warning_notes + list(response["warnings"]),
-    }
-
-
-def _mom_ground_entry_for_crosscheck(
-    ground_nets: list[dict[str, Any]], mom_crosscheck: Mapping[str, Any]
-) -> dict[str, Any] | None:
-    """Return the :func:`_compute_parasitics` ground entry belonging to the
-    exact net object :func:`_mom_ground_capacitance_for_net` solved, or
-    ``None`` if that net carries no ground-eligible parasitics geometry.
-
-    **Resolved by ``net_id`` (``Net.cluster_id``), never by name (issue
-    #811)** -- the same rule :func:`_inject_parasitics` already follows for
-    issue #765. A ``--mom-net`` *name* does not identify a net object:
-    several genuinely distinct, electrically unconnected islands can carry
-    one layout label (the ``gcd`` corpus block has 105 separate un-strapped
-    ``VGND`` islands, 88 ``VPWR``). The solver measures one specific island's
-    geometry, while a name-keyed lookup over the ``(net, net_id)``-sorted
-    ground list would always return the *smallest-``net_id``* entry sharing
-    that label -- so for any duplicated label the solved island's
-    capacitance could be written onto a different island's SPICE ``C`` card
-    and ``parasitics.nets[]`` entry, with the reported
-    ``lumped_rc_capacitance_ff``/``delta_ff`` comparing two different pieces
-    of geometry. Keying both halves on the id the solve already carries makes
-    them agree by construction rather than by iteration-order coincidence.
-    """
-    net_id = mom_crosscheck["net_id"]
-    return next((entry for entry in ground_nets if entry["net_id"] == net_id), None)
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -905,42 +678,6 @@ def _label_layers_from_report(
         ):
             overrides[role] = (value[0], value[1])
     return overrides or None
-
-
-def _spef_warnings(
-    def_net_connections: Any,
-    def_pins: Any,
-    declared_pins: Any,
-    skipped_nets: Sequence[str],
-) -> list[str]:
-    """Warnings for the ``--spef`` writer (issue #3257 gaps A and C)."""
-    out: list[str] = []
-    # Gap A: DEF connectivity without a declared-port set leaves every
-    # labelled net a bare-name port; whether OpenSTA attaches it is
-    # layout-dependent. A warning only -- the SPEF bytes are unchanged.
-    if def_net_connections and def_pins is None and declared_pins is None:
-        out.append(
-            "--def-net-connections without --def-pins/--pins: every "
-            "labelled net is written as a top-level port, so whether "
-            "OpenSTA read_spef attaches the nets is layout-dependent "
-            "(bare-name port hubs, STA-1656), not a stable signature. "
-            "Pass --def-pins <routed.def> (or --pins) to declare only "
-            "the real ports."
-        )
-    # Gap C: same-named floating nets omitted from the SPEF.
-    if skipped_nets:
-        shown = ", ".join(skipped_nets[:5])
-        more = len(skipped_nets) - 5
-        out.append(
-            f"--spef: omitted *D_NET blocks for {len(skipped_nets)} "
-            "net(s) the DEF does not know (duplicate-named, unlabelled ($N), "
-            "sub-cell label nets, floating cell outputs / unrouted supplies): "
-            f"{shown}"
-            + (f", ... (+{more} more)" if more > 0 else "")
-            + ". Such *D_NET blocks are rejected by OpenSTA "
-            "(STA-1650) and attach to no driver."
-        )
-    return out
 
 
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -1154,7 +891,8 @@ def run_extract(
     stay promoted (demoting either would risk hiding a genuine split-net
     connectivity defect from a downstream ``klt lvs`` reference netlist), so
     ``pin_count`` can exceed ``len(declared_pins)`` in that case; see
-    :func:`_duplicated_declared_pin_names`'s own docstring. ``None``
+    :func:`~klayout_tools.extract_pin_source.duplicated_declared_pin_names`'s
+    own docstring. ``None``
     (the default) skips this reconciliation entirely -- byte-identical to
     today's behavior, same invariant ``top_cell_pins_only``'s own default
     preserves. Applied after ``top_cell_pins_only``'s own reconciliation,
@@ -3963,49 +3701,6 @@ def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
     return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
-def _duplicated_declared_pin_names(
-    netlist: kdb.Netlist, top_name: str, declared: frozenset[str]
-) -> list[str]:
-    """Return the sorted, de-duplicated subset of ``declared`` whose
-    any-component-label match (issue #1390/#1687) hits 2+ *physically
-    disconnected* nets in the top circuit's currently-promoted pins --
-    issue #2000.
-
-    ``declared_pins``/``def_pins`` demote by net *name*
-    (``_reconcile_top_pins``), so when two disconnected nets happen to carry
-    the identical drawn text label and that shared name is declared, both
-    independently survive their own reconciliation pass: each is a
-    genuinely distinct electrical node (a different ``Net.cluster_id``), not
-    a duplicate reading of the same one. Demoting either would risk silently
-    hiding a real split-net connectivity defect from a downstream `klt lvs`
-    reference netlist -- the same trade-off `ignored_layers[]`'s own
-    "extracts as multiple disconnected nets instead of one" warning
-    documents for an undeclared-connectivity-layer split, a few hundred
-    lines up in :func:`run_extract`. So this does not change which nets are
-    promoted -- it only lets a caller see that a single declared name now
-    maps to more than one promoted pin, which is otherwise invisible short
-    of diffing the written ``.SUBCKT`` port list for KLayout's own
-    ``$1``-suffixed disambiguation of the repeated net name.
-
-    Call *after* the caller's own demotion pass for ``declared`` has already
-    run, so this only sees nets that are still promoted pins.
-    """
-    circuit = netlist.circuit_by_name(top_name)
-    if circuit is None or not declared:
-        return []
-
-    name_net_ids: dict[str, set[int]] = {}
-    for pin in circuit.each_pin():
-        net = circuit.net_for_pin(pin.id())
-        if net is None or not net.name:
-            continue
-        for component in net.name.split(","):
-            if component in declared:
-                name_net_ids.setdefault(component, set()).add(net.cluster_id)
-
-    return sorted(name for name, ids in name_net_ids.items() if len(ids) > 1)
-
-
 def _declared_pin_short_finding(
     before: str, hit: list[str], *, tied: bool = False
 ) -> dict[str, Any]:
@@ -4129,6 +3824,7 @@ def _rename_declared_pin_nets(
     *,
     enabled: bool,
     tie: bool = False,
+    selected_by_cluster: Mapping[int, Collection[str]] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Rename each surviving promoted pin net to its declared name when
     exactly one component label matches (issue #2854), returning
@@ -4189,6 +3885,11 @@ def _rename_declared_pin_nets(
     (:func:`_apply_pin_ties_to_spice`) then lists every tied name as a
     ``.SUBCKT`` port joined to the canonical one by a zero-ohm resistor. The
     finding stays visible as a ``warning``-severity ``declared_pin_short``.
+
+    ``selected_by_cluster`` (``pin_source_cells`` runs only, issue #8807):
+    the label texts the pin-source probe reached per net. A net it reached is
+    matched on those alone, not its joined name -- see
+    :func:`~klayout_tools.extract_pin_source.declared_pin_hits`.
     """
     if not enabled:
         return None, []
@@ -4225,7 +3926,7 @@ def _rename_declared_pin_nets(
 
     for _cluster_id, (net, pin_ids) in pin_nets.items():
         before = spice_safe_net_name(net.expanded_name())
-        hit = sorted(set(net.expanded_name().split(",")) & declared)
+        hit = sorted(declared_pin_hits(net, declared, selected_by_cluster))
         if not hit:
             continue
         if len(hit) > 1:
@@ -4620,7 +4321,7 @@ def _pin_source_cell_net_names(
     tap: kdb.Region,
     metals: list[kdb.Region],
     cell_names: frozenset[str],
-) -> tuple[set[str], list[str]]:
+) -> tuple[set[str], list[str], dict[int, set[str]]]:
     """Resolve every drawn pin-name label physically located inside an
     instance of one of ``cell_names`` -- anywhere in ``top_cell``'s
     hierarchy, at any depth -- to the actual extracted net at that exact
@@ -4667,7 +4368,8 @@ def _pin_source_cell_net_names(
     (issue #291's own below-top-label heuristic demotes them for exactly
     this reason).
 
-    Returns ``(promoted_names, unresolved_labels)``: ``promoted_names`` is
+    Returns ``(promoted_names, unresolved_labels, selected_by_cluster)``:
+    ``promoted_names`` is
     the set of ``Net.name`` values reached this way (a name that also
     happens to carry other, unrelated joined labels is still kept whole --
     ``_reconcile_top_pins``'s keep-list matches on the full name, same as
@@ -4676,10 +4378,13 @@ def _pin_source_cell_net_names(
     (a label drawn with no underlying drawn shape, or one erased by a
     black-box/abstract-cell mask), sorted and de-duplicated, for the
     caller's own warning -- mirroring ``def_pins``'s "matched no promoted
-    net" report.
+    net" report; ``selected_by_cluster`` maps each reached top-circuit net's
+    ``Net.cluster_id`` to the label texts that reached it (issue #8807), the
+    per-conductor identity the declared-pin passes use instead of the joined
+    name (:mod:`klayout_tools.extract_pin_source`).
 
     Empty ``cell_names`` -- and thus the whole ``pin_source_cells``
-    reconciliation this feeds -- returns ``(set(), [])`` (a no-op keep-list,
+    reconciliation this feeds -- returns ``(set(), [], {})`` (a no-op keep-list,
     meaning "demote everything"), never called by
     :func:`_extract_netlist` for a ``None`` ``pin_source_cells`` in the
     first place (byte-identical-default invariant, same as every other
@@ -4688,12 +4393,13 @@ def _pin_source_cell_net_names(
     import klayout.db as kdb
 
     if not cell_names:
-        return set(), []
+        return set(), [], {}
 
     probe_targets = _label_probe_targets(deck, poly, nwell, tap, metals)
 
     promoted_names: set[str] = set()
     unresolved_labels: set[str] = set()
+    selected_by_cluster: dict[int, set[str]] = {}
     for layer_pair, probe_regions in probe_targets:
         if layer_pair is None:
             continue
@@ -4714,11 +4420,14 @@ def _pin_source_cell_net_names(
                         break
                 if net is not None and net.name:
                     promoted_names.add(net.name)
+                    note_selected_label(
+                        selected_by_cluster, net, text_string, top_cell.name
+                    )
                 else:
                     unresolved_labels.add(text_string)
             iterator.next()
 
-    return promoted_names, sorted(unresolved_labels)
+    return promoted_names, sorted(unresolved_labels), selected_by_cluster
 
 
 def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
@@ -4915,36 +4624,6 @@ def _recognised_capacitor_top_regions(
     return regions
 
 
-def _purge_truly_floating_nets(netlist: kdb.Netlist) -> None:
-    """Remove every net, on every circuit, that has **no** pin, **no**
-    device terminal, and **no** subcircuit pin -- and nothing else (issue
-    #620's ``--abstract-cells`` purge path).
-
-    Unlike ``Netlist.purge()`` (and the ``_purge_preserving_named_nets``
-    rescue built on top of it), this never removes a circuit or a
-    ``SubCircuit`` instance, and never removes a net that carries *any*
-    connection at all, regardless of whether that connection eventually
-    leads to a real ``kdb.Device`` anywhere in the hierarchy. See the call
-    site's comment (in :func:`_extract_netlist`) for why that distinction
-    matters once a black-box abstraction -- which is, by definition,
-    device-free -- is in the netlist: ``Netlist.purge()`` judges an entire
-    subcircuit chain "unused" (and deletes the circuit, the ``SubCircuit``
-    instance, and the parent net it was wired to) whenever that chain is not
-    transitively connected to a real device, which is *always* true for a
-    pure black-box instance.
-    """
-    for circuit in netlist.each_circuit():
-        floating = [
-            net
-            for net in circuit.each_net()
-            if net.pin_count() == 0
-            and net.terminal_count() == 0
-            and net.subcircuit_pin_count() == 0
-        ]
-        for net in floating:
-            circuit.remove_net(net)
-
-
 def _dotted_rename_display(name: str) -> str:
     """:func:`spice_safe_net_name`'s reporting spelling with its ``.`` ->
     ``_`` rewrite (issue #2145) deliberately *left out* -- the only correct
@@ -5006,54 +4685,6 @@ def _dotted_rename_warnings(renames: list[tuple[str, str, str]]) -> list[str]:
         "output all use the renamed spelling, and so must "
         "--critical-net/--distributed-rc/--mom-net/--mom-rlc-net"
     ]
-
-
-def _remap_def_net_connections(
-    def_net_connections: Mapping[str, Sequence[tuple[str, str]]] | None,
-    renames: list[tuple[str, str, str]],
-) -> Mapping[str, Sequence[tuple[str, str]]] | None:
-    """Re-key ``def_net_connections`` through the extractor's own dotted-net
-    rename (issue #2903).
-
-    :func:`_rewrite_dotted_net_names` renames ``a.b`` to ``a_b`` (or a
-    collision-suffixed ``a_b_1``) on the live net, so the SPEF writer sees the
-    renamed spelling while the DEF's own keys stay dotted. Using the rename's
-    actual ``before -> after`` triples (not a context-free ``.`` -> ``_``)
-    keeps collision outcomes identical. ``None`` / no renames return the
-    input unchanged, so dot-free runs are byte-identical.
-    """
-    if not def_net_connections or not renames:
-        return def_net_connections
-    after_by_before: dict[str, str] = {}
-    for _circuit, before, after in renames:
-        after_by_before.setdefault(before, after)
-    targets = set(after_by_before.values())
-
-    def remap_key(key: str) -> str:
-        return (
-            _renamed_def_name(after_by_before[key], key)
-            if key in after_by_before
-            else key
-        )
-
-    # Keep the observed net's DEF spelling, instance pins and port pins together.
-    # An absent DEF net with the same normalized spelling has no layout island.
-    remapped = {
-        remap_key(key): pins
-        for key, pins in def_net_connections.items()
-        if key in after_by_before or key not in targets
-    }
-    port_pins = getattr(def_net_connections, "port_pins", None)
-    if port_pins is None:
-        return remapped
-    return DefNetConnections(
-        {net: tuple(pins) for net, pins in remapped.items()},
-        {
-            remap_key(key): pins
-            for key, pins in port_pins.items()
-            if key in after_by_before or key not in targets
-        },
-    )
 
 
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
@@ -5411,10 +5042,16 @@ def _apply_declared_pins(
     top_name: str,
     declared_pins: frozenset[str],
     warnings: list[str],
+    *,
+    report_duplicates: bool = True,
 ) -> None:
     """Issue #514 declared-interface reconciliation: demote every promoted
     top-circuit pin whose net carries no declared name, appending the
-    resulting ``warnings``. Shared by the planar and FinFET extractors."""
+    resulting ``warnings``. Shared by the planar and FinFET extractors.
+
+    ``report_duplicates=False`` withholds the issue #2000 duplicate-name
+    warning: ``pin_source_cells`` demotes further after this pass, so
+    :func:`_extract_netlist` reports it once that has run (issue #8807)."""
     top_circuit = netlist.circuit_by_name(top_name)
     promoted_names: set[str] = set()
     if top_circuit is not None:
@@ -5461,21 +5098,9 @@ def _apply_declared_pins(
     # either is unsafe), so `pin_count` can exceed `len(declared_pins)`
     # with no other signal short of diffing the written `.SUBCKT` port
     # list -- surface it explicitly instead.
-    duplicated_declared_pins = _duplicated_declared_pin_names(
-        netlist, top_name, declared_pins
-    )
-    if duplicated_declared_pins:
-        joined = ", ".join(duplicated_declared_pins)
-        count = len(duplicated_declared_pins)
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} declared pin name{plural} (--pins / "
-            f"layout.declared_pins) each matched 2+ physically "
-            f"disconnected nets in the layout: {joined} -- every "
-            f"matching net is kept promoted (demoting one would risk "
-            f"hiding a genuine split-net connectivity defect from a "
-            f"downstream `klt lvs` reference netlist), so pin_count can "
-            f"exceed the declared set's size -- issue #2000"
+    if report_duplicates:
+        warnings.extend(
+            duplicate_pin_warnings(netlist, top_name, declared_pins, kind="declared")
         )
 
 
@@ -6585,23 +6210,7 @@ def _extract_netlist(
                 "terminal drawn cannot be recognised"
             )
 
-        diode_marker = _region(layout, top_cell, diode.marker)
-        anode_region = _diode_terminal_region(
-            layout,
-            top_cell,
-            diode_marker,
-            diode.anode,
-            diode.anode_requires,
-            diode.anode_excludes,
-        )
-        cathode_region = _diode_terminal_region(
-            layout,
-            top_cell,
-            diode_marker,
-            diode.cathode,
-            diode.cathode_requires,
-            diode.cathode_excludes,
-        )
+        anode_region, cathode_region = diode_junction_regions(layout, top_cell, diode)
 
         # Dummy-device suppression (issue #295, extended to resistors and
         # bipolars in #462, to diodes here): count and cut whole recognised
@@ -6878,12 +6487,17 @@ def _extract_netlist(
         l2n, deck, inductors, metals, metal_labels, nwell, isolation_islands
     )
 
-    # Drawn resistors: `R` the recognised segment, `C` the contacted head
-    # region (the conductor it was cut from, already in the graph below). The
-    # body is never `connect`ed: that is what stops it being a short. `W` is
-    # the substrate placeholder, or an inside-well entry's well (#8355).
+    # Drawn resistors (`R` segment, `C` head, `W` substrate or well; `R` is
+    # never `connect`ed) and inside-well taps for resistors/MOS bodies (#8896).
     resistor_wells = register_resistor_wells(
-        l2n, layout, top_cell, deck, contact, flavour_body, (r[0] for r in resistors)
+        l2n,
+        layout,
+        top_cell,
+        deck,
+        contact,
+        flavour_body,
+        resistors,
+        diode_wells=(d.cathode_well for d, _, _ in diode_regions if d.cathode_well),
     )
     for index, (spec, body, terminal, split) in enumerate(resistors):
         l2n.register(body, f"res{index}_body")
@@ -7098,31 +6712,7 @@ def _extract_netlist(
             l2n.connect(bipolar_substrate, bipolar_substrate_layer)
             l2n.connect(bipolar_substrate_layer, contact)
 
-    # Diode terminal connectivity (issue #542), derived from each terminal's
-    # declared layer rather than configured separately per entry -- see
-    # `DiodeDevice`'s docstring:
-    #
-    # - a terminal drawn on the deck's own `nwell` shares that well's net
-    #   identity (its region is always a marker-scoped subset of `nwell`),
-    #   so a well tap/label elsewhere in this function names it -- the same
-    #   wiring the bipolar base gets above;
-    # - a substrate-formed terminal (declared `None`) joins the deck's
-    #   `substrate_net` global, like the collector-less bipolar collector
-    #   and `nfet_body`;
-    # - any other terminal layer is a diffusion, so it joins `contact` and
-    #   picks its net up from ordinary contact/metal routing -- the same
-    #   wiring the bipolar emitter gets above.
-    for diode, anode_region, cathode_region in diode_regions:
-        for terminal_layer, terminal_region in (
-            (diode.anode, anode_region),
-            (diode.cathode, cathode_region),
-        ):
-            if terminal_layer is None:
-                l2n.connect_global(terminal_region, deck.substrate_net)
-            elif terminal_layer == deck.nwell:
-                l2n.connect(terminal_region, nwell)
-            else:
-                l2n.connect(terminal_region, contact)
+    connect_diode_terminals(l2n, diode_regions, deck, contact, nwell, resistor_wells)
 
     try:
         _extract_connected_netlist(l2n, join_same_named_nets)
@@ -7372,8 +6962,16 @@ def _extract_netlist(
     # (itself a comma-separated list) cannot even spell as a single entry.
     # Matching on any component label instead makes a hand-declared pin list
     # robust to a *future* extra label landing on the same net, too.
+    # Issue #8807: with `pin_source_cells` the duplicate-name check waits for
+    # that pass's own demotion and selected-label identity (below).
     if declared_pins is not None:
-        _apply_declared_pins(netlist, top_cell.name, declared_pins, warnings)
+        _apply_declared_pins(
+            netlist,
+            top_cell.name,
+            declared_pins,
+            warnings,
+            report_duplicates=pin_source_cells is None,
+        )
 
     # `None` unless `def_pins` was given (issue #2473's `def_pin_promotion`
     # response block, assembled inside the pass below).
@@ -7473,21 +7071,11 @@ def _extract_netlist(
 
         # Issue #2000: same duplicate-match diagnostic as `declared_pins`'s
         # own pass above, for `--def-pins` -- see
-        # `_duplicated_declared_pin_names`'s docstring.
-        duplicated_def_pins = _duplicated_declared_pin_names(
-            netlist, top_cell.name, def_pins
-        )
-        if duplicated_def_pins:
-            joined = ", ".join(duplicated_def_pins)
-            count = len(duplicated_def_pins)
-            plural = "s" if count != 1 else ""
-            warnings.append(
-                f"{count} declared DEF PINS name{plural} (--def-pins) each "
-                f"matched 2+ physically disconnected nets in the layout: "
-                f"{joined} -- every matching net is kept promoted (demoting "
-                f"one would risk hiding a genuine split-net connectivity "
-                f"defect from a downstream `klt lvs` reference netlist), so "
-                f"pin_count can exceed the declared set's size -- issue #2000"
+        # `duplicated_declared_pin_names`'s docstring. Deferred past the
+        # `pin_source_cells` pass when that is given (issue #8807).
+        if pin_source_cells is None:
+            warnings.extend(
+                duplicate_pin_warnings(netlist, top_cell.name, def_pins, kind="def")
             )
 
     # Issue #1513: `pin_source_cells`'s own probe-based declared-pin
@@ -7505,6 +7093,13 @@ def _extract_netlist(
     # after `declared_pins`'s and `def_pins`'s own passes (when given), so
     # it can only further restrict -- it never re-promotes a net either of
     # those already kept internal.
+    #
+    # Issue #8807: that pass decides which nets are pins by the labels drawn in
+    # `pin_source_cells`, so the declared-pin identity of a surviving net
+    # (duplicate-name check here, `rename_declared_pins` below) follows those
+    # same labels (`selected_by_cluster`) rather than every label joined onto
+    # the net, which includes non-pin labels of non-abstracted child cells.
+    selected_by_cluster: dict[int, set[str]] | None = None
     if pin_source_cells is not None:
         top_circuit = netlist.circuit_by_name(top_cell.name)
         promoted_names = set()
@@ -7514,10 +7109,12 @@ def _extract_netlist(
                 if pin_net is not None and pin_net.name:
                     promoted_names.add(pin_net.name)
 
-        pin_source_promoted_names, pin_source_unresolved_labels = (
-            _pin_source_cell_net_names(
-                l2n, layout, top_cell, deck, poly, nwell, tap, metals, pin_source_cells
-            )
+        (
+            pin_source_promoted_names,
+            pin_source_unresolved_labels,
+            selected_by_cluster,
+        ) = _pin_source_cell_net_names(
+            l2n, layout, top_cell, deck, poly, nwell, tap, metals, pin_source_cells
         )
 
         non_matching_pin_source = promoted_names - pin_source_promoted_names
@@ -7566,6 +7163,27 @@ def _extract_netlist(
                 "set, never re-promote a net an earlier pass already "
                 "demoted"
             )
+
+        # The issue #2000 duplicate-name checks the `declared_pins`/`def_pins`
+        # passes above withheld: only the pins that survived this pass count.
+        warnings.extend(
+            duplicate_pin_warnings(
+                netlist,
+                top_cell.name,
+                declared_pins,
+                kind="declared",
+                selected_by_cluster=selected_by_cluster,
+            )
+        )
+        warnings.extend(
+            duplicate_pin_warnings(
+                netlist,
+                top_cell.name,
+                def_pins,
+                kind="def",
+                selected_by_cluster=selected_by_cluster,
+            )
+        )
 
     # Issue #1385: the final, cause-agnostic check -- after every promotion
     # and demotion pass above (`make_top_level_pins()`, `--top-cell-pins`,
@@ -7639,6 +7257,7 @@ def _extract_netlist(
         def_pins,
         enabled=rename_declared_pins or tie_declared_pins,
         tie=tie_declared_pins,
+        selected_by_cluster=selected_by_cluster,
     )
     warnings.extend(declared_pin_rename_prose)
 

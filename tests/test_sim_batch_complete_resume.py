@@ -85,7 +85,7 @@ class _Fleet:
         return len(_launches(self.runner))
 
 
-def _mc_request(tmp_path, name="req", seed=42, n=30):
+def _mc_request(tmp_path, name="req", seed=42, n=30, host_default=False):
     _write_body(tmp_path)
     request = _batch_request(
         tmp_path,
@@ -93,6 +93,8 @@ def _mc_request(tmp_path, name="req", seed=42, n=30):
         measurements=[{"name": "vout", "expr": "v(out)", "reduce": "max"}],
     )
     request["batch"].update(max_units_per_job=5, max_concurrent_jobs=1)
+    if host_default:
+        del request["backend"]
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(request))
     return str(path)
@@ -112,14 +114,29 @@ def _job_ids(report):
     )
 
 
-def _complete_run(tmp_path, monkeypatch, *, fail=False, prepare=None):
+def _complete_run(
+    tmp_path,
+    monkeypatch,
+    *,
+    fail=False,
+    prepare=None,
+    host_default=False,
+    resume=True,
+):
     fleet = _Fleet(monkeypatch)
     fleet.fail_status = fail
-    path = _mc_request(tmp_path)
+    path = _mc_request(tmp_path, host_default=host_default)
     if prepare is not None:
         prepare()  # after the request writes body.spice
+    if host_default:
+        monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+
+        def no_local_sweep(*args, **kwargs):
+            raise AssertionError("the local backend must not be reached")
+
+        monkeypatch.setitem(sim._BACKENDS, "local", no_local_sweep)
     artifacts = tmp_path / "artifacts"
-    first = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    first = sim.run_sim(path, artifacts_dir=str(artifacts), resume=resume)
     assert len(fleet.uploads) == 6
     return fleet, path, artifacts, first
 
@@ -148,6 +165,37 @@ def test_completed_run_is_rereported_offline_with_nothing_submitted(
     assert "reused all 30 unit(s) of a completed run" in capsys.readouterr().err
     # Still re-reportable on the next pass.
     assert (artifacts / sim_batch_complete.COMPLETE_FILENAME).exists()
+
+
+@pytest.mark.parametrize("first_resume", [False, True], ids=["fresh", "resumable"])
+def test_completed_run_is_rereported_under_a_batch_host_default(
+    tmp_path, monkeypatch, capsys, first_resume
+):
+    """Issue #8915: with only `$KLT_SIM_BACKEND=batch` selecting the backend,
+    the completion record keeps the resume on `batch` -- the finished run is
+    re-reported with nothing submitted, never re-run on the submitting host.
+    The first run goes to the fleet whether or not it carries `--resume`: a
+    first run with nothing to resume is a fresh dispatch (issue #8949), so a
+    sweep can opt in up front and still be re-reported from the record."""
+    fleet, path, artifacts, first = _complete_run(
+        tmp_path, monkeypatch, host_default=True, resume=first_resume
+    )
+    launches = fleet.launches()
+    fleet.uploads.clear()
+    fleet.offline = True
+
+    second = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+
+    assert second["environment"]["backend"] == {
+        "resolved": "batch",
+        "source": "env",
+        "requested": "batch",
+    }
+    assert fleet.uploads == [] and fleet.launches() == launches
+    assert second["status"] == first["status"] == "pass"
+    assert second["environment"]["resume"]["resumed_corners"] == 30
+    assert _seeds(second) == _seeds(first)
+    assert "reused all 30 unit(s) of a completed run" in capsys.readouterr().err
 
 
 def test_changed_seed_is_refused_before_any_submit(tmp_path, monkeypatch):

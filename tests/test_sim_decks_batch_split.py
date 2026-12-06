@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock
 
@@ -22,6 +23,7 @@ from test_sim_decks import (
     write_request,
     write_stub_engine,
 )
+from test_sim_decks_batch_feature_gate import PROBE, PROBE_ID, _predating
 
 
 class _MultiFleet(_FakeFleet):
@@ -138,20 +140,139 @@ def test_single_deck_with_cap_one_job(tmp_path, monkeypatch):
 def test_failed_shard_keeps_other_shards(tmp_path, monkeypatch):
     fleet = _install_and_fleet(monkeypatch)
     real_submit = fleet.submit
-    calls = []
 
     def submit(config, job_id, spec, **kw):
-        calls.append(job_id)
-        if len(calls) == 2:
+        if _staged_ids(spec) == ["d0", "d1"]:
             raise sb.BatchError("boom", code="batch_submit_failed")
         real_submit(config, job_id, spec, **kw)
 
     monkeypatch.setattr(sb, "submit_job", submit)
-    report = _run(tmp_path, _request(tmp_path, count=4), max_units_per_job=2)
+    request = _request(tmp_path, count=4, max_units_per_job=2, max_concurrent_jobs=1)
+    report = _run(tmp_path, request)
     statuses = [u["status"] for u in report["units"]]
-    assert statuses[:2] == ["pass", "pass"] and statuses[2:] == ["error", "error"]
+    assert statuses == ["error", "error", "pass", "pass"]
     shards = report["environment"]["remote"]["shards"]
-    assert [s["state"] for s in shards] == ["collected", "failed"]
+    assert [s["state"] for s in shards] == ["failed", "collected"]
+
+
+@pytest.mark.parametrize(
+    ("state", "exit_code", "runner_code", "expected_jobs"),
+    [
+        ("failed", "87", sb.BATCH_RUNNER_MISMATCH_CODE, 2),
+        ("failed", "87", sb.BATCH_RUNNER_UNKNOWN_CODE, 5),
+        ("failed", "1", None, 5),
+        ("timeout", "124", None, 5),
+    ],
+)
+def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
+    tmp_path, monkeypatch, state, exit_code, runner_code, expected_jobs
+):
+    fleet = _MultiFleet({"state": state, "exit_code": exit_code})
+    _install(monkeypatch, fleet)
+    submit = Mock(wraps=fleet.submit)
+    first_wave = Barrier(2, timeout=10)
+
+    def launch(config, job_id, **kwargs):
+        if _staged_ids(fleet.specs[job_id])[0] in ("d0", "d1"):
+            first_wave.wait()
+
+    remedy = 'use uvx --from "klayout-tools==0.9.*" klt sim'
+
+    def collect(config, job_id, local_dir, **kwargs):
+        if runner_code is None:
+            return
+        envelope = {"command": "sim", "code": runner_code, "message": remedy}
+        (Path(local_dir) / sb.BATCH_REPORT_FILENAME).write_text(
+            json.dumps({"schema_version": 1, "error": envelope})
+        )
+
+    launch_spy = Mock(wraps=launch)
+    monkeypatch.setattr(sb, "submit_job", submit)
+    monkeypatch.setattr(sb, "launch_job", launch_spy)
+    monkeypatch.setattr(sb, "collect_outputs", collect)
+    request = _request(tmp_path, max_units_per_job=1, max_concurrent_jobs=2)
+    report = _run(tmp_path, request)
+
+    assert submit.call_count == launch_spy.call_count == expected_jobs
+    shards = report["environment"]["remote"]["shards"]
+    submitted = {c.args[1] for c in submit.call_args_list}
+    assert submitted == {s["job_id"] for s in shards[:expected_jobs]}
+    assert submitted == {c.args[1] for c in launch_spy.call_args_list}
+    assert report["status"] == "error" and report["errored"] == 5
+    assert [u["id"] for u in report["units"]] == [f"d{i}" for i in range(5)]
+    assert all(s["state"] == "failed" for s in shards)
+    diagnostics = [u["diagnostics"][0] for u in report["units"]]
+    assert all(d.get("runner_code") == runner_code for d in diagnostics[:expected_jobs])
+    map_path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    entries = json.loads(map_path.read_text())["shards"]
+    for shard, entry, diagnostic in zip(
+        shards[expected_jobs:],
+        entries[expected_jobs:],
+        diagnostics[expected_jobs:],
+        strict=True,
+    ):
+        assert entry["job_id"] == shard["job_id"] and entry["state"] == "failed"
+        assert entry["submitted_at"] is None and entry["launched_at"] is None
+        assert diagnostic["code"] == sb.BATCH_RUNNER_MISMATCH_CODE
+        assert any(job_id in diagnostic["message"] for job_id in submitted)
+        assert remedy in diagnostic["message"]
+
+    if expected_jobs < len(shards):
+        # A held shard has no remote job. Reattaching should recover the same
+        # explanation from the map, even when only collecting finished work.
+        def read_status(config, job_id, runner):
+            assert job_id in submitted
+            return fleet.status
+
+        monkeypatch.setattr(sb, "_read_status", read_status)
+        attached = _run(
+            tmp_path, request, attach_job_id=str(map_path), collect_partial=True
+        )
+        assert attached["units"] == report["units"]
+        assert attached["environment"]["remote"]["shards"] == shards
+
+
+def _probe_split_request(tmp_path) -> dict:
+    """Every unit uses the #9032 probe feature, under ``warn``."""
+    request = _request(tmp_path, count=4, max_units_per_job=2)
+    for index, deck in enumerate(request["decks"]):
+        deck["id"] = f"{PROBE_ID}_{index}"
+    request["batch"]["runner_version_check"] = "warn"
+    return request
+
+
+def test_split_report_keeps_the_prelaunch_diagnostic(tmp_path, monkeypatch):
+    """Issue #9032: every slice is a submit, so the pre-launch ``warn``
+    diagnostic a collected slice carries rides the merged report."""
+    _predating(monkeypatch)
+    _install_and_fleet(monkeypatch)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    assert report["environment"]["remote"]["shard_count"] == 2
+    (diagnostic,) = report["diagnostics"]
+    assert diagnostic["code"] == sb.BATCH_RUNNER_FEATURE_PREDATED_CODE
+    assert diagnostic["source"] == "manifest"
+    assert diagnostic["features"] == [PROBE]
+
+
+def test_failed_first_slice_does_not_drop_the_prelaunch_diagnostic(
+    tmp_path, monkeypatch
+):
+    """A slice that failed before collection carries none; the merged report
+    keeps the first slice's that does, as it does the pool diagnostic."""
+    _predating(monkeypatch)
+    fleet = _install_and_fleet(monkeypatch)
+    real_submit = fleet.submit
+
+    def submit(config, job_id, spec, **kw):
+        if _staged_ids(spec)[0] == f"{PROBE_ID}_0":
+            raise sb.BatchError("boom", code="batch_submit_failed")
+        real_submit(config, job_id, spec, **kw)
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    shards = report["environment"]["remote"]["shards"]
+    assert [s["state"] for s in shards] == ["failed", "collected"]
+    assert report["diagnostics"][0]["source"] == "manifest"
 
 
 def _submit_split(tmp_path, monkeypatch, count=4):

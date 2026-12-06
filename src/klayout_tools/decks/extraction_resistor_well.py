@@ -12,8 +12,9 @@ conductor is cut into heads:
   ``AND(tap_requires) AND layer - OR(tap_excludes)`` read from the drawn
   layers, less every tap shape touching a ``tap_not_interacting`` layer (a
   gated diffusion is a MOS source/channel/drain, never a tap). The tap
-  joins ``contact``. The well is set up only when an inside body was
-  recognised, so a layout without one keeps its nets.
+  joins ``contact``. The well is set up only when an inside body or a MOS
+  flavour body on the same well layer (#8896) was extracted, so a layout
+  with neither keeps its nets.
 
 A body crossing the well boundary passes neither test, so an outside/inside
 sibling pair extracts no device for it. A plain ``excludes`` subtraction

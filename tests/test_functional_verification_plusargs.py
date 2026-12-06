@@ -128,12 +128,8 @@ def test_a_longer_name_that_contains_the_reserved_one_is_fine(tmp_path, monkeypa
     assert report["environment"]["plusargs"] == ["+klt_init_seed_extra=1"]
 
 
-@SKIP_NO_COCOTB
 @SKIP_NO_ICARUS
-def test_verilog_bench_path_keeps_no_reservation(tmp_path):
-    """Decision from the curation: the Verilog-bench path has no reserved
-    names (`options.initial_state` is refused there), so `+klt_init_seed`
-    stays an ordinary bench plusarg on that path."""
+def test_unseeded_verilog_bench_accepts_seed_plusarg_on_run_and_check(tmp_path):
     for entry in EXAMPLE_DIR.iterdir():
         shutil.copy(entry, tmp_path / entry.name)
     request_path = tmp_path / "request-rtl.json"
@@ -142,9 +138,21 @@ def test_verilog_bench_path_keeps_no_reservation(tmp_path):
     request_path.write_text(json.dumps(doc))
 
     report = run_functional_verification(str(request_path))
-
     assert report["status"] == "pass"
     assert report["environment"]["plusargs"] == ["+klt_init_seed=5"]
+    report_path = tmp_path / "fv.json"
+    report_path.write_text(json.dumps(report))
+    checked = check_functional_verification_report(str(report_path), str(request_path))
+    assert checked["status"] == "match"
+
+    doc["options"] = {
+        "initial_state": {"mode": "random", "seeds": [1], "netlist": "and2.v"}
+    }
+    request_path.write_text(json.dumps(doc))
+    with pytest.raises(
+        FunctionalVerificationError, match="klt-reserved name 'klt_init_seed'"
+    ):
+        check_functional_verification_report(str(report_path), str(request_path))
 
 
 # -- forwarding and the echo --------------------------------------------------

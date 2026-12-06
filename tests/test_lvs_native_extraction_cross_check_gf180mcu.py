@@ -70,10 +70,9 @@ executed).**
   two-term fit (`area_cap_f_um2=1.99e-15`, `perim_cap_f_um=2.383e-16`,
   issue #512's own perimeter-term refinement) -- the exact same class of
   disagreement issue #869 found for sky130's `cap_mim`/`cap_mim_m4`.
-- `BJT.3` (the generic `bjt` bipolar) and both diodes
+- `BJT.3` (the generic `bjt` bipolar) and the two 6V PN diodes
   (`gf180mcu_fd_pr__diode_nd2ps_06v0`, `...diode_pd2nw_06v0`): **deferred**
-  -- see each deferral test's own docstring below for the specific
-  investigated reason (an exact-geometry vertical-BJT device family for the
+  -- see the tests below (an exact-geometry vertical-BJT device family for the
   bipolar, a topologically different terminal definition -- an `LVPWELL`/
   well-tap region the compiled deck's own simpler recognition does not draw
   at all -- for the diodes).
@@ -761,6 +760,7 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "BJT.3",  # deferred (investigated)
         "gf180mcu_fd_pr__diode_nd2ps_06v0",  # deferred (investigated)
         "gf180mcu_fd_pr__diode_pd2nw_06v0",  # deferred (investigated)
+        "sc_diode",  # test_extract_gf180mcu_sc_diode.py
     }
 )
 

@@ -27,6 +27,10 @@ parsed YAML (`yaml.safe_load`; pyyaml is a runtime dependency): its pins
 must equal the action's input defaults, it must be the only `ciel enable`
 site outside the composite action, and its `pdks-ciel-...` cache key must
 fold in every payload input, carry no `restore-keys` and save only on main.
+
+The same job runs the klayout-runset LVS suites (issue #9030), so its pytest
+step must list them, its no-skip guard must still read the log they land in,
+and its gf180mcu library list must carry every `libs.ref` library they read.
 """
 
 from __future__ import annotations
@@ -88,6 +92,19 @@ CROSS_CHECK_RESTORE_STEP = "pdk-cache"
 CROSS_CHECK_DERIVED_KEY = "${{ steps.pdk-key.outputs.key }}"
 SAVE_ON_MAIN_GUARD = "github.ref == 'refs/heads/main'"
 
+#: The klayout-runset LVS suites the cross-check job runs next to its
+#: native-deck files (issue #9030). Both skip without the `klayout` binary,
+#: which no other PDK-provisioning job installs.
+CROSS_CHECK_RUNSET_SUITES = (
+    "tests/test_lvs_runset_name_binding.py",
+    "tests/test_lvs_runset_abstract.py",
+)
+CROSS_CHECK_PYTEST_STEP = "Run the native-deck cross-check tests"
+CROSS_CHECK_NO_SKIP_STEP = "Assert the cross-checks actually ran (no silent skip)"
+#: Both forms a `-rs` pytest log reports a skip in: the summary entry and the
+#: tally. Must stay equal to the guard's own grep in ci.yml.
+SKIPPED_LOG_FORMS = r"^SKIPPED \[|[0-9]+ skipped"
+
 
 def _read(path: Path) -> str:
     return path.read_text()
@@ -105,6 +122,17 @@ def _step(job: dict, step_id: str) -> dict:
     matches = [step for step in job["steps"] if step.get("id") == step_id]
     assert len(matches) == 1, f"expected exactly one step id: {step_id}"
     return matches[0]
+
+
+def _step_by_name(job: dict, name: str) -> dict:
+    matches = [step for step in job["steps"] if step.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one step named: {name}"
+    return matches[0]
+
+
+def _pytest_files(run: str) -> set[str]:
+    """Every test file a pytest invocation names, node ids reduced to files."""
+    return {node.split("::", 1)[0] for node in re.findall(r"\btests/\S+", run)}
 
 
 def _pdk_store_cache_steps(job: dict, uses_prefix: str) -> list[dict]:
@@ -379,3 +407,48 @@ def test_cross_check_pdk_cache_has_no_restore_keys_and_saves_only_on_main() -> N
     for step in saves:
         assert SAVE_ON_MAIN_GUARD in str(step.get("if")), step.get("if")
     assert _pdk_store_cache_steps(job, "actions/cache@") == []
+
+
+def test_cross_check_job_runs_the_klayout_runset_suites() -> None:
+    """Issue #9030. Both suites skip without the `klayout` binary and the
+    `test` job has none (the wheel ships no CLI), so a suite missing from
+    this step is collected-and-skipped on every leg while every job stays
+    green -- how a red name-binding test reached main unnoticed."""
+    run = _step_by_name(_cross_check_job(), CROSS_CHECK_PYTEST_STEP)["run"]
+    missing = set(CROSS_CHECK_RUNSET_SUITES) - _pytest_files(run)
+    assert not missing, (
+        f"Add to the {CROSS_CHECK_JOB} job's `{CROSS_CHECK_PYTEST_STEP}` step: "
+        f"{sorted(missing)}"
+    )
+
+
+def test_cross_check_no_skip_guard_reads_the_pytest_log() -> None:
+    """The runset suites have no step of their own: the job's no-skip guard
+    is the only thing turning their skip into a red job, so it must keep
+    reading the log the pytest step writes and keep matching both skip
+    forms."""
+    job = _cross_check_job()
+    logs = re.findall(
+        r"\|\s*tee\s+(\S+\.log)", _step_by_name(job, CROSS_CHECK_PYTEST_STEP)["run"]
+    )
+    guard = _step_by_name(job, CROSS_CHECK_NO_SKIP_STEP)["run"]
+    assert len(logs) == 1, f"pytest step must tee exactly one log, found {logs}"
+    assert logs[0] in guard, f"guard no longer reads {logs[0]}"
+    assert SKIPPED_LOG_FORMS in guard, "guard no longer matches both skip forms"
+
+
+def test_cross_check_gf180mcu_libs_cover_the_runset_suites_library() -> None:
+    """`_foundry()` in test_lvs_runset_abstract.py resolves `libs.ref/<lib>`
+    itself and skips when the library is absent, so every library the runset
+    suites name has to be in the job's GF180MCU_LIBS or they skip in CI."""
+    named = {
+        library
+        for suite in CROSS_CHECK_RUNSET_SUITES
+        for library in re.findall(
+            r"libs\.ref/([A-Za-z0-9_]+)", _read(REPO_ROOT / suite)
+        )
+    }
+    assert named, "the runset suites name no libs.ref library"
+    libs = set(_cross_check_job()["env"]["GF180MCU_LIBS"].split())
+    missing = named - libs
+    assert not missing, f"Add to {CROSS_CHECK_JOB}'s GF180MCU_LIBS: {sorted(missing)}"

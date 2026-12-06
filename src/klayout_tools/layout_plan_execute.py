@@ -106,11 +106,8 @@ description alone):
    silently drop... let the caller judge it benign"). Only BJT ``C`` is
    still such a terminal; MOS ``B`` was too until #5546 bound it
    group-level -- see :func:`~klayout_tools.layout_plan_body_nets.bind_body_nets`.
-6. **No ``klt`` CLI subcommand is added this phase**, mirroring Phase B's
-   own decision and for the same reason: :func:`execute_layout_plan`/
-   :func:`execute_layout_plan_document` are a complete library surface, and
-   there is no clear win yet over calling this module directly from a larger
-   pipeline. Revisit once a real caller wants a shell-level entry point.
+6. **Shell surface.** The ``klt layout-plan execute`` handler (``run_execute``)
+   passes the decoded JSON request to :func:`execute_layout_plan_document`.
 7. **Routing layer/width**: Phase B's merged schema has no ``routing``
    field. This module accepts an optional, additive ``request.routing``
    field -- ``layer_role``/``width_um``, defaulting to
@@ -163,14 +160,16 @@ description alone):
    :data:`_GENERIC_PRIMITIVE_DEVICE_CLASSES`), is silently skipped --
    "cannot determine" is deliberately not treated as "confirmed mismatch."
 
-**Exit-code trichotomy** (per the issue's acceptance criteria): this module
-raises :class:`LayoutPlanExecuteError` for every application-error condition
-(exit 1) -- an unresolvable generation/PDK/placement failure. There is no
-usage-error tier here (exit 2 is reserved for a future CLI's own argparse
-layer, per the issue; this phase adds none). Partial success (exit 3 --
-placed, but ``unrouted_nets``/``unmapped_netlist_nets`` non-empty) is not an
-exception at all -- it is a normal, successful return value; call
-:func:`partial_success`/:func:`exit_code_for` on the response to decide.
+**Exit codes.** Argparse exits with 2 for an omitted request argument or
+unsupported ``--format``. The CLI handler returns 1 if it cannot read or parse
+the request file. Given the decoded request, :func:`execute_layout_plan_document`
+raises :class:`klayout_tools.layout_plan.LayoutPlanError` for validation failures
+(including its subclass ``LayoutPlanUsageError``) and :class:`LayoutPlanExecuteError`
+for execution failures. The handler reports either exception as exit 1.
+When the library returns a response, the handler prints a text summary by default or the
+full response with ``--format json``, then returns :func:`exit_code_for`.
+This is 3 when ``unrouted_nets`` or ``unmapped_netlist_nets`` is non-empty
+(:func:`partial_success`), and 0 otherwise.
 """
 
 from __future__ import annotations
@@ -269,8 +268,7 @@ class LayoutPlanExecuteError(Exception):
     entry with no reachable placement (no ``rows[]`` entry and no resolvable
     ``abutment[]`` chain), a ``diff_pair`` group whose declared devices are
     not electrically distinct legs (#5765), or a ``gen_compose.compose()``
-    failure. Exit code 1 -- see the module docstring's "Exit-code
-    trichotomy" note.
+    failure. The CLI reports this as exit 1.
     """
 
 
@@ -285,12 +283,10 @@ def partial_success(response: dict[str, Any]) -> bool:
 
 
 def exit_code_for(response: dict[str, Any]) -> int:
-    """Map an :func:`execute_layout_plan`/:func:`execute_layout_plan_document`
-    response to the exit code a caller (e.g. a future CLI wrapper) should
-    use: ``3`` for partial success, ``0`` otherwise. A raised
-    :class:`LayoutPlanExecuteError` (or
-    :class:`klayout_tools.layout_plan.LayoutPlanError`) is always exit 1,
-    outside this function's scope (there is no response to inspect).
+    """Return 3 for a partial layout or 0 for a complete layout.
+
+    The CLI prints the response before returning this code. If validation or
+    execution raises a plan error, the CLI returns 1 before calling this helper.
     """
     return 3 if partial_success(response) else 0
 
@@ -947,13 +943,10 @@ def execute_layout_plan(
     device-to-net map; and calls :func:`klayout_tools.gen_compose.compose`
     for the actual generation/placement/routing pass.
 
-    ``work_dir`` is the directory each per-group ``klt gen`` GDS artifact is
-    written to before ``compose()`` reads them back in -- defaults to a
-    fresh, auto-cleaned temporary directory (the composed output at
-    ``options.output`` is fully self-contained afterwards, so nothing under
-    ``work_dir`` needs to survive the call); pass an explicit directory to
-    inspect the intermediate per-group artifacts (it is never cleaned up in
-    that case).
+    ``work_dir`` receives each per-group ``klt gen`` GDS before ``compose()``
+    reads them back; it defaults to a fresh, auto-cleaned temporary directory
+    (the output at ``options.output`` is self-contained). An explicit
+    directory is kept, to inspect the intermediate artifacts.
 
     Returns the response envelope described in the module docstring (see
     also ``docs/cli/layout-plan-execute.md``). Raises
@@ -1078,8 +1071,9 @@ def execute_layout_plan(
         if connectivity:
             compose_request["routing"] = routing_spec
 
+        netlist = request["netlist"]
         composed = layout_plan_ports.compose_with_ports(
-            compose_request, digest, request_dir, LayoutPlanExecuteError
+            compose_request, digest, request_dir, LayoutPlanExecuteError, netlist
         )
 
         blocks_by_id = {block["id"]: block for block in composed["blocks"]}
@@ -1107,6 +1101,8 @@ def execute_layout_plan(
             "unrouted_nets": composed["unrouted_nets"],
             "unrouted_reasons": unrouted_reasons(composed),
             "unmapped_netlist_nets": unmapped_netlist_nets,
+            # #8879: present only when a routed endpoint sat on a bare well pin.
+            **({"well_taps": composed["well_taps"]} if "well_taps" in composed else {}),
             "drc_hints": composed["drc_hints"],
             "warnings": [*warnings, *composed["warnings"]],
         }

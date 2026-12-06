@@ -771,9 +771,12 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 
 Callers that surface this to a human render it via
 `klayout_tools.pdk.ambiguity_warning(report)` — a pure formatter returning a
-one-line warning (naming the absolute root read, every root skipped, and the
-remedy) or `None` when unambiguous. `klt sim` prints it to stderr; see
-[`sim.md`](sim.md)'s "Model library resolution".
+one-line warning (naming the root read, every root skipped, and the remedy) or
+`None` when unambiguous. A root under the user's home directory is shown as
+`~` — the form the `resolved_via` labels already use — so the line never
+names the user who ran it; a root elsewhere stays absolute
+([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)). `klt sim`
+prints it to stderr; see [`sim.md`](sim.md)'s "Model library resolution".
 
 The trailing remedy sentence defaults to `pdk.AMBIGUITY_REMEDY` ("pin the root
 explicitly (--pdk-root, or a request's models.pdk_root)…"). A caller whose

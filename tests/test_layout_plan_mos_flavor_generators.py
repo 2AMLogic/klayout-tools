@@ -21,7 +21,7 @@ import os
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import list_generators
 from klayout_tools.layout_plan_execute import (
     execute_layout_plan_document,
@@ -29,13 +29,7 @@ from klayout_tools.layout_plan_execute import (
 )
 from klayout_tools.layout_plan_ports import _MOS_FLAVOR_GENERATORS, apply_mos_flavor
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -147,7 +141,17 @@ _NFET_LVT = "sky130_fd_pr__nfet_01v8_lvt"
 _PFET_LVT = "sky130_fd_pr__pfet_01v8_lvt"
 _NFET_NVT = "sky130_fd_pr__nfet_05v0_nvt"
 _NFET_18 = "sky130_fd_pr__nfet_01v8"
+_PFET_18 = "sky130_fd_pr__pfet_01v8"
 _PFET_HVT = "sky130_fd_pr__pfet_01v8_hvt"
+
+_HVTP = (78, 44)
+
+#: What a group carrying a model flavour with no drawable marker is told
+#: (#9058): unlike an ordinary model, its silence is disclosed.
+_UNDRAWABLE_HVT_WARNING = (
+    "device_groups (id 'g1'): the MOS model flavour 'hvt' has no marker the "
+    "generator can draw; no params.voltage_flavor is derived from it"
+)
 
 
 def _layer_area_um2(gds_path: str, layer: tuple[int, int]) -> float:
@@ -231,6 +235,17 @@ def test_execute_derives_voltage_flavor_from_the_sky130_model(
 
 def test_execute_leaves_an_ordinary_1v8_model_unmarked(tmp_path, pdk_root):
     request = _subckt_request(tmp_path, pdk_root, "mos_array", [_NFET_18], {})
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0, response
+    assert "voltage_flavor" not in response["device_groups"][0]["resolved_params"]
+    assert _voltage_warnings(response) == []
+    assert _layer_area_um2(response["gds_path"], _HVI) == 0.0
+
+
+def test_execute_leaves_an_ordinary_pfet_1v8_model_unmarked(tmp_path, pdk_root):
+    # The polarity of the undrawable `hvt` case without its qualifier: the
+    # ordinary model is unmarked by design, so it stays the silent case.
+    request = _subckt_request(tmp_path, pdk_root, "mos_array", [_PFET_18], {})
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0, response
     assert "voltage_flavor" not in response["device_groups"][0]["resolved_params"]
@@ -357,16 +372,22 @@ def test_execute_derives_nothing_from_a_plain_element_netlist(tmp_path, pdk_root
     assert _voltage_warnings(response) == []
 
 
-def test_execute_ignores_a_model_flavour_the_generator_cannot_draw(tmp_path, pdk_root):
+def test_execute_warns_when_a_model_flavour_has_no_marker_to_draw(tmp_path, pdk_root):
     # sky130's read-only HVT model has no generator marker (out of scope of
-    # #8614): it stays on the unmarked default, exactly as before.
+    # #8614): it stays on the unmarked default, and -- since #9058 -- a warning
+    # says so instead of leaving a layout that silently disagrees with the
+    # netlist's device flavour.
     request = _subckt_request(
         tmp_path, pdk_root, "mos_array", [_PFET_HVT], {"flavor": "pfet"}
     )
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0, response
+    assert os.path.isfile(response["gds_path"])
     assert "voltage_flavor" not in response["device_groups"][0]["resolved_params"]
-    assert _voltage_warnings(response) == []
+    assert _voltage_warnings(response) == [_UNDRAWABLE_HVT_WARNING]
+    # Nothing is drawn for it: neither the hvt implant nor any other marker.
+    assert _layer_area_um2(response["gds_path"], _HVTP) == 0.0
+    assert _layer_area_um2(response["gds_path"], _HVI) == 0.0
 
 
 def _digest_group(generator: str, *refs: tuple[str, str]) -> dict:

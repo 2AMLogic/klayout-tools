@@ -3019,7 +3019,7 @@ def test_parasitic_integrity_report_unit_shapes():
     """`_parasitic_integrity_report` itself: the summary-plus-nets assembly
     for a well-formed `parasitics` block, and `None` for anything without
     the summary field."""
-    from klayout_tools.pex import _parasitic_integrity_report
+    from klayout_tools.pex_multi_top_report import _parasitic_integrity_report
 
     parasitics = {
         "integrity": {

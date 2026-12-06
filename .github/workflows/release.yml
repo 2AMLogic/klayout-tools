@@ -16,8 +16,8 @@ name: Release
 #            URL) with the workflow's own token, so it works even when the
 #            release-PR credential is the thing that failed (issue #6911).
 #
-# The helper logic (setup check, branch recovery, reporting) lives in
-# scripts/release_ci.py, which tests/test_release_ci*.py exercise.
+# The helper logic (release-PR lookup, setup check, branch recovery, reporting)
+# lives in scripts/release_ci.py, which tests/test_release_ci*.py exercise.
 #
 # Token caveats (RELEASING.md): a PR or tag made with GITHUB_TOKEN does not
 # trigger other workflows' push/pull_request events. Tagging is solved by
@@ -93,8 +93,7 @@ jobs:
         id: existing
         if: steps.lag.outputs.due == 'true'
         run: |
-          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,headRefName \
-            --jq '[.[] | select(.headRefName | startswith("release/v"))] | length')"
+          open="$(python3 -I scripts/release_ci.py count-release-prs --repo "$GITHUB_REPOSITORY")"
           echo "open=$open" >> "$GITHUB_OUTPUT"
           [ "$open" = "0" ] || echo "A release PR is already open; nothing to do."
 
