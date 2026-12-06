@@ -627,9 +627,8 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Emitted codes that callers cannot select (issue #8552). The grading markers
-#: describe an inconclusive corner or measurement. The remaining codes record
-#: recovery, retry or waveform information after the corner is graded.
+#: Emitted codes outside options.fail_on_diagnostic (issue #8552) include grading
+#: markers and post-grading information about recovery, retries and artifacts.
 #: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
@@ -641,6 +640,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         sim_waveform_artifact.VECTORS_MISSING_CODE,
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
+        "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
     }
 )
 
