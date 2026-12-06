@@ -3702,7 +3702,9 @@ and `reference.netlist`, each with the cell as a `.subckt` and no
 `flatten_layout` / `flatten_reference`); the comparer then matches circuits
 bottom-up. From a layout, extraction is flat, so the hierarchy comes from
 `layout.abstract_cells` (see "Mixed-level LVS" above) plus one separate request
-for the cell itself, as in "Large flat designs" above.
+for the cell itself, as in "Large flat designs" above. A top level too regular
+for the comparer to resolve on its own also needs `hints.same_nets` pairs, as
+in "A large array from GDS" below.
 
 ### What it does not prove
 
@@ -3714,11 +3716,11 @@ for the cell itself, as in "Large flat designs" above.
 - **Top-level wiring is checked against the cell's pins.** Swapping two pins
   of a cell that is symmetric in those pins is an isomorphic circuit, and both
   the flat and the hierarchical compare report `match` for it, as they should.
-- **GDS to verdict, measured at CI size (issue #5322).** An abstracted array
-  starting from a GDS reaches `match` in one request, and a broken top-level
-  wire reports `mismatch` (`tests/test_lvs_regular_array.py`,
-  `test_gds_abstracted_array_*`). The ~50k-device run (about 6.5 min of inline
-  extraction per attempt) was not repeated in CI; it is a live-run check.
+- **GDS to verdict.** At CI size an abstracted array starting from a GDS
+  reaches `match` in one request, and a broken top-level wire reports
+  `mismatch` (`tests/test_lvs_regular_array.py`,
+  `test_gds_abstracted_array_*`). The ~50k-device GF180 SRAM was measured
+  out of band, not in CI; see "A large array from GDS" below.
 
 ### Request shape, GDS to verdict
 
@@ -3746,6 +3748,111 @@ and use `top_cell_pins`/`declared_pins` to restrict them.
 Reproduce: `python scripts/lvs_array_bench.py --rows 91 --cols 91 --form hier
 [--broken wiring|internal]`. CI runs a 12 x 12 instance of the same shape
 (`tests/test_lvs_regular_array.py`).
+
+### A large array from GDS: the GF180 256×32 SRAM (issue #5322)
+
+The measured case is the GF180 256×32 SRAM from
+[`2AMLogic/gf180-sram`](https://github.com/2AMLogic/gf180-sram): 8,192 bitcell
+instances and 4,476 peripheral devices. Its top level is a graph of thousands
+of identical instances, and the comparer cannot tell those nets apart by their
+neighbourhood. Without hints the native comparer was still running after 30
+minutes of CPU time on the intact macro and reached no verdict.
+
+**Inputs.** Four files, prepared once
+([preparation script](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7113803529)):
+
+- Physical, macro: `sram_256x32.gds`, with the five bitcell pin texts (`BL`,
+  `BLB`, `WL`, `VDD`, `VSS`) restored in its `sram_bitcell_6t` cell. The
+  published GDS has 109 top-level labels and no in-cell pin text.
+- Physical, leaf: `sram_bitcell_6t.gds`, the standalone labelled bitcell for
+  the separate leaf request.
+- Schematic, macro: `macro-with-stub.spice`, the `sram_256x32.spice` netlist
+  with the bitcell definition replaced by a pin-only stub of the GDS cell's
+  name, `.subckt sram_bitcell_6t BL BLB WL VDD VSS`, at all 8,192 calls. The
+  periphery is kept as written.
+- Schematic, leaf: `bitcell_6t.spice`.
+
+**Request.** One `klt lvs` request per layout; extraction and comparison run
+in the same process. `broken-clk.gds` is the same macro with a 100 nm gap cut
+across the top-level Metal2 `CLK` wire.
+
+```json
+{
+  "layout": {"file": "intact.gds", "deck": "gf180mcu", "top": "sram_256x32",
+             "top_cell_pins": true,
+             "declared_pins": ["A[0]", "...", "VDD", "VSS", "..."],
+             "abstract_cells": ["sram_bitcell_6t"]},
+  "reference": {"netlist": "macro-with-stub.spice", "top": "sram_256x32",
+                "form": "subckt-call"},
+  "options": {"flatten_reference": ["sram_bitcell_6t"]},
+  "hints": {"same_nets": [["$1409", "..."], ["...", "..."]]}
+}
+```
+
+- `layout.abstract_cells` black-boxes every bitcell instance, so the leaf is
+  compared once, not per instance.
+- `options.flatten_reference` is the keep-list: every other reference
+  subcircuit is flattened, and the pin-only stub stays hierarchical to pair
+  with the layout's black box.
+- `layout.declared_pins` restricts the boundary to the 109 schematic ports.
+  Automatic `top_cell_pins` alone finds the same 109.
+- `hints.same_nets` carries the connectivity-derived pairs described next.
+
+**Where the pairs come from.** `klt` derives nothing; the caller computes the
+pairs from connectivity and states them. The recorded runs refined both
+netlists' graphs together. Every net and device starts in a class given by
+its kind, and each round re-classes a vertex by its kind and by its
+neighbours' classes, until each of the 14,531 vertices on a side sat in a
+class of its own. Two nets that end in one class are a pair; this macro gives
+1,863. The script is in the
+[hint-derivation comment](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049).
+
+The layout side of a pair is the extracted net's `Net.expanded_name()`. A net
+that no drawn label reached has no stored name, and KLayout displays it as
+`$<cluster id>`; `$1409` is one from this run. `hints.same_nets` binds such a
+net by that expanded name. **These names belong to this extraction.** They
+are not drawn in the layout, and a pair list is specific to the inputs it was
+derived from: regenerate it when the layout or the extraction settings
+change. `klt extract` output and the report's `net_correspondence` spell the
+same net `\$<cluster id>`; a hint takes the unescaped `$<cluster id>`.
+
+**Results.** Measured out of band on a single host with KLayout 0.30.12 and
+this issue's lookup change applied locally to `main`. Each run was one
+GDS-start request with 1,863 pairs, and both sides had 109 boundary pins
+([single-request results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7124075851)):
+
+| Macro | Verdict | Exit | Nets (layout / reference) | Matched peripheral devices | Errors | Wall time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Intact | `match` | 0 | 1,863 / 1,863 | 4,476 / 4,476 | 0 | 204.02 s |
+| `CLK` cut | `mismatch` | 3 | 1,864 / 1,863 | 4,474 / 4,476 | 4 | 204.30 s |
+
+On the cut layout KLayout refused the `CLK` pair and reported the extra
+layout net and two unmatched devices. The standalone leaf matched in its own
+request: six devices, seven nets, zero errors.
+
+The wall times above include inline extraction. They do not compare with the
+sub-second figures in the table at the top of this section, which are
+comparer times on pre-built netlists. They also differ from the earlier
+two-stage measurement, which extracted to SPICE first and compared the
+written netlists: there the intact comparison took 1.71 s after its own
+extraction
+([staged results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049)).
+
+The leaf request is separate and needs no hints:
+
+```json
+{"layout": {"file": "sram_bitcell_6t.gds", "deck": "gf180mcu",
+            "top": "sram_bitcell_6t"},
+ "reference": {"netlist": "bitcell_6t.spice", "form": "subckt-call"}}
+```
+
+CI does not run the macro. `tests/test_lvs_regular_array.py` keeps a
+two-buffer GDS with one unnamed wire between its instances.
+`test_gds_same_nets_hint_binds_an_unnamed_wire` reaches `match` (exit 0) on a
+correct pair, and
+`test_gds_same_nets_hint_refuses_a_wrong_pairing_of_an_unnamed_wire`
+reaches `mismatch` (exit 3) with one `hints.rejected` entry when that wire is
+paired with an incompatible reference net.
 
 ## Output file (`-o`, issue #4984)
 
@@ -3831,7 +3938,7 @@ each resolves relative paths inside the document.
 | `reference.pin_order_files` | array\<string\> | Only used with `form: "gate-level-verilog"` (issue #2693). Explicit `.spice`/`.cdl` paths merged into the same pin-order lookup `reference.library` builds, for a source the `libs.ref/<library>/...` convention does not reach (a macro netlist delivered beside the design, a hand-written stub for a cell no installed library ships). Paths resolve against the request file's directory, exactly like `reference.netlist`. May be given **instead of** `reference.library`, in which case the run resolves no PDK at all and `provenance.pdk` is `null`. An empty list, a non-string/empty entry, or a path that does not exist is an application error (exit 1) — omit the key entirely rather than passing `[]`. |
 | `reference.pdk` / `reference.pdk_root` | string | Only used with `form: "gate-level-verilog"`. Forwarded verbatim to `klt pdk`'s resolver (`find_pdk(variant=reference.pdk, root=reference.pdk_root)`) exactly like `klt extract`'s own `--pdk`/`--pdk-root` flags — see `docs/cli/pdk.md`. Omit both to fall back to `$PDK_ROOT`/the ciel/volare store search. When `reference.pdk` is omitted and several variants are installed, the first variant alphabetically is used unless `$PDK` is set — set `reference.pdk` (e.g. `"sky130A"`) for a multi-PDK install; a `reference.library` that variant does not ship is an application error that names `reference.pdk` and any other installed variant shipping the library. An unresolvable PDK, or a resolved variant with no `libs.ref` asset, is an application error (exit 1). |
 | `reference.device_bulk` | object\<string, string\> | Optional `{ "<device-class / model name>": "<reference net name>" }` — declares that the reference netlist's device class of that name carries an *implicit* bulk/well/collector terminal on the named net, which the layout side's same-named class declares explicitly (issue #506). `klt lvs` adds that one terminal to the reference class and ties it to the named net on every reference-side instance before `NetlistComparer.compare()` runs, so a deck's bulk-terminal device flavour can match a schematic reference that does not model the terminal at all — the reconciliation `device.class_arity` only diagnoses. The net is looked up on each circuit that instantiates the class (matched exactly, then case-insensitively) and **created** there when the reference does not model that node; to bind the added terminal to a layout-side net of a different name, compose with a `hints.same_nets` pair. Every reconciled class emits a `severity: "warning"`, `category: "device.bulk_reconciled"` disclosure entry — see "`device.bulk_reconciled`" below. Model names are matched exactly first and then case-insensitively (`NetlistSpiceReader` upper-cases `res_x` to `RES_X`). A name that resolves on neither side, a class the reference is *not* actually missing a terminal from, and a class two or more terminals apart (this hook reconciles exactly one extra terminal per class, since the entry names exactly one net) are each an application error (exit 1), not a silent no-op. `"engine": "klayout"` only. |
-| `hints.same_nets` | array\<[string, string]\> | Optional `[layout_net_name, reference_net_name]` pairs — ties a named net in the layout's top circuit to a named net in the reference's top circuit. A name that does not resolve on the stated side is an application error (exit 1), not a silent no-op. Each pair is a hard assertion (`must_match=True`): a pair the comparer refuses is reported as a `hints.rejected` entry, never silently dropped. Its purpose is to **disambiguate** a pairing the comparer would otherwise resolve arbitrarily (or not at all) — it is *not* a way to reconcile two differently-named nets, which the comparer already matches on its own without any finding, nor a way to clear a `topology` "name/identity conflict" entry. See "`hints.rejected`" below for both refusal shapes and why the name-conflict case is not one a hint can fix. Every declared pair is echoed back as the response's top-level `same_nets_applied` field (issue #8670) and replayed by `--check --rerun`, so a `"match"` that depended on these anchors reproduces on unchanged inputs instead of drifting. |
+| `hints.same_nets` | array\<[string, string]\> | Optional `[layout_net_name, reference_net_name]` pairs — ties a net in the layout's top circuit to a named net in the reference's top circuit. A layout name is looked up by stored name first. A `$`-prefixed name that misses binds the unnamed layout net whose `Net.expanded_name()` it is (issue #5322): `$<cluster id>` is how KLayout displays a net that no drawn label reached, which is how a GDS-start request's inline extraction (`layout.file`) leaves every such net, and no stored name finds it. Exactly one such net resolves. None is reported like any other unresolved name, and more than one is reported as ambiguous; both are application errors. Reference names keep the stored-name lookup only. **These expanded names belong to one extraction**: they identify nets of that extracted netlist and are not names the layout carries, so a pair list is specific to the inputs the request compares and must be regenerated when the layout or the extraction settings change (see "A large array from GDS" under "Large regular arrays" below). A name that does not resolve on the stated side is an application error (exit 1), not a silent no-op. Each pair is a hard assertion (`must_match=True`): a pair the comparer refuses is reported as a `hints.rejected` entry, never silently dropped. Its purpose is to **disambiguate** a pairing the comparer would otherwise resolve arbitrarily (or not at all) — it is *not* a way to reconcile two differently-named nets, which the comparer already matches on its own without any finding, nor a way to clear a `topology` "name/identity conflict" entry. See "`hints.rejected`" below for both refusal shapes and why the name-conflict case is not one a hint can fix. Every declared pair is echoed back as the response's top-level `same_nets_applied` field (issue #8670) and replayed by `--check --rerun`, so a `"match"` that depended on these anchors reproduces on unchanged inputs instead of drifting. |
 | `hints.equivalent_pins` | object\<string, array\<[string, string]\>\> | Optional per-subcircuit swappable-pin groups, keyed by **reference**-side subcircuit name (`NetlistComparer.equivalent_pins` only accepts circuits from the netlist passed as `compare()`'s second argument, which is always the reference netlist in this command's `compare(layout, reference)` call order). A name that does not resolve on either axis (an unknown subcircuit, or an unknown pin on a subcircuit that does resolve) is an application error (exit 1), the same "typo must be visible" discipline `hints.same_nets` applies. Every grouping actually applied is disclosed back in the response's top-level `hints_applied` field (issue #1998) — see below — since, unlike `hints.same_nets`, it has no "rejected" outcome of its own to otherwise reveal that it changed anything. |
 | `hints.constant_nets` | object\<string, string\> | Issue #3014. Optional `{ "<reference constant net>": "<layout net>" }` — binds each reference constant (`__CONST0__` / `__CONST1__`, the nets a `gate-level-verilog` reference renders `1'b0` / `1'b1` as) to the layout node that carries it. Which layout node is logic-0 and which is logic-1 is net *meaning*, not topology, so two tie bits of a black-box macro are interchangeable to the comparer and a swap compares clean; only the caller can say which is which. It is sugar over `NetlistComparer.same_nets(..., must_match=True)` (the mechanism `hints.same_nets` exposes) plus validation and attribution, and is re-applied on every compare pass, including the `options.parameter_tolerance` retry. **Opt-in only — nothing is inferred.** Each of the following is an application error (exit 1) raised before the compare runs: a non-object value; a key that is not a constant net the reference top carries; a layout net that does not exist on the layout top; two constants bound to one layout net; a constant or layout net that a `hints.same_nets` pair also names (ambiguous authority). `"engine": "klayout"` only — rejected on the netgen engine like the rest of `request.hints`. See "`hints.constant_nets`" below. |
 | `hints.short_nets` | object | Issue #2653. Resolves a mask-option (metal-option/probe-pad/e-fuse trim) reference netlist — one schematic stating every option *behaviourally* (each link a resistor whose value is an expression over a code parameter, near-zero when "drawn/shorted", near-infinite when "cut/absent") — to one concrete drawn state, *before* the comparer is built. The dual of `hints.same_nets` (a cross-side net *pairing* assertion): a unilateral, reference-only declaration applied directly to the reference's own selected top circuit. Two keys, at least one required: `"nets"` (`array<array<string>>`, two or more reference net names per group) joins every named group into one net via `Circuit.join_nets()`, modelling a drawn/shorted link's real metal connection — the merged net's name becomes KLayout's own comma-joined label, which `klt lvs` reports in the pipe-joined `merged_net_labels` spelling `klt extract` already uses (`"OUT,P0"` → `"OUT\|P0"`); `"devices"` (`array<string>`, exact reference device names — as read back by `NetlistSpiceReader`, which strips a SPICE element-type prefix letter and upper-cases the rest, so a `.subckt` card written `rs1 ...` reads back as device `"S1"` — or `fnmatch.fnmatchcase` glob patterns, matched case-insensitively) drops every named link device from the reference, since neither a "drawn" nor a "cut" link has a fabricated counterpart in a correctly drawn layout. See "`hints.short_nets_applied`" below for the worked example and the full field semantics. A net name that does not resolve, a device pattern that matches nothing, a malformed entry, a non-object value, or an object present but naming neither key is an application error (exit 1), never a silent no-op — the same "a typo'd hint should be visible" discipline `hints.same_nets` applies. `"engine": "klayout"` only. Absent by default — a reference with no option construct present behaves byte-identically to before this hook existed. |
@@ -4117,7 +4224,7 @@ section this engine buckets rather than fully structures:
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
 | `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `25` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form). That key is the request echo, **not** the effective value: read the top-level `top_level_pin_anchoring` block (issue #8197) for whether anchoring ran and how many pins it asserted, and the `topology.top_level_pins_anchored` entry in `mismatches[]` for which pins it anchored. Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
-| `same_nets_applied` | array\<[string, string]\> | Issue #8670. Present only when the request declared `hints.same_nets` pairs: those `[layout_net, reference_net]` pairs in declaration order, by resolved net name, whether the comparer confirmed each one or refused it (a refusal is a `hints.rejected` entry in `mismatches[]`). Omitted when no pair was declared and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before; `hints_applied` above stays the `hints.equivalent_pins`-only echo. The echo `--check --rerun` replays the pairs from — the internal anchors an `options.parameter_tolerance` retry pass needs to pair rounded devices. |
+| `same_nets_applied` | array\<[string, string]\> | Issue #8670. Present only when the request declared `hints.same_nets` pairs: those `[layout_net, reference_net]` pairs in declaration order, by resolved net name (an unnamed layout net by its `$<cluster id>` expanded name, issue #5322), whether the comparer confirmed each one or refused it (a refusal is a `hints.rejected` entry in `mismatches[]`). Omitted when no pair was declared and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before; `hints_applied` above stays the `hints.equivalent_pins`-only echo. The echo `--check --rerun` replays the pairs from — the internal anchors an `options.parameter_tolerance` retry pass needs to pair rounded devices. |
 | `hints_applied` | object\<string, array\<array\<string\>\>\> \| `null` | Issue #1998. Every `hints.equivalent_pins` grouping actually passed to `NetlistComparer.equivalent_pins()` for this run, keyed by the (reference-side) subcircuit name it was declared against, with each group echoed verbatim as the caller wrote it — e.g. `{"ota_5t": [["inp", "inn"]]}`. `null` when the request supplied no `hints.equivalent_pins` (including a request with only a `hints.same_nets` hint, or no `hints` at all) — the same always-present-but-nullable convention `options.compare_parameters` follows for an optional dict-shaped echo, never a spuriously present empty `{}`. This is the only visibility a report gives into an applied `equivalent_pins` hint: unlike `hints.same_nets` (a hard assertion the comparer can refuse, surfaced as a `hints.rejected` mismatch entry — see below), a swappable-pin group has no "rejected" outcome, so without this field a reader could not tell whether — or how broadly — an `equivalent_pins` hint reshaped the verdict. Does not itself change `status`, `mismatch_count`, or any other verdict field; it only discloses that the hint was applied. A request naming an unknown subcircuit or pin fails the run outright (`LvsError`, exit 1, per `hints.equivalent_pins`'s own field description above) before any report is produced, so this field is never populated with a partial or invalid entry from a failed application. |
 | `status` | `"match"` \| `"mismatch"` \| `"inconclusive"` | `"match"` when `NetlistComparer.compare()` reports the netlists equivalent; `"mismatch"` otherwise. `"inconclusive"` (issue #1370) is the third outcome: the compare the request asked for could **not** be performed, so this run reached no verdict about the design. It has exactly one cause today — `options.combine_devices` was requested and `combine_devices()` exhausted its retry budget on at least one side, so both sides were rolled back to their uncombined state (the symmetric degrade described under `options.combine_devices`) and the resulting engine `"mismatch"` was downgraded. A `"match"` is never downgraded, and neither is a run carrying a `pin.count` error (`options.strict_top_level_pin_count`, issue #2845): device combining cannot change declared pins, so that mismatch is real regardless. A run carrying a `reference.unresolved_subckt_call` error (issue #2952) is always `"mismatch"`, whatever the engine concluded (and never downgraded to `"inconclusive"`): a reference instance the reader could only satisfy with an empty placeholder circuit means the compare did not see the whole reference. This mirrors `klt equiv`'s own `"inconclusive"` vocabulary and gets its own exit code (`4`, the same value `klt equiv` uses) so an automation gate can tell "the design differs" from "the comparison could not be performed". Never `"error"` in-band — a failed run does not emit this envelope at all (see "Exit codes"). This is always the engine's own verdict, including when `options.parameter_tolerance` is in force — that option is implemented by re-running a real `compare()` on values snapped into agreement, never by re-deriving the verdict from this command's own findings (see "`device.parameter_tolerated`" below). |
 | `power_connectivity` | object | Issue #1952. The **power/ground half** of the verdict, reported beside `status` rather than folded into it — see "Power/ground connectivity" above for the full field table, what the check verifies, and the invariant it rests on. Always present, for every `reference.form`: `status` is `"match"`/`"mismatch"` when the check ran, and `"unchecked"` (with a human-readable `reason`) when it did not, so "was power connectivity verified by this run?" is answerable from any `klt lvs` report on its own. **A caller wanting full LVS on a digital block gates on both `status == "match"` and `power_connectivity.status == "match"`** — this field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts`, all of which stay exactly the signal-connectivity compare's own results. |
