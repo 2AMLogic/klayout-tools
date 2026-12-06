@@ -304,6 +304,7 @@ from .lvs_pin_anchors import (
     _retry_with_neutral_family_names,  # noqa: F401
     _TopLevelPinAnchor,  # noqa: F401
 )
+from .lvs_pin_interface import _abstract_cell_pin_findings, _strict_pin_count_check
 from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
     _layout_pin_options_replay,
     _parse_layout_rename_declared_pins,
@@ -682,6 +683,7 @@ def _aggregate_lvs_findings(
     layout_pin_renames: Any,
     supply_findings: Any,
     unresolved_subckt_call_findings: Any,
+    abstract_cell_pin_findings: Any,
 ) -> tuple[Any, ...]:
     """Strict-pin check, warning aggregation and status downgrade (issue #5161).
 
@@ -904,6 +906,12 @@ def _aggregate_lvs_findings(
     # finding that moves `status` below (after the combine downgrade), so it
     # is never hidden behind `"inconclusive"`.
     mismatches.extend(unresolved_subckt_call_findings)
+    # Issue #9149: same rationale -- a reference-stub pin an abstracted cell
+    # lacks is a determination about the two netlists' declared interfaces,
+    # not a `NetlistComparer` event (the comparer tolerates the one-sided
+    # pin), so it is appended here and applied to `status` below, after the
+    # combine downgrade: combining devices cannot change a stub's pins.
+    mismatches.extend(abstract_cell_pin_findings)
     mismatches.sort(key=_sort_key)
 
     # Issue #2845: a strict `pin.count` error is exempt from the downgrade
@@ -932,6 +940,7 @@ def _aggregate_lvs_findings(
         # not apply.
         status = STATUS_INCONCLUSIVE
     status = _force_mismatch_on(status, unresolved_subckt_call_findings)
+    status = _force_mismatch_on(status, abstract_cell_pin_findings)
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
@@ -1113,6 +1122,16 @@ def run_lvs(
     ``topology.flattened`` entry, so a ``"match"`` reached after flattening
     is never silently indistinguishable from one reached against the netlist's
     original hierarchy. See :func:`_flatten_netlist_safely`.
+
+    ``layout.abstract_cells`` (issue #2853) states each abstracted cell's
+    interface with a pin-only circuit on both sides, and a reference stub
+    pin the extracted cell does not declare is a mismatch (issue #9149):
+    ``NetlistComparer`` reports that one-sided pin as a *match*, so
+    :func:`_abstract_cell_pin_findings` adds one ``severity: "error"``
+    ``pin.unmatched`` entry per such pin, attributed to the cell, and
+    ``status`` becomes ``"mismatch"``. Only a pin the layout lacks is
+    reported, and only for a cell both netlists still hold after any
+    flatten. See ``docs/cli/lvs.md``, "Mixed-level LVS".
 
     ``options.combine_devices`` (issue #261) accepts a bool **or**, since
     issue #1370, a list of device-class names restricting combining to those
@@ -1372,6 +1391,11 @@ def run_lvs(
             placeholder_warnings=placeholder_warnings,
         )
 
+    # Issue #9149: read off the circuits the compare just saw, after any
+    # flatten -- see `_abstract_cell_pin_findings`.
+    abstract_cell_pin_findings = _abstract_cell_pin_findings(
+        layout_netlist, reference_netlist, layout_abstracted_cells
+    )
     (
         status,
         mismatches,
@@ -1410,6 +1434,7 @@ def run_lvs(
         layout_pin_renames=layout_pin_renames,
         supply_findings=supply_findings,
         unresolved_subckt_call_findings=ref_stage.unresolved_subckt_call_findings,
+        abstract_cell_pin_findings=abstract_cell_pin_findings,
     )
     note_known_limit(
         mismatches,
@@ -4026,37 +4051,6 @@ def _parse_compare_mos_flavour(
             "of each X card, which the other reference forms do not carry"
         )
     return True
-
-
-def _strict_pin_count_check(
-    enabled: bool,
-    status: str,
-    counts: dict[str, Any],
-    layout_circuit: Any,
-    reference_circuit: Any,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Issue #2845: when ``enabled`` and the compared circuits' pin counts
-    differ, force ``status`` to ``"mismatch"`` and return one ``pin.count``
-    error finding carrying both counts. Names/order are not compared and
-    ``counts`` is never altered. Otherwise ``(status, [])``."""
-    layout_pins = counts["pins"]["layout"]
-    reference_pins = counts["pins"]["reference"]
-    if not enabled or layout_pins == reference_pins:
-        return status, []
-    finding = _mismatch(
-        CATEGORY_PIN_COUNT,
-        "error",
-        f"top-level pin count differs: layout circuit '{layout_circuit.name}' "
-        f"declares {layout_pins} pin(s), reference circuit "
-        f"'{reference_circuit.name}' declares {reference_pins} "
-        "(options.strict_top_level_pin_count)",
-        "both",
-        details={
-            "layout_pin_count": layout_pins,
-            "reference_pin_count": reference_pins,
-        },
-    )
-    return "mismatch", [finding]
 
 
 def _parse_layout_def_net_names(layout_spec: Mapping[str, Any]) -> bool:
