@@ -302,6 +302,11 @@ from .gen_compose_routing import (
 )
 from .gen_compose_routing import manhattan_backbone as manhattan_backbone
 from .gen_compose_routing import route_two_pin as route_two_pin
+from .gen_compose_same_net import (
+    SameNetLegLedger,
+    _drawn_leg_parts,
+    leg_part_regions,
+)
 from .gen_compose_via_cuts import _via_fixed_size_um as _via_fixed_size_um
 from .gen_compose_via_cuts import cut_fixed_size_um as cut_fixed_size_um
 from .gen_compose_via_cuts import fixed_cut_side_um as fixed_cut_side_um
@@ -2090,18 +2095,6 @@ def _resolve_waypoint_layers(
     resolved_leg["waypoint_layers"] = waypoint_layers
 
 
-def _drawn_leg_parts(legs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drawing payloads of a net's routed legs, one per plane drawn (#2930).
-
-    A leg that changes plane at a plane-bearing waypoint carries one payload
-    per plane in ``segments``; each is drawn, recorded for the route-vs-route
-    comparison and labelled exactly as an ordinary leg is.
-    """
-    return [
-        part for leg in legs if leg["routed"] for part in (leg.get("segments") or [leg])
-    ]
-
-
 def _fold_plane_waypoints_into_leg(
     legs: list[dict[str, Any]] | None,
     parsed_pins: list[dict[str, str]],
@@ -3521,6 +3514,9 @@ def compose(
                 net_layer_widths.get(override_layer, 0.0), override_width
             )
 
+        # This net's earlier legs, for the same-net check (#9156).
+        same_net_ledger = SameNetLegLedger(_min_spacing_um_for_layer, sources.dbu)
+
         def _leg_conflict(
             points_um: list[tuple[float, float]],
             via_drops: list[dict[str, Any]],
@@ -3532,6 +3528,7 @@ def compose(
             _net_label: str = net_label,
             _net_layer_widths: dict[tuple[int, int], float] = net_layer_widths,
             _net_width_um: float = net_width_um,
+            _same_net_ledger: SameNetLegLedger = same_net_ledger,
             _endpoint_ports=endpoint_ports[net_index],
         ) -> RouteConflict | None:
             """Route-vs-route collision check (#1057, spacing-aware since
@@ -3546,7 +3543,10 @@ def compose(
             ``accepted_route_regions`` yet, since a net is committed only
             once every one of its legs is accepted -- so two legs of one
             bundle net converging on their shared node are never compared
-            against each other either.
+            against each other here. Their same-net spacing is the ledger's
+            (``SameNetLegLedger``, #9156), consulted last: an overlap within
+            one net is the merge, but a near miss between two of its legs is
+            still a `klt drc` finding, and no earlier check sees it.
 
             ``layer`` (issue #1386) is the *candidate*'s own effective
             drawing layer -- an already-accepted leg on a genuinely different
@@ -3776,11 +3776,16 @@ def compose(
                 _min_spacing_um_for_layer,
                 _own_block_layer_geometry,
             )
-            if cut_conflict is not None or not via_drops:
+            if cut_conflict is not None:
                 return cut_conflict
-            return leg_pad_notch_conflict(
-                layer_regions[layer], layer, own_spacing, sources.dbu
-            )
+            # Last: the ledger records only a footprint nothing else rejected.
+            return (
+                leg_pad_notch_conflict(
+                    layer_regions[layer], layer, own_spacing, sources.dbu
+                )
+                if via_drops
+                else None
+            ) or _same_net_ledger.verdict(layer_regions)
 
         # Bundle (>2-pin) nets route as a spanning tree of two-pin legs
         # (#1073); a 2-pin net is the degenerate one-leg case of exactly the
@@ -3918,13 +3923,7 @@ def compose(
             # instead). Falls back to width_um for a leg that predates this
             # field (defensive; every leg compose() produces itself sets it).
             leg_width_um = leg.get("width_um", net_width_um)
-            regions = _leg_regions(
-                leg["points_um"],
-                leg_width_um,
-                leg["via_drops"],
-                leg["stub_widen"],
-                leg_route_layer,
-            )
+            regions = leg_part_regions(leg, _leg_regions, net_route_layer, net_width_um)
             accepted_route_regions.extend(
                 (net_label, net_pin_set, layer, region)
                 for layer, region in regions.items()
