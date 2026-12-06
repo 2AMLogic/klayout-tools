@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T16:46:29Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T19:47:13Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,12 +24,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#7086**: Out-of-band: re-verify SG13CMOS5L emulator as-routed LVS with the #6843-fixed klt extract (expect 109 SRAM pins, 0 errors)
 - **#8977**: lvs: 0.10.0 exhausts the default combine_devices retry budget on most runs of a stream that 0.9.2 combines in every run *(held)*
+- **#9147**: LVS: verify and document one-extraction GF180 SRAM match and CLK-cut mismatch
+- **#9156**: layout-plan execute: 0.10.0 changes plan-stage output (dbu, routing, DRC) and moves the compose call site
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#7086**: Out-of-band: re-verify SG13CMOS5L emulator as-routed LVS with the #6843-fixed klt extract (expect 109 SRAM pins, 0 errors)
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177)
 
 ## Issues with Open PRs (Not Dispatchable)
@@ -48,13 +49,16 @@ Issues currently being built (`loom:building`).
 - **#6389**: sim_validate._validate_noise_measurement:155 still hand-lists 7 of 14 measurement forms
 - **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared'
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it
+- **#7086**: Out-of-band: re-verify SG13CMOS5L emulator as-routed LVS with the #6843-fixed klt extract (expect 109 SRAM pins, 0 errors)
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check
 - **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
-- **#9140**: klt sim 0.9.2: --attach <job id> on one shard of a split deck list deletes the sibling units' collected directories before failing with attach_request_mismatch
-- **#9142**: klt pex: every errored delta[] row embeds its leg's whole fleet[] block (14 KB per row, identical across rows)
-- **#9145**: LVS: declare missing abstract-cell pin labels in the GDS request
-- **#9146**: LVS: derive regular-array net anchors from the inline comparison circuits
+- **#9147**: LVS: verify and document one-extraction GF180 SRAM match and CLK-cut mismatch
+- **#9149**: lvs: a reference stub pin the layout's abstracted cell lacks is not reported
+- **#9155**: Friction: lef-abstract's JSON response reports tech_lef as a home-absolute path, so the verb's own report fails klt env-provenance lint-envelope
+- **#9156**: layout-plan execute: 0.10.0 changes plan-stage output (dbu, routing, DRC) and moves the compose call site
+- **#9158**: signoff --attest: when a pinned tool cannot be installed, say so and print the pin-bump re-mint path
+- **#9163**: LVS: options.compare_timeout_s does not bound the derive_net_anchors refinement
 
 ## PRs Awaiting Review
 
@@ -65,19 +69,17 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
-- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher
-- **#9150**: feat(lvs): declare missing abstract-cell pin labels in the request
-- **#9151**: fix(pex): errored delta rows reference remote jobs, not the job record
-- **#9152**: feat(lvs): derive net anchors from the compared circuits
+- **#9159**: fix(lvs): report a reference stub pin an abstracted cell lacks
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher
 - **#7884**: ci(blocks): report failed daily canary inventory checks in one tracking issue — closes #7882 *(held: champion critical-file hold)*
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905
 - **#9108**: chore(loom): resync installed Loom to v0.20.95 *(held: champion merge-risk hold)*
-- **#9143**: fix(sim): refuse a mismatched deck --attach job before touching -o — closes #9140
+- **#9164**: fix(lef-abstract): report tech_lef as a $PDK_ROOT/<relative> token — closes #9155
 
 ## Proposed
 
@@ -116,11 +118,18 @@ Issues carrying `loom:curated`.
 - **#9125**: docs(action): the guide does not say a rolling release names the native deck selection, nor what a die-sized native deck costs on a hosted runner *(curated)* *(held)*
 - **#9135**: Fix the ASAP7 signoff command in the place-and-route response table *(curated)* *(held)*
 - **#9137**: Two place-and-route repair-pass docstrings still cite the refused `klt drc --deck asap7` *(curated)* *(held)*
-- **#9140**: klt sim 0.9.2: --attach <job id> on one shard of a split deck list deletes the sibling units' collected directories before failing with attach_request_mismatch *(curated)*
-- **#9142**: klt pex: every errored delta[] row embeds its leg's whole fleet[] block (14 KB per row, identical across rows) *(curated)*
-- **#9145**: LVS: declare missing abstract-cell pin labels in the GDS request *(curated)*
-- **#9146**: LVS: derive regular-array net anchors from the inline comparison circuits *(curated)*
+- **#9140**: klt sim 0.9.2: --attach <job id> on one shard of a split deck list deletes the sibling units' collected directories before failing with attach_request_mismatch *(curated)* *(held)*
+- **#9142**: klt pex: every errored delta[] row embeds its leg's whole fleet[] block (14 KB per row, identical across rows) *(curated)* *(held)*
+- **#9145**: LVS: declare missing abstract-cell pin labels in the GDS request *(curated)* *(held)*
+- **#9146**: LVS: derive regular-array net anchors from the inline comparison circuits *(curated)* *(held)*
+- **#9147**: LVS: verify and document one-extraction GF180 SRAM match and CLK-cut mismatch *(curated)*
 - **#9149**: lvs: a reference stub pin the layout's abstracted cell lacks is not reported *(curated)*
+- **#9153**: Friction: lef-abstract shifts every coordinate by the outline's lower-left corner but always writes FOREIGN <macro> 0 0, so a block not drawn at the origin misaligns from its own GDS in a DEF-to-GDS merge *(curated)* *(held)*
+- **#9154**: Friction: socket-check power_ports probes only a supply pin's declared label datatype, so a split label/drawing PDK reports no_drawn_geometry for a good supply port unless metal_layer is spelled out *(curated)* *(held)*
+- **#9155**: Friction: lef-abstract's JSON response reports tech_lef as a home-absolute path, so the verb's own report fails klt env-provenance lint-envelope *(curated)*
+- **#9156**: layout-plan execute: 0.10.0 changes plan-stage output (dbu, routing, DRC) and moves the compose call site *(curated)*
+- **#9158**: signoff --attest: when a pinned tool cannot be installed, say so and print the pin-bump re-mint path *(curated)*
+- **#9163**: LVS: options.compare_timeout_s does not bound the derive_net_anchors refinement *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -138,13 +147,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 2 |
 | Very important | 1 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 13 |
+| Important | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 16 |
 | Held, no other bucket | 28 |
-| PRs awaiting review | 9 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 38 |
+| PRs awaiting review | 6 |
+| Approved PRs awaiting merge | 5 |
+| Curated | 45 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

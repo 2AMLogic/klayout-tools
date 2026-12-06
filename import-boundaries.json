@@ -693,6 +693,7 @@
         "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_pin_anchors",
+        "klayout_tools.lvs_pin_interface",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
         "klayout_tools.lvs_power_domains",
