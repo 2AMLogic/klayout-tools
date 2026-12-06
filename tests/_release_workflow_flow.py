@@ -11,16 +11,18 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from _release_workflow_support import TAG_JOB, WORKFLOW, job_block
+from _release_workflow_support import ROOT, TAG_JOB, WORKFLOW, job_block
 
 RESOLVE = "Resolve the release this green commit carries"
 NATIVE = "Gate on native extras"
+NATIVE_REPORT = "Report blocked release (single tracking issue)"
 TAGGING = "Tag the green commit and dispatch publish"
 REPORT = "Report a failed tag job (single tracking issue)"
 DISPATCH = "gh workflow run publish.yml --repo o/r --ref v0.9.3"
@@ -116,7 +118,7 @@ def expand(
 class Flow:
     outputs: dict[str, dict[str, str]]
     resolve: subprocess.CompletedProcess
-    native_ran: bool = False
+    native: subprocess.CompletedProcess | None = None
     tag: subprocess.CompletedProcess | None = None
     report: subprocess.CompletedProcess | None = None
 
@@ -130,14 +132,18 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def origin(tmp_path: Path, version: str = "0.9.3") -> tuple[Path, str]:
+def origin(
+    tmp_path: Path, version: str = "0.9.3", *, extras: str = ""
+) -> tuple[Path, str]:
     """A bare origin whose main carries ``base-version = version``."""
     bare, seed = tmp_path / "origin.git", tmp_path / "seed"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
     (seed / "pyproject.toml").write_text(
-        f'[tool.hatch.version]\nbase-version = "{version}"\n'
+        f'[tool.hatch.version]\nbase-version = "{version}"\n{extras}'
     )
+    (seed / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/check_native_extras.py", seed / "scripts")
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", f"chore: bump version to {version}")
     git(seed, "remote", "add", "origin", str(bare))
@@ -226,8 +232,7 @@ def issue_call(tmp_path: Path, verb: str) -> dict[str, str] | None:
 
 
 def run_flow(tmp_path: Path, work: Path, head_sha: str, **env_extra: str) -> Flow:
-    """resolve -> (native gate, assumed to pass if it would run) -> tag step ->
-    failure report, each run only when the workflow's own ``if:`` says so."""
+    """Run the resolve, native, tag and reporting steps with their workflow guards."""
     steps = workflow_steps()
     outputs: dict[str, dict[str, str]] = {}
     outcomes = {"checkout": "success", "uv": "success"}  # not run here
@@ -236,6 +241,7 @@ def run_flow(tmp_path: Path, work: Path, head_sha: str, **env_extra: str) -> Flo
         PATH=f"{tmp_path / 'bin'}{os.pathsep}{env['PATH']}",
         GH_TOKEN="x",
         HEAD_SHA=head_sha,
+        RUNNER_TEMP=str(tmp_path),
         GITHUB_REPOSITORY="o/r",
         GITHUB_SERVER_URL="https://forge.test",
         GITHUB_RUN_ID="4242",
@@ -266,14 +272,14 @@ def run_flow(tmp_path: Path, work: Path, head_sha: str, **env_extra: str) -> Flo
 
     flow = Flow(outputs, run(RESOLVE, "resolve"))
     failed = flow.resolve.returncode != 0
-    if not failed:
-        if truthy(step_if(steps[NATIVE]), outputs):
-            flow.native_ran = True
-            outputs["native"] = {"ok": "true"}  # the real gate needs uv + PyPI
-            outcomes["native"] = "success"
-        if truthy(step_if(steps[TAGGING]), outputs):
-            flow.tag = run(TAGGING, "tag")
-            failed = flow.tag.returncode != 0
+    if not failed and truthy(step_if(steps[NATIVE]), outputs):
+        flow.native = run(NATIVE, "native")
+        failed = flow.native.returncode != 0
+    if not failed and truthy(step_if(steps[NATIVE_REPORT]), outputs):
+        failed = run(NATIVE_REPORT, "native_report").returncode != 0
+    if not failed and truthy(step_if(steps[TAGGING]), outputs):
+        flow.tag = run(TAGGING, "tag")
+        failed = flow.tag.returncode != 0
     if truthy(step_if(steps[REPORT]), outputs, failed=failed):
         flow.report = run(REPORT, "report")
     return flow

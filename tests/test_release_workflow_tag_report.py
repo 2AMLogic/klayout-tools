@@ -17,6 +17,7 @@ import subprocess
 
 from _release_workflow_flow import (
     NATIVE,
+    NATIVE_REPORT,
     REPORT,
     RESOLVE,
     TAGGING,
@@ -39,7 +40,6 @@ from _release_workflow_flow import (
 TITLE = "Automated release blocked: tag job failed"
 NATIVE_TITLE = "Automated release blocked: klt-*-native pin not published"
 RUN_URL = "https://forge.test/o/r/actions/runs/4242"
-NATIVE_REPORT = "Report blocked release (single tracking issue)"
 
 
 def _issues(*rows: tuple[int, str]) -> str:

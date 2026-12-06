@@ -80,7 +80,7 @@ on:
         type: boolean
         default: false
       reason:
-        description: "Why the bump is forced (required with force/version; recorded in the bump commit)"
+        description: "Why the bump is forced (required with force=true; recorded in the bump commit)"
         type: string
         default: ""
 
@@ -140,14 +140,14 @@ jobs:
       # version alone; an unreadable history or a bad RELEASE_MIN_INTERVAL
       # fails red (never "always bump", never a silent stop). inputs reach
       # the shell only through env:, never as an expression inside run:
-      # (template injection). A `version` dispatch is as deliberate as a
-      # forced one, so it skips the interval too -- with a synthesized reason.
+      # (template injection). Only a version-only dispatch gets a synthesized
+      # reason. An explicit force must supply its own, even with a version.
       - name: Release cadence gate
         id: gate
         env:
           EVENT_NAME: ${{ github.event_name }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == true || inputs.version != '') }}
-          FORCE_REASON: ${{ inputs.force == true && inputs.reason || format('version override to {0}', inputs.version) }}
+          FORCE_REASON: ${{ inputs.force != true && inputs.version != '' && format('version override to {0}', inputs.version) || inputs.reason }}
           ACTOR: ${{ github.triggering_actor }}
           RELEASE_MIN_INTERVAL: ${{ vars.RELEASE_MIN_INTERVAL }}
         run: |
@@ -241,7 +241,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == true || inputs.version != '') }}
-          FORCE_REASON: ${{ inputs.force == true && inputs.reason || format('version override to {0}', inputs.version) }}
+          FORCE_REASON: ${{ inputs.force != true && inputs.version != '' && format('version override to {0}', inputs.version) || inputs.reason }}
           ACTOR: ${{ github.triggering_actor }}
           RELEASE_MIN_INTERVAL: ${{ vars.RELEASE_MIN_INTERVAL }}
           BUMP_PARENT: ${{ needs.bump.outputs.parent }}
@@ -504,8 +504,10 @@ jobs:
         if: steps.resolve.outputs.version != '' && steps.resolve.outputs.tag_exists != 'true'
         run: |
           set -euo pipefail
+          git show "$HEAD_SHA":pyproject.toml > "$RUNNER_TEMP/tag-pyproject.toml"
           status=0
           uv run --python 3.12 --no-project python scripts/check_native_extras.py \
+            --pyproject "$RUNNER_TEMP/tag-pyproject.toml" \
             > "$RUNNER_TEMP/native.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/native.log"
           echo "ok=$([ "$status" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"

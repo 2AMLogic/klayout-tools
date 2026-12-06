@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from _release_workflow_flow import (
     DISPATCH,
     RESOLVE,
     clone,
     gh_calls,
+    git,
     origin,
     push_tag,
     run_flow,
@@ -150,10 +153,37 @@ def test_fresh_release_tags_and_dispatches(tmp_path):
         "tag_exists": "false",
         "candidate": "0.9.3",
     }
-    assert flow.native_ran
+    assert flow.native is not None
     assert flow.tag is not None and flow.tag.returncode == 0, flow.tag
     assert "refs/tags/v0.9.3" in tags(bare)
     assert gh_calls(tmp_path) == [DISPATCH]  # no run-list lookup on the fresh path
+
+
+@pytest.mark.parametrize("bad_candidate", [True, False])
+def test_native_gate_reads_the_ci_commit_when_main_advances(tmp_path, bad_candidate):
+    # An unbounded pin fails before the checker needs a PyPI lookup.
+    bad = '[project.optional-dependencies]\nyield = ["klt-yield-native"]\n'
+    bare, candidate = origin(tmp_path, extras=bad if bad_candidate else "")
+    stub_gh(tmp_path)
+    work = clone(tmp_path, bare, "run1")
+    manifest = work / "pyproject.toml"
+    original = manifest.read_text()
+    manifest.write_text(original.removesuffix(bad) if bad_candidate else original + bad)
+    git(work, "commit", "-am", "Change the native extras after CI started")
+    git(work, "push", "origin", "main")
+
+    flow = run_flow(tmp_path, work, candidate)
+
+    assert flow.native is not None and flow.native.returncode == 0, flow.native
+    if bad_candidate:
+        assert flow.outputs["native"]["ok"] == "false"
+        assert "no lower-bound version" in flow.native.stdout
+        assert flow.tag is None and tags(bare) == ""
+        assert DISPATCH not in gh_calls(tmp_path)
+    else:
+        assert flow.outputs["native"]["ok"] == "true"
+        assert git(bare, "rev-parse", "v0.9.3^{commit}") == candidate
+        assert gh_calls(tmp_path) == [DISPATCH]
 
 
 def test_rerun_after_a_failed_dispatch_redispatches_without_retagging(tmp_path):
@@ -173,7 +203,7 @@ def test_rerun_after_a_failed_dispatch_redispatches_without_retagging(tmp_path):
         "tag_exists": "true",
         "candidate": "0.9.3",
     }
-    assert not second.native_ran  # it passed when the tag was cut
+    assert second.native is None  # it passed when the tag was cut
     assert second.tag is not None and second.tag.returncode == 0, second.tag
     assert tags(bare) == stranded  # never re-tagged
     dispatches = [c for c in gh_calls(tmp_path) if c.startswith("gh workflow run")]

@@ -13,13 +13,31 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from _release_workflow_checks import run_all_checks
 from _release_workflow_support import (
+    BUMP_JOB,
+    PUBLISH_JOB,
     WORKFLOW,
     comment_out_first,
     expect_failure,
+    job_block,
     strip_comments,
 )
+
+
+@pytest.mark.parametrize("job", [BUMP_JOB, PUBLISH_JOB])
+def test_version_override_reason_requires_version_without_explicit_force(job):
+    # The formatted version reason is always truthy. An explicit force must
+    # use the operator's input verbatim so the gate can reject an empty reason.
+    lines = job_block(strip_comments(WORKFLOW.read_text()), job)
+    assert [
+        line.strip() for line in lines if line.lstrip().startswith("FORCE_REASON:")
+    ] == [
+        "FORCE_REASON: ${{ inputs.force != true && inputs.version != '' && "
+        "format('version override to {0}', inputs.version) || inputs.reason }}"
+    ]
 
 
 def test_workflow_identity() -> None:
