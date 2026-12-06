@@ -52,26 +52,8 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _make_tagged_clone(tmp_path: Path) -> tuple[Path, str]:
-    """A throwaway clone of this repo whose HEAD is a bump commit tagged
-    ``vX.Y.Z`` with ``base-version == X.Y.Z`` -- the state ``main`` is in the
-    moment the tag job tags a green release commit."""
-    clone = tmp_path / "clone"
-    subprocess.run(
-        [
-            "git",
-            "clone",
-            "-q",
-            "--no-hardlink",
-            f"file://{REPO_ROOT}",
-            str(clone),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    _git(clone, "config", "user.name", "release-build-test")
-    _git(clone, "config", "user.email", "release-build-test@example.com")
-
+def _prepare_and_tag_bump(clone: Path) -> str:
+    """Land one publisher-shaped patch bump commit on ``clone`` and tag it."""
     previous = "0.0.0"
     for tag in _git(clone, "tag", "--sort=-v:refname", "--list", "v*").splitlines():
         if tag.strip():
@@ -109,7 +91,29 @@ def _make_tagged_clone(tmp_path: Path) -> tuple[Path, str]:
         assert tuple(map(int, version.split("."))) > tuple(
             map(int, previous.split("."))
         )
-    return clone, tag
+    return tag
+
+
+def _make_tagged_clone(tmp_path: Path) -> tuple[Path, str]:
+    """A throwaway clone of this repo whose HEAD is a bump commit tagged
+    ``vX.Y.Z`` with ``base-version == X.Y.Z`` -- the state ``main`` is in the
+    moment the tag job tags a green release commit."""
+    clone = tmp_path / "clone"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            "--no-hardlink",
+            f"file://{REPO_ROOT}",
+            str(clone),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    _git(clone, "config", "user.name", "release-build-test")
+    _git(clone, "config", "user.email", "release-build-test@example.com")
+    return clone, _prepare_and_tag_bump(clone)
 
 
 def _wheel_metadata_version(dist_dir: Path) -> str:
@@ -271,3 +275,104 @@ def test_editing_a_tracked_file_before_the_build_corrupts_the_version(
     built = _wheel_metadata_version(dist)
     assert built != tag[1:]
     assert ".dirty" in built
+
+
+def test_tagged_build_excludes_later_tags_from_packaged_history(
+    tmp_path: Path,
+) -> None:
+    """A delayed or retried publish checked out at an older tag must not
+    package rows for a newer tag that is already visible in git refs.
+
+    Reproduces the two-tag sequence: tag ``vX.Y.(Z+1)``, then tag
+    ``vX.Y.(Z+2)``, check out ``vX.Y.(Z+1)`` detached, run ``publish.yml``'s
+    generator + ``uv build``, and verify neither artifact carries rows for
+    ``vX.Y.(Z+2)`` and ``resolve_deck`` from the extracted wheel reports the
+    older release's version.
+    """
+    clone, first_tag = _make_tagged_clone(tmp_path)
+    first_version = first_tag[1:]
+    first_commit = _git(clone, "rev-parse", f"{first_tag}^{{commit}}")
+
+    later_tag = _prepare_and_tag_bump(clone)
+    assert later_tag != first_tag
+
+    # Check out the earlier release tag while the later tag remains visible.
+    _git(clone, "checkout", "-q", "--detach", first_tag)
+
+    generated = tmp_path / "runner-temp" / "_history.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(clone / "scripts" / "generate_deck_history.py"),
+            "--output",
+            str(generated),
+        ],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    dist = clone / "dist"
+    subprocess.run(
+        ["uv", "build", "--out-dir", str(dist)],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "KLT_DECK_HISTORY_PATH": str(generated),
+            "PATH": __import__("os").environ["PATH"],
+        }
+        | {
+            k: v
+            for k, v in __import__("os").environ.items()
+            if k.startswith(("UV_", "HOME", "XDG_"))
+        },
+    )
+
+    assert _git(clone, "status", "--porcelain", "--untracked-files=no") == ""
+    assert _wheel_metadata_version(dist) == first_version
+    assert _sdist_metadata_version(dist) == first_version
+
+    for history in (_wheel_history(dist), _sdist_history(dist)):
+        tags_present = {e["git_tag"] for e in history["entries"]}
+        assert first_tag in tags_present
+        assert later_tag not in tags_present
+        first_rows = [e for e in history["entries"] if e["git_tag"] == first_tag]
+        assert first_rows
+        for row in first_rows:
+            assert row["git_commit"] == first_commit
+            assert row["package_version"] == first_version
+
+    # Verify provenance lookup directly from the extracted wheel: an unchanged
+    # deck (asap7) must resolve to the built release, never the later tag.
+    (wheel,) = dist.glob("*.whl")
+    extracted = tmp_path / "wheel-unpacked"
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(extracted)
+    asap7_row = next(
+        e
+        for e in _wheel_history(dist)["entries"]
+        if e["git_tag"] == first_tag and e["deck"] == "asap7" and "artifact" not in e
+    )
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; "
+                "from klayout_tools.decks.history import resolve_deck; "
+                "r = resolve_deck(content_hash=sys.argv[1], deck='asap7'); "
+                "print(json.dumps(r))"
+            ),
+            asap7_row["content_hash"],
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": str(extracted)},
+    )
+    resolved = json.loads(probe.stdout)
+    assert resolved["package_version"] == first_version
+    assert resolved["git_tag"] == first_tag

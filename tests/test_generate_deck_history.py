@@ -309,3 +309,26 @@ def test_output_writes_elsewhere_and_leaves_tracked_file_untouched(
             assert entry["git_commit"] == expected_commit
     # The tracked file was not touched.
     assert tracked.read_text() == '{"entries": []}\n'
+
+
+def test_excludes_later_tags_not_reachable_from_head(
+    _tagged_repo, monkeypatch, tmp_path, capsys
+):
+    """A delayed or retried build checked out at an older tag must not include
+    rows for newer tags that exist in the repo's refs (issue #5005)."""
+    repo = _tagged_repo
+    _write_pyproject(repo, "0.3.0")
+    _commit(repo, "v0.3.0", message="later release")
+
+    # Detach at v0.2.0 while v0.3.0 remains a visible tag ref in the repo.
+    _git("checkout", "-q", "--detach", "v0.2.0", cwd=repo)
+    monkeypatch.setattr(gdh, "REPO_ROOT", repo)
+
+    entries = gdh.build_entries()
+    assert {e["git_tag"] for e in entries} == {"v0.1.0", "v0.2.0"}
+
+    outside = tmp_path / "out" / "_history.json"
+    assert gdh.main(["--output", str(outside)]) == 0
+    payload = json.loads(outside.read_text())
+    assert {e["git_tag"] for e in payload["entries"]} == {"v0.1.0", "v0.2.0"}
+    assert "covering v0.1.0..v0.2.0" in capsys.readouterr().out

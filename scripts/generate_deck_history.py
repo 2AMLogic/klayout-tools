@@ -89,9 +89,14 @@ def _run(*args: str) -> str:
 
 
 def _tags() -> list[str]:
-    """Every ``v*`` tag, oldest first (matches ``docs/cli/deck.md``'s
-    documented ordering)."""
-    out = _run("git", "tag", "--sort=v:refname", "--list", "v*")
+    """Every ``v*`` tag reachable from ``HEAD``, oldest first (matches
+    ``docs/cli/deck.md``'s documented ordering).
+
+    Restricting to ``--merged HEAD`` keeps a delayed or retried release build
+    of an older tag from packaging rows for newer tags that already exist on
+    the remote (issue #5005).
+    """
+    out = _run("git", "tag", "--merged", "HEAD", "--sort=v:refname", "--list", "v*")
     return [line for line in out.splitlines() if line.strip()]
 
 
