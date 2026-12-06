@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import klayout.db as kdb
 
+from ._jsonnum import is_int
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:
@@ -89,14 +90,7 @@ def _pin_point(where: str, point: Any) -> PinPoint:
     """One access point as a tuple; a malformed one is an error naming it."""
     try:
         layer, datatype, x, y = point
-        valid = (
-            all(
-                isinstance(value, int) and not isinstance(value, bool)
-                for value in point
-            )
-            and layer >= 0
-            and datatype >= 0
-        )
+        valid = all(is_int(value) for value in point) and layer >= 0 and datatype >= 0
     except (TypeError, ValueError):
         valid = False
     if not valid:
