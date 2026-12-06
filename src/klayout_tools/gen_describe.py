@@ -103,6 +103,7 @@ from .gen_layer_params import (
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_metal_floors import _res_spacing_widen_reason
 from .gen_res_rounding import _res_array_rounding
 from .gen_res_serpentine import (
     _res_array_series_note,
@@ -1070,6 +1071,7 @@ def _res_array_describe(
         head_len_um,
         landing_min_um=floors["landing_min_um"],
         landing_grid_um=floors["landing_grid_um"],
+        dbu_um=dbu,
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1094,11 +1096,8 @@ def _res_array_describe(
         params["spacing_um"], floors["via_space_min_um"]
     )
     if effective_spacing_um > params["spacing_um"]:
-        reason = (
-            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
-            if spacing_snapped
-            else f"metal_level {metal_level}'s own end-via/landing spacing floor "
-            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+        reason = _res_spacing_widen_reason(
+            spacing_snapped, metal_level, floors, info["pitch_grid_um"]
         )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
