@@ -266,17 +266,19 @@ def test_a_zero_spacing_abuts_the_units_on_the_dbu_grid(tmp_path, pdk_root):
 
 
 @pytest.mark.parametrize(
-    ("length_um", "spacing_um", "drawn_um", "tolerance_dbu"),
+    ("length_um", "spacing_um", "drawn_um", "tolerance_dbu", "generic_warned"),
     (
-        (LENGTH_UM, 0.4995, 0.5, 0),  # off-dbu spacing
-        (LENGTH_UM, 0.49955, 0.5, 0),  # finer than the dbu
+        (LENGTH_UM, 0.4995, 0.5, 0, True),  # off-dbu spacing
+        (LENGTH_UM, 0.49955, 0.5, 0, True),  # finer than the dbu
         # An off-dbu length keeps its own half-dbu pad edges (#9066), so each
-        # drawn gap is the reported one give or take half a dbu.
-        (2.0005, 0.5, 0.5005, 0.5),
+        # drawn gap is the reported one give or take half a dbu. The widened
+        # gap is that length's own rounding: `length_drawn` and its warning
+        # state it, and no generic "dimensions were rounded" entry joins them.
+        (2.0005, 0.5, 0.5005, 0.5, False),
     ),
 )
 def test_a_widened_gap_is_reported_against_the_layout_grid(
-    tmp_path, pdk_root, length_um, spacing_um, drawn_um, tolerance_dbu
+    tmp_path, pdk_root, length_um, spacing_um, drawn_um, tolerance_dbu, generic_warned
 ):
     output = tmp_path / "note.gds"
     report = _gen(pdk_root, output, length_um=length_um, spacing_um=spacing_um)
@@ -291,10 +293,14 @@ def test_a_widened_gap_is_reported_against_the_layout_grid(
         f"the column pitch up onto the {DBU_UM}um layout grid, so every unit "
         "starts on the grid and the gap never shrinks"
     ]
-    assert (
-        "one or more dimensions were rounded to the technology grid"
-        in report["warnings"]
-    )
+    generic = "one or more dimensions were rounded to the technology grid"
+    assert (generic in report["warnings"]) is generic_warned
+    if not generic_warned:
+        assert "length_drawn" in hints
+        assert any(
+            f"params.length_um={length_um}um is not a multiple" in warning
+            for warning in report["warnings"]
+        )
 
 
 def test_an_on_dbu_spacing_adds_no_note(tmp_path, pdk_root):

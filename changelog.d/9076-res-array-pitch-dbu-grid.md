@@ -10,4 +10,9 @@
   requested and under one dbu wider, `drc_hints.min_spacing_um` reports it and
   `drc_hints.notes` says why. An on-dbu `spacing_um` and `length_um` produce a
   byte-identical stream and report, and `metal_level` landing-grid pitches are
-  unchanged. Off-dbu `length_um` (#9066) is not changed.
+  unchanged. An off-dbu `length_um` (#9066) is still drawn with its own
+  per-unit rounding, which `drc_hints.length_drawn` reports as before, but its
+  column pitch now rounds up too: the gap it widens (`0.5` to `0.5005` for
+  `length_um: 35.7125`) is named in `drc_hints.notes` and adds no generic grid
+  warning beside the length's own, and which columns draw a different length
+  can change with it.
