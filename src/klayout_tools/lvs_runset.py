@@ -22,6 +22,7 @@ import tempfile
 from typing import Any
 
 from . import runset_launch
+from ._c_stdout import read_netlist
 from ._provenance import build_provenance, sha256_file
 from .env_provenance import repo_relative_path, repo_root_for
 from .lvs_base import LvsError
@@ -166,22 +167,21 @@ def _empty_extraction_verdict(
     reference_path: str | None,
     power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
 ) -> dict[str, Any]:
-    """Verdict for a db with no cross-reference whose extracted netlist
-    holds no devices: the runset recognized nothing, so its compare step
-    never ran. The layout side is empty and every reference device is an
-    unmatched ``device.unmatched`` finding (issue #4081). The reference
-    netlist is the one stored in the db when present, else
-    ``reference_path`` parsed as SPICE; ``{}`` when no reference netlist
-    can be obtained (the caller then raises its "no cross-reference"
-    error). ``power`` is ``options.power_connectivity`` resolved (issues
-    #9021, #9022) and shapes the ``power_connectivity`` block."""
+    """Verdict for a db with no cross-reference whose extracted netlist holds no
+    devices: the runset recognized nothing, so its compare step never ran. The
+    layout side is empty and every reference device is an unmatched
+    ``device.unmatched`` finding (issue #4081). The reference netlist is the
+    one stored in the db when present, else ``reference_path`` parsed as SPICE,
+    its reader diagnostics forwarded to stderr (issue #9083), or ``{}`` when
+    none can be obtained. ``power`` is ``options.power_connectivity`` resolved
+    (issues #9021, #9022) and shapes the ``power_connectivity`` block."""
     import klayout.db as kdb
 
     reference = getattr(l2n, "reference", None)
     if reference is None and reference_path:
         try:
             reference = kdb.Netlist()
-            reference.read(reference_path, kdb.NetlistSpiceReader())
+            read_netlist(reference, reference_path, kdb.NetlistSpiceReader())
         except Exception:
             return {}
     if reference is None:

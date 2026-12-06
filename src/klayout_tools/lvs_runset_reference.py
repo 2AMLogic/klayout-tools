@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import read_netlist
 from .lvs_base import LvsError
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
@@ -483,7 +484,7 @@ def _unresolved_reference_calls(
 
     netlist = kdb.Netlist()
     try:
-        netlist.read(reference_path, reference_spice_reader(deck_file))
+        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
     except Exception:
         return []
     return find_unresolved(
