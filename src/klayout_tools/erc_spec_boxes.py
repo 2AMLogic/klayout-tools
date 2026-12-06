@@ -157,7 +157,7 @@ def _parse_anchor(
     What the box lands on is deliberately *not* checked here. Whether it
     overlaps a conductor at all, and only one net's worth, is a fact about
     the stream, and is a spec error at extraction instead
-    (:func:`klayout_tools.erc_ties._anchor_nets`).
+    (:func:`klayout_tools.erc_tie_anchor._anchor_nets`).
     """
     from ._paths import reject_unknown_keys
     from .erc_spec import ErcError  # deferred: erc_spec imports this module

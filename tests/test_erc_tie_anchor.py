@@ -29,6 +29,14 @@ FOREIGN = (0.0, 20.0, 40.0, 22.0)
 #: Where a correct anchor lands: on the strap, on no other conductor.
 ON_STRAP = [10.0, 4.5, 14.0, 5.5]
 ON_FOREIGN = [10.0, 20.5, 14.0, 21.5]
+#: A floating metal1 conductor that is one sheared triangle (a 3-vertex
+#: trapezoid): a 0.1 um base and an apex 18 um past it. The vertex centroid of
+#: its one trapezoid is off the metal at mid-height. Strapped to nothing.
+SHEARED = ((3.0, 12.0), (3.1, 12.0), (21.0, 14.0))
+#: Contains the whole of ``SHEARED`` and no other conductor.
+ON_SHEARED = [2.0, 11.5, 22.0, 14.5]
+#: Contains the whole of ``SHEARED`` and the strap (and its landings).
+ON_SHEARED_AND_STRAP = [2.0, 4.0, 22.0, 14.5]
 IDENTITY = 'erc.missing_tie:["x_wells"]'
 _OMITTED = object()
 
@@ -37,7 +45,7 @@ def _um(value):
     return int(round(value / DBU))
 
 
-def _layout(*, cuts=(True, True), straps=(STRAP,), labels=()):
+def _layout(*, cuts=(True, True), straps=(STRAP,), polygons=(), labels=()):
     layout = kdb.Layout()
     layout.dbu = DBU
     top = layout.create_cell("TOP")
@@ -58,6 +66,10 @@ def _layout(*, cuts=(True, True), straps=(STRAP,), labels=()):
             box((33, 0), x0 + 1.5, 4.5, x0 + 2.5, 5.5)  # licon1 to metal1
     for strap in straps:
         box((34, 0), *strap)
+    for corners in polygons:
+        top.shapes(layout.layer(34, 0)).insert(
+            kdb.Polygon([kdb.Point(_um(x), _um(y)) for x, y in corners])
+        )
     box((34, 0), *FOREIGN)
     for name, x, y in labels:
         top.shapes(layout.layer(34, 10)).insert(kdb.Text(name, _um(x), _um(y)))
@@ -288,6 +300,84 @@ def test_anchor_probes_an_l_shaped_conductor(tmp_path):
 
     assert report["erc_status"] == "clean"
     assert report["erc_coverage"]["checked_by_assertion"] == [IDENTITY]
+
+
+def test_anchor_probes_a_sheared_triangle_conductor(tmp_path):
+    """The anchored conductor is one 3-vertex trapezoid whose apex lies far
+    past its base. The probe must land on the metal at mid-height, not at the
+    vertex centroid, which is off the 0.05 um-wide chord and so used to find
+    no net ("overlaps conductors of 0 nets") on a valid anchor."""
+    layout = _layout(polygons=(SHEARED,))
+    spec = _spec({"role": "metal1", "box": ON_SHEARED})
+
+    report = _run(tmp_path, layout, spec)
+
+    # The class is graded against the triangle's net, which no tap reaches.
+    assert [f["net"] for f in _missing_tie(report)] == ["X", "X"]
+    assert report["erc_status"] == "violations"
+    assert report["erc_coverage"]["checked_by_assertion"] == [IDENTITY]
+
+
+def test_anchor_box_spanning_a_sheared_triangle_and_a_second_net_is_a_spec_error(
+    tmp_path,
+):
+    """A missed probe on the triangle used to leave only the strap's net, so a
+    box on two nets passed as if it named one."""
+    layout = _layout(polygons=(SHEARED,))
+    spec = _spec({"role": "metal1", "box": ON_SHEARED_AND_STRAP})
+
+    with pytest.raises(ErcError, match=r"exactly one 'metal1' conductor .* 2 nets"):
+        _run(tmp_path, layout, spec)
+
+
+@pytest.mark.parametrize(
+    "corners",
+    [
+        # Apex far past the base, sheared right and left.
+        [(0, 0), (100, 0), (10000, 1000)],
+        [(0, 0), (100, 0), (-10000, 1000)],
+        # The same, flipped so the apex is on the bottom.
+        [(0, 1000), (100, 1000), (10000, 0)],
+        # Symmetric triangle and an ordinary trapezoid.
+        [(0, 0), (100, 0), (50, 1000)],
+        [(0, 0), (100, 0), (80, 1000), (20, 1000)],
+        # A 1 dbu base, a 1 dbu height and a 45 degree edge.
+        [(0, 0), (1, 0), (10000, 1000)],
+        [(0, 0), (1000, 0), (1000, 1)],
+        [(0, 0), (1000, 0), (1000, 1000)],
+    ],
+)
+def test_trapezoid_interior_is_strictly_inside_every_piece(corners):
+    """The probe point is the midpoint of the piece's mid-height chord, so it
+    is inside whatever the vertex count or shear."""
+    import klayout.db as kdb
+
+    from klayout_tools.erc_tie_anchor import _trapezoid_interior
+
+    region = kdb.Region(kdb.Polygon([kdb.Point(x, y) for x, y in corners]))
+    pieces = list(region.decompose_trapezoids_to_region().each())
+    assert pieces
+
+    for piece in pieces:
+        point = _trapezoid_interior(piece, DBU)
+        micrometres = piece.to_dtype(DBU)
+        assert micrometres.inside(point)
+        assert not any(edge.contains(point) for edge in micrometres.each_edge())
+
+
+def test_anchor_on_a_conductor_the_graph_resolves_to_no_net_is_a_spec_error(
+    tmp_path, monkeypatch
+):
+    """A probe that finds no net on conductor geometry is a failure to
+    resolve the anchor, never a piece to skip: skipping it could drop one of
+    two nets and pass a box that names two."""
+    import klayout.db as kdb
+
+    monkeypatch.setattr(kdb.LayoutToNetlist, "probe_net", lambda *_: None)
+    spec = _spec({"role": "metal1", "box": ON_STRAP})
+
+    with pytest.raises(ErcError, match=r"resolves to no net"):
+        _run(tmp_path, _layout(), spec)
 
 
 def test_anchor_on_a_degenerate_tie_stays_skipped(tmp_path):

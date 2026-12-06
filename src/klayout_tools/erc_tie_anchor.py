@@ -22,20 +22,25 @@ def _trapezoid_interior(trapezoid: Any, dbu: float) -> Any:
     ``LayoutToNetlist.probe_net`` takes.
 
     A trapezoid has a horizontal bottom and top edge, so the midpoint of its
-    span at mid-height is inside by construction; summing the vertex
-    abscissae gives it whatever the vertex order (each edge contributes its
-    own midpoint). The halving is left to floating point rather than
-    ``Box.center()``, whose integer rounding can put the point on the edge of
-    an odd-width piece.
+    chord at mid-height is inside by construction. That chord runs from the
+    midpoint of the left slanted edge to the midpoint of the right one, so
+    its midpoint is the mean of the four edge-end abscissae: the extremes of
+    the bottom edge and of the top edge. A 3-vertex piece (a triangle) has a
+    one-point edge, whose abscissa then counts twice. The mean of *all*
+    vertex abscissae is not that point: it lies at a third of the height, and
+    off the metal once the apex is more than a base width past the base. The
+    halving is left to floating point rather than ``Box.center()``, whose
+    integer rounding can put the point on the edge of an odd-width piece.
     """
     import klayout.db as kdb
 
     points = list(trapezoid.each_point_hull())
     bottom = min(p.y for p in points)
     top = max(p.y for p in points)
-    return kdb.DPoint(
-        sum(p.x for p in points) * dbu / len(points), (bottom + top) * dbu / 2.0
-    )
+    bottom_xs = [p.x for p in points if p.y == bottom]
+    top_xs = [p.x for p in points if p.y == top]
+    mid_x = (min(bottom_xs) + max(bottom_xs) + min(top_xs) + max(top_xs)) / 4.0
+    return kdb.DPoint(mid_x * dbu, (bottom + top) * dbu / 2.0)
 
 
 def _anchor_nets(l2n: Any, tie: dict[str, Any], dbu: float) -> list[Any]:
@@ -83,10 +88,20 @@ def _anchor_nets(l2n: Any, tie: dict[str, Any], dbu: float) -> list[Any]:
     nets: dict[int, Any] = {}
     for piece in inside.decompose_trapezoids_to_region().each():
         net = l2n.probe_net(conductor, _trapezoid_interior(piece, dbu))
-        if net is not None:
-            nets.setdefault(net.cluster_id, net)
-    if len(nets) != 1:
-        found = ", ".join(repr(net.expanded_name()) for net in nets.values())
+        if net is None:
+            # Every stackup conductor is connected to itself in the tie graph,
+            # so a piece of one has a net. Skipping a miss would let it drop a
+            # net from the count below and pass a box that names two.
+            raise ErcError(
+                f"tie {tie['name']!r}: anchor box {list(box)} overlaps {role!r} "
+                "geometry that the extracted connectivity graph resolves to no "
+                f"net, so it cannot tell which conductor is net {tie['net']!r}"
+            )
+        nets.setdefault(net.cluster_id, net)
+    if len(nets) > 1:
+        found = ", ".join(
+            repr(nets[cluster].expanded_name()) for cluster in sorted(nets)
+        )
         raise ErcError(
             f"tie {tie['name']!r}: anchor box {list(box)} must land on exactly one "
             f"{role!r} conductor (the one that is net {tie['net']!r}), but "
