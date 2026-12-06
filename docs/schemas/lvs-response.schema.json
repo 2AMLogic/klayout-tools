@@ -32,6 +32,18 @@
         ]
       }
     },
+    "abstract_cell_pins": {
+      "type": "object",
+      "description": "Issue #9145. Present only when the request gave a non-empty layout.abstract_cell_pins: {cell: {pin: [[layer, datatype, x, y], ...]}} with cells and pins sorted and each pin's access points in cell-local database units as given. Omitted otherwise. Replayed by --check --rerun.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}
+        }
+      }
+    },
     "top_cell_pins": {
       "type": "boolean",
       "const": true,
@@ -116,6 +128,22 @@
       "properties": {
         "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). Always false on the netgen engine."},
         "anchored_pin_count": {"type": "integer", "minimum": 0, "description": "Pin names asserted on the comparer for the reported pass -- the same number as the topology.top_level_pins_anchored entry's details.pin_count when that entry is present; 0 when enabled but no pin name is declared on both sides."}
+      },
+      "additionalProperties": true
+    },
+    "derived_net_anchors": {
+      "type": "object",
+      "description": "Issue #9146. Present only when options.derive_net_anchors was on: the net pairs a joint connectivity refinement of the two prepared top circuits found unique on both sides and asserted on the comparer before the pass that supplied the verdict. The pairs name nets of this run's extraction, so --check --rerun replays the opt-in and derives its own rather than replaying them as hints. Omitted when the option was off and on the netgen and klayout-runset engines, so those reports are byte-identical to before; a report committed before the block existed is excluded from --rerun drift.",
+      "required": ["enabled", "method", "pairs", "pair_count", "skipped_occupied_count", "ambiguous_class_count", "unmatched_class_count", "rounds"],
+      "properties": {
+        "enabled": {"type": "boolean", "const": true},
+        "method": {"type": "string", "description": "The derivation's name: 'connectivity_refinement'."},
+        "pairs": {"type": "array", "description": "Every asserted [layout_net, reference_net] pair, sorted by reference net name, by resolved net name (an unnamed layout net by its $<cluster id> expanded name). Empty when the refinement found no unique pair. The automatic counterpart of same_nets_applied, which stays the caller's own declarations.", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+        "pair_count": {"type": "integer", "minimum": 0, "description": "len(pairs); the same number as the topology.net_anchors_derived entry's details.pair_count when that entry is present."},
+        "skipped_occupied_count": {"type": "integer", "minimum": 0, "description": "Unique pairs skipped because a hints.same_nets declaration, a hints.constant_nets binding or a top-level pin anchor already named one of their endpoints."},
+        "ambiguous_class_count": {"type": "integer", "minimum": 0, "description": "Net classes holding several nets on at least one side: a symmetry left to the comparer."},
+        "unmatched_class_count": {"type": "integer", "minimum": 0, "description": "Net classes holding nets on one side only."},
+        "rounds": {"type": "integer", "minimum": 1, "description": "Refinement rounds run before no class split further."}
       },
       "additionalProperties": true
     },
@@ -324,6 +352,7 @@
           "type": ["boolean", "object", "null"]
         },
         "anchor_top_level_pins": {"type": ["boolean", "null"]},
+        "derive_net_anchors": {"type": "boolean", "const": true, "description": "Issue #9146: options.derive_net_anchors as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "strict_top_level_pin_count": {"type": "boolean"},
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
@@ -730,7 +759,7 @@
         },
         "details": {
           "type": ["object", "null"],
-          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
+          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
           "additionalProperties": true
         },
         "circuit": {"$ref": "#/$defs/name_pair"},

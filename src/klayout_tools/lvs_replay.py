@@ -191,7 +191,11 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     malformed committed entry is rejected by the hint parser on replay rather
     than silently becoming a valid one. The other ``request.hints`` entries
     (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
-    echoed and stay best-effort.
+    echoed and stay best-effort. The ``options.derive_net_anchors`` pairs
+    (issue #9146) are not declarations and are not replayed here: they live
+    in ``derived_net_anchors``, name nets of one extraction, and are derived
+    again by the opt-in that :func:`_derive_net_anchors_replay_options`
+    re-asserts.
     """
     hints: dict[str, Any] = {}
     applied = committed.get("constant_nets_applied")
@@ -241,6 +245,14 @@ def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"omit_mismatches": True} if committed.get("mismatches_omitted") else {}
 
 
+def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
+    """`{"compare_timeout_s": n}` when set, else `{}` (issue #4165): used both
+    to echo the option and to replay it, so an unset option leaves the report
+    and the reconstructed request byte-identical to before."""
+    value = echoed.get("compare_timeout_s")
+    return {} if value is None else {"compare_timeout_s": value}
+
+
 def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
     """``{"anchor_top_level_pins": <bool>}`` when the committed report echoed
     an explicit value for it, else ``{}`` (issue #2692).
@@ -255,6 +267,20 @@ def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, A
     """
     requested = echoed.get("anchor_top_level_pins")
     return {"anchor_top_level_pins": requested} if isinstance(requested, bool) else {}
+
+
+def _derive_net_anchors_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"derive_net_anchors": True}`` when the committed report echoed the
+    opt-in, else ``{}`` (issue #9146).
+
+    Only the opt-in is replayed, never the pairs: the ``derived_net_anchors``
+    block names nets of the extraction that produced them (an unnamed layout
+    net by its ``$<cluster id>`` expanded name), so the rerun derives its own
+    from the circuits it compares.
+    """
+    return (
+        {"derive_net_anchors": True} if echoed.get("derive_net_anchors") is True else {}
+    )
 
 
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
