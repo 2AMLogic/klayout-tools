@@ -11,7 +11,6 @@ import sys
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch
 from .sim_batch_contract import BatchPollTimeout
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -36,6 +35,9 @@ def _check_never_started(
     observed within ``config.unstarted_limit_s`` (or
     :data:`_BATCH_PROVISION_SLACK_S` when unset) while ``poll_timeout_s`` has
     not itself elapsed."""
+    # ``sim_batch`` imports this module, hence the function-local import.
+    from . import sim_batch
+
     limit_s = (
         sim_batch._BATCH_PROVISION_SLACK_S
         if config.unstarted_limit_s is None
@@ -81,6 +83,9 @@ def unstarted_seconds(
 ) -> float | None:
     """Age of ``job.json`` when no ``status.json`` ever appeared and that age
     exceeds the provision slack; ``None`` otherwise."""
+    # ``sim_batch`` imports this module, hence the function-local import.
+    from . import sim_batch
+
     if status is not None or not job_head:
         return None
     stamp = job_head.get("LastModified")

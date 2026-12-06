@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -379,3 +382,30 @@ def test_attach_then_resume_harvests_late_terminal_launching_shard_by_id(
     assert _exit_code_for(resumed, False) == 0
     assert all(c["status"] == "pass" for c in resumed["corners"])
     assert len(runner.argvs_matching("launch", "--apply")) == launches_before
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import klayout_tools.sim_batch_unstarted",
+        "import klayout_tools.sim_batch; import klayout_tools.sim_batch_unstarted",
+        "import klayout_tools.sim_batch_unstarted; import klayout_tools.sim_batch",
+    ],
+)
+def test_sim_batch_unstarted_imports_in_either_order(statement):
+    """``sim_batch`` imports ``sim_batch_unstarted`` at module level, so the
+    latter must reach ``sim_batch`` (for ``_BATCH_PROVISION_SLACK_S``) through
+    a function-local import: a top-level ``from . import sim_batch`` made a
+    fresh interpreter importing it first fail with a circular ``ImportError``
+    (#9100)."""
+    out = subprocess.run(
+        [sys.executable, "-c", statement],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(sb.__file__).parents[1]),
+        },
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
