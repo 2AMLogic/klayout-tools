@@ -482,8 +482,10 @@ def test_xschem_wrapper_supplies_top_pins_and_relative_include(tmp_path, ref_top
 
 
 def test_implicit_top_isolates_instances_with_zero_pins_and_subckt_call(tmp_path):
+    # A consistent sky130 netlist: bare micrometres under its own
+    # `.option scale=1u`, which the converter honours (issue #9069).
     raw = (
-        ".option scale=1u\nXM1 d g s b sky130_fd_pr__nfet_01v8 W=1u L=0.15u\n"
+        ".option scale=1u\nXM1 d g s b sky130_fd_pr__nfet_01v8 W=1 L=0.15\n"
         "X0 a y my_leaf\n.subckt my_leaf a y\nR1 a y 1k\n.ends\n.end\n"
     )
     out, source, nl = _read_converted(

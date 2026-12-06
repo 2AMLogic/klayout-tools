@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from . import _option_scale
 from . import _spice_number as spice_number
 from .pdk_models import GEOMETRY_STYLE_BARE_UM, format_um, format_um2
 
@@ -38,7 +39,8 @@ def _parse_um2(
     """Parse a SPICE area literal to square micrometres, with the same
     bare-literal convention as :func:`_parse_um` (a suffixed/exponent literal
     is SI m^2; a bare one is already um^2 under a ``BARE_UM`` deck such as
-    sky130's ``.option scale=1.0u``)."""
+    sky130's ``.option scale=1.0u``). A ``.option scale=<s>`` the netlist
+    declares scales every literal by ``s^2`` (issue #9069)."""
     from .netlist_normalize import NormalizeError
 
     match = spice_number.NUMBER_RE.match(raw_value.strip())
@@ -49,7 +51,8 @@ def _parse_um2(
         )
     mantissa_text, raw_suffix = match.group(1), match.group(2)
     mantissa = float(mantissa_text)
-    if not raw_suffix and "e" not in mantissa_text.lower():
+    option_scale = _option_scale.current()
+    if not raw_suffix and "e" not in mantissa_text.lower() and option_scale is None:
         if geometry_style is None:
             raise NormalizeError(
                 f"device '{device}': parameter '{param}' value '{raw_value}' "
@@ -60,7 +63,8 @@ def _parse_um2(
             )
         if geometry_style == GEOMETRY_STYLE_BARE_UM:
             return mantissa
-    return mantissa * spice_number.suffix_scale(raw_suffix) * 1e12
+    scale = option_scale or 1.0
+    return mantissa * spice_number.suffix_scale(raw_suffix) * scale * scale * 1e12
 
 
 def convert_diode_card(

@@ -18,6 +18,10 @@ cards against, while the extraction write direction
 (``pdk_models.resolve_device_bindings``) keeps reading the curated
 class-keyed ``_CAPACITOR_MODEL_TABLE`` directly -- an extracted netlist
 still emits exactly the ``cap_mim_*_m4m5_noshield`` subcircuit names.
+
+:data:`MOS_SUBCKT_ALIASES` (the MOS wrapper names, issue #9070) is kept here
+for the same reason: it is a read-side table, held outside ``pdk_models`` so
+that module stays inside its per-file size ceiling.
 """
 
 from __future__ import annotations
@@ -27,6 +31,27 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .pdk_models import DeviceLookup
+
+# Input spellings only -- no writer path reads this table. gf180mcu's 5 V
+# wrappers instantiate the 6 V model on the same D/G/S/B pins with the
+# caller's W/L; the writer emits 6 V. sky130's "special" standard-cell
+# wrappers (issue #9070) each wrap one regular device on the same `d g s b`
+# pins and pass the caller's `l`/`w`/`as`/`ad`/`ps`/`pd` straight through:
+# `libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__tt.pm3.spice:28`
+# ("special" standard cell nFET (w < 0.42um) is defined as a regular nFET";
+# its `.subckt sky130_fd_pr__special_nfet_01v8 d g s b` at `:29` instantiates
+# `sky130_fd_pr__nfet_01v8`) and `sky130_fd_pr__pfet_01v8_hvt.pm3.spice:30`
+# (the HVT pFET analogue, `.subckt` at `:31`, instantiating
+# `sky130_fd_pr__pfet_01v8_hvt`). The standard-cell library
+# `libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice` instantiates both
+# (66 of its 437 cells call the nFET wrapper, one the pFET one), so the
+# library's own SPICE reads back as a `klt lvs` reference.
+MOS_SUBCKT_ALIASES: dict[str, str] = {
+    "nfet_05v0": "nfet_06v0",
+    "pfet_05v0": "pfet_06v0",
+    "sky130_fd_pr__special_nfet_01v8": "sky130_fd_pr__nfet_01v8",
+    "sky130_fd_pr__special_pfet_01v8_hvt": "sky130_fd_pr__pfet_01v8_hvt",
+}
 
 #: (deck_name, pdk_variant_family) -> {alias subckt name -> deck class name}.
 #: The ``X``-card route resolves exact-case only, so each density needs both
