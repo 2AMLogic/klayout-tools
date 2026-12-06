@@ -124,6 +124,7 @@ from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._c_stdout import read_netlist
 from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, resolve_relative
@@ -2698,7 +2699,7 @@ def _resolve_layout(
             ),
         )
         try:
-            netlist.read(read_layout_path, reader)
+            read_netlist(netlist, read_layout_path, reader)
         except Exception as exc:
             raise LvsError(
                 f"could not parse layout netlist '{layout_netlist_path}': {exc}"
@@ -2850,13 +2851,11 @@ def read_reference_netlist(
 
     A prepared gate-level reference carries the converted SPICE and bindings.
 
-    Note: on genuinely malformed input, ``NetlistSpiceReader`` does not raise
-    -- it prints a ``"Warning: Line ignored..."`` diagnostic (to the
-    process's real stdout, a pre-existing KLayout engine behaviour this
-    module does not attempt to suppress) and returns an empty netlist (zero
-    circuits). That surfaces reliably as :class:`LvsError` a moment later, in
-    :func:`select_circuit`'s "no top circuit" check -- exercised directly in
-    ``tests/test_lvs.py``.
+    Note: on malformed input ``NetlistSpiceReader`` does not raise -- it prints
+    a ``"Warning: Line ignored..."`` diagnostic and returns an empty netlist
+    (zero circuits), surfacing as :class:`LvsError` in :func:`select_circuit`.
+    That line, like ``"Control statement ignored"`` for a skipped card, goes to
+    fd 1, so each read runs in ``native_stdout_to_stderr`` and lands on stderr.
     """
     import klayout.db as kdb
 
@@ -2971,7 +2970,7 @@ def read_reference_netlist(
         ),
     )
     try:
-        netlist.read(read_path, reader)
+        read_netlist(netlist, read_path, reader)
     except Exception as exc:
         message = _reference_parse_message(path, exc)
         raise _ReferenceNetlistParseError(message) from exc

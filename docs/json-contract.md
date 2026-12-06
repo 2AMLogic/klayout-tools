@@ -3096,7 +3096,11 @@ parsing stderr as one JSON document after such a `klt sim` failure may
 therefore still see that one hint line ahead of the envelope — and, for the
 same reason, the slow-rule lines of a `klt drc` run that fails after
 printing them (a `--negative-control` whose own run printed lines, then
-failed its grading).
+failed its grading). Native KLayout reader diagnostics are a further case:
+the engine writes a reader's `Warning: ...` lines to file descriptor 1, and
+`klt lvs` (issue #9083) and `klt place-and-route`'s DEF merge read (issue
+#7202) forward them to stderr as they happen, so a `klt lvs` run that prints
+one and then fails leaves that line ahead of the envelope.
 
 ```json
 {

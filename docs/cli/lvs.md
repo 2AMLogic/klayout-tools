@@ -1571,6 +1571,17 @@ outside every section does not take precedence, so such an X card stays
 recoverable. The simulation-form and unresolved-call diagnostics scan the
 top-level text.
 
+Analysis cards a schematic export carries (`.option`, `.op`, `.temp`, `.tran`,
+`.save`, `.ic`, `.meas`) are ignored by KLayout's SPICE reader, which prints
+`Warning: Control statement ignored: <card> in <file>, line <n>` for each. The
+reader writes that line to file descriptor 1, outside Python's `sys.stdout`, so
+`klt lvs` forwards it to **stderr** for the duration of every netlist read
+(issue #9083): under `--format json` stdout stays one JSON document, and the
+diagnostic is not dropped. The same covers the reader's `Warning: Line
+ignored...` for malformed input; when the run then fails, the forwarded line
+precedes the JSON error envelope on stderr (see
+[`docs/json-contract.md`](../json-contract.md)'s "Error shape").
+
 The reference (and any pre-extracted layout) netlist must use the same
 **schematic-equivalent** device form `klt extract` writes: a plain element
 line whose leading letter names the device class and whose parameters are
