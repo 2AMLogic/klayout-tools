@@ -11,7 +11,6 @@ from functools import partial
 
 import pytest
 
-from helpers.drc_known_findings import assert_gen_drc_clean
 from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.drc import run_drc
@@ -311,11 +310,8 @@ def test_phase2_generator_stays_drc_clean_at_pdk_required_stream_dbu(
     assert pdk.resolve_pdk_dbu(info) == pytest.approx(0.0005)
     assert report["dbu_um"] == pytest.approx(0.001)
 
-    assert_gen_drc_clean(
-        run_drc(str(tmp_path / f"{generator_name}_lef2000.gds"), "gf180mcu"),
-        "gf180mcu",
-        generator_name,
-    )
+    drc_report = run_drc(str(tmp_path / f"{generator_name}_lef2000.gds"), "gf180mcu")
+    assert drc_report["status"] == "clean", drc_report["violations"]
 
     assert _merged_geometry_um(required) == _merged_geometry_um(
         tmp_path / f"{generator_name}_lef2000.gds"
