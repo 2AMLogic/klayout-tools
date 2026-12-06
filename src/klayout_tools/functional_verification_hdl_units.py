@@ -1,4 +1,8 @@
-"""Determine the time units of modules in the Icarus build's source order."""
+"""Determine the time units of modules in the Icarus build's source order.
+
+The lexical module index that backs it also answers which instances a module
+declares directly (issue #9111).
+"""
 
 from __future__ import annotations
 
@@ -50,6 +54,12 @@ _MODULE_HEADER = re.compile(
     rf"(?:{_HEADER_SPACE}import\b{_HEADER_FIELD};)*{_HEADER_FIELD};"
     rf"{_HEADER_SPACE}(?:timeprecision\s+{_UNIT}\s*;{_HEADER_SPACE})?"
 )
+# The keyword alone: neither `endgenerate` nor an identifier such as
+# `generate_clk` matches.
+_GENERATE_RE = re.compile(r"(?<![\w$])generate(?![\w$])")
+# An unescaped Verilog identifier. The instance index drops the backslash of
+# an escaped one, so a name with any other character was escaped.
+_PLAIN_IDENT_RE = re.compile(r"[A-Za-z_][\w$]*\Z")
 
 
 def _hdl_code(text: str, literals: re.Pattern[str] = _HDL_LITERAL) -> str:
@@ -347,3 +357,27 @@ def _verilog_time_units(
             else:
                 module.unit = None
     return units
+
+
+def direct_instance_names(
+    source_texts: list[str], module_name: str, cell: str
+) -> list[str]:
+    """Instance names of ``cell`` that are plain module items of the module
+    ``module_name`` -- directly in its body, outside every ``generate``
+    region (an unnamed conditional gives its instances a ``genblk`` scope the
+    source does not spell), under an unescaped name. ``[]`` when the module
+    is not among ``source_texts``, holds a ``generate`` region, or does not
+    instantiate ``cell`` that way."""
+    units = _verilog_time_units(source_texts, None)
+    module = units.top.get(module_name)
+    if module is None:
+        return []
+    if any(_GENERATE_RE.search(units.text[start:end]) for start, end in module.body):
+        return []
+    if module.instances is None:
+        module.instances = _instance_types(units.text, module)
+    return [
+        path[0]
+        for path, inst_cell in module.instances.items()
+        if inst_cell == cell and len(path) == 1 and _PLAIN_IDENT_RE.fullmatch(path[0])
+    ]

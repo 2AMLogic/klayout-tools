@@ -128,23 +128,32 @@ def test_a_longer_name_that_contains_the_reserved_one_is_fine(tmp_path, monkeypa
     assert report["environment"]["plusargs"] == ["+klt_init_seed_extra=1"]
 
 
-@SKIP_NO_COCOTB
 @SKIP_NO_ICARUS
-def test_verilog_bench_path_keeps_no_reservation(tmp_path):
-    """Decision from the curation: the Verilog-bench path has no reserved
-    names (`options.initial_state` is refused there), so `+klt_init_seed`
-    stays an ordinary bench plusarg on that path."""
+def test_verilog_bench_path_reserves_the_seed_name_too(tmp_path):
+    """The same reservation as the cocotb path (issue #9111: the Verilog bench
+    now runs `options.initial_state` too, and vvp keeps the *first* duplicate
+    plusarg -- a caller's `+klt_init_seed` would silently override the seed
+    the report names). Refused whether or not `initial_state` is set, at run
+    time and by the offline `--check` alike."""
     for entry in EXAMPLE_DIR.iterdir():
         shutil.copy(entry, tmp_path / entry.name)
     request_path = tmp_path / "request-rtl.json"
+    report_path = tmp_path / "fv.json"
+    report_path.write_text(json.dumps(run_functional_verification(str(request_path))))
     doc = json.loads(request_path.read_text())
     doc["testbench"]["plusargs"] = ["+klt_init_seed=5"]
     request_path.write_text(json.dumps(doc))
 
-    report = run_functional_verification(str(request_path))
-
-    assert report["status"] == "pass"
-    assert report["environment"]["plusargs"] == ["+klt_init_seed=5"]
+    with pytest.raises(
+        FunctionalVerificationError,
+        match=r"request.testbench.plusargs\[0\] uses the klt-reserved name "
+        "'klt_init_seed'",
+    ):
+        run_functional_verification(str(request_path))
+    with pytest.raises(
+        FunctionalVerificationError, match="klt-reserved name 'klt_init_seed'"
+    ):
+        check_functional_verification_report(str(report_path), str(request_path))
 
 
 # -- forwarding and the echo --------------------------------------------------

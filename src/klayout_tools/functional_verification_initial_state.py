@@ -47,10 +47,10 @@ SEED_PLUSARG = "klt_init_seed"
 
 
 def resolve_module_plusargs(testbench: Any, error: type[Exception]) -> list[str]:
-    """``testbench.plusargs`` on the cocotb path (issue #6906): the same
-    shape the Verilog-bench path validates
-    (:func:`klayout_tools._verilog_top.plusargs`), plus a reservation of
-    ``klt_init_seed`` -- the name this module's own generated
+    """``testbench.plusargs`` on either testbench path (issue #6906; the
+    Verilog bench too since #9111 made it run ``options.initial_state``): the
+    shape ``klayout_tools._verilog_top.plusargs`` validates, plus a
+    reservation of ``klt_init_seed`` -- the name this module's own generated
     ``+klt_init_seed=<n>`` plusarg owns -- so a user entry can never shadow
     or be shadowed by it. Refused whether or not ``options.initial_state``
     is set: a request's validity must not depend on an unrelated option.
