@@ -482,9 +482,11 @@ def _res_array_series_note(joints: list[dict[str, Any]], num: int) -> str:
     folds = [j["length_um"] for j in joints if j["kind"] == "fold"]
     overhead = []
     if in_row:
-        overhead.append(f"{in_row[0]}um in-row (effective spacing_um)")
+        overhead.append(f"{round(in_row[0], 9):.12g}um in-row (effective spacing_um)")
     if folds:
-        overhead.append(f"{folds[0]}um at a row fold (row_pitch_um - pad_height_um)")
+        overhead.append(
+            f"{round(folds[0], 9):.12g}um at a row fold (row_pitch_um - pad_height_um)"
+        )
     return (
         f"series=true: {len(joints)} joint jumper(s) (num - 1) join the "
         f"units end to end; only R0_A and R{num - 1}_B are reported as ports. "
