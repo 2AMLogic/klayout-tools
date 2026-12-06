@@ -11,6 +11,10 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **PR #9134**: fix(erc): name the wrong-rail tap in a substrate short's body.joins
+- **PR #9139**: docs: cite the packaged ASAP7 deck in two repair-pass docstrings
+- **PR #9138**: docs(place-and-route): fix the ASAP7 deck-verdict command references
+- **PR #9119**: feat: run options.initial_state on the Verilog-bench path
 - **PR #9129**: feat(sim): add a crossings pulse_width reduction and pulse_width.max selector
 - **PR #9132**: fix(signoff): refuse --cwd/--timeout-s with every mode but --record-run
 - **PR #9126**: docs(place-and-route): record the ASAP7 v0.10.0 deck residual after a successful route
