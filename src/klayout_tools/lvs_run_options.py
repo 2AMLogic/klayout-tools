@@ -27,6 +27,7 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
@@ -71,6 +72,7 @@ class _LvsRunOptions:
     power_connectivity_echo: Any
     anchor_top_level_pins_requested: Any
     anchor_top_level_pins_echo: Any
+    derive_net_anchors: bool
     strict_top_level_pin_count: Any
     compare_mos_flavour: Any
     ignore_mos_bulk: Any
@@ -241,6 +243,7 @@ def _parse_lvs_run_options(
         anchor_top_level_pins_requested,
         anchor_top_level_pins_echo,
     ) = _parse_anchor_top_level_pins(options, engine)
+    derive_net_anchors = parse_derive_net_anchors(options, engine)
     strict_top_level_pin_count = _parse_strict_top_level_pin_count(options)
     compare_mos_flavour = _parse_compare_mos_flavour(
         options, engine, layout_spec, reference_spec
@@ -299,6 +302,7 @@ def _parse_lvs_run_options(
         power_connectivity_echo=power_connectivity_echo,
         anchor_top_level_pins_requested=anchor_top_level_pins_requested,
         anchor_top_level_pins_echo=anchor_top_level_pins_echo,
+        derive_net_anchors=derive_net_anchors,
         strict_top_level_pin_count=strict_top_level_pin_count,
         compare_mos_flavour=compare_mos_flavour,
         ignore_mos_bulk=ignore_mos_bulk,

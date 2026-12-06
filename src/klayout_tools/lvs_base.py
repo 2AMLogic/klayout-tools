@@ -184,6 +184,8 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: reported as `hints.rejected` (carrying `details.anchored_top_level_pin`),
 #: exactly as a hand-written `hints.same_nets` entry would be.
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
+CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
+DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
 
 #: Issue #3014: the single ``severity: "warning"`` disclosure a run emits when
 #: it applied any ``hints.constant_nets`` binding -- the caller's explicit

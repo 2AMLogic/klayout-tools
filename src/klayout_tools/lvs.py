@@ -153,6 +153,20 @@ from .extract import (
 )
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
+from .lvs_abstract_cells import (
+    _declared_pins,
+    _layout_abstraction_replay,
+    _LayoutAbstraction,
+)
+from .lvs_abstract_cells import (
+    _layout_abstraction_echo as _layout_abstraction_echo,
+)
+from .lvs_abstract_cells import (
+    _parse_layout_abstract_cells as _parse_layout_abstract_cells,
+)
+from .lvs_abstract_cells import (
+    layout_str_list as layout_str_list,
+)
 from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     _MAX_TOLERANCE_PASSES,
     BODY_STATUS_UNCHECKED,
@@ -323,6 +337,8 @@ from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
+    _compare_timeout_replay_options,
+    _derive_net_anchors_replay_options,
     _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
@@ -437,14 +453,6 @@ def _compare_timeout_mismatch(
             **context,
         },
     )
-
-
-def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
-    """`{"compare_timeout_s": n}` when set, else `{}` (issue #4165): used both
-    to echo the option and to replay it, so an unset option leaves the report
-    and the reconstructed request byte-identical to before."""
-    value = echoed.get("compare_timeout_s")
-    return {} if value is None else {"compare_timeout_s": value}
 
 
 def _compare_context(layout_circuit: Any, reference_circuit: Any) -> dict[str, int]:
@@ -776,7 +784,9 @@ def _aggregate_lvs_findings(
     # "warning"`: anchoring only ever removes a degree of freedom, so it never
     # changes `status` on its own -- it keeps a match that rests on
     # name-anchored boundary pins from being indistinguishable from one
-    # reached by topology alone. Extended unconditionally (an empty list is a
+    # reached by topology alone. Issue #9146's
+    # `topology.net_anchors_derived` disclosure reaches this list the same
+    # way, for the same reason. Extended unconditionally (an empty list is a
     # no-op) for the same `run_lvs`-complexity reason, see
     # `scripts/check_complexity_baseline.py`.
     mismatches.extend(anchor_warnings)
@@ -1478,6 +1488,7 @@ def run_lvs(
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
         anchored_pins=comparison.anchored_pins,
+        derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
         counts=comparison.counts,
         device_classes=device_classes,
@@ -1839,6 +1850,7 @@ def _reconstruct_lvs_request(
     # `_reconstruct_lvs_request` is complexity-baselined (see
     # `scripts/check_complexity_baseline.py`).
     options.update(_anchor_top_level_pins_replay_options(echoed))
+    options.update(_derive_net_anchors_replay_options(echoed))
     options.update(_strict_top_level_pin_count_replay_options(echoed))
     # Issue #2682: replay the echoed retry budget verbatim (never through the
     # boolean flag loop); a malformed recorded value stays malformed so the
@@ -2146,136 +2158,6 @@ def _parse_layout_label_layers(
     return overrides
 
 
-class _LayoutAbstraction(NamedTuple):
-    """``request.layout.abstract_cells``/``abstract_cell_lef`` (issue #2853),
-    parsed by :func:`_parse_layout_abstract_cells`.
-
-    ``patterns``/``lef_paths`` are what
-    :func:`~klayout_tools.extract.extract_netlist_from_layout` takes
-    (``abstract_cell_patterns``/``abstract_cell_lef_paths``; the LEF paths
-    resolved against the request document's directory). ``echo`` is the
-    response-side echo of the fields *as given* (paths unresolved, the
-    convention ``layout``/``reference`` are echoed under), ``{}`` when
-    neither field was given -- see :func:`_layout_abstraction_echo`.
-    """
-
-    patterns: tuple[str, ...]
-    lef_paths: tuple[str, ...]
-    echo: dict[str, list[str]]
-
-
-def layout_str_list(layout_spec: dict[str, Any], key: str) -> list[str]:
-    """``request.layout.<key>`` as a list of strings, ``[]`` when absent or
-    ``null``. A bare string is accepted as a one-element list, exactly as
-    ``klt extract``'s request document accepts it for the same field
-    (:func:`klayout_tools.cli._request_document.get_str_list`) -- the flags
-    these fields mirror are repeatable and one value is the common case."""
-    value = layout_spec.get(key)
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if not isinstance(value, list) or not all(
-        isinstance(entry, str) for entry in value
-    ):
-        raise LvsError(
-            f"request.layout.{key} must be a string or an array of strings "
-            f"(got {type(value).__name__}: {value!r})"
-        )
-    return list(value)
-
-
-def _parse_layout_abstract_cells(
-    layout_spec: dict[str, Any], request_dir: str
-) -> _LayoutAbstraction:
-    """``request.layout.abstract_cells``/``abstract_cell_lef`` (issue #2853):
-    the request-document counterparts of ``klt extract --abstract-cells`` /
-    ``--abstract-cell-lef`` (issue #620), forwarded to inline extraction so a
-    mixed-level compare -- a transistor-level region next to placed cells
-    extracted as pin-only black boxes -- runs as **one** ``klt lvs`` request
-    and keeps the deck-aware checks that need the inline-extraction shape.
-
-    Same shape and validation as ``klt extract``'s request fields of the same
-    names (``cli/extract_cmd.py``): each is a string or an array of strings
-    (``fnmatch`` cell-name globs / LEF file paths, the latter resolved
-    against the request document's directory). An empty array is a no-op,
-    as it is for ``klt extract``. Inline-shape ``abstract_cell_lef`` without
-    a non-empty ``abstract_cells`` is rejected (the LEF only supplies pins
-    for a matched cell type; labels win per name, LEF-only pins merge, #3749).
-
-    ``abstract_cells`` is **extraction-only** (non-empty on the pre-extracted
-    ``layout.netlist`` shape is a clean :class:`LvsError` -- that netlist was
-    already abstracted or not at extraction time); ``abstract_cell_lef`` alone
-    is **disclosure-only** there (issue #5842): it only feeds
-    ``power_connectivity.excluded_pins`` (two-step disclosure).
-    """
-    patterns = layout_str_list(layout_spec, "abstract_cells")
-    lef_given = layout_str_list(layout_spec, "abstract_cell_lef")
-    on_netlist = "netlist" in layout_spec
-    if patterns and on_netlist:
-        raise LvsError(
-            "request.layout.abstract_cells applies only to inline extraction "
-            "(request.layout.file + request.layout.deck): a pre-extracted "
-            "request.layout.netlist was already abstracted (or not) when it "
-            "was extracted -- re-extract it with `klt extract "
-            "--abstract-cells ...`, or give request.layout.file instead"
-        )
-    if lef_given and not patterns and not on_netlist:
-        raise LvsError(
-            "request.layout.abstract_cell_lef was given but "
-            "request.layout.abstract_cells is empty -- abstract_cell_lef only "
-            "has an effect as a pin source for a cell type "
-            "abstract_cells actually matches"
-        )
-    echo: dict[str, list[str]] = {}
-    if patterns:
-        echo["abstract_cells"] = list(patterns)
-    if lef_given:
-        echo["abstract_cell_lef"] = list(lef_given)
-    return _LayoutAbstraction(
-        patterns=tuple(patterns),
-        lef_paths=tuple(resolve_relative(path, request_dir) for path in lef_given),
-        echo=echo,
-    )
-
-
-def _layout_abstraction_echo(
-    abstraction: _LayoutAbstraction, abstracted_cells: list[dict[str, Any]]
-) -> dict[str, Any]:
-    """The response's ``abstract_cells``/``abstract_cell_lef``/
-    ``abstracted_cells`` fields (issue #2853), or ``{}`` when the request
-    abstracted nothing.
-
-    ``abstract_cells``/``abstract_cell_lef`` echo the request fields as given
-    (and are replayed by ``--check --rerun``); ``abstracted_cells`` is the
-    per-matched-cell-type report ``klt extract`` emits under the same name
-    (``{"cell", "instance_count", "pin_count", "resolution_source",
-    "lef_path"}``) -- an empty list when the patterns matched no instantiated
-    cell, so "the glob matched nothing" is visible rather than silently
-    indistinguishable from a full abstraction. All three are omitted entirely
-    (not ``null``) when ``layout.abstract_cells`` was not given, so reports
-    without it -- committed or new -- stay byte-identical.
-    """
-    if not abstraction.patterns:
-        # Issue #5842: LEF-only (disclosure-only, netlist shape) is echoed so
-        # `--check --rerun` replays it (no extraction ran, no abstracted_cells).
-        return dict(abstraction.echo)
-    return {**abstraction.echo, "abstracted_cells": list(abstracted_cells)}
-
-
-def _layout_abstraction_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """The ``request.layout`` keys that rebuild a committed report's
-    ``abstract_cells``/``abstract_cell_lef`` echo (issue #2853), or ``{}`` for
-    a report without one. Passed through verbatim, so a malformed recorded
-    value is rejected by :func:`_parse_layout_abstract_cells` on replay rather
-    than silently becoming a different, valid request."""
-    replay: dict[str, Any] = {}
-    for key in ("abstract_cells", "abstract_cell_lef"):
-        if committed.get(key) is not None:
-            replay[key] = committed[key]
-    return replay
-
-
 def _layout_connectivity_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """Rebuild the layout-side DEF and implicit-connect options for replay.
     ``join_same_named_nets`` and ``def_pins`` pass through verbatim, so a
@@ -2475,7 +2357,11 @@ def _resolve_layout(
     the ``layout.netlist`` shape -- that shape runs no extraction). No PDK is
     resolved here (``klt lvs`` has no ``layout.pdk``), so an
     ``abstract_cell_lef`` port is probed the way ``klt extract
-    --abstract-cell-lef`` probes it without ``--pdk``.
+    --abstract-cell-lef`` probes it without ``--pdk``. Its ``pins`` (issue
+    #9145, ``request.layout.abstract_cell_pins``) are forwarded the same way:
+    inline extraction validates them against the selected cells and the
+    effective deck (an :class:`~klayout_tools.extract.ExtractError` naming
+    the cell or entry, re-raised as :class:`LvsError` below).
 
     ``combine_devices`` (issue #559): when ``True`` (``options.combine_devices``
     in the caller's request), inline extraction defers each opted-in
@@ -2624,6 +2510,11 @@ def _resolve_layout(
                 abstract_cell_lef_paths=(
                     abstraction.lef_paths if abstraction is not None else ()
                 ),
+                # Issue #9145: `request.layout.abstract_cell_pins` -- the pin
+                # texts a stripped abstracted cell is missing, drawn into the
+                # loaded layout before pin resolution. `None` when the field
+                # was never given.
+                abstract_cell_pins=_declared_pins(abstraction),
                 # Issue #4347: `request.layout.def_net_names`/`def_pins`
                 # (validated by `_parse_layout_def_net_names`/
                 # `_parse_layout_def_pins`), mirroring `klt extract
