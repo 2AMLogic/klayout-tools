@@ -73,7 +73,9 @@ def _what_command(c: dict) -> str:
     argv = " ".join(c["argv"])
     duration = c.get("duration_s")
     ran = f" in {duration:.1f}s" if duration is not None else ""
-    return f"{c['role']} {label}: {argv} ({status}){ran}{documented_suffix(c)}"
+    # Live-only (issue #8481): the check was served from the ledger, not run.
+    reused = " [reused earlier in this job]" if c.get("reused") else ""
+    return f"{c['role']} {label}: {argv} ({status}){ran}{reused}{documented_suffix(c)}"
 
 
 def _what_unbenched(c: dict) -> str:
@@ -159,7 +161,7 @@ def attestation_check_line(check: dict) -> str:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")
     line = f"[{marker}] {renderer(check)}"
     if check["check"] == "command" and not check["passed"]:
-        tail = failed_output_tail(check)
+        tail = check.get("output_tail") or failed_output_tail(check)
         if tail:
             line += "\n" + "\n".join(f"    | {row}" for row in tail.splitlines())
         # Live-only, and only ever present on a generate-mode result: see

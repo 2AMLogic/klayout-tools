@@ -3020,7 +3020,7 @@ def _run_sim_corners(
     )
 
     bin_diagnostic = sim_bin_range.preflight_with_bins(
-        netlist_path, models_lib, _find_width_ceiling_culprit, _MODEL_WIDTH_CEILING_UM
+        netlist_path, models_lib, _find_width_ceiling_culprit
     )
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms
@@ -7237,17 +7237,6 @@ def _title_line_cause(log_text: str, netlist_path: str) -> list[dict[str, Any]]:
     return [{"severity": "error", "code": "netlist_title_line", "message": message}]
 
 
-#: Width, in micrometres, above which a MOS instance's ``w`` as written
-#: (``nf`` not multiplied in, issue #4976) is a plausible culprit for
-#: ngspice's "could not find a valid modelname" failure. The true
-#: per-instance bin range is a property of each PDK's own BSIM model cards and cannot be
-#: derived from the netlist alone -- this is a conservative empirical floor
-#: from the gf180mcu `nfet_06v0` case (observed ceiling ~100-110 um,
-#: undocumented in the model file, see issue #1214), used only to pick a
-#: plausible culprit instance for the diagnostic message below, never to
-#: reject a netlist outright.
-_MODEL_WIDTH_CEILING_UM = 100.0
-
 #: An ``M`` (plain-element) or ``X`` (subcircuit-call) MOS-shaped instance
 #: line: ``<name> node node node node <model-or-subckt> [params...]``. Both
 #: card kinds share this 4-terminal-then-model shape -- gf180mcu's own
@@ -7285,9 +7274,9 @@ def _find_width_ceiling_culprit(
     range) is never the failure's cause (issue #1214).
 
     Returns ``(instance_name, model_name, w_um, nf)`` for the worst
-    offender at or above :data:`_MODEL_WIDTH_CEILING_UM`, or ``None`` if no
-    instance meets that bar (ngspice's failure has some other cause this
-    heuristic cannot identify).
+    offender at or above :data:`sim_bin_range.MODEL_WIDTH_CEILING_UM`, or
+    ``None`` if no instance meets that bar (ngspice's failure has some other
+    cause this heuristic cannot identify).
     """
     worst: tuple[str, str, float, float] | None = None
     worst_w_um = -1.0
@@ -7313,7 +7302,7 @@ def _find_width_ceiling_culprit(
         nf_count = _parse_plain_number(nf_raw) if nf_raw is not None else 1.0
         if nf_count is None:
             nf_count = 1.0
-        if w_um >= _MODEL_WIDTH_CEILING_UM and w_um > worst_w_um:
+        if w_um >= sim_bin_range.MODEL_WIDTH_CEILING_UM and w_um > worst_w_um:
             worst_w_um = w_um
             worst = (inst_name, model_name, w_um, nf_count)
     return worst
@@ -7341,7 +7330,7 @@ def _diagnose_modelname_error(netlist_path: str) -> str | None:
     culprit = _find_width_ceiling_culprit(netlist_text)
     if culprit is None:
         return None
-    return sim_bin_range.message(culprit, _MODEL_WIDTH_CEILING_UM)
+    return sim_bin_range.message(culprit)
 
 
 #: ngspice's own "analysis never completed" trailer (issue #205); the one

@@ -30,14 +30,14 @@ vector, ``time``, comes along automatically). So:
 Crossing times are **linearly interpolated** between the two samples that
 bracket the level -- nearest-sample extraction would report the simulator's
 timestep as jitter (issue #56's argument, absorbed here). Optional reductions
-over the series (``crossings.reduce``: period, cycle-to-cycle, TIE) live in
-:mod:`klayout_tools.sim_crossings_reduce` (issue #56).
+over the series (``crossings.reduce``: period, cycle-to-cycle, TIE, pulse
+width) live in :mod:`klayout_tools.sim_crossings_reduce` (issues #56, #9115).
 
 Response shape (additive, no ``schema_version`` bump)
 -----------------------------------------------------
 The measurement's ``value`` stays a **number**: the count of crossings found
 inside the window (before the ``max`` cap) -- or, with ``crossings.value_from``
-(#6913), the selected period/frequency reduction -- so ``limits``/
+(#6913), the selected period/frequency/pulse-width reduction -- so ``limits``/
 ``plausible_range`` grade it like any scalar (e.g. ``limits.min: 40`` =
 "at least 40 edges"), the Monte Carlo statistics and coverage layers need no
 change, and an unaware consumer of ``value`` keeps reading a number. The
@@ -50,6 +50,7 @@ extracted -- the same "new optional member, absent when not applicable" rule
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,8 +58,10 @@ from typing import Any
 from . import sim_crossings_dc, sim_measurement_kind, sim_supply_relative, sim_window
 from ._jsonnum import is_finite_number, is_int
 from .sim_crossings_reduce import (
+    _interpolate,
     graded_value_from,
-    reduce_crossings,
+    reduce_series,
+    validate_pulse_width_edge,
     validate_reduce,
     validate_value_from,
 )
@@ -122,6 +125,7 @@ def validate_crossings_spec(name: Any, body: Any) -> None:
     _validate_max(name, body.get("max"))
     validate_reduce(name, body.get("reduce"))
     validate_value_from(name, body.get("value_from"))
+    validate_pulse_width_edge(name, body, edge)
     start = sim_window.window_bound(name, body, "from", form="crossings", axis="axis")
     stop = sim_window.window_bound(name, body, "to", form="crossings", axis="axis")
     if start is not None and stop is not None and stop < start:
@@ -385,20 +389,13 @@ def find_crossings(
 
 
 def _segment_direction(y0: float, y1: float, level: float) -> str | None:
+    if not (math.isfinite(y0) and math.isfinite(y1)):
+        return None
     if y0 < level <= y1:
         return "rise"
     if y0 > level >= y1:
         return "fall"
     return None
-
-
-def _interpolate(
-    scale: list[float], values: list[float], index: int, level: float
-) -> float:
-    t0, t1 = scale[index - 1], scale[index]
-    y0, y1 = values[index - 1], values[index]
-    # y1 != y0 is guaranteed by the strict inequality in `_segment_direction`.
-    return t0 + (level - y0) * (t1 - t0) / (y1 - y0)
 
 
 def extract_corner_crossings(
@@ -466,10 +463,11 @@ def _extract_one(
     )
     if error is not None:
         return CrossingsOutcome(error=error)
+    level = resolved_level if resolved_level is not None else float(body["level"])
     outcome = find_crossings(
         scale,
         values,
-        resolved_level if resolved_level is not None else float(body["level"]),
+        level,
         edge=body.get("edge", "rise"),
         start=sim_window.window_bound(name, body, "from", form="crossings"),
         stop=sim_window.window_bound(name, body, "to", form="crossings"),
@@ -487,11 +485,11 @@ def _extract_one(
                 )
             )
     value_from = body.get("value_from")
-    names = set(body.get("reduce") or ()) | ({"period"} if value_from else set())
-    if names:
-        outcome.reductions = reduce_crossings(
-            outcome.times, body.get("edge", "rise"), sorted(names)
-        )
+    outcome.reductions, error = reduce_series(
+        name, body, times=outcome.times, scale=scale, values=values, level=level
+    )
+    if error is not None:
+        return CrossingsOutcome(error=error)
     if value_from is not None:
         selected, reason = graded_value_from(name, outcome.reductions, value_from)
         if reason is not None:

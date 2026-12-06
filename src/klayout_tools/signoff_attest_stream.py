@@ -28,7 +28,7 @@ from .signoff_attest import (
     _skipped_check,
     _validate_header,
 )
-from .signoff_attest_command import new_command_runner
+from .signoff_attest_command import bind_check_evidence, new_command_runner
 from .signoff_attest_drift import drift_result
 from .signoff_attest_env import klt_shim_scope
 from .signoff_attest_input import (
@@ -251,7 +251,9 @@ def _inventory_checks(
     def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
         if committed_checks is not None and spec.get("local_only"):
             return _skipped_check(spec, role, committed_checks, **identity)
-        return _command_check(run(root, spec), spec, role, **identity)
+        return bind_check_evidence(
+            _command_check(run(root, spec), spec, role, **identity)
+        )
 
     block = {
         "path": {

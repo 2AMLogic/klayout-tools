@@ -247,6 +247,19 @@ def _drift_check_label(entry: dict) -> str:
     return "  [" + " ".join(str(value) for value in check.values()) + "]"
 
 
+def _print_shape_mismatch(mismatch: dict | None) -> None:
+    """Print the item-1 binding keys and the same guidance as the JSON report."""
+    if not isinstance(mismatch, dict):
+        return
+    committed_keys = ", ".join(mismatch.get("keys_committed") or [])
+    fresh_keys = ", ".join(mismatch.get("keys_fresh") or [])
+    print(
+        f"shape_mismatch: {mismatch.get('field', 'provenance.input')} binds "
+        f"{committed_keys} committed vs {fresh_keys} fresh across releases. "
+        f"{mismatch['note']}"
+    )
+
+
 def render_rerun_drift(result: dict) -> None:
     """Print the ``--format text`` rendering of a ``--rerun`` drift report.
 
@@ -287,6 +300,7 @@ def render_rerun_drift(result: dict) -> None:
     print(f"status: {result['status']}")
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
+    _print_shape_mismatch(result.get("shape_mismatch"))
     drift = result["drift"]
     if drift:
         print()

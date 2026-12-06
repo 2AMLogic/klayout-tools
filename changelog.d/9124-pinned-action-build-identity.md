@@ -1,0 +1,1 @@
+- The `klt verify` action now records a full commit pin when installing from its source archive. The install log and DRC report version include the short SHA, and the report's `provenance.klt_git_commit` carries the full SHA (#9124).

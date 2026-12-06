@@ -282,6 +282,55 @@ def test_results_do_not_depend_on_the_database_unit(tmp_path, dbu):
         assert _counts(tmp_path, shapes, dbu)[:2] == expected
 
 
+def _tick_counts(tmp_path, shapes, dbu):
+    """``_counts`` for boxes already drawn in ``dbu`` ticks, so a boundary
+    lands on an exact grid coordinate."""
+    layout = kdb.Layout()
+    layout.dbu = dbu
+    top = layout.create_cell("TOP")
+    for layer, box in shapes:
+        top.shapes(layout.layer(*layer)).insert(box)
+    path = tmp_path / "ticks.gds"
+    layout.write(str(path))
+    report = run_drc(str(path), "gf180mcu", rules=[STRICT, FAR])
+    counts = report["rule_counts"]
+    return counts.get(STRICT, 0), counts.get(FAR, 0), report
+
+
+@pytest.mark.parametrize(
+    ("ticks", "expected"), [(11, (1, 0)), (12, (1, 0)), (13, (0, 0))]
+)
+def test_half_tick_threshold_rounds_up_like_the_foundry_deck(tmp_path, ticks, expected):
+    """At 0.0128um/dbu the strict 0.16um is 12.5 ticks. ``_foundry_dbu``'s
+    half-up rule makes it 13, so a tap inside ``Nwell`` whose ``Pplus`` extends
+    12 ticks (0.1536um) is a violation, as the pinned ``pplus.drc`` reports
+    (PP.5b); Python's ``round`` made it 12 and passed that edge (#8327)."""
+    shapes = [
+        (COMP, kdb.Box(0, 0, 200, 100)),
+        (PPLUS, kdb.Box(-100, -100, 200 + ticks, 200)),
+        (NWELL, kdb.Box(-500, -500, 1000, 500)),
+    ]
+    assert _tick_counts(tmp_path, shapes, 0.0128)[:2] == expected
+
+
+@pytest.mark.parametrize(
+    ("ticks", "expected"),
+    [(213, (1, 0)), (214, (1, 0)), (215, (1, 0)), (216, (0, 0))],
+)
+def test_half_tick_band_rounds_up_like_the_foundry_deck(tmp_path, ticks, expected):
+    """At 0.002um/dbu the 0.429um ``PP.5dii`` band is 214.5 ticks. Half-up
+    makes it 215, so a ``PCOMP`` edge whose ``Nwell`` starts 215 ticks
+    (0.430um) away lies on the band and is held to 0.16um -- its 0.080um
+    ``Pplus`` extension violates, as the pinned ``pplus.drc`` reports (PP.5dii)
+    -- where ``round`` gave 214 and left it to ``PP.5di``'s 0.02um (#8327)."""
+    shapes = [
+        (COMP, kdb.Box(0, 0, 200, 100)),
+        (PPLUS, kdb.Box(-100, -100, 240, 200)),
+        (NWELL, kdb.Box(200 + ticks, -1000, 1200 + ticks, 1000)),
+    ]
+    assert _tick_counts(tmp_path, shapes, 0.002)[:2] == expected
+
+
 def test_both_rules_declare_their_edge_selection():
     """Structural pin: ids, check kind, thresholds and provenance are the
     public contract; the split now lives in the rule's spec, not in a
@@ -344,6 +393,9 @@ def test_extension_spec_rejects_a_rule_it_cannot_apply():
         with pytest.raises(DrcError, match=message):
             validate_implant_extension(declaration(**changes))
     validate_implant_extension(declaration())
+    far = next(rule for rule in get_deck("gf180mcu") if rule.id == FAR)
+    with pytest.raises(DrcError, match=rf"rule '{FAR}': .*butted_spec"):
+        validate_implant_extension(dataclasses.replace(far, butted_spec=None))
     with pytest.raises(ValueError, match="selection"):
         ImplantExtensionSpec(NWELL, DWELL, 0.429, "middle")
     with pytest.raises(ValueError, match="requires comp, nplus and lvpwell"):

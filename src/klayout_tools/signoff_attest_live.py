@@ -3,12 +3,13 @@
 
 A check dict built by :mod:`.signoff_attest` carries only reproducible,
 host-independent facts, because the envelope -- and its content hash -- must
-be identical on every host. Three fields are therefore attached by the CLI to
+be identical on every host. Four fields are therefore attached by the CLI to
 the *live* result only, after any ``--output`` write and after the ``--check``
 diff: ``output_tail`` (a failing command's captured output, issue #4698),
-``duration_s`` (every launched command's observed wall time, issue #5817) and
-``hint`` (this module). None is ever written to an ``-o`` file, appears in a
-``--check`` diff, or is produced by an attestation builder.
+``duration_s`` (every launched command's observed wall time, issue #5817),
+``reused`` (which ledger entry served a command that was not launched,
+issue #8481) and ``hint`` (this module). None is ever written to an ``-o``
+file, appears in a ``--check`` diff, or is produced by an attestation builder.
 """
 
 from __future__ import annotations
@@ -16,7 +17,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .signoff_attest_command import attach_durations, attach_output_tails
+from .signoff_attest_command import (
+    attach_durations,
+    attach_output_tails,
+    attach_reuse,
+)
 
 #: Advice for a failing ``command`` check that re-verifies a tier-verdict
 #: record. Deliberately conditional ("if that record cites ..."): the check's
@@ -88,9 +93,10 @@ def attach_live_fields(result: Mapping[str, Any], *, hints: bool = True) -> None
     Call after the envelope has been written and after any ``--check`` diff
     was built, never before. ``hints=False`` is ``--attest --check``'s form:
     that mode mints nothing, so the circular-record advice does not apply and
-    only ``output_tail`` and ``duration_s`` are attached.
+    only ``output_tail``, ``duration_s`` and ``reused`` are attached.
     """
     attach_durations(result)
     attach_output_tails(result)
+    attach_reuse(result)
     if hints:
         attach_record_check_hints(result)

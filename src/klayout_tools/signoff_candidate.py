@@ -55,7 +55,11 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .signoff_attest import _command_check, _skipped_check, render_envelope
-from .signoff_attest_command import CommandOutcome
+from .signoff_attest_command import (
+    CommandOutcome,
+    bind_check_evidence,
+    copy_check_evidence,
+)
 from .signoff_attest_env import klt_shim_scope, stage_candidate
 
 #: The per-spec callable ``assemble`` calls for every declared command, and
@@ -131,7 +135,13 @@ def _replay(
         if mode == "run":
             ran[index] = command(spec, role, **identity)
         elif mode == "mismatch":
-            ran[index] = _command_check((0, MISMATCH), spec, role, **identity)
+            previous = ran.get(index)
+            updated = _command_check((0, MISMATCH), spec, role, **identity)
+            ran[index] = (
+                copy_check_evidence(previous, updated)
+                if previous is not None
+                else updated
+            )
         return ran[index]
 
     def stands_in(spec: Mapping[str, Any]) -> bool:
@@ -159,7 +169,9 @@ def build_envelope(
     def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
         if committed_checks is not None and spec.get("local_only"):
             return _skipped_check(spec, role, committed_checks, **identity)
-        return _command_check(run(root, spec), spec, role, **identity)
+        return bind_check_evidence(
+            _command_check(run(root, spec), spec, role, **identity)
+        )
 
     with klt_shim_scope():
         candidate, recorded, flagged = _candidate_pass(assemble, command, carrying)
