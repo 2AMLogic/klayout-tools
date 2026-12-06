@@ -6576,7 +6576,9 @@ The supported reductions are `min`, `max`, `avg`, `rms`, and `pp`
 a start earlier than the end. Both bounds must fall within the transient analysis
 interval, including its endpoints. The expression must fit on one line and cannot
 contain quotes or braces. A windowed entry takes exactly one measurement form.
-Use it with a scalar transient analysis. Xyce and `analysis_steps[]` refuse it.
+Use it with a scalar transient analysis. Xyce, `analysis_steps[]` and an
+explicit save set (`options.save_mode: "netlist"` or `options.save_vectors`;
+see below) refuse it.
 
 The client expands this example to the card below before local execution or
 batch submission. ngspice applies its inclusive FROM/TO window to the solver
@@ -6586,6 +6588,30 @@ section for the corresponding `par()` syntax in a hand-written card.
 ```spice
 .meas tran isumpk MIN par('i(vdd1)+i(vdd2)') FROM=3u TO=17u
 ```
+
+A windowed entry needs the default saved set. ngspice lifts the `par('...')`
+expression into a helper vector it names itself (`v(pa_00)`, numbered in deck
+declaration order, so a `par()` card in the netlist body shifts the number),
+and the card reads that vector. An explicit save set retains only the vectors
+it names, and the request cannot state that name reliably, so the measurement
+would error on every corner. `klt sim` refuses `options.save_mode: "netlist"`
+or `options.save_vectors` beside a windowed entry at request time (exit 1,
+`--dry-run` included) and names the measurement. Keep the default `save_mode`
+(or `"all"`), or expose the expression as a named node in the netlist and
+grade that node with a plain card, which works under an explicit save set:
+
+```spice
+Bisum xisum 0 V = i(vdd1)+i(vdd2)
+.save v(xisum)
+```
+
+```json
+{"name": "isumpk", "unit": "A",
+ "spice": ".meas tran isumpk MIN v(xisum) FROM=3u TO=17u"}
+```
+
+A hand-written `par('...')` card (following section) depends on the same
+helper vector under an explicit save set, and `klt sim` does not lint it.
 
 ### An expression in a `.meas` signal position must be wrapped in `par('...')`
 

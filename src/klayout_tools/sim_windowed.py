@@ -84,6 +84,31 @@ def _step_measurements(steps: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _explicit_save_set(options: Any) -> list[str]:
+    if not isinstance(options, dict):
+        return []
+    declared = []
+    if options.get("save_mode") == "netlist":
+        declared.append('options.save_mode "netlist"')
+    if "save_vectors" in options:
+        declared.append("options.save_vectors")
+    return declared
+
+
+def _explicit_save_refusal(name: Any, declared: list[str]) -> SimError:
+    return SimError(
+        f"measurement '{name}': windowed cannot be combined with "
+        f"{' and '.join(declared)}: the expanded par('...') card reads an "
+        "ngspice-generated helper vector (v(pa_NN)) whose name the request "
+        "cannot state, so the explicit save set leaves it out and the "
+        "measurement errors on every corner -- omit options.save_mode / "
+        "options.save_vectors (the default save all keeps the helper vector), "
+        "or expose the expression as a named node in the netlist (a "
+        "behavioral B source plus a .save v(<node>) card) and grade it with a "
+        "plain .meas tran <name> AVG v(<node>) FROM=<from> TO=<to> card"
+    )
+
+
 def expand_windowed(request: dict[str, Any]) -> dict[str, Any]:
     """Keep untouched requests by identity. Only send plain cards to workers."""
     entries = _declared(request.get("measurements"))
@@ -101,6 +126,9 @@ def expand_windowed(request: dict[str, Any]) -> dict[str, Any]:
         raise SimError(
             f"measurement '{entries[0].get('name')}': windowed requires ngspice"
         )
+    explicit = _explicit_save_set(request.get("options"))
+    if explicit:
+        raise _explicit_save_refusal(entries[0].get("name"), explicit)
     measurements = []
     for spec in request["measurements"]:
         if isinstance(spec, dict) and is_windowed(spec):
