@@ -83,6 +83,29 @@ class GhForge:
             raise ForgeError("pull request lookup returned a non-list response")
         return data
 
+    def open_pull_heads(self) -> list[str]:
+        """Head branch of every open PR, every page (a fork's PR is its branch name)."""
+        path = "pulls?state=open&per_page=100"
+        out = self._gh(
+            "api",
+            "--paginate",
+            f"repos/{self.repo}/{path}",
+            "--jq",
+            ".[] | {ref: .head.ref}",
+        )
+        try:
+            pulls = [json.loads(line) for line in out.splitlines() if line.strip()]
+        except json.JSONDecodeError as exc:
+            raise ForgeError(f"unparseable response for {path}: {exc}") from exc
+        if not all(
+            isinstance(pull, dict) and isinstance(pull.get("ref"), str)
+            for pull in pulls
+        ):
+            raise ForgeError(
+                f"response for {path} listed a pull request without a head ref"
+            )
+        return [pull["ref"] for pull in pulls]
+
     def create_pull(self, *, base: str, head: str, title: str, body: str) -> dict:
         data = self._api(
             "pulls",

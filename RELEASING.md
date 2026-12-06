@@ -285,6 +285,13 @@ dispatch to exercise the pipeline safely.
   (not re-filed): the failed step, the diagnostic tail, and links to the run
   and job. Start there. The release-lag report also names the newest failed
   `release.yml` run when Actions history is available.
+- **`Is a release PR already open?` failed**: the open-PR listing did not
+  complete (an HTTP error, or a page that did not arrive). The step never
+  guesses: it writes no `open=` value, so the job stops before a branch is
+  prepared. It reads every page of the list
+  (`scripts/release_ci.py count-release-prs`) and counts a PR on any
+  `release/v*` head, however many PRs are open ahead of it (#8416); re-run
+  once the listing answers.
 - **The release branch was kept** (the log says so): the open-PR lookup or the
   remote-ref lookup was inconclusive, or the remote branch had moved off the
   SHA this run pushed. Check for an open PR on that head first — the PR may

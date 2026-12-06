@@ -34,6 +34,7 @@ rc = load_release_ci()
 ForgeError = rc.ForgeError
 GitError = rc.GitError
 Git = rc.Git
+GhForge = rc.GhForge
 
 
 class StubForge:
@@ -43,6 +44,7 @@ class StubForge:
         self.pulls: list[dict] = []
         self.create_error: ForgeError | None = None
         self.pull_lookup_error: ForgeError | None = None
+        self.pull_heads: list[str] | ForgeError = []
         self.on_create: Callable[[StubForge, str], None] | None = None
         self.created: list[dict] = []
         self.issues: list[dict] = []
@@ -65,6 +67,12 @@ class StubForge:
         if self.pull_lookup_error:
             raise self.pull_lookup_error
         return [p for p in self.pulls if p["head"] == head]
+
+    def open_pull_heads(self) -> list[str]:
+        self.calls.append("open_pull_heads")
+        if isinstance(self.pull_heads, ForgeError):
+            raise self.pull_heads
+        return self.pull_heads
 
     def create_pull(self, *, base: str, head: str, title: str, body: str) -> dict:
         self.calls.append(f"create_pull:{head}")
