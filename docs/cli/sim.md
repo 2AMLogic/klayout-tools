@@ -3071,6 +3071,10 @@ report a pass. Policy: **reject before simulating**.
   client recovers it through the normal failed-job path, so every unit gets a
   `batch_job_failed` diagnostic with `runner_code` set to the code above, the
   runner's message, and `runner_klt_version` / `client_klt_version`.
+- If a shard of a split deck list reports `batch_runner_version_mismatch`,
+  shards already in flight finish and the client skips the remaining submissions
+  for that run. Each held-back deck reports the mismatch and names the refused
+  shard, and the shard map marks the held-back shards as `failed`.
 - When the preflight actually refused the job (exit `87`) and the post-run
   identity is a `mismatch`, the report's top-level `diagnostics[]` also
   carries exactly one `batch_runner_version_mismatch` entry (severity
