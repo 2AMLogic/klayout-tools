@@ -2984,12 +2984,16 @@ in generate mode only: `--attest --check` mints nothing, a `local_only`
 command carried under `--skip-local-only` was not run, and a passing or
 differently-shaped check is not advised, so none of them carry it. A command
 check that was served from the ledger instead of launched (see "Reusing a
-run from earlier in the same CI job" below) carries `reused` -- which entry
-served it (`entry`, `head`, `recorded_at`) -- and no `duration_s`; text output
-marks it `[reused earlier in this job]`. None of these fields is a
-`schema_version` change: all four are additive and
-live-only; `output_tail` and `hint` are absent unless the check failed in
-this run, while `duration_s` marks every command this run launched. `cwd`
+run from earlier in the same CI job" below) carries `"ledger_sourced": true`
+in the envelope itself (omitted when launched directly, and excluded from
+`--check` drift so ledger-backed and direct runs still match); in the live
+result only, it also carries `reused` -- which entry served it (`entry`,
+`head`, `recorded_at`) -- and no `duration_s`, and text output marks it
+`[reused earlier in this job]`. None of these fields is a `schema_version`
+change: `ledger_sourced` is an additive envelope boolean, and `output_tail`,
+`hint`, `duration_s` and `reused` are additive and live-only; `output_tail`
+and `hint` are absent unless the check failed in this run, while `duration_s`
+marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
 `error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
@@ -3906,43 +3910,64 @@ second `--attest` in the job reuses the first one's runs without a wrapper.
 Commands marked `takes_candidate` always run against the staged envelope. Their
 results are excluded from the cross-process ledger.
 
+**Trusted-storage contract.** The signoff ledger directory
+(`$KLT_SIGNOFF_ATTEST_LEDGER`) is trusted exactly as far as the CI job's own
+steps are, because anything that can write to that directory can already
+alter the job itself. Ledger entries carry no separate cryptographic
+signature or out-of-band producer proof: `klt` writes only results it
+launched and observed (`--record-run` and `--attest`) and never reads exit
+codes, JUnit files or markers from other tools, while integrity rests on
+keeping the ledger directory job-scoped and writable only by the job's own
+trusted steps. Do not point `$KLT_SIGNOFF_ATTEST_LEDGER` at a shared,
+cross-job or untrusted directory.
+
 **Fail-closed identity.** A record is served only when *all* of these equal
 what was written after the launch that produced it: the checkout (its real
 path and `HEAD`), `argv`, `cwd`, `timeout_s`, and a fingerprint of the tree
--- the relative path, size and `mtime_ns` of every file under the repository
-root, tracked, untracked and gitignored alike, outside `.git` and the ledger
-directory itself. Any difference, an unreadable or corrupt entry, or any
-error at all means the command is launched again; reuse is never reachable
-through an error path. The fingerprint is one `stat` per file and no content
-read (about 10 µs a file: roughly 0.1 s for a 10 000-file checkout,
-`node_modules` included), and it is why a `make` step between the record and
-the check costs a re-run rather than a false pass.
+-- the relative path, type/permission bits (`st_mode`), size and `mtime_ns`
+of every file, the relative path and `st_mode` of every directory, and the
+link text plus target stat (when resolvable) of every symlink under the
+repository root, tracked, untracked and gitignored alike, outside `.git` and
+the ledger directory itself. Any difference, an unreadable, incomplete or
+corrupt entry, or any error at all means the command is launched again;
+reuse is never reachable through an error path. The fingerprint is one
+`stat` per entry and no content read (about 10 µs an entry: roughly 0.1 s
+for a 10 000-file checkout, `node_modules` included), and it is why a `make`
+step, a permission change (`chmod`) or a newly created empty directory
+between the record and the check costs a re-run rather than a false pass.
 
 **A recorded failure stays a failure.** The check carries the recorded
 `exit_status`/`error` (and a failing command's `output_tail`) exactly as the
 launch reported them, so a recorded non-zero, `timeout` or `launch_failed`
 result fails every check that reuses it and `--check` exits `3`.
 
-**Evidence is live-result only.** The envelope and its content hash do not
-move: a served check is indistinguishable from a launched one in an
-`--output` file or a `--check` diff. The live `--format json` result marks it
-with `reused` and no `duration_s`; `--format text` prints
-`[reused earlier in this job]`.
+**Envelope disclosure and live evidence.** Every command check served from
+the ledger carries `"ledger_sourced": true` in the envelope itself
+(`attestation.checks[]`), so any reader of a minted envelope (`-o`) or a
+`--check` response's `fresh` envelope can see which command results came
+from trusted-storage reuse rather than a direct launch. When
+`$KLT_SIGNOFF_ATTEST_LEDGER` is unset, or when a check launched directly,
+`ledger_sourced` is omitted and envelopes stay byte-identical. `--check`
+excludes `ledger_sourced` from drift comparison so a CI job reusing a
+recorded run still matches a directly minted committed envelope (and a
+direct `--check` still matches a ledger-minted envelope). The run-specific
+`reused` object (`entry`, `head`, `recorded_at`) stays live-only (never
+written to `-o`), and `duration_s` is omitted for reused checks; `--format
+text` prints `[reused earlier in this job]`.
 
-**Why a result klt did not observe is never accepted.** An exit code, JUnit
-file or marker the CI script asserts would move the trust to the script --
-which is exactly what an attestation exists not to do -- and "same commit,
-same argv" alone is not identity: an intervening command can rewrite an input
-in the same directory (the false-pass reported on #8480), which is why the
-tree fingerprint is part of the key rather than the commit alone.
+**Why external markers are never accepted.** An exit code, JUnit file or
+marker another script asserts is never read, and "same commit, same argv"
+alone is not identity: an intervening command can rewrite an input in the
+same directory (the false-pass reported on #8480), which is why the tree
+fingerprint is part of the key rather than the commit alone.
 
 **Known limits, by design.** A command that reads state outside the
 repository root (the network, system packages, the clock) is still served on
-an unchanged tree, and a file rewritten with both its size and its `mtime`
-preserved defeats the fingerprint; declared attest commands are
-verification commands, and the remedy for either is to leave the variable
-unset. Skipped `local_only` commands (`--check`, `--skip-local-only`) never
-read or write the ledger. Records are never reused across jobs or hosts.
+an unchanged tree, and a file rewritten with its mode, size and `mtime` all
+preserved defeats the fingerprint; declared attest commands are verification
+commands, and the remedy for either is to leave the variable unset. Skipped
+`local_only` commands (`--check`, `--skip-local-only`) never read or write
+the ledger. Records are never reused across jobs or hosts.
 
 #### Exit codes
 

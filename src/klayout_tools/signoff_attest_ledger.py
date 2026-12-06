@@ -9,40 +9,47 @@ job -- through the ``klt signoff --record-run -- ARGV`` wrapper
 --attest`` -- is not launched again by a later ``--attest --check`` that
 names the same command.
 
-The trust model, decided on the issue:
+The trust model (trusted-storage contract, issue #8481):
 
 - **Opt-in and job-scoped.** Nothing here runs unless ``$KLT_SIGNOFF_ATTEST_LEDGER``
   names a directory. CI sets it once per job, so nothing leaks across jobs on
   a persistent host, and an unset variable is today's behaviour byte for byte.
-- **klt is the producer.** Only a result klt itself launched and observed is
-  ever written (:func:`record`); an exit code, JUnit file or marker some
-  other script asserts is never read. Accepting one would move the trust to
-  the CI script, which is exactly what an attestation exists not to do.
+- **Trusted storage.** The ledger directory is trusted exactly as far as the
+  CI job's own steps are, because anything that can write to that directory
+  can already alter the job itself. Entries carry no separate cryptographic
+  signature or out-of-band producer proof; klt writes only results it launched
+  and observed (:func:`record`) and never reads exit codes, JUnit files or
+  markers from other tools, while integrity rests on keeping the directory
+  job-scoped and writable only by the job's own steps.
 - **Fail closed.** :func:`consult` hands back a recorded result only when the
   checkout (real path and ``HEAD``), ``argv``, ``cwd``, ``timeout_s`` *and* a
-  fingerprint of every file under the root -- tracked, untracked and
-  gitignored alike -- all equal what was recorded after that launch. Any
-  mismatch, an unreadable or corrupt entry, or any error at all means
-  ``None``: the caller re-runs the command. Reuse is never reachable through
-  an error path.
+  fingerprint of every entry under the root -- tracked, untracked and
+  gitignored alike, including file type/permissions, directory presence and
+  symlink targets -- all equal what was recorded after that launch. Any
+  mismatch, an unreadable, incomplete or corrupt entry, or any error at all
+  means ``None``: the caller re-runs the command. Reuse is never reachable
+  through an error path.
 - **A recorded failure stays a failure.** The outcome is served exactly as
   the launch reported it -- ``exit_status``, ``error``, and a failing
   command's bounded ``output_tail`` -- so a recorded non-zero, timed-out or
   unlaunchable result fails every check that reuses it.
-- **Evidence is live-result only.** Serving a record changes nothing a check
-  dict carries, so the envelope and its content hash do not move; which entry
-  was reused is attached to the live ``--format json`` result by
+- **Disclosed in the envelope and live result.** Every command check served
+  from the ledger carries ``"ledger_sourced": true`` in the envelope itself
+  (excluded from ``--check`` drift so direct and ledger-backed runs still
+  match), and live-only ``reused`` metadata (entry id, ``HEAD``, timestamp)
+  is attached to the live ``--format json`` result by
   :func:`~.signoff_attest_command.attach_reuse`.
 
-The fingerprint is stat-based: the relative path, size and ``mtime_ns`` of
-every file outside ``.git`` and the ledger directory, one ``stat`` per file
-and no content read (about 10 us a file -- roughly 0.1 s for a 10 000-file
-checkout, ``node_modules`` included). A file rewritten with both its size
-and its mtime preserved therefore defeats it, and state outside the
-repository root (the network, system packages, the clock) is not covered at
-all; both are documented limits in ``docs/cli/signoff.md``, not holes to
-patch with content hashing -- a declared attest command is a verification
-command.
+The fingerprint is stat-based: relative path, type/permission bits
+(``st_mode``), size and ``mtime_ns`` of every file, path and ``st_mode`` of
+every directory, and link text plus target stat for symlinks, outside
+``.git`` and the ledger directory -- one ``stat`` per entry and no content
+read (about 10 us an entry -- roughly 0.1 s for a 10 000-file checkout,
+``node_modules`` included). A file rewritten with its mode, size and mtime
+all preserved therefore defeats it, and state outside the repository root
+(the network, system packages, the clock) is not covered at all; both are
+documented limits in ``docs/cli/signoff.md``, not holes to patch with content
+hashing -- a declared attest command is a verification command.
 
 Nothing here raises into an attestation: :func:`consult` and :func:`record`
 answer ``None`` / an ``{"error": ...}`` report for every failure, and only
@@ -176,45 +183,60 @@ def _git_head(root: str) -> str | None:
 
 
 def tree_fingerprint(root: str, exclude: str | None) -> str:
-    """sha256 over ``(relative path, size, mtime_ns)`` of every file under
-    ``root``, ``.git`` and the ``exclude`` directory left out -- tracked,
-    untracked and gitignored alike, since git never decides what a command
-    reads. Directories contribute nothing (a created or removed file is
-    itself a change); a symlink contributes its target's stat when the
-    target resolves, else its own. Raises :class:`LedgerUnavailable` on any
-    scan failure: a tree that cannot be listed cannot be proven unchanged."""
+    """sha256 over the type, permissions, size, mtime and symlink targets of
+    every entry under ``root``, ``.git`` and the ``exclude`` directory left
+    out -- tracked, untracked and gitignored alike, since git never decides
+    what a command reads. Directories contribute their path and mode (not
+    mtime, so writes inside an excluded ledger subdirectory never invalidate
+    an ancestor); files contribute mode, size and ``mtime_ns``; symlinks
+    contribute their link text plus target stat when the target resolves.
+    Raises :class:`LedgerUnavailable` on any scan failure: a tree that cannot
+    be listed cannot be proven unchanged."""
     digest = hashlib.sha256()
     pending = [root]
     while pending:
-        with os.scandir(pending.pop()) as entries:
-            children = sorted(entries, key=lambda entry: entry.name)
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                children = sorted(entries, key=lambda entry: entry.name)
+        except OSError as exc:
+            raise LedgerUnavailable(f"cannot list '{directory}': {exc}") from exc
         for entry in children:
             try:
                 if entry.name == _GIT_DIR or _is_ledger(entry, exclude):
                     continue
+                digest.update(_fingerprint_entry(entry, root))
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(entry.path)
-                    continue
-                stat = _stat(entry)
             except OSError as exc:
                 raise LedgerUnavailable(f"cannot stat '{entry.path}': {exc}") from exc
-            relative = os.path.relpath(entry.path, root).replace(os.sep, "/")
-            digest.update(
-                f"{relative}\0{stat.st_size}\0{stat.st_mtime_ns}\0".encode(
-                    "utf-8", "surrogateescape"
-                )
-            )
     return digest.hexdigest()
 
 
-def _stat(entry: os.DirEntry[str]) -> os.stat_result:
-    """The entry's own stat, or -- for a symlink -- its target's, so a
-    retargeted link is a change; a link whose target does not resolve keeps
-    its own."""
-    try:
-        return entry.stat(follow_symlinks=True)
-    except OSError:
-        return entry.stat(follow_symlinks=False)
+def _fingerprint_entry(entry: os.DirEntry[str], root: str) -> bytes:
+    """One deterministic fingerprint record for ``entry``: kind, relative
+    path, mode (type + permissions), plus size/mtime for files and link text
+    plus target stat (when resolvable) for symlinks."""
+    relative = os.path.relpath(entry.path, root).replace(os.sep, "/")
+    lstat = entry.stat(follow_symlinks=False)
+    if entry.is_dir(follow_symlinks=False):
+        record = f"d\0{relative}\0{lstat.st_mode}\0"
+    elif entry.is_symlink():
+        target = os.readlink(entry.path)
+        try:
+            tstat = entry.stat(follow_symlinks=True)
+        except OSError:
+            record = f"l\0{relative}\0{lstat.st_mode}\0{target}\0\0"
+        else:
+            record = (
+                f"l\0{relative}\0{lstat.st_mode}\0{target}\0"
+                f"{tstat.st_mode}\0{tstat.st_size}\0{tstat.st_mtime_ns}\0"
+            )
+    else:
+        record = (
+            f"f\0{relative}\0{lstat.st_mode}\0{lstat.st_size}\0{lstat.st_mtime_ns}\0"
+        )
+    return record.encode("utf-8", "surrogateescape")
 
 
 def _is_ledger(entry: os.DirEntry[str], ledger: str | None) -> bool:
@@ -299,6 +321,7 @@ def _record(
     if directory is None:
         raise LedgerUnavailable(f"${LEDGER_ENV} is not set")
     identity = identify(root, spec)
+    os.makedirs(directory, exist_ok=True)
     entry = {
         "schema_version": ENTRY_SCHEMA_VERSION,
         "kind": ENTRY_KIND,
@@ -309,7 +332,6 @@ def _record(
         "output_tail": output_tail,
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    os.makedirs(directory, exist_ok=True)
     _write_atomically(
         _entry_path(directory, identity),
         json.dumps(entry, indent=2, sort_keys=True) + "\n",
@@ -408,10 +430,12 @@ def _well_formed(entry: Mapping[str, Any]) -> bool:
 
 def _outcome(entry: Mapping[str, Any]) -> CommandOutcome | None:
     """``(exit_status, error)`` as a launch reports it, or ``None`` when the
-    entry's is not one a launch could have produced: a status beside an
-    error token, a token beside a non-null status, an unknown token, or a
-    status that is not an integer."""
-    status, error = entry.get("exit_status"), entry.get("error")
+    entry's is not one a launch could have produced: a missing key, a status
+    beside an error token, a token beside a non-null status, an unknown token,
+    or a status that is not an integer."""
+    if "exit_status" not in entry or "error" not in entry:
+        return None
+    status, error = entry["exit_status"], entry["error"]
     if error is None:
         return (status, None) if is_int(status) else None
     return (None, error) if status is None and error in _ERRORS else None

@@ -10,6 +10,8 @@ wrapper's own: what it launches, what it reports, and what it refuses.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 
 import pytest
@@ -320,3 +322,47 @@ def test_text_rendering(tmp_path, capsys, monkeypatch):
 
     failed = capsys.readouterr().out
     assert "(exit 7) in " in failed and "    | BOOM-7" in failed
+
+
+def test_record_run_cleans_up_temporary_shim_directory(tmp_path):
+    """Success, failure and timeout must all remove any ``klt-attest-shim-*``
+    directory created during the wrapped launch."""
+    repo = _repo(tmp_path)
+    ledger = tmp_path / "ledger"
+    private_tmp = tmp_path / "tmpdir"
+    private_tmp.mkdir()
+    env = {
+        **os.environ,
+        LEDGER_ENV: str(ledger),
+        "TMPDIR": str(private_tmp),
+    }
+    cases = [
+        (0, [], [sys.executable, "-c", "pass"]),
+        (3, [], [sys.executable, "-c", "import sys; sys.exit(7)"]),
+        (
+            3,
+            ["--timeout-s", "0.2"],
+            [sys.executable, "-c", "import time; time.sleep(5)"],
+        ),
+    ]
+    for expected_rc, extra, argv in cases:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "klayout_tools.cli",
+                "signoff",
+                "--record-run",
+                "--format",
+                "json",
+                *extra,
+                "--",
+                *argv,
+            ],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == expected_rc, proc.stderr
+    assert list(private_tmp.glob("klt-attest-shim-*")) == []

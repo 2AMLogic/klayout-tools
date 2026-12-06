@@ -34,6 +34,7 @@ from ..signoff_attest_command import (
     failed_output_tail,
     recorded_run,
 )
+from ..signoff_attest_env import klt_shim_scope
 from ..signoff_attest_ledger import (
     LEDGER_ENV,
     RECORD_ERROR,
@@ -141,7 +142,8 @@ def run_record_run(args: argparse.Namespace) -> int:
         return emit_error("signoff", str(exc), args.format, exit_code=EXIT_USAGE_ERROR)
     except LedgerUnavailable as exc:
         return emit_error("signoff", str(exc), args.format)
-    outcome = _run_command(root, spec, reuse=False)
+    with klt_shim_scope():
+        outcome = _run_command(root, spec, reuse=False)
     payload = _payload(
         spec, outcome, recorded_run(spec) or {RECORD_ERROR: "no ledger write"}
     )

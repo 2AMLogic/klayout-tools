@@ -216,8 +216,11 @@ def test_unset_variable_is_todays_behaviour(tmp_path, capsys):
         ("ac", 0),
         ("tran", 0),
     ]
-    assert all("reused" not in c for c in _commands(minted))
+    assert all(
+        "reused" not in c and "ledger_sourced" not in c for c in _commands(minted)
+    )
     assert "reused" not in out.read_text()
+    assert "ledger_sourced" not in out.read_text()
     assert _trace(repo) == ["x"]  # one launch served the adjacent pair (#8480)
 
 
@@ -261,9 +264,11 @@ def test_a_recorded_run_is_served_to_a_check_in_a_second_process(
     assert (live["status"], live["fresh_status"]) == ("match", "pass")
     assert _trace(repo) == ["x"]  # the check launched nothing
     for check in _commands(live["fresh"]):
+        assert check["ledger_sourced"] is True
         assert check["reused"] == recorded["ledger_entry"]
         assert "duration_s" not in check  # nothing launched, so no wall time
     assert "reused" not in out.read_text()  # live-result only
+    assert "ledger_sourced" not in out.read_text()  # committed file untouched
     assert _entries(ledger) == [entry]  # a hit writes nothing
 
 
@@ -427,3 +432,38 @@ def test_a_file_touched_between_record_and_use_runs_again(
     assert code == 0
     assert _trace(repo) == ["x", "x"]
     assert all("reused" not in c for c in _commands(live["fresh"]))
+
+
+def test_ledger_sourced_results_are_marked_in_minted_envelope_without_check_drift(
+    tmp_path, capsys, monkeypatch
+):
+    repo = _repo(tmp_path)
+    external_trace = tmp_path / "launches.txt"
+    argv = [sys.executable, "-c", f"open({str(external_trace)!r}, 'a').write('x\\n')"]
+    inventory = _inv(
+        repo,
+        [
+            {"name": "ac", "argv": argv, "timeout_s": 5},
+            {"name": "tran", "argv": argv, "timeout_s": 10},
+        ],
+    )
+    out = repo / "evidence" / "item9.json"
+    _ledger(tmp_path, monkeypatch)
+    assert _record_run(repo, argv, "--timeout-s", "10") == 0
+    capsys.readouterr()
+
+    assert _attest(inventory, "-o", str(out)) == 0
+    live = json.loads(capsys.readouterr().out)
+    assert external_trace.read_text().splitlines() == ["x", "x"]  # wrapper + 5s launch
+    written = {c["name"]: c for c in _commands(json.loads(out.read_text()))}
+    assert "ledger_sourced" not in written["ac"]
+    assert written["tran"]["ledger_sourced"] is True
+    assert all("reused" not in c and "duration_s" not in c for c in written.values())
+    live_by_name = {c["name"]: c for c in _commands(live)}
+    assert "duration_s" in live_by_name["ac"] and "reused" not in live_by_name["ac"]
+    assert "reused" in live_by_name["tran"] and "duration_s" not in live_by_name["tran"]
+
+    monkeypatch.delenv(LEDGER_ENV)
+    code, checked = _checked(inventory, out, capsys)
+    assert (code, checked["status"], checked["fresh_status"]) == (0, "match", "pass")
+    assert all("ledger_sourced" not in c for c in _commands(checked["fresh"]))

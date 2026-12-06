@@ -18,7 +18,9 @@ import sys
 import pytest
 
 from klayout_tools import signoff_attest_command as attest_command
+from klayout_tools.cli import main
 from klayout_tools.signoff_attest import build_attestation, render_envelope
+from klayout_tools.signoff_attest_ledger import LEDGER_ENV, _outcome
 from test_signoff_attest_command_dedupe import _arm, _divider
 from test_signoff_attest_ledger import (
     _attest,
@@ -105,6 +107,21 @@ _DAMAGES = [
             {k: v for k, v in json.loads(text).items() if k != "recorded_at"}
         ),
         id="no-time",
+    ),
+    pytest.param(
+        lambda text: json.dumps(
+            {k: v for k, v in json.loads(text).items() if k != "error"}
+        ),
+        id="no-error-key",
+    ),
+    pytest.param(
+        lambda text: json.dumps(
+            {
+                **{k: v for k, v in json.loads(text).items() if k != "exit_status"},
+                "error": "timeout",
+            }
+        ),
+        id="no-exit-status-key",
     ),
 ]
 
@@ -300,3 +317,167 @@ def test_candidate_audit_stays_outside_the_run_ledger(tmp_path, monkeypatch):
     assert attest_command._run_command(str(tmp_path), spec) == (0, None)
     consult.assert_not_called()
     record.assert_not_called()
+
+
+def test_incomplete_outcome_dicts_are_rejected():
+    assert _outcome({"exit_status": 7}) is None
+    assert _outcome({"error": "timeout"}) is None
+
+
+@pytest.mark.parametrize("change", ["chmod-exec", "empty-dir"])
+def test_permission_change_and_empty_directory_invalidate_cached_result(
+    tmp_path, capsys, monkeypatch, change
+):
+    repo = _repo(tmp_path)
+    argv = _launch(repo, "x")
+    inventory = _inv(repo, _pair(argv))
+    out = repo / "evidence" / "item9.json"
+    assert _attest(inventory, "-o", str(out)) == 0
+    capsys.readouterr()
+    monkeypatch.setenv(LEDGER_ENV, str(repo / "cache" / ".klt-ledger"))
+    _clear_trace(repo)
+    assert _record_run(repo, argv) == 0
+    capsys.readouterr()
+    if change == "chmod-exec":
+        target = repo / "tb" / "shared.py"
+        target.chmod(target.stat().st_mode | 0o111)
+    else:
+        (repo / "empty_dir").mkdir()
+
+    code, live = _checked(inventory, out, capsys)
+
+    assert (code, live["status"], live["fresh_status"]) == (0, "match", "pass")
+    assert _trace(repo) == ["x", "x"]
+    assert all(
+        "reused" not in c and "ledger_sourced" not in c
+        for c in _commands(live["fresh"])
+    )
+
+
+def test_nested_ledger_writes_do_not_invalidate_cached_result(
+    tmp_path, capsys, monkeypatch
+):
+    repo = _repo(tmp_path)
+    external_trace = tmp_path / "launches.txt"
+    argv = [sys.executable, "-c", f"open({str(external_trace)!r}, 'a').write('x\\n')"]
+    other = [sys.executable, "-c", "pass"]
+    inventory = _inv(repo, _pair(argv))
+    out = repo / "evidence" / "item9.json"
+    assert _attest(inventory, "-o", str(out)) == 0
+    capsys.readouterr()
+    monkeypatch.setenv(LEDGER_ENV, str(repo / "cache" / ".klt-ledger"))
+    external_trace.unlink(missing_ok=True)
+    assert _record_run(repo, argv) == 0
+    capsys.readouterr()
+    # Writing another record inside the nested ledger must not invalidate x.
+    assert _record_run(repo, other, "--timeout-s", "10") == 0
+    capsys.readouterr()
+
+    code, live = _checked(inventory, out, capsys)
+
+    assert (code, live["status"], live["fresh_status"]) == (0, "match", "pass")
+    assert external_trace.read_text().splitlines() == ["x"]
+    assert all(
+        "reused" in c and c.get("ledger_sourced") is True
+        for c in _commands(live["fresh"])
+    )
+
+
+@pytest.mark.parametrize(
+    "order",
+    [[("ac", 5), ("tran", 10)], [("ac", 10), ("tran", 5)]],
+    ids=["launch-then-reuse", "reuse-then-launch"],
+)
+def test_mixed_reused_and_launched_checks_sharing_argv_keep_distinct_evidence(
+    tmp_path, capsys, monkeypatch, order
+):
+    repo = _repo(tmp_path)
+    external_trace = tmp_path / "launches.txt"
+    argv = [
+        sys.executable,
+        "-c",
+        f"open({str(external_trace)!r}, 'a').write('run\\n')",
+    ]
+    inventory = _inv(
+        repo,
+        [{"name": name, "argv": argv, "timeout_s": secs} for name, secs in order],
+    )
+    out = repo / "evidence" / "item9.json"
+    assert _attest(inventory, "-o", str(out)) == 0
+    capsys.readouterr()
+    committed_bytes = out.read_bytes()
+    _ledger(tmp_path, monkeypatch)
+    assert _record_run(repo, argv, "--timeout-s", "10") == 0
+    capsys.readouterr()
+    before = len(external_trace.read_text().splitlines())
+
+    code, live = _checked(inventory, out, capsys)
+
+    assert (code, live["status"], live["fresh_status"]) == (0, "match", "pass")
+    assert len(external_trace.read_text().splitlines()) == before + 1
+    assert out.read_bytes() == committed_bytes
+    by_timeout = {secs: name for name, secs in order}
+    checks = {c["name"]: c for c in _commands(live["fresh"])}
+    launched = checks[by_timeout[5]]
+    reused = checks[by_timeout[10]]
+    assert "duration_s" in launched and "reused" not in launched
+    assert "ledger_sourced" not in launched
+    assert "reused" in reused and reused["ledger_sourced"] is True
+    assert "duration_s" not in reused
+
+
+def test_nonadjacent_identical_checks_preserve_distinct_reuse_and_launch_evidence(
+    tmp_path, capsys, monkeypatch
+):
+    repo = _repo(tmp_path)
+    external_trace = tmp_path / "launches.txt"
+    same = [
+        sys.executable,
+        "-c",
+        f"open({str(external_trace)!r}, 'a').write('same\\n')",
+    ]
+    mutate = [
+        sys.executable,
+        "-c",
+        f"open({str(repo / 'mutated.txt')!r}, 'a').write('m\\n')",
+    ]
+    inventory = _inv(
+        repo,
+        [
+            {"name": "a_first", "argv": same, "timeout_s": 10},
+            {"name": "b_mutate", "argv": mutate},
+            {"name": "c_last", "argv": same, "timeout_s": 10},
+        ],
+    )
+    ledger = _ledger(tmp_path, monkeypatch)
+    assert _record_run(repo, same, "--timeout-s", "10") == 0
+    capsys.readouterr()
+
+    assert _attest(inventory) == 0
+    live = json.loads(capsys.readouterr().out)
+    checks = {c["name"]: c for c in _commands(live)}
+    assert "reused" in checks["a_first"] and checks["a_first"]["ledger_sourced"] is True
+    assert "duration_s" not in checks["a_first"]
+    assert "duration_s" in checks["b_mutate"] and "reused" not in checks["b_mutate"]
+    assert "duration_s" in checks["c_last"] and "reused" not in checks["c_last"]
+    assert "ledger_sourced" not in checks["c_last"]
+    assert external_trace.read_text().splitlines() == ["same", "same"]
+
+    # Text rendering preserves the same per-occurrence distinction.
+    for path in ledger.iterdir():
+        path.unlink()
+    assert _record_run(repo, same, "--timeout-s", "10") == 0
+    capsys.readouterr()
+    assert (
+        main(["signoff", "--attest", "9", "--inventory", inventory, "--format", "text"])
+        == 0
+    )
+    lines = {
+        line.split(":", 1)[0]: line
+        for line in capsys.readouterr().out.splitlines()
+        if "cold_start " in line
+    }
+    assert "[reused earlier in this job]" in lines["[PASS] cold_start a_first"]
+    assert ") in " not in lines["[PASS] cold_start a_first"]
+    assert "[reused earlier in this job]" not in lines["[PASS] cold_start c_last"]
+    assert ") in " in lines["[PASS] cold_start c_last"]
