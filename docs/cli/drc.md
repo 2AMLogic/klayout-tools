@@ -2196,10 +2196,8 @@ comp.not_interacting(v5_xtor).not_interacting(dualgate)`):
   rather than skipping the rule (the `"overlapping"` halves do skip, and
   appear in `coverage.rules_skipped`).
 
-The curated gf180mcu deck has no rules for the 10 V module's LDMOS layers
-(`LDMOS_XTOR` 226/0 and 210/0): a layout using them is not checked there, and
-the layers appear in `coverage.layers_in_stream_without_rules`
-(issue #4568).
+The 10 V module's LDMOS layers have rules of their own (issue #4569); see "10 V
+drain-extended LDMOS (`MDN.*`/`MDP.*`) rules" below.
 
 Only these two rule pairs are voltage-scoped today. Every other gf180mcu
 rule still encodes the 3.3 V column, which is what
@@ -3042,10 +3040,11 @@ Three transcribed absences, recorded rather than inferred — the issue's own
 **gf180mcu has the grid half only (issue #3001).** The PDK runset's
 `rule_decks/geom.drc` opens with the same on-by-default `if OFFGRID` group
 (`run_drc.py --no_offgrid` disables it), and the `gf180mcu` deck now carries
-29 `<layer>.ongrid.1` rules at its single published grid, 0.005 um — one per
+an `<layer>.ongrid.1` rule at its single published grid, 0.005 um, for every
 curated layer the runset grid-checks (`_OFFGRID_ROWS` in
-`src/klayout_tools/decks/gf180mcu.py`; the runset layers with no curated GDS
-number are listed in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
+`src/klayout_tools/decks/gf180mcu.py`; `klt deck rules --deck gf180mcu`
+lists the live set; the runset layers with no curated GDS number are listed
+in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
 `"angle"` rule: the runset's `<layer>_angle` statements are
 `edges.without_angle(0).without_angle(45)…` edge-direction checks, not the
 `with_angle` corner-angle primitive sky130 uses, and no `DrcRule` check kind
@@ -3238,9 +3237,9 @@ not evaluated either (issue #4001): only 9.1's `PAD.4` is a coded rule. They
 are listed in `coverage.unmodeled_rules`, so a `clean` verdict says nothing
 about pad opening size or spacing, pad-to-circuit clearance or via overlaps.
 
-Twenty-five of the fifty-six gf180mcu rules approximate an official DRM rule in
-some way — either a compound-layer context our single/two-layer check
-primitives can't isolate (`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
+Some gf180mcu rules approximate an official DRM rule in some way — either a
+compound-layer context our single/two-layer check primitives can't isolate
+(`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
 `poly2.width.1`, `nwell.enclosing.comp.1`), a marker layer this deck's
 curated layer set doesn't draw (`comp.width.1`/`comp.space.1` model the
 `Dualgate` half of the PDK's own thin-oxide region but not its `v5_xtor`
