@@ -11,11 +11,9 @@ but nothing says "your tool version changed the envelope shape -- regenerate".
 
 This module supplies the additive top-level ``shape_mismatch`` object that
 says exactly that: it compares the **key presence** of ``provenance.input``
-on both sides and, when the key sets differ, names them and points at
-regeneration. It never changes ``status`` (a shape mismatch is still drift --
-the committed envelope does not reproduce), never touches the ``drift`` list,
-and is **absent** when the shapes agree, so a content-only drift reports no
-field.
+on both sides and, when the key sets differ, names them and explains how to
+check with the recorded producer or regenerate. The comparison still reports
+``drifted`` with every entry in ``drift``. Matching shapes omit the diagnostic.
 
 Split out of ``signoff_attest`` for the per-file size ratchet
 (``scripts/check_file_size_baseline.py``), the same reason
@@ -27,18 +25,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-
-#: The remediation the field states: a shape-mismatched committed envelope
-#: cannot be converted (recomputing the combined set digest needs the input
-#: files), it has to be regenerated and re-committed.
-_REGENERATION_NOTE = (
-    "the committed and freshly re-attested envelopes bind provenance.input "
-    "with different key shapes -- a cross-release envelope-shape change "
-    "(item 1 moved from the single 'path' binding to the 'paths' input-set "
-    "binding in 0.9.0, #4764). Regenerate the "
-    "envelope: re-run 'klt signoff --attest ITEM --inventory INVENTORY -o "
-    "PATH' under the current klt and re-commit it."
-)
 
 
 def input_keys(envelope: Mapping[str, Any]) -> list[str] | None:
@@ -75,9 +61,28 @@ def shape_mismatch(
     fresh_keys = input_keys(fresh)
     if committed_keys is None or fresh_keys is None or committed_keys == fresh_keys:
         return None
+    attested = committed["provenance"].get("klt_version")
+    if not isinstance(attested, str) or not attested.strip():
+        attested = None
+    checking = fresh["provenance"].get("klt_version")
+    checker = (
+        f"Checked with klt {checking}." if checking else "Checker version unknown."
+    )
+    pin = (
+        f"To check with the recorded producer, pin klt to {attested}."
+        if attested
+        else "The producer version was not recorded."
+    )
     return {
         "field": "provenance.input",
         "keys_committed": committed_keys,
         "keys_fresh": fresh_keys,
-        "note": _REGENERATION_NOTE,
+        "attested_klt_version": attested,
+        "checking_klt_version": checking,
+        "note": (
+            "Item 1 changed from 'path' to 'paths' in klt 0.9.0 (#4764). "
+            f"{checker} {pin} Regenerate the envelope with "
+            "'klt signoff --attest 1 --inventory INVENTORY -o PATH' to migrate, "
+            "then re-commit it and update the manifest content_hash."
+        ),
     }

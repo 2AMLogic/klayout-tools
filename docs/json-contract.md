@@ -1322,6 +1322,14 @@ a CI log names the file that moved without a second lookup — the index alone
 is not even stable, since file-presence checks are sorted by path. See
 [`docs/cli/signoff.md`](cli/signoff.md)'s "CI usage: `--check`".
 
+For item 1, `klt signoff --attest 1 --check` adds `shape_mismatch` when
+the committed and fresh `provenance.input` key sets differ. Alongside
+`field`, `keys_committed` and `keys_fresh`, it reports `attested_klt_version`
+from the committed envelope (`null` when unrecorded) and `checking_klt_version`
+from the running checker. Its `note` explains how to check with the recorded
+producer or regenerate with the checker. The response has `status: "drifted"`,
+exit 3, and a `drift[]` entry for each difference, including changes to evidence.
+
 Issue #5463 adds two more additive, optional fields on the same principle (no
 `schema_version` bump; absent they change nothing): `documented_argv` on an
 item-9 `cold_start` in an attestation inventory — the full invocation that
