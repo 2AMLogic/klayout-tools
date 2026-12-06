@@ -1273,12 +1273,23 @@ def test_spec_requires_non_empty_power_nets(tmp_path):
         run_power(str(gds), str(spec))
 
 
-def test_spec_requires_non_empty_stackup(tmp_path):
+@pytest.mark.parametrize(
+    ("stackup", "message"),
+    [
+        ([], "non-empty 'stackup'"),
+        (["met1"], r"stackup\[0\] must be a JSON object"),
+        (
+            [{"name": "met1", "layer": "1/0"}],
+            r"stackup\[0\] missing 'sheet_resistance_ohm_per_sq'",
+        ),
+    ],
+)
+def test_spec_rejects_invalid_stackup(tmp_path, stackup, message):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
     spec = tmp_path / "spec.json"
-    _write_spec(spec, {"power_nets": ["VPWR"], "stackup": []})
-    with pytest.raises(PowerError, match="non-empty 'stackup'"):
+    _write_spec(spec, {"power_nets": ["VPWR"], "stackup": stackup})
+    with pytest.raises(PowerError, match=message):
         run_power(str(gds), str(spec))
 
 
@@ -1324,25 +1335,31 @@ def test_spec_rejects_duplicate_stackup_names(tmp_path):
         run_power(str(gds), str(spec))
 
 
-def test_spec_rejects_negative_sheet_resistance(tmp_path):
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [
+        ("stackup", "sheet_resistance_ohm_per_sq"),
+        ("vias", "resistance_ohm"),
+        ("stackup", "current_limit_a_per_um"),
+        ("vias", "current_limit_a"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("value", "requirement"), [("invalid", "a number"), (-1.0, ">= 0")]
+)
+def test_spec_rejects_invalid_resistance_or_current_limit(
+    tmp_path, section, field, value, requirement
+):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
     spec = tmp_path / "spec.json"
-    _write_spec(
-        spec,
-        {
-            "power_nets": ["VPWR"],
-            "stackup": [
-                {
-                    "name": "met1",
-                    "layer": "1/0",
-                    "label_layer": "1/5",
-                    "sheet_resistance_ohm_per_sq": -1.0,
-                }
-            ],
-        },
-    )
-    with pytest.raises(PowerError, match="sheet_resistance_ohm_per_sq"):
+    _basic_spec(spec)
+    payload = json.loads(spec.read_text())
+    payload[section][0][field] = value
+    _write_spec(spec, payload)
+    with pytest.raises(
+        PowerError, match=rf"{section}\[0\]\.{field} must be {requirement}"
+    ):
         run_power(str(gds), str(spec))
 
 
@@ -1393,32 +1410,6 @@ def test_spec_rejects_via_between_same_name_twice(tmp_path):
         },
     )
     with pytest.raises(PowerError, match="must name two distinct 'stackup' entries"):
-        run_power(str(gds), str(spec))
-
-
-def test_spec_rejects_negative_via_resistance(tmp_path):
-    gds = tmp_path / "basic.gds"
-    _basic_fixture(gds)
-    spec = tmp_path / "spec.json"
-    _write_spec(
-        spec,
-        {
-            "power_nets": ["VPWR"],
-            "stackup": [
-                {
-                    "name": "met1",
-                    "layer": "1/0",
-                    "label_layer": "1/5",
-                    "sheet_resistance_ohm_per_sq": 0.1,
-                },
-                {"name": "met2", "layer": "2/0", "sheet_resistance_ohm_per_sq": 0.1},
-            ],
-            "vias": [
-                {"layer": "3/0", "between": ["met1", "met2"], "resistance_ohm": -2.0}
-            ],
-        },
-    )
-    with pytest.raises(PowerError, match="resistance_ohm"):
         run_power(str(gds), str(spec))
 
 
@@ -3883,19 +3874,19 @@ def test_max_decomposition_cells_rejects_invalid_values(tmp_path, bad):
         run_power(str(gds), str(spec))
 
 
-def test_mesh_helpers_moved_to_resistor_mesh_and_power_reimports_them():
-    """Issue #2980: the decomposition helpers live in `resistor_mesh` and
-    `power` re-imports the very same objects, so `klt power` is unchanged."""
-    from klayout_tools import power, resistor_mesh
+def test_mesh_helpers_moved_to_resistor_mesh_and_power_network_reimports_them():
+    """Issue #2980: the decomposition helpers live in `resistor_mesh` and the
+    power extraction re-imports those very objects, so `klt power` is unchanged
+    (from `_power_network` since issue #8452 moved the builder out of `power`)."""
+    from klayout_tools import _power_network
+    from klayout_tools.resistor_mesh import decompose_manhattan_polygon, rails_under_via
 
-    assert (
-        power._decompose_manhattan_polygon is resistor_mesh._decompose_manhattan_polygon
-    )
-    assert power._rails_under_via is resistor_mesh._rails_under_via
+    assert _power_network.decompose_manhattan_polygon is decompose_manhattan_polygon
+    assert _power_network.rails_under_via is rails_under_via
 
 
 def test_decompose_manhattan_polygon_extra_cuts_default_to_none():
-    from klayout_tools.resistor_mesh import _decompose_manhattan_polygon
+    from klayout_tools.resistor_mesh import decompose_manhattan_polygon
 
     l_shape = kdb.Polygon(
         [
@@ -3907,15 +3898,15 @@ def test_decompose_manhattan_polygon_extra_cuts_default_to_none():
             kdb.Point(0, 300),
         ]
     )
-    plain, reason = _decompose_manhattan_polygon(l_shape, 4096)
+    plain, reason = decompose_manhattan_polygon(l_shape, 4096)
     assert reason is None and plain is not None
-    same, _ = _decompose_manhattan_polygon(l_shape, 4096, (), ())
+    same, _ = decompose_manhattan_polygon(l_shape, 4096, (), ())
     assert same == plain
     # Cuts outside the polygon's own extent change nothing.
-    outside, _ = _decompose_manhattan_polygon(l_shape, 4096, (-50, 300, 900), (0, 301))
+    outside, _ = decompose_manhattan_polygon(l_shape, 4096, (-50, 300, 900), (0, 301))
     assert outside == plain
 
-    cut, _ = _decompose_manhattan_polygon(l_shape, 4096, (200,), (200,))
+    cut, _ = decompose_manhattan_polygon(l_shape, 4096, (200,), (200,))
     assert cut is not None and len(cut) > len(plain)
     assert sum(box.area() for _, _, box in cut) == l_shape.area()
     assert {box.right for _, _, box in cut} >= {200}

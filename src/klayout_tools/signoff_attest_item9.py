@@ -14,6 +14,10 @@ The ``depends_on`` declarations (#5850) live in
 
 The validators take the command/path helpers as arguments so this module need
 not import :mod:`signoff_attest` (which imports it).
+
+Since issue #5856 the gap-row shape validator and check builders are shared
+with item 8 through :mod:`klayout_tools.signoff_attest_gaprows`; the two
+functions below are thin delegations kept for their callers.
 """
 
 from __future__ import annotations
@@ -23,21 +27,14 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ._jsonnum import is_int
+from . import signoff_attest_gaprows as gaprows
 from .signoff_attest_item9_depends_on import (
     bench_depends_on_map,
     dependency_binding_checks,
     dependency_present_checks,
     validated_depends_on,
 )
-
-
-def _error(message: str) -> Exception:
-    """An ``AttestationError`` (imported lazily: ``signoff_attest`` imports us)."""
-    from klayout_tools.signoff_attest import AttestationError
-
-    return AttestationError(message)
-
+from .signoff_base import AttestationError
 
 #: Item 9's accepted inventory keys (``signoff_attest._ITEM_KEYS[9]``).
 ITEM9_KEYS = frozenset({"testbenches", "cold_start", "pins", "unbenched_rows"})
@@ -45,6 +42,10 @@ ITEM9_KEYS = frozenset({"testbenches", "cold_start", "pins", "unbenched_rows"})
 
 #: The emitted-check fields a validation-only cold start adds (issue #5463).
 DOCUMENTED_KEYS = ("reproduces", "documented_argv")
+
+#: The check fields a spec's declaration adds, every one taken from the
+#: current inventory: ``takes_candidate`` (issue #8413) and the disclosure.
+DECLARED_KEYS = ("takes_candidate", *DOCUMENTED_KEYS)
 
 
 def documented_spec(
@@ -64,7 +65,7 @@ def documented_spec(
     if "documented_argv" not in raw:
         return {}
     if not accepted:
-        raise _error(
+        raise AttestationError(
             f"'{field}.documented_argv' is only accepted on an item 9 "
             "cold_start -- it records the invocation that reproduces a bench "
             "the declared argv only validates"
@@ -75,7 +76,7 @@ def documented_spec(
         or not argv
         or not all(isinstance(arg, str) and arg for arg in argv)
     ):
-        raise _error(
+        raise AttestationError(
             f"'{field}.documented_argv' must be a non-empty list of non-empty strings"
         )
     return {"documented_argv": list(argv)}
@@ -91,17 +92,28 @@ def documented_fields(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"reproduces": "validates", "documented_argv": list(argv)}
 
 
+def declared_fields(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The check fields a spec's declaration adds beyond the run itself:
+    ``takes_candidate`` (issue #8413), then the ``documented_argv`` fields.
+    Both are properties of what the inventory declares now, so a check the
+    spec emits -- run, carried or unmatched -- carries them the same way."""
+    fields = documented_fields(spec)
+    if spec.get("takes_candidate"):
+        return {"takes_candidate": True, **fields}
+    return fields
+
+
 def carried_check(
     committed: Mapping[str, Any], spec: Mapping[str, Any]
 ) -> dict[str, Any]:
     """A committed ``local_only`` check carried by ``--check`` /
-    ``--skip-local-only``, with the disclosure fields taken from the *current*
-    inventory: what a command reproduces is a property of what is declared
-    now, so a committed value that no longer matches is drift, not evidence."""
-    kept = {
-        key: value for key, value in committed.items() if key not in DOCUMENTED_KEYS
-    }
-    return {**kept, "local_only": True, "skipped": True, **documented_fields(spec)}
+    ``--skip-local-only``, with the declaration fields (:data:`DECLARED_KEYS`)
+    taken from the *current* inventory: what a command reproduces, and whether
+    it audits the candidate envelope (issue #8413), are properties of what is
+    declared now, so a committed value that no longer matches is drift, not
+    evidence."""
+    kept = {key: value for key, value in committed.items() if key not in DECLARED_KEYS}
+    return {**kept, "local_only": True, "skipped": True, **declared_fields(spec)}
 
 
 def pin_checks(pins: Any) -> list[dict[str, Any]]:
@@ -164,7 +176,7 @@ def _cold_start_specs(
     if not isinstance(raw, list):
         return [command_spec(raw, field, root, documented_argv=True)]
     if not raw:
-        raise _error(
+        raise AttestationError(
             f"'{field}' is an empty list -- declare at least one named cold "
             "start (a list of {name, argv, ...} objects)"
         )
@@ -173,14 +185,14 @@ def _cold_start_specs(
     for index, member in enumerate(raw):
         member_field = f"{field}[{index}]"
         if not isinstance(member, Mapping):
-            raise _error(
+            raise AttestationError(
                 f"'{member_field}' must be an object with a 'name' and an 'argv' list"
             )
         name = member.get("name")
         if not isinstance(name, str) or not name:
-            raise _error(f"'{member_field}.name' must be a non-empty string")
+            raise AttestationError(f"'{member_field}.name' must be a non-empty string")
         if name in names:
-            raise _error(
+            raise AttestationError(
                 f"cold start name '{name}' is declared more than once in '{field}'"
             )
         names.add(name)
@@ -206,14 +218,14 @@ def _validated_sources(
     named by several benches -- dedup with attribution happens in
     :func:`validate_into`."""
     if not isinstance(sources, list) or not sources:
-        raise _error(
+        raise AttestationError(
             f"'{field}.sources' must be a non-empty list of repo-relative paths"
         )
     normalized: list[str] = []
     for member in sources:
         path = normalize_path(member, f"{field}.sources", root)
         if path in normalized:
-            raise _error(f"'{field}.sources' lists '{path}' more than once")
+            raise AttestationError(f"'{field}.sources' lists '{path}' more than once")
         normalized.append(path)
     return normalized
 
@@ -272,15 +284,15 @@ def split_testbenches(
         field = f"testbenches[{index}]"
         unknown = sorted(set(entry) - {"path", "cold_start", "depends_on", "sources"})
         if unknown:
-            raise _error(
+            raise AttestationError(
                 f"'{field}' has unknown field(s): {', '.join(unknown)} "
                 "(accepted: cold_start, depends_on, path, sources)"
             )
         if "path" not in entry:
-            raise _error(f"'{field}' must declare 'path'")
+            raise AttestationError(f"'{field}' must declare 'path'")
         path = normalize_path(entry["path"], "testbenches", root)
         if path in bench_paths:
-            raise _error(
+            raise AttestationError(
                 f"path '{path}' is listed more than once in 'testbenches' -- "
                 "each inventoried file must appear exactly once; to run several "
                 "cold starts over one file, declare them as a list of named "
@@ -310,7 +322,7 @@ def _source_benches(
             source_benches.setdefault(source, []).append(bench)
     for source in source_benches:
         if source in benches:
-            raise _error(
+            raise AttestationError(
                 f"'{source}' is declared both as a testbench and as a source "
                 "-- its bytes are already pinned as the testbench; list it "
                 "once, as a testbench, not also as another bench's source"
@@ -350,7 +362,7 @@ def validate_into(
         path for path in benches if "cold_start" not in bench_records.get(path, {})
     ]
     if missing:
-        raise _error(
+        raise AttestationError(
             "item 9 inventory must declare 'cold_start' -- the invocation "
             "that reproduces the claimed measurements from a clean checkout "
             "(top-level, or on every testbench entry; no cold_start for: "
@@ -360,50 +372,31 @@ def validate_into(
 
 def validated_unbenched_rows(inventory: Mapping[str, Any]) -> list[dict[str, Any]]:
     """``unbenched_rows``: ``[{"row": str, "issue": int}]`` (optional)."""
-    raw = inventory.get("unbenched_rows")
-    if raw is None:
+    if inventory.get("unbenched_rows") is None:  # Item 9 also accepts explicit null.
         return []
-    if not isinstance(raw, list):
-        raise _error("'unbenched_rows' must be a list of {row, issue}")
-    rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for index, entry in enumerate(raw):
-        field = f"unbenched_rows[{index}]"
-        if not isinstance(entry, Mapping) or set(entry) != {"row", "issue"}:
-            raise _error(f"'{field}' must be an object with 'row' and 'issue'")
-        row, issue = entry["row"], entry["issue"]
-        if not isinstance(row, str) or not row.strip():
-            raise _error(f"'{field}.row' must be a non-empty string")
-        if not is_int(issue) or issue <= 0:
-            raise _error(f"'{field}.issue' must be a positive integer")
-        if row in seen:
-            raise _error(f"unbenched row '{row}' is declared more than once")
-        seen.add(row)
-        rows.append({"row": row, "issue": issue})
-    return rows
+    return gaprows.validated_gap_rows(inventory, "unbenched_rows", "unbenched")
 
 
 def unbenched_row_checks(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One visible, passing check per declared bench-less row (sorted)."""
-    return [
-        {
-            "check": "unbenched_row",
-            "role": "row",
-            "row": entry["row"],
-            "issue": entry["issue"],
-            "passed": True,
-        }
-        for entry in sorted(rows, key=lambda e: e["row"])
-    ]
+    return gaprows.gap_row_checks(rows, "unbenched_row")
 
 
 def with_progress(
     run: Callable[..., dict[str, Any]], label_of: Callable[..., str]
 ) -> Callable[..., dict[str, Any]]:
     """Write start and finish lines to stderr. The CLI reports elapsed time
-    in live output and omits it from committed checks and drift comparisons."""
+    in live output and omits it from committed checks and drift comparisons.
+
+    A ``run`` may carry a ``silent_for(spec)`` predicate naming the calls that
+    return a recorded outcome instead of launching -- a ``takes_candidate``
+    command's placeholder or replay (issue #8413); those are not progress and
+    print nothing."""
+    silent_for = getattr(run, "silent_for", None)
 
     def wrapped(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
+        if silent_for is not None and silent_for(spec):
+            return run(spec, role, **identity)
         label = label_of(role, identity)
         print(f"attest item 9: running {label} ...", file=sys.stderr, flush=True)
         started = time.monotonic()

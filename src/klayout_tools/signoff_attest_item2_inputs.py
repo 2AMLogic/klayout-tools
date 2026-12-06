@@ -16,13 +16,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .signoff import input_set_digest
 from .signoff_attest import (
     AttestationError,
     _file_check,
     _path_list,
     _validated_command_checks,
 )
+from .signoff_base import input_set_digest
 
 #: ``role`` of a stream member of ``provenance.input.paths`` / of an input's check.
 STREAM_ROLE = "stream"
@@ -55,7 +55,15 @@ def validated_checks(
             "item 2 inventory must declare 'checks' (commands whose result this "
             "attestation reports) and/or 'inputs' (files the generator consumed)"
         )
-    return _validated_command_checks(inventory, root, 2)
+    specs = _validated_command_checks(inventory, root, 2)
+    for spec in specs:
+        if spec.get("takes_candidate"):
+            raise AttestationError(
+                f"'takes_candidate' is not supported on item 2 (check "
+                f"'{spec['name']}'): the stream attestation mints no candidate "
+                "envelope to hand a command"
+            )
+    return specs
 
 
 def input_checks(root: str, inputs: Sequence[str]) -> list[dict[str, Any]]:

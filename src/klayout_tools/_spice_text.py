@@ -131,9 +131,8 @@ def fold_spice_continuations(lines: list[str]) -> list[str]:
 def logical_lines(text: str) -> list[str]:
     """Netlist lines with ``+`` continuations joined and comments removed.
 
-    The whole pre-pass in one call (issue #5779), for the readers -- ``sim``'s
-    ``_logical_netlist_lines`` and the device-multiplier lint -- that want
-    cards and nothing else: each line is stripped, a blank or full-line ``*``
+    The alter scanner and device-multiplier lint use this pre-pass (#5779)
+    to read cards. Each line is stripped, a blank or full-line ``*``
     comment is dropped, :func:`strip_spice_inline_comment` removes an inline
     comment, and :func:`fold_spice_continuations` joins the ``+`` lines. An
     orphan ``+`` continuation (nothing above it to fold onto) is dropped, as

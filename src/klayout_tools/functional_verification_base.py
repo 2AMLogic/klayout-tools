@@ -1,0 +1,225 @@
+"""Shared exception and SDF settings for functional verification."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+#: Only Icarus has an SDF back-annotation path through this flow: Verilator
+#: has no ``$sdf_annotate`` at all (spike §4.1). ``options.sdf`` on any other
+#: engine is a request error, mirroring ``options.coverage`` + ``icarus``.
+SDF_ENGINES = ("icarus",)
+
+#: The extra elaboration root that carries the ``$sdf_annotate`` call. A
+#: cocotb regression's ``hdl_toplevel`` *is* the DUT (driven from Python),
+#: so there is no Verilog testbench module to host an ``initial`` block --
+#: elaborating a second, otherwise-empty root alongside the DUT supplies one
+#: without touching the netlist, the testbench, or the DUT's own hierarchy.
+#: cocotb's own Icarus runner already uses this exact shape for its
+#: ``cocotb_iverilog_dump`` waveform module.
+SDF_ANNOTATE_MODULE = "klt_sdf_annotate"
+
+#: The generated transparent pass-through wrapper module (issue #1056's
+#: fix -- see :func:`_write_sdf_dut_wrapper`), and the name it instantiates
+#: the real DUT under. Both are elaborated in place of ``hdl_toplevel``
+#: *only* for an ``options.sdf`` build; every other build path (baseline
+#: gate-level, RTL, coverage) still passes the real ``hdl_toplevel`` straight
+#: through, unaffected.
+SDF_WRAPPER_MODULE = "klt_sdf_dut_wrapper"
+
+SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
+
+#: ``iverilog`` flags an SDF-annotated build requires, all three verified
+#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
+#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
+#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
+#: entry -- which is exactly what a post-route SDF carries -- fails at run
+#: time; and ``-s <module>`` is what makes the generated shim a second
+#: elaboration root rather than dead code.
+SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
+
+#: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
+#: selection is a *compile-time* flag for Icarus, not an ``$sdf_annotate``
+#: argument: Icarus ignores every argument past the second ("$sdf_annotate
+#: currently only uses the first two argument", its own wording), so a
+#: request that named a corner there would be silently ignored (spike §3.5).
+SDF_CORNERS = ("min", "typ", "max")
+
+#: Icarus's own default when ``-T`` is not passed; named explicitly so the
+#: response's echo is never ambiguous about which corner was simulated.
+DEFAULT_SDF_CORNER = "typ"
+
+#: ``options.sdf.entries`` values (issue #2364). ``"all"`` (the default, and
+#: the only behavior before this field existed) annotates every delay entry
+#: the SDF carries -- ``IOPATH`` module-path delays and ``INTERCONNECT`` net
+#: delays alike. ``"interconnect"`` drops every non-``INTERCONNECT`` delay
+#: entry from the SDF text before annotation, counted as its own
+#: :data:`SDF_IOPATH_DROPPED_CLASS` ``environment.sdf.dropped`` class: the
+#: net-delay back-annotation configuration #2364's isolation table validated
+#: on a timing-clean sky130A design (positive setup/hold slack, TNS 0), where
+#: ``INTERCONNECT``-only annotation simulates correctly while any SDF
+#: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
+#: period -- an annotation-mechanism kill, not a timing outcome.
+SDF_ENTRIES_MODES = ("all", "interconnect")
+
+#: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's
+#: echo unambiguous about which entry population was annotated.
+DEFAULT_SDF_ENTRIES = "all"
+
+#: Every SDF problem Icarus hits -- an unopenable file, an instance it cannot
+#: find, an ``IOPATH`` the cell's ``specify`` block does not declare, an
+#: ``INTERCONNECT`` without ``-ginterconnect`` -- is reported with one of
+#: these prefixes and then **survived**: the annotation is dropped, `vvp`
+#: exits ``0``, and cocotb duly reports the zero-delay verdict as a pass.
+#: Scanning for them is the only thing standing between "re-verified with
+#: real post-route delays" and "re-ran at zero delay and nobody noticed"
+#: (spike §3.3, where a 50-flop netlist annotated 0 flops and still reported
+#: the expected verdicts).
+SDF_DIAGNOSTIC_MARKERS = ("SDF WARNING", "SDF ERROR")
+
+#: ...with two deliberate exemptions, both of which fire on *correct* input:
+#:
+#: - ``TIMINGCHECK not supported`` -- Icarus implements SDF delays but not
+#:   SDF timing checks (spike §3.4), and a real ``write_sdf`` emits
+#:   ``TIMINGCHECK`` sections alongside ``IOPATH``/``INTERCONNECT``. Failing
+#:   on this would reject every real post-route SDF; the delays it *does*
+#:   apply are unaffected. The consequence worth knowing (no setup/hold
+#:   violation reporting on this path -- that is OpenSTA's job) is documented
+#:   in ``docs/cli/functional-verification.md``.
+#: - ``NEGATIVE_CONSTRAINT``/``PATHPULSE`` &c. are **not** exempted: only the
+#:   timing-check family is, because only it is both benign and unavoidable.
+SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS = ("TIMINGCHECK",)
+
+#: The shape Icarus gives *every* SDF diagnostic it emits: the marker, then
+#: a ``<file>:<line-number>:`` locator, then the message -- true of all four
+#: failure modes the spike captured live (§3.3) and of the ``$sdf_annotate``
+#: argument warning (§3.6). A marker-bearing transcript line that does *not*
+#: have this shape is not a diagnostic Icarus wrote; it is a corrupted one
+#: (issue #1136 -- see :func:`_scan_sdf_diagnostics`), so the classification
+#: below is applied only to lines that match.
+SDF_DIAGNOSTIC_LINE_RE = re.compile(r"^SDF (?:WARNING|ERROR): .+?:\d+: .+$")
+
+#: cocotb's log-line header (``<sim-time><unit> <LEVEL> <logger>``), e.g.
+#: ``590.00ns INFO     cocotb.klt_sdf_dut_wrapper``. A marker-bearing line that
+#: *contains* one is a stdout splice even when it still matches
+#: :data:`SDF_DIAGNOSTIC_LINE_RE` (issue #2996, extending #1136's rule past
+#: the locator): the cut landed inside the message, or inside the path with
+#: the spliced-in line's own ``<file>:<line>:`` satisfying the locator. Keying
+#: on the interleaved writer's signature rather than on a second locator
+#: makes the result independent of path length and of which log line lands.
+SDF_SPLICED_LOG_HEADER_RE = re.compile(
+    r"\s\d+(?:\.\d+)?\s?(?:fs|ps|ns|us|ms|s)\s+"
+    r"(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+"
+)
+
+#: The ``environment.sdf.dropped`` class counting the zero-delay
+#: ``INTERCONNECT`` entries removed before annotation because their
+#: destination is a top-level port bit the netlist drives through an
+#: ``assign`` alias -- issue #2285's counted exemption, the second member of
+#: this shape after #1102's ``timingcheck``. Unlike ``timingcheck`` this
+#: class is *not* derived from a diagnostic substring: the entries are
+#: dropped from the SDF text up front
+#: (:func:`_drop_sdf_zero_delay_alias_port_interconnects`), so Icarus never
+#: emits a diagnostic for them at all.
+SDF_ALIAS_PORT_DROPPED_CLASS = "zero_delay_alias_port_interconnect"
+
+#: The ``environment.sdf.dropped`` class counting the zero-delay
+#: ``INTERCONNECT`` entries removed before annotation because they run from
+#: a bit-selected top-level input port onto a pin of a *physical-only*
+#: instance -- a router-inserted antenna diode (or any filler/tapcell whose
+#: model is timing-empty), whose Verilog has no ``specify`` block or output
+#: pin. Icarus can annotate only the last-declared load on the port bit's net
+#: (#5705). Zero delay at every corner makes the drop timing-neutral even
+#: when the physical-only load is the survivor. Issue #2363's exemption
+#: counts the entries removed from the SDF text up front
+#: (:func:`_drop_sdf_zero_delay_physical_only_interconnects`) separately from
+#: :data:`SDF_ALIAS_PORT_DROPPED_CLASS`.
+SDF_PHYSICAL_ONLY_DROPPED_CLASS = "zero_delay_physical_only_interconnect"
+
+#: The ``environment.sdf.dropped`` class counting the non-``INTERCONNECT``
+#: delay entries -- on a real ``write_sdf`` output, the ``IOPATH`` population
+#: -- removed before annotation because the request selected
+#: ``options.sdf.entries: "interconnect"`` (issue #2364's supported, counted
+#: exemption). Unlike the two zero-delay classes above this drop is
+#: *requested* rather than derived from an Icarus limitation: the caller
+#: asked for net-delay back-annotation only, so the count tells a consumer
+#: how many module-path delay entries that choice set aside. Like them it is
+#: not derived from a diagnostic substring -- the entries are dropped from
+#: the SDF text up front
+#: (:func:`_drop_sdf_non_interconnect_entries`), so Icarus never emits a
+#: diagnostic for them at all. Only present on a run that selected the mode
+#: *and* whose SDF carried at least one non-``INTERCONNECT`` delay entry.
+SDF_IOPATH_DROPPED_CLASS = "iopath_interconnect_only"
+
+#: The ``environment.sdf.dropped`` class counting the ``IOPATH`` entries
+#: removed before annotation because their arc's only module paths in the
+#: cell's own Verilog model are ``ifnone`` + edge-sensitive -- the gf180mcu
+#: models' XOR/XNOR/MUX-select shape, ``ifnone (posedge A1 => (Z:A1))``.
+#: Icarus discards every such path at elaboration (``sorry: ifnone with an
+#: edge-sensitive path is not supported``), so the arc has no modpath an
+#: ``IOPATH`` could match and each entry would otherwise fail with ``Unable
+#: to match ModPath`` (issue #2885). Like the zero-delay classes it is decided
+#: from the SDF text and the run's own sources up front
+#: (:func:`_drop_sdf_unsupported_edge_modpath_iopaths`), so Icarus never
+#: emits a diagnostic for these entries. Unlike them, the caller does lose
+#: real timing -- the arc simulates with no module-path delay -- so this
+#: class alone also carries an ``arcs`` list naming every dropped
+#: ``{celltype, from, to}`` arc.
+SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS = "iopath_ifnone_edge_modpath"
+
+#: The ``environment.sdf.dropped`` class counting the bit-selected ``IOPATH``
+#: entries removed before annotation because the cell's Verilog model reaches
+#: that bus output only through a whole-vector module path (a hard macro's
+#: ``(A_CLK *> A_DOUT)``), which registers no per-bit modpath for OpenSTA's
+#: per-bit ``IOPATH A_CLK A_DOUT[0]`` entries to match (issue #2958). Like
+#: :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS` it carries an ``arcs`` list
+#: naming every dropped ``{celltype, from, to}`` arc, since those arcs simulate
+#: without the SDF's delay.
+SDF_BUS_BIT_MODPATH_DROPPED_CLASS = "iopath_bus_bit_modpath"
+
+#: Not an ``SDF``-prefixed diagnostic at all, but the single most dangerous
+#: line on this path (spike §3.1): with ``-gspecify`` missing, Icarus drops
+#: the annotation call as an ordinary compile-time ``warning:`` among
+#: hundreds of others and the run is otherwise indistinguishable from a
+#: successful annotation. This module always passes ``-gspecify``, so it must
+#: never appear -- and if it ever does (a cocotb backend that reorders or
+#: drops build args, say), that is a silent zero-delay run, caught here.
+SDF_OMITTED_ANNOTATION_MARKER = "Omitting $sdf_annotate"
+
+#: Minimum Icarus *major* version that has ``-ginterconnect`` at all (issue
+#: #1004's live finding on Icarus 12.0, folded in here rather than deferred).
+#: The spike's GO verdict was captured on Icarus 13.0 -- this repo's own
+#: pinned build -- and on 12.0 (Ubuntu noble's distro package) ``iverilog``
+#: rejects the flag outright: ``Unknown/Unsupported Language generation
+#: interconnect``, exit 255. Since ``-ginterconnect`` is *mandatory* for a
+#: post-route SDF (every ``INTERCONNECT`` entry fails without it), an older
+#: Icarus cannot serve this request at all; probing the resolved version and
+#: saying so is strictly better than letting a raw compiler error surface
+#: from four layers down.
+SDF_MIN_ICARUS_MAJOR = 13
+
+
+class FunctionalVerificationError(Exception):
+    """Raised when a regression cannot be *trusted to have run*: a missing/
+    malformed request, an unresolvable RTL source or testbench module, an
+    unsupported engine, ``options.coverage`` requested on an engine that has
+    no coverage path, a missing cocotb/simulator install, a build or
+    elaboration error, a simulator crash, or a run that produced no
+    ``results.xml``.
+
+    The CLI turns this into a clean stderr message + exit code 1, never a
+    traceback. A run that *did* complete and reported failing tests is not
+    an error -- it is ``status: "fail"`` + exit code 3 (see this module's
+    docstring and ``docs/cli/functional-verification.md``).
+
+    ``code`` is an optional stable machine-readable classification the CLI
+    passes through as ``error.code`` (``None`` for every error without one).
+    """
+
+    code: str | None = None
+    details: dict[str, Any] | None = None
+
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message)
+        if code is not None:
+            self.code = code

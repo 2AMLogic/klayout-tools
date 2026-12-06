@@ -5,6 +5,8 @@ issue #4970). Unit tests need no simulator; the integration test runs the real
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,12 +20,31 @@ _TRAN = {"kind": "tran", "args": "1u 1m"}
 _CORNERS = {"temperature_c": [27, 85, 125]}
 
 
+def test_analysis_overrides_run_without_importing_sim():
+    probe = """
+from types import SimpleNamespace
+import sys
+from klayout_tools import sim_analysis_overrides as overrides
+
+point = SimpleNamespace(corner_id="tt", temperature_c=27, params={}, supply_v={})
+rules = overrides.validate_analysis_overrides(
+    [{"match": {"temperature_c": 27}, "args": "1u 2m"}],
+    {"kind": "tran", "args": "1u 1m"}, "ngspice",
+)
+overrides.resolve([point], rules)
+assert point.analysis_args == "1u 2m"
+overrides.require_echo([point], [{"analysis_args": "1u 2m"}], "batch")
+assert "klayout_tools.sim" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", probe], check=True)
+
+
 def _rule(match: dict, args: str) -> dict:
     return {"match": match, "args": args}
 
 
 def _resolve(rules, corners=None, analysis=None, engine="ngspice"):
-    points = sim._expand_corners(corners or _CORNERS, [])
+    points = sim.expand_corners(corners or _CORNERS, [])
     validated = sim._validate_analysis_overrides(rules, analysis or _TRAN, engine)
     sim._apply_nodeset_rules(
         points, validated, label=sim._AO_LABEL, attr="analysis_args"
@@ -47,7 +68,7 @@ def test_rules_select_per_point_and_unmatched_keep_base_args():
         "1n 1u",
     ]
     assert [p.corner_id for p in points] == [
-        p.corner_id for p in sim._expand_corners(_CORNERS, [])
+        p.corner_id for p in sim.expand_corners(_CORNERS, [])
     ]
 
 
@@ -133,7 +154,7 @@ def test_worker_that_drops_the_window_fails_with_its_own_code():
 
 
 def test_nodeset_echo_check_still_handles_dict_maps():
-    points = sim._expand_corners({}, [])
+    points = sim.expand_corners({}, [])
     points[0].nodeset = {"a": 1.0}
     sim._require_nodeset_echo(points, [{"nodeset": {"a": 1.0}}], backend="remote")
 

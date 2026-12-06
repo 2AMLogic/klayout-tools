@@ -10,13 +10,16 @@ exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
 the committed-report loading and diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
-``signoff_fleet.py`` re-imports all of these at its own top level; the
-one call back into it (:func:`check_fleet_report` re-rendering through
-:func:`build_fleet_report`) and everything needed from ``signoff.py``
-(:class:`SignoffError`, :func:`build_tier_report`) are deferred into the
-function bodies that need them -- ``signoff.py`` imports this subsystem
-at its own top level, so a module-level back-reference would be a
-circular import.
+``signoff_fleet.py`` re-exports the public checks, exclusion paths and
+:func:`_check_signoff_report`. :func:`check_fleet_report` imports
+:func:`build_fleet_report` from ``signoff_fleet.py`` inside the
+function, and :func:`check_tier_report` similarly defers importing
+:func:`build_tier_report` from ``signoff.py`` into its body because
+``signoff.py`` imports this subsystem at its own top level, so a
+module-level back-reference would be a circular import. The error
+contract (:class:`SignoffError`) comes from the :mod:`.signoff_base`
+leaf (issue #7371), imported at module level -- that leaf sits below
+this module, so it creates no cycle.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from ._report_verify import (
     load_committed_report,
     strip_path_patterns,
 )
+from .signoff_base import SignoffError
 from .signoff_generator_batch import GeneratorExecution
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
 
@@ -159,7 +163,7 @@ DOC_PROSE_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: (issue #3690): the ``remote`` block of an operator-approved generator
 #: execution (issue #3289) -- ``job_id`` (a fresh ``uuid4`` per run),
 #: instance id/type/AZ, ``lifecycle``, ``elapsed_seconds`` and the rest of
-#: :func:`~.sim_batch._batch_environment`. Re-grading submits a *new* job, so
+#: :func:`~.sim_batch.batch_environment`. Re-grading submits a *new* job, so
 #: every one of these differs between any two runs of an unchanged manifest
 #: and a self-``--check`` of an executed report could never match.
 #:
@@ -351,7 +355,9 @@ def check_tier_report(
     """
     from .signoff import build_tier_report
 
-    committed = _load_committed_signoff_report(report_path, "items", "--manifest")
+    committed = _load_committed_signoff_report(
+        report_path, "items", "--manifest --check"
+    )
     fresh = build_tier_report(
         manifest,
         tiers_doc=tiers_doc,
@@ -385,7 +391,7 @@ def check_fleet_report(
     """
     from .signoff_fleet import build_fleet_report
 
-    committed = _load_committed_signoff_report(report_path, "blocks", "--fleet")
+    committed = _load_committed_signoff_report(report_path, "blocks", "--fleet --check")
     fresh = build_fleet_report(
         fleet,
         tiers_doc=tiers_doc,
@@ -396,10 +402,11 @@ def check_fleet_report(
 
 
 def _load_committed_signoff_report(
-    report_path: str, required_key: str, flag: str
+    report_path: str, required_key: str, mode_flag: str
 ) -> dict[str, Any]:
-    """Load the committed report ``--check`` will diff against, refusing one
-    the requested mode could not have produced (issue #2249).
+    """Load the committed report ``--check``/``--diff-reports`` will diff
+    against, refusing one the requested mode could not have produced (issue
+    #2249).
 
     :func:`~._report_verify.load_committed_report` already rejects a missing,
     unparseable, or non-object file. This adds the one shape question that
@@ -408,15 +415,14 @@ def _load_committed_signoff_report(
     roll-up (or at an unrelated JSON object) is refused as a *failure to
     verify* -- exit ``1`` -- rather than diffed into a "drifted" verdict
     listing every field of both shapes, which would read as evidence drift
-    when the real fault is the wrong file path.
+    when the real fault is the wrong file path. ``mode_flag`` names the
+    invocation the refusal message prints (``"--manifest --check"`` etc.).
     """
-    from .signoff import SignoffError
-
     committed = load_committed_report(report_path, SignoffError)
     if required_key not in committed:
         raise SignoffError(
             f"committed report '{report_path}' carries no '{required_key}' key "
-            f"-- {flag} --check expects a report this mode produced (a "
+            f"-- {mode_flag} expects a report this mode produced (a "
             f"'{required_key}' array is what identifies one); check the path"
         )
     return committed

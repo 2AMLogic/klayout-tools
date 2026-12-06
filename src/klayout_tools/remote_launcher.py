@@ -4,13 +4,8 @@ Implements the Phase 2 decisions from
 ``docs/design/remote-sim-backend-spike.md`` (decisions 1-4, "Minimal-
 credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
 
-- A **direct EC2 API launcher** (``run-instances``/``terminate-instances``),
-  not a call into ``repo:remote``'s ``up``/``down`` (that tool provisions a
-  named, reused, persistent dev box -- the opposite shape from "one
-  disposable instance per job"; see decision 1). The AWS CLI subprocess
-  pattern and the cost-gate/idle-shutdown-guard *design* are reused from
-  ``.claude/skills/repo/scripts/repo-remote.sh``, but no code here calls that
-  script.
+- A **direct EC2 API launcher** uses the AWS CLI to create and terminate
+  a disposable instance for each job (decision 1).
 - **One instance sized for the whole requested corner matrix** (decision 2),
   via :func:`select_instance_type`.
 - **Cold, per-job instances** (decision 3) -- :class:`RemoteLauncher` has no
@@ -26,12 +21,9 @@ credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
   :func:`build_run_instances_args`, which never emits
   ``--iam-instance-profile`` unless one is explicitly passed in (the
   documented S3-fallback escape hatch, owned by a future issue).
-- **Idle-shutdown baked into the AMI**, a materially shorter window than
-  ``repo:remote``'s 120-minute default -- see :data:`DEFAULT_IDLE_MINUTES`
-  and :func:`idle_guard_install_script` (installed at AMI-build time by
-  ``scripts/aws/build-remote-sim-ami.sh``, not injected as launch-time
-  user-data -- "baked into the AMI" per the design note, not
-  "re-derived per launch").
+- **Idle-shutdown baked into the AMI** by ``scripts/aws/build-remote-sim-ami.sh``
+  at image-build time. See :data:`DEFAULT_IDLE_MINUTES` and
+  :func:`idle_guard_install_script`.
 - **Teardown guaranteed on all failure paths, two independent mechanisms**:
   (a) :class:`RemoteLauncher` is a context manager whose ``__exit__`` always
   calls :meth:`RemoteLauncher.terminate`, covering normal completion and any
@@ -104,19 +96,14 @@ USER_MANIFEST_PATH: Path = Path(
     "~/.config/klt/remote-sim-ami-manifest.json"
 ).expanduser()
 
-#: Step 4 (final fallback) of :func:`load_ami_manifest`'s resolution order:
-#: <repo root>/data/remote-sim-ami-manifest.json. Mirrors kb.py's
-#: DEFAULT_KB_ROOT convention -- walk up from this module's own location so
-#: the module works the same from an installed wheel's source checkout or a
-#: repo clone; every function also accepts an explicit path override for
-#: tests. A tool-installed ``klt`` (uv tool / pipx / pip) resolves this
-#: inside the installed package's own data dir -- the historically sole
-#: location, now behind :data:`USER_MANIFEST_PATH`/:data:`AMI_MANIFEST_ENV_VAR`.
-DEFAULT_MANIFEST_PATH: Path = (
-    Path(__file__).resolve().parent.parent.parent
-    / "data"
-    / "remote-sim-ami-manifest.json"
-)
+# The wheel bundles the published manifest inside the package. In a source
+# checkout the canonical file lives at the repository root under data/.
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_MANIFEST_FILE = Path("data") / "remote-sim-ami-manifest.json"
+DEFAULT_MANIFEST_PATH: Path = _PACKAGE_DIR / _MANIFEST_FILE
+if _PACKAGE_DIR.parent.name == "src" and not DEFAULT_MANIFEST_PATH.is_file():
+    DEFAULT_MANIFEST_PATH = _PACKAGE_DIR.parent.parent / _MANIFEST_FILE
+
 
 #: PDK combinations the AMI build pipeline maintains (per #264's acceptance
 #: criteria, extended to SG13G2 by #2573). Not every historical PDK klt
@@ -170,15 +157,8 @@ _C7I_LADDER: tuple[tuple[str, int], ...] = (
     ("c7i.48xlarge", 192),
 )
 
-#: Approximate on-demand USD/hour by instance type, curated the same way
-#: ``repo-remote.sh``'s ``estimate_cost`` is (a hand-maintained table with an
-#: approximate fallback, never a silent zero) -- extended here with the
-#: ``c7i`` family entries that table lacks (see the design note's guardrail
-#: mechanics SS1 and "Open questions for Phase 2" -> "Instance-type table
-#: maintenance"). Values are ballpark us-east-1 on-demand list prices at
-#: time of writing; a caller that needs a tighter number should treat
-#: ``estimated_hourly_cost_usd``'s pairing with ``approximate`` in
-#: :func:`estimate_cost`'s return value as authoritative about precision.
+#: Approximate us-east-1 on-demand USD/hour at the time the table was
+#: compiled. :func:`estimate_cost` flags estimates derived from a fallback.
 _ON_DEMAND_HOURLY_USD: dict[str, float] = {
     "c7i.large": 0.1071,
     "c7i.xlarge": 0.1785,
@@ -202,7 +182,7 @@ _ON_DEMAND_HOURLY_USD: dict[str, float] = {
 #: design note leaves unresolved.
 _SPOT_FRACTION_OF_ON_DEMAND = 0.45
 
-#: Same threads-per-``ngspice``-process assumption ``sim.py``'s
+#: Same threads-per-``ngspice``-process assumption ``sim_memory_cap.py``'s
 #: ``_ASSUMED_THREADS_PER_NGSPICE`` uses (kept as an independent constant
 #: here rather than importing a private name across modules -- see this
 #: module's docstring on why ``sim.py`` is not touched by this issue).
@@ -212,9 +192,7 @@ ASSUMED_THREADS_PER_CORNER = 8
 #: note's sizing recipe.
 SIZING_HEADROOM = 1.2
 
-#: Guardrail mechanics SS2: "materially shorter [than repo:remote's 120-minute
-#: default] ... recommend on the order of 10-15 minutes". 12 sits in that
-#: range with slack on both sides.
+#: The design note recommends a 10–15 minute idle window for per-job hosts.
 DEFAULT_IDLE_MINUTES = 12
 
 #: ``InstanceMarketOptions.MarketType`` spot-capacity failure codes the AWS
@@ -438,8 +416,7 @@ def estimate_cost(instance_type: str, spot: bool = True) -> tuple[float, bool]:
     A curated on-demand price is looked up in :data:`_ON_DEMAND_HOURLY_USD`;
     an unknown instance type falls back to the largest known ``c7i`` entry's
     price scaled by its own vCPU ratio (a deliberately approximate estimate,
-    flagged as such, never a silent zero -- mirroring ``repo-remote.sh``'s
-    ``estimate_cost``). Spot pricing has no curated table yet (see this
+    flagged as approximate). Spot pricing has no curated table yet (see this
     module's docstring on the deferred Spot Price History API question) --
     it is always derived as :data:`_SPOT_FRACTION_OF_ON_DEMAND` of the
     resolved on-demand price and therefore always reported ``approximate``.
@@ -493,12 +470,7 @@ def require_cost_config(
     enforce ``max_hourly_cost_usd`` (if given) *before* any billable AWS API
     call. Returns the resolved estimate on success.
 
-    Missing config fails loudly, never a silent default -- mirroring
-    ``repo-remote.sh``'s ``require_cost_config`` verbatim ("Missing config
-    fails loudly (exit 2), never a silent default"). Region is the one
-    genuinely required, non-cost-relevant-but-mandatory field per the design
-    note's request-field table ("No default -- an unset region is a usage
-    error, not an inferred one").
+    The caller must select the launch region explicitly.
     """
     if not region:
         raise RemoteLaunchError(
@@ -642,7 +614,7 @@ def ami_pdk_key(pdk: str, *, backend: str = "remote") -> str:
     ``backend`` names the off-host backend in the refusal message and is the
     *only* thing it changes (issue #2523). Both off-host backends run on
     images this same pipeline publishes, so both must accept exactly the same
-    PDK set: ``sim_batch._resolve_batch_config`` calls this with
+    PDK set: ``sim_batch.resolve_batch_config`` calls this with
     ``backend="batch"`` before its first S3 write rather than re-deriving
     :data:`SUPPORTED_PDKS`/:data:`_AMI_PDK_FAMILIES` on its own, so the two
     backends cannot silently disagree about which PDKs are supported.
@@ -716,20 +688,19 @@ def published_runner_identities(
     region: str | None,
     manifest_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """The runner identity of every image the manifest currently publishes
-    for ``pdk``/``region`` -- the most recently built entry per
-    ``(pdk key, region)`` pair, exactly the entry :func:`resolve_ami` would
-    pick for that pair (issue #2851).
+    """The runner identity of every image the manifest publishes for
+    ``pdk``/``region`` -- the newest entry per ``(pdk key, region)`` pair,
+    exactly what :func:`resolve_ami` picks (issue #2851).
 
     ``None`` for ``pdk`` or ``region`` widens the selection to every PDK key
     or every region (the batch fleet chooses its own Spot pool, so a client
     that does not pin a region cannot know which region's image it gets).
     Each item is ``{"pdk", "region", "ami_id", "klt_version", "klt_ref",
-    "pdk_variants", "open_pdks_commit"}``; the last four are ``None`` for a
-    legacy entry (``pdk_variants``: the PDK variant directories the image
-    ships, issue #3251; ``open_pdks_commit``: the pinned open_pdks build,
-    issue #6156). Raises :class:`RemoteLaunchError` when the manifest cannot
-    be loaded or ``pdk`` has no AMI family, like :func:`resolve_ami`.
+    "pdk_variants", "open_pdks_commit", "ngspice_version", "pdk_snapshot"}``.
+    Legacy entries report missing fields as ``None``. The PDK fields identify
+    installed variants and the open_pdks build. The simulator version feeds
+    the pre-submit engine pin check. Raises :class:`RemoteLaunchError` when
+    the manifest cannot be loaded or ``pdk`` has no AMI family.
     """
     key = ami_pdk_key(pdk) if pdk else None
     manifest = load_ami_manifest(manifest_path)
@@ -741,9 +712,8 @@ def published_runner_identities(
             continue
         if region is not None and image.get("region") != region:
             continue
-        groups.setdefault((str(image.get("pdk")), str(image.get("region"))), []).append(
-            image
-        )
+        pair = (str(image.get("pdk")), str(image.get("region")))
+        groups.setdefault(pair, []).append(image)
     identities = []
     for (image_pdk, image_region), candidates in sorted(groups.items()):
         latest = _latest_image(candidates)
@@ -756,6 +726,8 @@ def published_runner_identities(
                 "klt_ref": _manifest_runner_field(latest, "klt_ref"),
                 "pdk_variants": _manifest_pdk_variants(latest),
                 "open_pdks_commit": _manifest_runner_field(latest, "open_pdks_commit"),
+                "ngspice_version": _manifest_runner_field(latest, "ngspice_version"),
+                "pdk_snapshot": _manifest_runner_field(latest, "pdk_snapshot"),
             }
         )
     return identities
@@ -923,15 +895,8 @@ def idle_guard_install_script(idle_minutes: int = DEFAULT_IDLE_MINUTES) -> str:
     literally, not injected as launch-time user-data (see this module's
     docstring).
 
-    Adapted from ``repo-remote.sh``'s ``idle_guard_userdata`` (same
-    who/load-average activity signal, same once-a-minute cron cadence), with
-    two deliberate differences: ``idle_minutes`` defaults to
-    :data:`DEFAULT_IDLE_MINUTES` (12, materially shorter than
-    ``repo:remote``'s 120-minute dev-session default -- this is a job host,
-    not a "come back to this later" box), and the idle-exit-marker override
-    ``repo-remote.sh`` supports for a daemon-managed host is omitted -- a
-    ``remote`` sim job runs no long-lived daemon to hand the guard a precise
-    idle-start, so that extra complexity has no caller here.
+    The watchdog checks SSH sessions and CPU load every minute. The idle
+    window defaults to :data:`DEFAULT_IDLE_MINUTES` (12 minutes).
     """
     return f"""#!/bin/bash
 # klt remote-sim idle-shutdown guard (idle window: {idle_minutes} min)
@@ -941,9 +906,7 @@ cat >/usr/local/bin/klt-remote-sim-idle-check <<'GUARD'
 #!/bin/bash
 IDLE_MIN={idle_minutes}
 STAMP=/var/run/klt-remote-sim-idle.stamp
-# An active SSH session or non-trivial CPU load is real activity: reset the
-# idle timer and veto shutdown. No process-name check (see repo-remote.sh's
-# own note on this) -- a running process alone never keeps this host alive.
+# An active SSH session or non-trivial CPU load resets the idle timer.
 if who | grep -q . || [ "$(awk '{{print ($1 > 0.2)}}' /proc/loadavg)" = "1" ]; then
   date +%s > "$STAMP"; exit 0
 fi
@@ -1036,8 +999,7 @@ def build_run_instances_args(
     ``klt-remote-sim=<job_id>`` for :meth:`RemoteLauncher.terminate` and any
     operator audit. ``run-instances`` is built to be invoked exactly once per
     job -- a retry-to-read-the-error would risk launching a second billable
-    instance, the same discipline ``repo-remote.sh``'s own ``aws_create``
-    comment documents.
+    instance.
 
     Never emits ``--iam-instance-profile`` unless ``iam_instance_profile_arn``
     is explicitly given -- the default is **no instance profile at all**
@@ -1107,12 +1069,9 @@ AwsRunner = Callable[[list[str]], str]
 
 
 def _run_aws_cli(args: list[str]) -> str:
-    """Default :data:`AwsRunner`: shells out to the ``aws`` CLI exactly like
-    ``repo-remote.sh`` does, so both tools share one authentication/config
-    surface (``aws configure`` / env vars / ``~/.aws``) rather than this
-    module inventing a second one. Never retried -- see
-    :func:`build_run_instances_args`'s docstring on why a `run-instances`
-    retry is unsafe.
+    """Run the AWS CLI using its standard credential and configuration chain.
+
+    See :func:`build_run_instances_args` for the single-attempt launch policy.
     """
     if shutil.which("aws") is None:
         raise RemoteLaunchError(

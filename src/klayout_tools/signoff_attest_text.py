@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .signoff_attest_command import failed_output_tail
+from .signoff_git_source import member_label
 
 
 def check_label(check: Mapping[str, Any]) -> str:
@@ -22,7 +23,7 @@ def check_label(check: Mapping[str, Any]) -> str:
 def _what_present(c: dict) -> str:
     if c.get("role") == "testbench_dependency":
         return f"dependency {c['path']} of {c['testbench']} present"
-    what = f"{c['role']} {c['path']} present"
+    what = f"{c['role']} {member_label(c['path'])} present"
     benches = c.get("testbenches")
     if benches:
         what += f" (bench: {', '.join(benches)})"
@@ -79,6 +80,10 @@ def _what_unbenched(c: dict) -> str:
     return f"row {c['row']} has no testbench (issue #{c['issue']})"
 
 
+def _what_uncited(c: dict) -> str:
+    return f"row {c['row']} has no citation yet (issue #{c['issue']})"
+
+
 def _what_dependency_binding(c: dict) -> str:
     return f"testbench {c['testbench']}: {c['declared']} dependencies declared"
 
@@ -91,7 +96,7 @@ def _what_citation(c: dict) -> str:
 def _what_recorded_hash(c: dict) -> str:
     what = f"{c['role']} {c['target']} recorded hash"
     if not c["passed"]:
-        paths = ", ".join(m["path"] for m in c.get("mismatches", []))
+        paths = ", ".join(member_label(m["path"]) for m in c.get("mismatches", []))
         what += f" mismatch: {paths}"
     return what
 
@@ -102,6 +107,10 @@ def _what_metric(c: dict) -> str:
         f"{c['role']} {c['corner']} {c['metric']}: "
         f"{'missing' if value is None else value}"
     )
+
+
+def _what_unmeasured_metric(c: dict) -> str:
+    return f"{c['role']} {c['corner']} {c['metric']}: unmeasured ({c['reason']})"
 
 
 def _what_pin(c: dict) -> str:
@@ -123,11 +132,13 @@ _WHAT_RENDERERS = {
     "dbu_on_grid": _what_dbu,
     "command": _what_command,
     "unbenched_row": _what_unbenched,
+    "uncited_row": _what_uncited,
     "dependency_binding": _what_dependency_binding,
     "citation": _what_citation,
     "envelope": _what_envelope,
     "recorded_hash": _what_recorded_hash,
     "metric": _what_metric,
+    "unmeasured_metric": _what_unmeasured_metric,
     "pin": _what_pin,
 }
 

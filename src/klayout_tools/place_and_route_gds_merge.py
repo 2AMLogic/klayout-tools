@@ -1,142 +1,37 @@
-"""DEF -> GDS merge subsystem for ``klt place-and-route`` (ported from
-``def2stream.py`` onto ``klayout.db``, in-process).
+"""Merge DEF and cell GDS views, validate the result, and apply post-route repairs.
 
-Split out of ``place_and_route.py`` (issue #1820) as a self-contained
-subsystem: parsing a DEF's own ``DIEAREA`` in real microns
-(:func:`_parse_def_die_area_um`), merging a standard-cell/macro GDS view
-into the DEF-derived layout at a consistent DBU (:func:`_merge_gds_view`),
-measuring a merged cell library's own abutment-box overhang
-(:func:`_cell_library_max_overhang_um`), resolving a LEF layer name to its
-routed-net GDS ``(layer, datatype)`` pair (:func:`_lef_net_layer_gds_map`),
-a region-based drawn-geometry coverage test
-(:func:`_box_is_inside_drawn_geometry`), stamping unrouted single-pin DEF
-nets with a recoverable name marker (:func:`_stamp_single_pin_def_net_names`,
-issue #1488), and the merge's own top-level orchestration
-(:func:`_merge_def_to_gds`). This mirrors the shape of the earlier
-``extract.py``/``extract_abstract.py`` (#1303), ``gen.py``/``gen_pcells``
-(#1698), ``gen_compose.py``/``gen_compose_routing.py`` (#1708), and this same
-file's own STA split, ``place_and_route.py``/``place_and_route_sta.py``
-(#1808/#1819): a self-contained, single-purpose subsystem relocated verbatim
-out of a file that had grown past the point one module should hold stage
-orchestration *and* this.
-
-Only :func:`_merge_def_to_gds` crosses the boundary back into
-``place_and_route.py`` -- called exactly once, from that module's own
-:func:`~klayout_tools.place_and_route.run_place_and_route`. Everything else
-in this module is section-internal (the two DEF-property-id constants,
-``_DEF_INSTANCE_NAME_PROPERTY_ID``/``_SINGLE_PIN_NET_MARKER_HALF_DBU``, are
-also re-exported back into ``place_and_route.py``'s own namespace, since the
-test suite reaches them by that path from before this split -- see that
-module's own re-export block).
-
-Dependency surface, same discipline the STA split documents for its own
-reverse dependency: ``write_layout`` (``_layout.py``),
-``read_lef_macro_pin_ports`` (``lef_header.py``) and ``repair_min_area``
-(``place_and_route_min_area.py``, issue #2139 -- this merge's own
-post-route minimum-area repair pass, split off for the same reason this
-module was) are imported at module scope here directly from where they are
-actually defined -- none creates a cycle, since none of those modules
-imports back from here or from ``place_and_route.py``, and none is ever
-monkeypatched through ``place_and_route.<name>``. The handful of names still
-defined in (or re-exported through) ``place_and_route.py`` itself
-(``PlaceAndRouteError``,
-``read_lef_header``, ``_resolve_gds_view``) are
-imported *inside* the function that uses them, deferred rather than at
-module scope, both because ``place_and_route.py`` in turn imports this
-module's own :func:`_merge_def_to_gds` back (module scope, no cycle -- this
-module never imports ``place_and_route`` at its own module scope) and
-because the test suite monkeypatches ``place_and_route.read_lef_header``
-expecting :func:`_merge_def_to_gds` to observe it -- a deferred,
-looked-up-by-name-at-call-time import is what makes that monkeypatch
-visible here, exactly as it would if this code had never moved. This
-purely preserves ``klayout_tools.place_and_route._merge_def_to_gds``/
-``read_lef_header`` as working import/monkeypatch paths for callers and the
-test suite that used them before this split.
+KLayout reads each GDS view at a consistent DBU. The single-pin net pass
+runs on the merged hierarchy before the cell and DIEAREA checks. Metal and
+via repairs then operate on the validated geometry before writing the GDS.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import tempfile
-from collections.abc import Iterable
+from functools import cache
 from typing import Any
 
+from ._c_stdout import native_stdout_to_stderr
 from ._layout import write_layout
-from .lef_header import read_lef_macro_pin_ports
+from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_def_syntax import _reject_def_empty_statements
+from .place_and_route_m4_grid import repair_m4_grid
+from .place_and_route_merge_checks import (
+    check_die_area_bounds,
+    check_empty_and_orphan_cells,
+)
 from .place_and_route_min_area import repair_min_area
-from .place_and_route_pin_conductor import _stage_pin_conductor_layer_map
+from .place_and_route_pin_conductor import (
+    _lef_net_layer_gds_map,
+    _stage_pin_conductor_layer_map,
+)
+from .place_and_route_power_stack import repair_power_stack
+from .place_and_route_single_pin_nets import (
+    _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
+)
+from .place_and_route_single_pin_nets import stamp_single_pin_def_net_names
 from .place_and_route_via_pad import trim_via_pads
-
-#: ``UNITS DISTANCE MICRONS <n> ;`` -- mirrors ``congestion.py``'s own
-#: ``_UNITS_RE`` (kept as a separate, module-local copy here rather than
-#: imported, matching this file's existing small-targeted-scan convention
-#: for DEF text, e.g. :func:`~klayout_tools.place_and_route_sta._def_pin_net_names`).
-_DEF_UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
-#: ``DIEAREA ( x0 y0 ) ( x1 y1 ) ;`` -- DEF's ``DIEAREA`` is technically an
-#: arbitrary rectilinear polygon, but every point pair this regex captures
-#: is reduced to its bounding box below, which is exact for the common
-#: rectangular case and a conservative (over-)approximation otherwise.
-_DEF_DIEAREA_RE = re.compile(r"DIEAREA\s+((?:\(\s*-?\d+\s+-?\d+\s*\)\s*)+);")
-_DEF_DIEAREA_POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
-
-#: The user-property key KLayout's own LEF/DEF reader records each DEF
-#: ``COMPONENTS`` entry's **instance name** under, on the ``kdb.Instance`` it
-#: places for that entry -- ``LEFDEFReaderConfiguration.instance_property_name``,
-#: whose KLayout default is ``1`` (verified against klayout 0.30.10).
-#: :func:`_merge_def_to_gds` never overrides it, exactly as it never overrides
-#: ``net_property_name`` (the *shape* property id, coincidentally also ``1``,
-#: that ``klt extract --def-net-names`` reads -- a different object kind, so
-#: the two never collide).
-#:
-#: This is what makes a DEF ``NETS`` connection (``( <instance> <pin> )``)
-#: resolvable to **one placement**: a standard cell's own pin geometry lives
-#: in the macro cell every instance of that cell type shares, so the pin name
-#: alone identifies nothing. See
-#: :func:`_stamp_single_pin_def_net_names` (issue #1488).
-_DEF_INSTANCE_NAME_PROPERTY_ID = 1
-
-#: Half-width, in database units, of the marker box
-#: :func:`_stamp_single_pin_def_net_names` draws to carry an unrouted
-#: single-pin net's DEF name. Deliberately tiny (a 2 dbu square, i.e. 2 nm on
-#: a 0.001 um-dbu PDK) *and* only ever drawn where the merged layout already
-#: has drawn conductor covering it, so the marker is a geometric no-op: every
-#: consumer of the merged GDS -- DRC, LVS, extraction's own region merge --
-#: sees exactly the same merged polygons it saw before, and the marker
-#: contributes only its shape property.
-_SINGLE_PIN_NET_MARKER_HALF_DBU = 1
-
-
-def _parse_def_die_area_um(def_path: str) -> tuple[float, float, float, float] | None:
-    """Parse ``def_path``'s own ``DIEAREA`` bounding box in real microns
-    (``(x0_um, y0_um, x1_um, y1_um)``), or ``None`` when the DEF has no
-    ``UNITS DISTANCE MICRONS``/``DIEAREA`` statement to parse -- an unusual
-    but not necessarily invalid DEF, so the post-merge sanity check this
-    backs (issue #1090's second, independent fix) is skipped rather than
-    raising in that case, matching :func:`read_lef_header`'s own
-    "malformed/absent input never raises" convention.
-    """
-    try:
-        with open(def_path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return None
-
-    units_match = _DEF_UNITS_RE.search(text)
-    die_match = _DEF_DIEAREA_RE.search(text)
-    if units_match is None or die_match is None:
-        return None
-
-    scale = float(units_match.group(1))
-    points = [
-        (int(x) / scale, int(y) / scale)
-        for x, y in _DEF_DIEAREA_POINT_RE.findall(die_match.group(1))
-    ]
-    if len(points) < 2:
-        return None
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    return min(xs), min(ys), max(xs), max(ys)
 
 
 def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
@@ -165,7 +60,6 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
-    from .place_and_route import PlaceAndRouteError
 
     # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
     # the in-memory byte API is 0.30-only (issue #5768).
@@ -175,255 +69,21 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
         main_layout.read(scratch_path, kdb.LoadLayoutOptions())
 
 
-def _cell_library_max_overhang_um(
-    top_only: Any, cell_lef_macros: list[dict[str, Any]]
-) -> float:
-    """The largest amount any standard-cell definition merged into
-    ``top_only`` draws its own GDS-view geometry beyond its own LEF
-    ``SIZE`` box, measured from that box's own origin -- LEF's own
-    convention: a macro's ``(0, 0)`` is its ``SIZE`` box's lower-left
-    corner.
-
-    Real open_pdks standard-cell libraries deliberately draw geometry
-    outside their own LEF abutment box so that abutting cells' wells/
-    implants merge across a row (issue #1335): gf180mcu's own
-    ``gf180mcu_fd_sc_mcu9t5v0__endcap`` overhangs by 2.93 um on its left,
-    every other cell in that library by ~0.43/0.45 um. This is the
-    *actual*, measured overhang for whichever cells this specific merge
-    used -- :func:`_merge_def_to_gds`'s own DIEAREA guard bounds it against
-    a technology-scaled ceiling (the tech LEF's own row height) before
-    trusting it as a tolerance, so a corrupted/implausible measurement
-    (e.g. from a cell GDS view that is itself the defect under test) can
-    never mask a genuine doubling/halving-scale DBU-mismatch defect.
-
-    Returns ``0.0`` when no merged cell's name matches a declared macro
-    with a known ``SIZE`` (e.g. every placed cell is a via/fill cell, or
-    the library declares no ``SIZE`` at all) -- callers fall back to the
-    existing fixed tolerance in that case, matching this module's
-    "malformed/absent input never raises" convention elsewhere.
-    """
-    macros_by_name = {
-        macro["name"]: macro
-        for macro in cell_lef_macros
-        if macro["width_um"] is not None and macro["height_um"] is not None
-    }
-    max_overhang_um = 0.0
-    for cell in top_only.each_cell():
-        macro = macros_by_name.get(cell.name)
-        if macro is None or cell.is_empty():
-            continue
-        bbox_um = cell.bbox().to_dtype(top_only.dbu)
-        overhang_um = max(
-            0.0,
-            -bbox_um.left,
-            -bbox_um.bottom,
-            bbox_um.right - macro["width_um"],
-            bbox_um.top - macro["height_um"],
-        )
-        max_overhang_um = max(max_overhang_um, overhang_um)
-    return max_overhang_um
-
-
-def _lef_net_layer_gds_map(map_path: str | None) -> dict[str, tuple[int, int]]:
-    """``{<LEF layer name>: (<GDS layer>, <GDS datatype>)}`` for the ``NET``
-    purpose of every entry in the open_pdks KLayout LEF/DEF layer-map file at
-    ``map_path`` -- i.e. the exact ``(layer, datatype)`` KLayout's own DEF
-    reader draws that LEF layer's *routed net* geometry on, which is also the
-    ``(layer, datatype)`` an extraction deck lists in its own ``metals``
-    (sky130: ``li1`` -> ``67/20``, ``met1`` -> ``68/20``, ...).
-
-    File shape is the same whitespace-delimited
-    ``<lef_layer_name> <comma-separated purposes> <gds_layer> <gds_datatype>``
-    :func:`~klayout_tools.pdk.load_gds_to_lef_layer_map` parses -- this is
-    the same file read in the opposite direction (LEF name -> GDS pair,
-    restricted to the one purpose that names drawn routing).
-
-    Returns ``{}`` for ``None`` (no map file resolved) or an unreadable/
-    malformed file -- callers treat that as "cannot resolve", never as an
-    error, matching :func:`~klayout_tools.pdk.resolve_klayout_layer_map`'s
-    own degrade-gracefully posture.
-    """
-    if map_path is None:
-        return {}
-    mapping: dict[str, tuple[int, int]] = {}
-    try:
-        with open(map_path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                parts = line.split("#", 1)[0].split()
-                if len(parts) < 4 or parts[0] in ("NAME", "DIEAREA"):
-                    continue
-                if "NET" not in parts[1].split(","):
-                    continue
-                try:
-                    mapping.setdefault(parts[0], (int(parts[-2]), int(parts[-1])))
-                except ValueError:
-                    continue
-    except OSError:
-        return {}
-    return mapping
-
-
-def _box_is_inside_drawn_geometry(
-    kdb: Any, top_cell: Any, layer_index: int, box: Any
-) -> bool:
-    """Whether ``box`` lies entirely within geometry already drawn on
-    ``layer_index`` somewhere under ``top_cell`` (recursively, i.e. including
-    a placed standard cell's own shapes).
-
-    Region-based rather than a per-shape point test so paths, polygons and
-    boxes are all handled identically, and so a box straddling two abutting
-    shapes still counts as covered. Bounded to the shapes actually touching
-    ``box`` (a tiny marker square), so this is a cheap region query, not a
-    full-layer flatten.
-    """
-    covering = kdb.Region(top_cell.begin_shapes_rec_touching(layer_index, box))
-    return (kdb.Region(box) - covering).is_empty()
-
-
-def _stamp_single_pin_def_net_names(
-    kdb: Any,
-    *,
-    layout: Any,
-    top_cell: Any,
-    def_path: str,
-    lef_paths: Iterable[str],
-    layer_map_path: str | None,
-) -> dict[str, Any]:
-    """Give every **unrouted single-pin** DEF net a shape carrying its own DEF
-    net name, so ``klt extract --def-net-names`` can recover it (issue #1488).
-
-    KLayout's LEF/DEF reader stamps ``net_property_name`` (shape property
-    ``1``) only onto the routed-metal geometry it draws *in the top cell*
-    from a ``NETS``/``SPECIALNETS`` record's ``ROUTED``/``NEW`` wires. A net
-    with exactly one instance pin and nothing to route to -- a tie cell's
-    output, a synthesis-inserted constant driver -- has no such wire, so
-    nothing anywhere carried its name and ``--def-net-names`` fell back to
-    extraction's synthesized ``$<id>``. That is not cosmetic: several
-    structurally identical unnamed nets are exactly what makes ``klt lvs``
-    report an ambiguous-pairing ``topology`` warning per net.
-
-    The net's only physical presence is its instance's **pin geometry**,
-    which lives inside the standard cell's own macro cell (shared by every
-    instance of that cell type) rather than in the top cell -- so no change
-    to what property id ``extract_abstract._def_net_name_probes`` reads could
-    have found it. This resolves the pin to a top-cell *point* instead, and
-    draws the missing name carrier there:
-
-    1. :func:`~klayout_tools.extract_spef.def_net_instance_pins` parses the
-       DEF's own ``NETS`` section into ``{net: ((instance, pin), ...)}`` --
-       already built (and tested) for issue #961's SPEF ``*CONN``
-       correlation, and already covering wireless records.
-    2. Nets a routed-metal shape *already* names are skipped, so the
-       well-tested issue #951 path is untouched. (A single-pin net can still
-       be routed: ``def_net_instance_pins`` drops top-level ``PIN`` design-port
-       connections, so a port net with one instance pin looks single-pin here
-       while genuinely carrying wires.)
-    3. Each remaining net's one ``(instance, pin)`` is resolved to a placement
-       via :data:`_DEF_INSTANCE_NAME_PROPERTY_ID`, and to macro-local pin
-       geometry via :func:`~klayout_tools.lef_header.read_lef_macro_pin_ports`
-       -- the same LEF-pin-plus-instance-transform technique
-       ``extract_abstract.py``'s ``--abstract-cells`` pin resolution uses.
-    4. A :data:`_SINGLE_PIN_NET_MARKER_HALF_DBU`-sized marker box carrying the
-       DEF name under the same shape property id is drawn at that point, on
-       the pin's own layer -- but **only** where the merged layout already has
-       drawn conductor covering it, which is what makes the marker both a
-       geometric no-op and a point ``LayoutToNetlist.probe_net`` resolves to
-       the real net rather than to an isolated island.
-
-    Returns ``{"single_pin_markers": <int>, "unresolved_single_pin_nets":
-    [<net name>, ...]}``. A net lands in ``unresolved_single_pin_nets`` when
-    any step above cannot be completed (no layer-map file to resolve the LEF
-    ``PORT`` layer through, a macro/pin the LEF never declares, a pin whose
-    centre is not covered by drawn geometry) -- never an error: the merge
-    still produces its GDS and that net simply keeps today's synthesized
-    ``$<id>`` fallback downstream.
-    """
-    # Local import, mirroring `_post_route_spef_metrics`'s own -- and the
-    # module's `klayout.db` convention -- rather than a module-level one.
-    from .extract import _DEF_NET_NAME_PROPERTY_ID, def_net_instance_pins
-
-    report: dict[str, Any] = {
-        "single_pin_markers": 0,
-        "unresolved_single_pin_nets": [],
-    }
-
-    single_pin_nets = {
-        net_name: pins[0]
-        for net_name, pins in def_net_instance_pins(def_path).items()
-        if len(pins) == 1
-    }
-    if not single_pin_nets:
-        return report
-
-    named_by_routing: set[str] = set()
-    for layer_index in layout.layer_indexes():
-        for shape in top_cell.shapes(layer_index).each():
-            value = shape.property(_DEF_NET_NAME_PROPERTY_ID)
-            if isinstance(value, str) and value:
-                named_by_routing.add(value)
-    pending = {
-        net_name: connection
-        for net_name, connection in single_pin_nets.items()
-        if net_name not in named_by_routing
-    }
-    if not pending:
-        return report
-
-    placements: dict[str, tuple[str, Any]] = {}
-    for inst in top_cell.each_inst():
-        properties = inst.properties()
-        component = (
-            properties.get(_DEF_INSTANCE_NAME_PROPERTY_ID) if properties else None
-        )
-        if isinstance(component, str) and component:
-            placements.setdefault(component, (inst.cell.name, inst.cplx_trans))
-
-    pin_ports: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    for lef_path in lef_paths:
+def _merge_library_views(
+    kdb: Any, layout: Any, cell_gds: str, macros: list[dict[str, Any]]
+) -> None:
+    def merge_view(path: str, kind: str) -> None:
         try:
-            pin_ports.update(read_lef_macro_pin_ports(lef_path))
-        except OSError:
-            continue
+            _merge_gds_view(kdb, layout, path)
+        except Exception as exc:
+            raise PlaceAndRouteError(
+                f"could not read {kind} GDS view '{path}' for GDS merge: {exc}"
+            ) from exc
 
-    lef_to_gds = _lef_net_layer_gds_map(layer_map_path)
-    dbu = layout.dbu
-    half = _SINGLE_PIN_NET_MARKER_HALF_DBU
-    unresolved: list[str] = []
-
-    for net_name, (component, pin_name) in pending.items():
-        placement = placements.get(component)
-        if placement is None:
-            unresolved.append(net_name)
-            continue
-        macro_cell, trans = placement
-        stamped = False
-        for port in pin_ports.get(macro_cell, {}).get(pin_name, ()):
-            gds_layer = lef_to_gds.get(port["layer"])
-            if gds_layer is None:
-                continue
-            layer_index = layout.find_layer(*gds_layer)
-            if layer_index is None:
-                continue
-            x0, y0, x1, y1 = port["bbox_um"]
-            point = trans * kdb.Point(
-                round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
-            )
-            marker = kdb.Box(
-                point.x - half, point.y - half, point.x + half, point.y + half
-            )
-            if not _box_is_inside_drawn_geometry(kdb, top_cell, layer_index, marker):
-                continue
-            shape = top_cell.shapes(layer_index).insert(marker)
-            shape.set_property(_DEF_NET_NAME_PROPERTY_ID, net_name)
-            stamped = True
-            break
-        if stamped:
-            report["single_pin_markers"] += 1
-        else:
-            unresolved.append(net_name)
-
-    report["unresolved_single_pin_nets"] = sorted(unresolved)
-    return report
+    merge_view(cell_gds, "standard-cell")
+    for macro in macros:
+        if macro["gds"] is not None:
+            merge_view(macro["gds"], "macro")
 
 
 def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -434,9 +94,6 @@ def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> in
     than snapping geometry."""
     if output_dbu_um is None:
         return 1
-    # Deferred like the other helpers here: place_and_route imports this module.
-    from .place_and_route import PlaceAndRouteError
-
     ratio = current_dbu_um / output_dbu_um
     factor = round(ratio)
     if factor < 1 or abs(ratio - factor) > 1e-6 * factor:
@@ -455,6 +112,64 @@ def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
     if factor > 1:
         layout.scale_and_snap(top, 1, factor, 1)
         layout.dbu = base_dbu / factor
+
+
+def read_routed_def(
+    def_path: str,
+    lef_files: list[str],
+    layer_map_path: str | None,
+    database_microns: int | None,
+    *,
+    routes_only: bool = False,
+    read_lef_with_def: bool = True,
+) -> tuple[Any, dict[str, Any]]:
+    """Read the DEF with its physical layer map and technology database unit."""
+    import klayout.db as kdb
+
+    opts = kdb.LoadLayoutOptions()
+    lefdef_config = opts.lefdef_config
+    lefdef_config.lef_files = lef_files
+    lefdef_config.read_lef_with_def = read_lef_with_def
+    if database_microns is not None:
+        lefdef_config.dbu = 1.0 / database_microns
+
+    if routes_only:
+        # Read only wires and via masters. The placed source owns every device
+        # and the caller binds its formal ports on physical conductors.
+        lefdef_config.produce_pins = False
+        lefdef_config.produce_labels = False
+        lefdef_config.produce_lef_pins = False
+        lefdef_config.produce_lef_labels = False
+        lefdef_config.produce_obstructions = False
+        lefdef_config.produce_cell_outlines = False
+        lefdef_config.produce_blockages = False
+        lefdef_config.produce_placement_blockages = False
+        lefdef_config.produce_fills = False
+        lefdef_config.produce_regions = False
+
+    main_layout = kdb.Layout()
+    _reject_def_empty_statements(def_path)
+    try:
+        # Keep the PDK map unchanged; the derived map lives only for the read.
+        with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:
+            staged_path = os.path.join(tmp, "layer.map")
+            pin_conductor_info = _stage_pin_conductor_layer_map(
+                layer_map_path, staged_path
+            )
+            if layer_map_path is not None:
+                lefdef_config.map_file = (
+                    staged_path
+                    if pin_conductor_info["status"] == "staged"
+                    else layer_map_path
+                )
+            with native_stdout_to_stderr():
+                main_layout.read(def_path, opts)
+    except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
+        raise PlaceAndRouteError(
+            f"could not read DEF '{def_path}' for GDS merge: {exc}"
+        ) from exc
+
+    return main_layout, pin_conductor_info
 
 
 def _merge_def_to_gds(
@@ -494,8 +209,8 @@ def _merge_def_to_gds(
     response envelope's ``layer_map`` field (issue #1029) -- a caller has no
     other way to tell whether the merged GDS's routing shapes got a
     guaranteed-matching layer/datatype assignment. ``def_net_names`` is
-    :func:`_stamp_single_pin_def_net_names`'s own report (issue #1488), which
-    the caller surfaces as the sibling ``def_net_names`` response field.
+    the single-pin stamping report (issue #1488), which the caller surfaces
+    as the sibling ``def_net_names`` response field.
     ``min_area_repair`` is
     :func:`~klayout_tools.place_and_route_min_area.repair_min_area`'s own
     report (issue #2139) -- what the post-route minimum-area repair pass
@@ -505,6 +220,12 @@ def _merge_def_to_gds(
     the PDK's own ``*.area.*`` rules. ``via_pad_trim`` is
     :func:`~klayout_tools.place_and_route_via_pad.trim_via_pads`'s report
     (issue #4495), surfaced as the sibling ``via_pad_trim`` response field.
+    ``power_stack_repair`` is
+    :func:`~klayout_tools.place_and_route_power_stack.repair_power_stack`'s
+    report (issue #6909), surfaced as the sibling ``power_stack_repair``
+    response field. ``m4_grid_repair`` is
+    :func:`~klayout_tools.place_and_route_m4_grid.repair_m4_grid`'s report
+    (issue #7817), surfaced as the sibling ``m4_grid_repair`` response field.
     ``pin_conductor`` reports derived-map staging (issue #5700).
     """
     # Deferred import: `place_and_route.py` imports this function back at
@@ -521,46 +242,18 @@ def _merge_def_to_gds(
     import klayout.db as kdb
 
     from .pdk import resolve_klayout_layer_map
-    from .place_and_route import (
-        PlaceAndRouteError,
-        _resolve_gds_view,
-        read_lef_header,
-    )
+    from .place_and_route import _resolve_gds_view, read_lef_header
 
     cell_gds = _resolve_gds_view(pdk_info, cell_library)
     layer_map_path, layer_map_resolution = resolve_klayout_layer_map(pdk_info)
 
-    opts = kdb.LoadLayoutOptions()
-    lefdef_config = opts.lefdef_config
-    lefdef_config.lef_files = [tech_lef, cell_lef, *(macro["lef"] for macro in macros)]
-    # Match the tech LEF's DATABASE MICRONS to avoid lossy via geometry
-    # when KLayout's default DBU differs (e.g. gf180mcu uses 2000).
-    # A missing/malformed declaration keeps the reader default. Retain the
-    # full header for the DIEAREA guard's site-height check below (#1032).
     tech_lef_header = read_lef_header(tech_lef)
-    database_microns = tech_lef_header["database_microns"]
-    if database_microns is not None:
-        lefdef_config.dbu = 1.0 / database_microns
-
-    main_layout = kdb.Layout()
-    try:
-        # Keep the PDK map unchanged; the derived map lives only for the read.
-        with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:
-            staged_path = os.path.join(tmp, "layer.map")
-            pin_conductor_info = _stage_pin_conductor_layer_map(
-                layer_map_path, staged_path
-            )
-            if layer_map_path is not None:
-                lefdef_config.map_file = (
-                    staged_path
-                    if pin_conductor_info["status"] == "staged"
-                    else layer_map_path
-                )
-            main_layout.read(def_path, opts)
-    except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
-        raise PlaceAndRouteError(
-            f"could not read DEF '{def_path}' for GDS merge: {exc}"
-        ) from exc
+    main_layout, pin_conductor_info = read_routed_def(
+        def_path,
+        [tech_lef, cell_lef, *(macro["lef"] for macro in macros)],
+        layer_map_path,
+        tech_lef_header["database_microns"],
+    )
 
     top_cell = main_layout.cell(hdl_toplevel)
     if top_cell is None:
@@ -577,22 +270,7 @@ def _merge_def_to_gds(
             if not cell.name.startswith("VIA_") and not cell.name.endswith("_DEF_FILL"):
                 cell.clear()
 
-    try:
-        _merge_gds_view(kdb, main_layout, cell_gds)
-    except Exception as exc:
-        raise PlaceAndRouteError(
-            f"could not read standard-cell GDS view '{cell_gds}' for GDS merge: {exc}"
-        ) from exc
-
-    for macro in macros:
-        if macro["gds"] is None:
-            continue
-        try:
-            _merge_gds_view(kdb, main_layout, macro["gds"])
-        except Exception as exc:
-            raise PlaceAndRouteError(
-                f"could not read macro GDS view '{macro['gds']}' for GDS merge: {exc}"
-            ) from exc
+    _merge_library_views(kdb, main_layout, cell_gds, macros)
 
     # Issue #4482: resolve the opt-in output dbu before any further work so a
     # non-integer / coarsening request fails fast with no output written.
@@ -603,145 +281,77 @@ def _merge_def_to_gds(
     top = top_only.create_cell(hdl_toplevel)
     top.copy_tree(main_layout.cell(hdl_toplevel))
 
+    # Some invalid layouts fail before any pass needs the map. Cache the NET
+    # result only for this merge so a later invocation sees a changed map.
+    @cache
+    def net_layers() -> dict[str, tuple[int, int]]:
+        return _lef_net_layer_gds_map(layer_map_path)
+
     # Issue #1488: give each *unrouted single-pin* DEF net a shape carrying
     # its own DEF net name, since the reader only ever stamped
     # `net_property_name` onto routed geometry. Runs on the merged
-    # `top_only`/`top` pair (not `main_layout`) because the coverage guard
-    # inside needs the standard-cell GDS view's real drawn conductor, and
-    # before the checks below so everything they verify covers the final,
-    # as-written geometry.
-    def_net_names_info = _stamp_single_pin_def_net_names(
+    # `top_only`/`top` pair (not `main_layout`: the coverage guard inside
+    # needs the cell GDS view's real drawn conductor), before the checks
+    # below so everything they verify covers the final, as-written geometry.
+    def_net_names_info = stamp_single_pin_def_net_names(
         kdb,
         layout=top_only,
         top_cell=top,
         def_path=def_path,
         lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
-        layer_map_path=layer_map_path,
+        net_layers=net_layers,
     )
 
-    # Abstract-only macro instances (no `gds` declared) are expected to stay
-    # empty -- exempt their own LEF MACRO cell name from the missing-cell
-    # check, mirroring the VIA_/_DEF_FILL exemption above.
-    abstract_only_macro_cells = {
-        macro["cell_name"] for macro in macros if macro["gds"] is None
-    }
-    missing = sorted(
-        cell.name
-        for cell in top_only.each_cell()
-        if cell.is_empty() and cell.name not in abstract_only_macro_cells
+    check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
+    die_area_um = check_die_area_bounds(
+        def_path, top_only, top, tech_lef_header, cell_lef, read_lef_header
     )
-    if missing:
-        raise PlaceAndRouteError(
-            "DEF/GDS merge produced empty (unmatched) cells: "
-            + ", ".join(missing[:10])
-            + (f" (+{len(missing) - 10} more)" if len(missing) > 10 else "")
-        )
-
-    orphans = sorted(
-        cell.name
-        for cell in top_only.each_cell()
-        if cell.name != hdl_toplevel and cell.parent_cells() == 0
-    )
-    if orphans:
-        raise PlaceAndRouteError(
-            "DEF/GDS merge produced orphan cells: " + ", ".join(orphans[:10])
-        )
-
-    # Post-merge sanity check (issue #1090's second, independent fix): a
-    # merged top cell whose bounding box extends beyond the DEF's own
-    # `DIEAREA` is a defect no valid design can produce on its own (OpenROAD
-    # never places/routes outside the declared die boundary) -- exactly the
-    # symptom a DBU mismatch between the DEF-derived geometry and a
-    # subsequently-merged GDS view produces (a doubled/halved coordinate
-    # system silently blows the merged extent past the die). This is a
-    # regression guard, not just a check for *this* fix: it fires even if a
-    # future edit reintroduces a bare, DBU-unsafe `main_layout.read(...)`
-    # call in place of :func:`_merge_gds_view`. Skipped (rather than
-    # raising) when the DEF carries no parseable `DIEAREA`, matching
-    # `_parse_def_die_area_um`'s own "malformed/absent input never raises"
-    # convention.
-    die_area_um = _parse_def_die_area_um(def_path)
-    if die_area_um is not None:
-        die_x0, die_y0, die_x1, die_y1 = die_area_um
-        bbox_um = top.bbox().to_dtype(top_only.dbu)
-        # A small absolute tolerance (not a DBU-doubling-scale-sized one)
-        # absorbs ordinary OFFGRID/rounding overhang at the die boundary
-        # without masking the doubling/halving this check exists to catch.
-        #
-        # Issue #1335: that fixed 0.01 um tolerance rejected every gf180mcu
-        # `request.power` run, even though it is the only gf180mcu
-        # configuration that is actually DRC-clean. open_pdks standard-cell
-        # libraries (gf180mcu in particular) deliberately draw geometry
-        # beyond their own LEF abutment box so abutting cells' wells/
-        # implants merge -- a legitimate overhang a fixed few-hundredths-of-
-        # a-micron tolerance cannot tell apart from a DBU-doubling/halving
-        # defect (which blows the merged extent past the die by an amount
-        # on the order of the die's own size, not a single cell/row).
-        # Expand the tolerance by the merged cell library's own *measured*
-        # overhang (:func:`_cell_library_max_overhang_um`), but cap that
-        # measurement at the tech LEF's own row (`SITE`) height: an
-        # overhang beyond one row already means something else is wrong --
-        # well/implant-merge geometry never spans multiple rows -- so the
-        # tolerance stays physically bounded regardless of what the
-        # measurement itself reports, and can never absorb a doubling/
-        # halving-scale defect. Falls back to the fixed 0.01 um tolerance
-        # (today's behavior, unchanged) when the tech LEF declares no
-        # `SITE` to derive that ceiling from.
-        tolerance_um = 0.01
-        overhang_ceiling_um = max(
-            (
-                site["height_um"]
-                for site in tech_lef_header["sites"]
-                if site["height_um"] is not None
-            ),
-            default=None,
-        )
-        if overhang_ceiling_um is not None:
-            cell_lef_macros = read_lef_header(cell_lef)["macros"]
-            measured_overhang_um = _cell_library_max_overhang_um(
-                top_only, cell_lef_macros
-            )
-            tolerance_um = max(
-                tolerance_um, min(measured_overhang_um, overhang_ceiling_um)
-            )
-        if (
-            bbox_um.left < die_x0 - tolerance_um
-            or bbox_um.bottom < die_y0 - tolerance_um
-            or bbox_um.right > die_x1 + tolerance_um
-            or bbox_um.top > die_y1 + tolerance_um
-        ):
-            raise PlaceAndRouteError(
-                "DEF/GDS merge produced a top cell bounding box "
-                f"({bbox_um.left:.4f}, {bbox_um.bottom:.4f}) .. "
-                f"({bbox_um.right:.4f}, {bbox_um.top:.4f}) um that extends "
-                f"beyond the DEF's own DIEAREA ({die_x0:.4f}, {die_y0:.4f}) "
-                f".. ({die_x1:.4f}, {die_y1:.4f}) um by more than this "
-                f"merge's own {tolerance_um:.4f} um tolerance (the fixed "
-                "0.01 um default, or the merged cell library's own measured "
-                "abutment-box overhang when larger) -- possible DBU "
-                "mismatch between the DEF-derived geometry and a merged GDS "
-                "view"
-            )
 
     # Issue #2139: floor every routed-metal polygon against its own layer's
     # minimum-*area* rule before writing. The tech LEF's own via cells
-    # (sky130's `L1M1_PR_MR`/`M2M3_PR`) and OpenROAD's PDN via patches each
-    # draw metal that is legal in isolation but below the layer's
-    # `*.area.*` floor once it is the whole merged polygon -- the
-    # `place-and-route` half of the gap #2075 fixed for `gen-compose`'s
-    # landing pads and explicitly could not reproduce here. Runs last, on
-    # the final `top_only`/`top` geometry: after the DIEAREA guard above
-    # (which must judge the *merge's* own extent, not this pass's patches,
-    # and whose parsed die box is reused here to keep every patch inside
-    # it), and after the #1488 marker pass (whose markers are drawn inside
-    # existing conductor and so change no merged polygon's area).
+    # (sky130's `L1M1_PR_MR`/`M2M3_PR`) and OpenROAD's PDN via patches draw
+    # metal legal in isolation but below the `*.area.*` floor once it is the
+    # whole merged polygon -- the `place-and-route` half of the gap #2075
+    # fixed for `gen-compose`'s landing pads. Runs last, on the final
+    # `top_only`/`top` geometry: after the DIEAREA guard above (which must
+    # judge the *merge's* extent, not this pass's patches, and whose parsed
+    # die box is reused to keep every patch inside it) and after the #1488
+    # marker pass (drawn inside existing conductor, so no merged polygon's
+    # area changes).
     min_area_info = repair_min_area(
         kdb,
         layout=top_only,
         top_cell=top,
         variant=pdk_info["variant"],
-        routing_layers=set(_lef_net_layer_gds_map(layer_map_path).values()),
+        routing_layers=set(net_layers().values()),
         die_area_um=die_area_um,
+    )
+
+    # Issue #6909: repair the pdngen M2 -> M5 power stack's deck-measured
+    # V4 enclosure (V4.M4.EN.1 / V4.M5.EN.2) and M3 stub tip-to-side
+    # (M3.S.2) violations on the merged geometry -- ASAP7-only, a
+    # documented no-op everywhere else. After the min-area pass (whose area
+    # floors these patches can only grow) and BEFORE the via-pad trim, so
+    # that trim's tip_check measures the geometry this pass leaves behind.
+    net_via_layers = _lef_net_layer_gds_map(layer_map_path, ("NET", "VIA"))
+    power_stack_info = repair_power_stack(
+        kdb,
+        layout=top_only,
+        top_cell=top,
+        variant=pdk_info["variant"],
+        lef_to_gds=net_via_layers,
+    )
+
+    # Issue #7817: repair the router's own off-grid M4 (M4.AUX.1/AUX.2
+    # track-grid, M4.W.3 even-multiple width) on the merged geometry --
+    # ASAP7-only, a no-op elsewhere. After repair_power_stack, before the
+    # via-pad trim (whose tip_check measures what this pass leaves).
+    m4_grid_info = repair_m4_grid(
+        kdb,
+        layout=top_only,
+        top_cell=top,
+        variant=pdk_info["variant"],
+        lef_to_gds=net_via_layers,
     )
 
     # Issue #4495: ASAP7-only trim of redundant VIA_* M1 landing pads (a
@@ -753,7 +363,7 @@ def _merge_def_to_gds(
         layout=top_only,
         top_cell=top,
         variant=pdk_info["variant"],
-        lef_to_gds=_lef_net_layer_gds_map(layer_map_path),
+        lef_to_gds=net_layers(),
         def_path=def_path,
     )
 
@@ -770,6 +380,8 @@ def _merge_def_to_gds(
         "resolution": layer_map_resolution,
         "def_net_names": def_net_names_info,
         "min_area_repair": min_area_info,
+        "power_stack_repair": power_stack_info,
+        "m4_grid_repair": m4_grid_info,
         "via_pad_trim": via_pad_info,
         "pin_conductor": pin_conductor_info,
     }

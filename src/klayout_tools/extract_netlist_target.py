@@ -11,8 +11,9 @@ in the same place, honours ``--no-netlist`` the same way and is hashed the
 same way. They lived in ``extract.py``, which is at its file-size ceiling;
 moving them is what let the second engine reuse them instead of copying.
 
-``extract.py`` re-exports all four, so every existing
-``from .extract import _resolve_netlist_target`` keeps working.
+``extract.py`` re-exports ``default_output_path``, ``_resolve_netlist_target``
+and ``_validate_no_netlist_flags`` so existing ``extract.<name>`` imports keep
+working.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from ._provenance import sha256_file
 from .extract_spef import ExtractError
 
 
-def _default_output_path(path: str) -> str:
+def default_output_path(path: str) -> str:
     """``<file>`` with its extension replaced by ``.spice`` (spike section 2a)."""
     stem, _ext = os.path.splitext(path)
     return f"{stem}.spice"
@@ -41,7 +42,7 @@ def resolve_netlist_target(
     if no_netlist:
         scratch_dir = tempfile.mkdtemp(prefix="klt-extract-")
         return os.path.join(scratch_dir, "extracted.spice"), scratch_dir
-    netlist_path = output if output is not None else _default_output_path(path)
+    netlist_path = output if output is not None else default_output_path(path)
     out_dir = os.path.dirname(os.path.abspath(netlist_path))
     try:
         os.makedirs(out_dir, exist_ok=True)

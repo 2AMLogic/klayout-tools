@@ -22,7 +22,7 @@ from ._report_verify import strip_keys
 #: diff (issue #2224), via :func:`klayout_tools._report_verify.strip_keys`.
 #:
 #: ``engine_logs`` is the whole reason this exists: every entry is keyed by a
-#: fresh ``uuid4`` ``invocation_id`` (``_openroad_engine._run_openroad``) and
+#: fresh ``uuid4`` ``invocation_id`` (``_openroad_engine.run_openroad``) and
 #: its retained log ``directory``/``stdout_path``/``stderr_path``/
 #: ``metadata_path`` are named after that id, so two identical runs never
 #: agree on the block. The stage scripts' own ``script_sha256`` goes with it
@@ -64,6 +64,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "lib",
         "spef_path",
         "sdf_path",
+        "library_limit_report_path",
     }
 )
 
@@ -135,6 +136,22 @@ def canonicalize_place_and_route_report_for_rerun_diff(
     and every :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
     (issue #5863) -- the comparison view ``rerun_place_and_route_report``
     diffs, never what it embeds as ``fresh``."""
-    return normalize_path_fields(
+    comparison = normalize_path_fields(
         strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_PATH_FIELD_KEYS
     )
+    corners = comparison.get("corner_runs")
+    units = [comparison]
+    if isinstance(corners, list):
+        units.extend(corner for corner in corners if isinstance(corner, dict))
+    for unit in units:
+        environment = unit.get("environment")
+        if isinstance(environment, dict):
+            environment.pop("threads", None)
+            if not environment:
+                unit.pop("environment")
+        stages = unit.get("stages")
+        if isinstance(stages, list):
+            for stage in stages:
+                if isinstance(stage, dict):
+                    stage.pop("threads", None)
+    return comparison

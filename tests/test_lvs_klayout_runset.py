@@ -24,7 +24,7 @@ import lvs_tmp_repo
 from helpers import lvs_runset_fixtures as fx
 from helpers.lvs_runset_fixtures import SPICE_ONE
 from helpers.lvs_runset_fixtures import request as _request
-from klayout_tools import lvs_runset
+from klayout_tools import lvs_runset, runset_launch
 from klayout_tools.coverage import coverage_validation_error
 from klayout_tools.env_provenance import find_absolute_path_fields
 from klayout_tools.lvs import LvsError, check_lvs_report, run_lvs
@@ -41,7 +41,7 @@ def test_match_verdict_from_database(tmp_path, fake_klayout):
     report = run_lvs(_request(tmp_path, 1, deck_vars={"feol": True}))
     assert report["status"] == "match"
     assert report["engine"] == "klayout-runset"
-    assert report["device_census"] == {"layout": {"NMOS": 1}, "reference": {"NMOS": 1}}
+    fx.assert_nmos_reference_census(report, expected_layout={"NMOS": 1})
     assert report["counts"]["devices"]["matched"] == 1
     assert coverage_validation_error(report["coverage"]) is None
     assert report["coverage"]["checked"] == ["NMOS"]
@@ -199,7 +199,7 @@ def test_empty_extraction_without_compare_is_a_graded_mismatch(tmp_path, fake_kl
     fake_klayout["compare"] = False
     report = run_lvs(_request(tmp_path, 1))
     assert report["status"] == "mismatch"
-    assert report["device_census"] == {"layout": {}, "reference": {"NMOS": 1}}
+    fx.assert_nmos_reference_census(report, expected_layout={})
     assert report["error_count"] > 0
     unmatched = [m for m in report["mismatches"] if m["category"] == "device.unmatched"]
     assert len(unmatched) == 1
@@ -276,7 +276,7 @@ def test_nonzero_exit_with_unusable_database_is_an_error(
     fake_klayout["returncode"] = 1
     fake_klayout["stdout"] = "ERROR: died after extraction\n"
 
-    def no_xref(path, reference=None):
+    def no_xref(path, reference=None, **kwargs):
         raise LvsError("database has no cross-reference")
 
     monkeypatch.setattr(lvs_runset, "read_lvsdb_verdict", no_xref)
@@ -318,21 +318,21 @@ def test_unreadable_app_version_does_not_mask_error(
     fake_klayout["write_db"] = False  # crashed before writing a db
     fake_klayout["returncode"] = 1
     fake_klayout["stdout"] = "ERROR: bad"
-    monkeypatch.setattr(lvs_runset, "_application_version", lambda binary: None)
+    monkeypatch.setattr(runset_launch, "application_version", lambda binary: None)
     with pytest.raises(LvsError, match="klayout application unknown"):
         run_lvs(_request(tmp_path, 1))
 
 
 def test_runset_runs_in_temp_work_dir(tmp_path, monkeypatch, fake_klayout):
     seen = {}
-    inner = lvs_runset.subprocess.run
+    inner = subprocess.run
 
     def spy(cmd, *a, **kw):
         if "-b" in cmd[1:]:
             seen["cwd"] = kw.get("cwd")
         return inner(cmd, *a, **kw)
 
-    monkeypatch.setattr(lvs_runset.subprocess, "run", spy)
+    monkeypatch.setattr(subprocess, "run", spy)
     caller = tmp_path / "caller"
     caller.mkdir()
     monkeypatch.chdir(caller)
@@ -352,7 +352,7 @@ def test_timeout_is_an_error(tmp_path, monkeypatch, fake_klayout):
     def boom(cmd, *a, **kw):
         raise subprocess.TimeoutExpired(cmd, 1)
 
-    monkeypatch.setattr(lvs_runset.subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
     with pytest.raises(LvsError, match="did not complete within"):
         run_lvs(_request(tmp_path, 1))
 
@@ -405,7 +405,7 @@ def test_check_names_missing_runset_deck(tmp_path, fake_klayout):
 
 @pytest.mark.skipif(shutil.which("klayout") is None, reason="klayout binary absent")
 def test_real_binary_version_probe():
-    assert lvs_runset._application_version(shutil.which("klayout")) is not None
+    assert runset_launch.application_version(shutil.which("klayout")) is not None
 
 
 def _spice_netlist(text: str) -> kdb.Netlist:
@@ -475,15 +475,6 @@ def test_deck_flags_refused_for_other_engines(tmp_path):
         run_lvs(request, deck_file="d.lvs")
 
 
-def test_cli_deck_var_parsing():
-    from klayout_tools.cli.lvs_cmd import _parse_deck_vars
-
-    assert _parse_deck_vars(["a=1", "b=x=y", "a=2"]) == {"a": "2", "b": "x=y"}
-    assert _parse_deck_vars(None) == {}
-    with pytest.raises(LvsError, match="invalid --deck-var"):
-        _parse_deck_vars(["novalue"])
-
-
 def test_portable_paths_runset_has_no_absolute_paths(tmp_path, fake_klayout):
     default = run_lvs(_request(tmp_path, 1))
     assert find_absolute_path_fields(default)  # absolute inputs still echo
@@ -498,3 +489,10 @@ def test_portable_paths_runset_has_no_absolute_paths(tmp_path, fake_klayout):
 def test_portable_paths_runset_rejects_non_boolean(tmp_path, fake_klayout):
     with pytest.raises(LvsError):
         run_lvs(_request(tmp_path, 1, portable_paths="yes"))
+
+
+@pytest.mark.skipif(shutil.which("klayout") is None, reason="klayout binary absent")
+def test_real_binary_aligns_xschem_wrapper_and_implicit_top(tmp_path):
+    import test_lvs_klayout_runset_xschem_top as xschem_top
+
+    xschem_top.run_real_align_suite(tmp_path)

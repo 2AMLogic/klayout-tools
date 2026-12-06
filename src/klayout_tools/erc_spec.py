@@ -14,12 +14,15 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
-from ._paths import _parse_layer_datatype, _reject_unknown_keys, _validate_via_entries
+from ._paths import parse_layer_datatype, reject_unknown_keys, validate_via_entries
 from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
+    _parse_anchor,
     _parse_isolation_boxes,
     _parse_tap_boxes,
     _parse_um_boxes,
     _parse_well_boxes,
+    _tie_through,
+    validate_common_native_substrate,
 )
 
 #: The stable ``erc_coverage.inapplicable`` reason for the undeclared
@@ -82,8 +85,7 @@ _TIES_DISCLOSURE_COVERAGE_REASON: dict[str, str] = {
 
 
 #: The keys each part of the ``klt erc`` spec file recognises (issue #2243).
-#: Any other key is rejected with its full path rather than ignored -- see
-#: ``docs/cli/erc.md``'s "Unrecognised spec keys". Keep these in step with
+#: Unknown keys are rejected with their full path. Keep these in step with
 #: the ``_validate_*``/``_parse_*`` readers below when a spec field is added.
 _SPEC_KEYS = (
     "stackup",
@@ -91,8 +93,10 @@ _SPEC_KEYS = (
     "nets",
     "ties",
     "ties_disclosure",
+    "common_native_substrate",
     "devices",
     "antenna_limits",
+    "keepouts",
 )
 _STACKUP_KEYS = ("name", "layer", "label_layer", "active_layer", "role")
 _NET_KEYS = (
@@ -110,6 +114,7 @@ _TIE_KEYS = (
     "well_layer",
     "tap_layer",
     "connect_to",
+    "through",
     "net",
     "tap_requires",
     "tap_excludes",
@@ -124,6 +129,7 @@ _TIE_KEYS = (
     "well_excludes_boxes",
     "well_requires_cells",
     "well_excludes_cells",
+    "anchor",
 )
 _TIES_DISCLOSURE_KEYS = ("reason", "kind", "undeclared_classes")
 _ANTENNA_LIMIT_KEYS = ("layer", "max_ratio", "source")
@@ -171,7 +177,7 @@ def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, An
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise ErcError(f"spec '{spec_path}': stackup[{i}] must be a JSON object")
-        _reject_unknown_keys(entry, _STACKUP_KEYS, spec_path, f"stackup[{i}]", ErcError)
+        reject_unknown_keys(entry, _STACKUP_KEYS, spec_path, f"stackup[{i}]", ErcError)
         for key in ("name", "layer"):
             if key not in entry:
                 raise ErcError(f"spec '{spec_path}': stackup[{i}] missing {key!r}")
@@ -180,12 +186,12 @@ def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, An
             raise ErcError(f"spec '{spec_path}': duplicate stackup name {name!r}")
         names.append(name)
 
-        layer = _parse_layer_datatype(
+        layer = parse_layer_datatype(
             str(entry["layer"]), spec_path, f"stackup[{i}].layer", ErcError
         )
         label_layer = None
         if entry.get("label_layer") is not None:
-            label_layer = _parse_layer_datatype(
+            label_layer = parse_layer_datatype(
                 str(entry["label_layer"]),
                 spec_path,
                 f"stackup[{i}].label_layer",
@@ -199,7 +205,7 @@ def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, An
                     f"spec '{spec_path}': stackup[{i}].active_layer is only "
                     "valid on stackup[0] (the gate role)"
                 )
-            active_layer = _parse_layer_datatype(
+            active_layer = parse_layer_datatype(
                 str(entry["active_layer"]),
                 spec_path,
                 f"stackup[{i}].active_layer",
@@ -283,7 +289,7 @@ def _validate_antenna_limit_entry(
     """One ``antenna_limits[]`` entry: object shape, keys, then each field."""
     if not isinstance(entry, dict):
         raise ErcError(f"spec '{spec_path}': {where} must be a JSON object")
-    _reject_unknown_keys(entry, _ANTENNA_LIMIT_KEYS, spec_path, where, ErcError)
+    reject_unknown_keys(entry, _ANTENNA_LIMIT_KEYS, spec_path, where, ErcError)
     for key in _ANTENNA_LIMIT_KEYS:
         if key not in entry:
             raise ErcError(f"spec '{spec_path}': {where} missing {key!r}")
@@ -322,7 +328,7 @@ def _validate_vias(
 ) -> list[dict[str, Any]]:
     return [
         {"name": name, "layer": layer, "between": between}
-        for _, _, name, layer, between in _validate_via_entries(
+        for _, _, name, layer, between in validate_via_entries(
             spec, spec_path, stackup_names, ErcError
         )
     ]
@@ -396,7 +402,7 @@ def _validate_nets(
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise ErcError(f"spec '{spec_path}': nets[{i}] must be a JSON object")
-        _reject_unknown_keys(entry, _NET_KEYS, spec_path, f"nets[{i}]", ErcError)
+        reject_unknown_keys(entry, _NET_KEYS, spec_path, f"nets[{i}]", ErcError)
         if "name" not in entry:
             raise ErcError(f"spec '{spec_path}': nets[{i}] missing 'name'")
         name = str(entry["name"]).strip()
@@ -649,7 +655,7 @@ def _parse_tie_layer_list(
     layers *mean*. The layer-list counterpart of :func:`_parse_um_boxes`.
 
     Omitted/``null`` -> ``[]``. Every entry is validated by
-    :func:`~klayout_tools._paths._parse_layer_datatype` rather than coerced:
+    :func:`~klayout_tools._paths.parse_layer_datatype` rather than coerced:
     a silently-dropped layer would weaken a narrowing the caller believes
     they declared.
     """
@@ -662,7 +668,7 @@ def _parse_tie_layer_list(
             "of '<layer>/<datatype>' strings"
         )
     return [
-        _parse_layer_datatype(
+        parse_layer_datatype(
             str(value), spec_path, f"ties[{index}].{key}[{j}]", ErcError
         )
         for j, value in enumerate(raw)
@@ -764,7 +770,7 @@ def _parse_well_complement_of(
             "'<layer>/<datatype>' string or a non-empty array of them"
         )
     return [
-        _parse_layer_datatype(
+        parse_layer_datatype(
             str(value), spec_path, f"ties[{index}].well_complement_of[{j}]", ErcError
         )
         for j, value in enumerate(values)
@@ -949,7 +955,7 @@ def _parse_well_declaration(
             "'well_requires'/'well_excludes' (a marker layer that does)"
         )
     return {
-        "well_layer": _parse_layer_datatype(
+        "well_layer": parse_layer_datatype(
             str(raw), spec_path, f"ties[{index}].well_layer", ErcError
         ),
         **declaration,
@@ -957,56 +963,20 @@ def _parse_well_declaration(
 
 
 def _validate_ties(
-    spec: dict[str, Any], spec_path: str, stackup_names: list[str]
+    spec: dict[str, Any],
+    spec_path: str,
+    stackup_names: list[str],
+    vias: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``ties`` array (issue #861): substrate/well
-    tie declarations for the ``erc.missing_tie`` check. Each entry names a
-    well/tub layer and the tap (contact) layer expected inside it, the
-    ``stackup`` role the tap must be wired up to, and the supply net that
-    tap must ultimately reach. Omitted or empty -> no missing-tie findings
-    are computed.
+    """Validate well and tap declarations used to check supply connectivity.
 
-    ``tap_requires`` (optional array of ``"<layer>/<datatype>"``, issue
-    #2169) intersects further layers into the tap, so the spec can express
-    the *boolean* a real PDK tap is drawn as -- ``Comp ∩ Nplus`` inside an
-    n-well, ``Comp ∩ Pplus`` inside a p-well -- rather than a single layer
-    that is either an implant (not a conductor) or a diffusion/cut shared
-    with every source/drain in the same well. Same "second plain layer
-    field, intersected at use time" shape as ``stackup[0].active_layer``
-    (issue #1979), generalised to a list; omitted -> ``tap_layer`` alone,
-    unchanged.
+    The derived tap conductor can be narrowed by markers or asserted boxes
+    or declared dedicated. A named ``through`` via qualifies its physical
+    connection to the ``connect_to`` role. Omission uses polygon overlap.
 
-    ``tap_is_dedicated`` (optional boolean, issue #2199) is the other way
-    to say the same thing for a PDK that draws taps on their own layer:
-    nothing needs narrowing because the layer is already tap-only. A tie
-    that declares neither is *degenerate* -- see
-    :func:`_degenerate_tie_reasons` -- and is graded as skipped rather than
-    checked work.
-
-    ``tap_boxes`` (optional array of ``[left, bottom, right, top]``
-    micrometre boxes, issue #2234) is a third, caller-*asserted* way: rather
-    than narrowing ``tap_layer`` by a PDK marker layer's boolean, the spec
-    names the tap geometry directly. For a stream that draws taps with no
-    distinguishing marker at all -- neither ``tap_requires`` nor
-    ``tap_is_dedicated`` has anything true to narrow or affirm -- this is
-    the only way to declare a tie that is not degenerate. Graded under its
-    own coverage classification (:func:`_connectivity_coverage`'s
-    ``checked_by_assertion``) rather than folded into an ordinary
-    geometrically-derived pass, and held to the same falsifiability test as
-    every other narrowing form (:func:`_degenerate_tie_reasons`): an
-    assertion that removes nothing from the drawn ``tap_layer`` is still
-    degenerate.
-
-    ``well_boxes`` (optional array of the same micrometre boxes, issue
-    #2255) is the *well*-side counterpart, and the one thing on this entry
-    that substitutes for a required field rather than narrowing one: with
-    ``"well_layer": null``, it asserts the substrate region of a block that
-    draws no well/tub layer at all (a native-substrate, NMOS-in-bulk
-    block), which before this could not declare a substrate tie in any
-    form. Exactly one of the two well forms may be given -- see
-    :func:`_parse_well_declaration` -- and an assertion covering the whole
-    top-cell extent is graded as skipped work, not as evidence (see
-    :func:`_degenerate_tie_reasons`).
+    A tie names its drawn well layer or asserts substrate geometry with
+    ``well_boxes`` when ``well_layer`` is null (#2255). An assertion covering
+    the whole cell is graded as skipped (see :func:`_degenerate_tie_reasons`).
 
     ``well_requires``/``well_excludes`` (optional arrays of
     ``"<layer>/<datatype>"``, issue #2339) narrow the *drawn* well the way
@@ -1036,7 +1006,13 @@ def _validate_ties(
     half of such a tie rests on the caller's word, a tie graded through one is
     additionally named in ``erc_coverage.checked_by_well_assertion`` (see
     :func:`_connectivity_coverage`), which a purely marker-driven selection
-    stays out of."""
+    stays out of.
+
+    ``anchor`` (optional object, issue #9067) names the tie's ``net`` by a
+    conductor instead of by label text, for a bias net no stream text names;
+    see :func:`_parse_anchor`.
+    """
+    via_roles = {via["name"]: via["between"] for via in vias}
     raw = spec.get("ties", [])
     if raw is None:
         raw = []
@@ -1048,7 +1024,7 @@ def _validate_ties(
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise ErcError(f"spec '{spec_path}': ties[{i}] must be a JSON object")
-        _reject_unknown_keys(entry, _TIE_KEYS, spec_path, f"ties[{i}]", ErcError)
+        reject_unknown_keys(entry, _TIE_KEYS, spec_path, f"ties[{i}]", ErcError)
         for key in ("well_layer", "tap_layer", "connect_to", "net"):
             if key not in entry:
                 raise ErcError(f"spec '{spec_path}': ties[{i}] missing {key!r}")
@@ -1059,7 +1035,7 @@ def _validate_ties(
         names.append(name)
 
         well = _parse_well_declaration(entry, spec_path, i)
-        tap_layer = _parse_layer_datatype(
+        tap_layer = parse_layer_datatype(
             str(entry["tap_layer"]), spec_path, f"ties[{i}].tap_layer", ErcError
         )
 
@@ -1079,6 +1055,7 @@ def _validate_ties(
         net = str(entry["net"]).strip()
         if not net:
             raise ErcError(f"spec '{spec_path}': ties[{i}].net must be non-empty")
+        anchor = _parse_anchor(entry, spec_path, i, stackup_names)
 
         entries.append(
             {
@@ -1091,9 +1068,12 @@ def _validate_ties(
                 "tap_boxes": tap_boxes,
                 "isolation_boxes": isolation_boxes,
                 "connect_to": connect_to,
+                "through": _tie_through(entry, connect_to, via_roles, spec_path, i),
                 "net": net,
+                "anchor": anchor,
             }
         )
+    validate_common_native_substrate(spec, spec_path, entries)
     return entries
 
 
@@ -1219,7 +1199,7 @@ def _validate_ties_disclosure(
         return None
     if not isinstance(raw, dict):
         raise ErcError(f"spec '{spec_path}': 'ties_disclosure' must be a JSON object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         raw, _TIES_DISCLOSURE_KEYS, spec_path, "ties_disclosure", ErcError
     )
     reason = raw.get("reason")

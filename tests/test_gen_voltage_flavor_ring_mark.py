@@ -172,20 +172,19 @@ def test_guard_ring_default_output_unchanged(tmp_path, pdk_root):
     assert report["drc_hints"]["voltage_flavor_mark_present"] is False
 
 
-def test_guard_ring_unrecognised_flavour_is_noted_not_dropped_silently(
-    tmp_path, pdk_root
-):
-    output, report = _gen(
-        tmp_path,
-        pdk_root,
-        "sky130",
-        "guard_ring",
-        {"voltage_flavor": "not_a_real_flavor"},
-        "gr_unknown",
-    )
-    assert _region(output, _HVI).is_empty()
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+def test_guard_ring_unrecognised_flavour_rejected(tmp_path, pdk_root):
+    with pytest.raises(
+        GenError, match=r"'not_a_real_flavor'.*'sky130'.*hvi, lvt, native, nvt"
+    ):
+        _gen(
+            tmp_path,
+            pdk_root,
+            "sky130",
+            "guard_ring",
+            {"voltage_flavor": "not_a_real_flavor"},
+            "gr_unknown",
+        )
+    assert not (tmp_path / "gr_unknown.gds").exists()
 
 
 def test_guard_ring_flavour_without_well_is_noted(tmp_path, pdk_root):

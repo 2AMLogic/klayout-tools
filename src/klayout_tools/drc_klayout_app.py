@@ -6,48 +6,36 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from typing import Any
 
-from . import build_identity
-from ._paths import resolve_tool_binary
+from . import _warn, build_identity
+from ._digest import sha256_file
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
+from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
+from .klayout_app import (
+    KLAYOUT_EXECUTABLE,
+    KLAYOUT_PROBE_TIMEOUT_ENV_VAR,
+    KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S,
+    KLAYOUT_VERSION_PROBE_TIMEOUT_S,
+    REPORTED_VERSION_RE,
+    klayout_app_version,
+    klayout_probe_timeout_s,
+    resolve_klayout_executable,
+    soft_probe_timeout_s,
+)
 
-_KLAYOUT_EXECUTABLE = "klayout"
-
-KLAYOUT_BINARY_ENV_VAR = "KLT_KLAYOUT_BINARY"
-"""Environment override for the standalone KLayout application (issue #4950),
-the same variable ``klt lvs --engine klayout-runset`` honors."""
+_KLAYOUT_EXECUTABLE = KLAYOUT_EXECUTABLE
 
 
 def _resolve_klayout_executable(
     klayout_binary: str | None,
 ) -> tuple[str, str | None]:
-    """Return ``(executable, override_path)`` for the standalone KLayout app.
-
-    Issue #4950: ``klayout_binary`` (CLI ``--klayout-binary``), then
-    ``$KLT_KLAYOUT_BINARY``, then ``klayout`` on PATH -- via the shared
-    :func:`resolve_tool_binary`, so a named-but-unrunnable override raises
-    :class:`DrcError` naming its source and never falls back to PATH.
-    ``override_path`` is the resolved absolute path when an override was in
-    force, else ``None`` (the executable is then the bare ``klayout``, so a
-    no-override run is unchanged).
+    """Return ``(executable, override_path)`` for the standalone KLayout app:
+    the shared-core :func:`klayout_tools.klayout_app.resolve_klayout_executable`
+    (issues #4950/#8726) bound to :class:`DrcError`, so a named-but-unrunnable
+    override is a DRC error naming its source and never falls back to PATH.
     """
-    if not klayout_binary and not os.environ.get(KLAYOUT_BINARY_ENV_VAR):
-        return _KLAYOUT_EXECUTABLE, None
-    resolved = resolve_tool_binary(
-        "klayout",
-        {"klayout_binary": klayout_binary},
-        option_key="klayout_binary",
-        option_label="--klayout-binary",
-        env_var=KLAYOUT_BINARY_ENV_VAR,
-        request_dir=os.getcwd(),
-        fallback_names=(_KLAYOUT_EXECUTABLE,),
-        error_cls=DrcError,
-        install_hint="Install the standalone KLayout application.",
-    )
-    assert resolved is not None
-    return resolved, resolved
+    return resolve_klayout_executable(klayout_binary, error_cls=DrcError)
 
 
 def _recorded_klayout_binary(exe: str, override: str | None) -> str:
@@ -63,6 +51,25 @@ def _recorded_klayout_binary(exe: str, override: str | None) -> str:
     return shutil.which(exe) or exe
 
 
+def _klayout_environment(exe: str, override: str | None) -> dict[str, str | None]:
+    """The ``environment`` block of an ``--engine klayout`` report (issue
+    #8141): ``klayout_binary`` as :func:`_recorded_klayout_binary` resolves
+    it, plus ``klayout_binary_sha256`` -- the lowercase bare-hex SHA-256 of
+    that file, or ``None`` when it is not a readable existing file (the
+    bare-name fallback, an unreadable path), so a report never fails for
+    want of it. Two builds of one version print the same ``-v``, so only the
+    digest tells them apart. It hashes whatever the recorded path names: a
+    wrapper script on ``PATH`` hashes the wrapper, not the application it
+    launches.
+    """
+    recorded = _recorded_klayout_binary(exe, override)
+    try:
+        digest = sha256_file(recorded)
+    except OSError:
+        digest = None
+    return {"klayout_binary": recorded, "klayout_binary_sha256": digest}
+
+
 def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
     """The ``--engine klayout`` wording of the version-mismatch warning
     (issue #5660), printed by both klayout-engine call sites on the block
@@ -73,12 +80,17 @@ def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
     own warning for those runs: its ``--with klayout==<expected>`` remedy
     pins the pip wheel, which is *not* the engine here and would not
     reproduce the run. No-op unless the block says ``klayout_version_mismatch``.
+
+    Emitted through :func:`klayout_tools._warn.warn`, so a ``--format
+    json`` invocation defers (and, ahead of an application error, drops)
+    this line rather than prefixing it to the error envelope (issue
+    #6935); the wording itself is unchanged.
     """
     if not provenance.get("klayout_version_mismatch"):
         return
     actual = provenance.get("klayout_version")
-    expected = build_identity._recorded_klayout_version_expected()
-    print(
+    expected = build_identity.recorded_klayout_version_expected()
+    _warn.warn(
         f"klt: warning: the standalone KLayout application that ran this "
         f"deck reports version {actual!r}, but this klayout-tools build/"
         f"commit was tested against KLayout {expected} -- DRC/LVS report "
@@ -89,16 +101,12 @@ def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
         f"install) a KLayout {expected} application "
         "(https://www.klayout.de/build.html); the pip `klayout` package is "
         "a separate install and does not pin this engine. See "
-        "docs/cli/drc.md, 'Engine' -> 'klayout'.",
-        file=sys.stderr,
+        "docs/cli/drc.md, 'Engine' -> 'klayout'."
     )
 
 
-KLAYOUT_VERSION_PROBE_TIMEOUT_S = 15.0
-"""Wall-clock budget for the ``klayout -v`` version probe (issue #2689)."""
-
 _REQUESTED_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
-_REPORTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+_REPORTED_VERSION_RE = REPORTED_VERSION_RE
 
 
 def _parse_requested_klayout_version(value: str) -> tuple[int, ...]:
@@ -123,6 +131,33 @@ def _klayout_version_at_least(
     return pad(found) >= pad(required)
 
 
+def _klayout_probe_timeout_s() -> float:
+    """:func:`klayout_tools.klayout_app.klayout_probe_timeout_s` bound to
+    :class:`DrcError` (issue #8383): an invalid
+    ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` is a DRC error naming the variable."""
+    return klayout_probe_timeout_s(error_cls=DrcError)
+
+
+_soft_probe_timeout_s = soft_probe_timeout_s
+
+
+def _host_load_clause() -> str:
+    """`` (host 1-minute load average 91.20 on 16 logical CPUs)`` -- what
+    tells a stalled host from a broken installation in a probe-timeout error
+    (issue #8383): a ``klayout -v`` that spends ~0.2 s of CPU yet misses a
+    wall-clock budget on a host whose load dwarfs its CPU count was starved,
+    not broken. Each part is omitted where the platform does not provide it.
+    """
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return ""
+    cpus = os.cpu_count()
+    if cpus:
+        return f" (host 1-minute load average {load:.2f} on {cpus} logical CPUs)"
+    return f" (host 1-minute load average {load:.2f})"
+
+
 def _preflight_klayout_version(executable: str, min_version: str | None) -> str | None:
     """Refuse to run a deck on a standalone ``klayout`` application older than
     the caller-declared minimum (issue #2689), and return the version the
@@ -132,25 +167,28 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
     The probe runs on every call -- exactly once per run, shared by the
     floor check and provenance. With ``min_version`` declared, every failure
     mode is fatal exactly as before: :class:`DrcError` for an invalid
-    minimum, a missing/failed/timed-out/unparseable probe, or a detected
-    version below the minimum. Never bypassed by ``allow_deck_errors`` or
+    minimum, an invalid ``$KLT_KLAYOUT_PROBE_TIMEOUT_S``, a
+    missing/failed/timed-out/unparseable probe, or a detected version below
+    the minimum. Never bypassed by ``allow_deck_errors`` or
     ``allow_missing_host_tools``; passing proves only the version, not that
     an arbitrary deck is compatible. Without a declared minimum the same
     probe fails *soft*: any failure returns ``None`` (recorded by the caller
     as ``klayout_version: null``) rather than failing a run that passed no
     floor and would otherwise succeed -- no new failure mode on the default
-    path.
+    path. Both probes spend the budget :func:`_klayout_probe_timeout_s`
+    resolves.
     """
     if min_version is None:
         return _klayout_app_version(executable)
     required = _parse_requested_klayout_version(min_version)
     required_text = ".".join(str(c) for c in required)
+    budget = _klayout_probe_timeout_s()
     try:
         probe = subprocess.run(
             [executable, "-v"],
             capture_output=True,
             text=True,
-            timeout=KLAYOUT_VERSION_PROBE_TIMEOUT_S,
+            timeout=budget,
         )
     except FileNotFoundError as exc:
         raise DrcError(
@@ -163,8 +201,14 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
     except subprocess.TimeoutExpired as exc:
         raise DrcError(
             f"cannot verify the minimum KLayout version ({required_text}): "
-            f"'{executable} -v' did not complete within "
-            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S}s. Check the installation."
+            f"'{executable} -v' did not complete within {budget:g}s"
+            f"{_host_load_clause()}. The budget is wall-clock, so a loaded "
+            "host can stall the probe while the installation is fine: if "
+            f"'{executable} -v' answers quickly when run by hand, raise "
+            f"{KLAYOUT_PROBE_TIMEOUT_ENV_VAR} (default "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}, max "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S:g}); otherwise check the "
+            "installation."
         ) from exc
     except OSError as exc:
         raise DrcError(
@@ -202,29 +246,11 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
 
 
 def _klayout_app_version(binary: str) -> str | None:
-    """The standalone KLayout application's own reported version token
-    (``<binary> -v``, parsed with :data:`_REPORTED_VERSION_RE`), or ``None``
-    if unresolvable -- never raises. The issue #5660 counterpart of
-    ``_provenance._yosys_version`` (issue #2423): ``--engine klayout``
-    records this value as ``provenance.klayout_version`` so the envelope
-    names the binary that ran the deck, never klt's own pip ``klayout``
-    wheel. Fails soft on every failure mode (missing, failed, timed-out,
-    unparseable) because it runs even when no ``--min-klayout-version``
-    floor was declared. Sits here rather than beside ``_yosys_version`` so
-    it shares this module's regex and timeout instead of importing them
-    across the ``drc`` -> ``_provenance`` edge.
-    """
-    try:
-        probe = subprocess.run(
-            [binary, "-v"],
-            capture_output=True,
-            text=True,
-            timeout=KLAYOUT_VERSION_PROBE_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if probe.returncode != 0:
-        return None
-    output = ((probe.stdout or "") + "\n" + (probe.stderr or "")).strip()
-    match = _REPORTED_VERSION_RE.search(output)
-    return match.group(0) if match else None
+    """The standalone KLayout application's own reported version token, or
+    ``None`` if unresolvable -- never raises. The issue #5660 counterpart of
+    ``_provenance.yosys_version``: ``--engine klayout`` records this value as
+    ``provenance.klayout_version``. Delegates to the shared-core
+    :func:`klayout_tools.klayout_app.klayout_app_version` (issue #8726), the
+    same probe ``klt env-provenance check-engine`` and the runset launcher
+    use, so all three honour ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` alike."""
+    return klayout_app_version(binary)

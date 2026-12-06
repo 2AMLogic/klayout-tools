@@ -305,12 +305,12 @@ zero decision-making overhead, just the numerics.
 native/statime/
 ├── Cargo.toml         # klt-statime-native — [[bin]] + cdylib/rlib [lib] + pyo3 (issue #925)
 ├── Cargo.lock
-├── build.rs           # embeds a content fingerprint of src/ for CI's native-extension freshness gate (issue #1889)
+├── build.rs           # fingerprints Statime and its listed path dependencies for CI's native-extension freshness gate (issue #1889)
 ├── pyproject.toml      # maturin build backend for the klt_statime_native extension (issue #925)
 ├── README.md            # this file
 └── src/
     ├── lib.rs            # public module tree + the #[pyfunction] critical_path_json boundary
-    ├── liberty.rs         # .lib tokenizer/parser (825 lines incl. tests)
+    ├── liberty.rs         # extracts timing arcs, sense, and transition tables using native/liberty-parse
     ├── netlist.rs          # Yosys write_verilog -noattr parser (367 lines incl. tests)
     ├── nldm.rs              # thin re-export of native/nldm-interp (issue #2272; was a 130-line bilinear-interpolation module, now shared with native/techmap)
     ├── sta.rs                # timing graph + rise/fall-aware propagation (537 lines incl. tests)
@@ -367,8 +367,8 @@ this repo, implemented as described below rather than merely proposed:
   panic as the same `ValueError` every other failure mode already raises.
 
 **CI/wheel story**: `ci.yml` grew a `native-statime` job with issue #925 —
-the one-job-per-native-engine convention `native-mom`/`native-congestion`/
-`native-yield` already set. No Rust toolchain install step is needed
+the same one-job-per-engine convention used for mom and yield.
+No Rust toolchain install step is needed
 (`ubuntu-latest` GitHub runners ship a rustup-managed stable Rust already);
 the job caches `~/.cargo/registry` + `native/statime/target` keyed on
 `Cargo.lock`, runs `cargo fmt --check` / `cargo clippy --all-targets -- -D

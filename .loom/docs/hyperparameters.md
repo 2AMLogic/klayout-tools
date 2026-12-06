@@ -3,8 +3,8 @@
 **Issue #9683.** One typed, validated surface for Loom's operational
 tunables — the knobs that govern dispatch cadence, concurrency, lease
 lifetimes, and review-debt backoff — with run-level provenance (a digest
-stamped onto every telemetry span) and a programmatic override vector for
-external optimizers (CMA-ES, Bayesian search).
+stamped onto every telemetry span) and per-field provenance of which
+config tier supplied each value.
 
 Implementation: `loom-daemon/src/hyperparams.rs`. Consumers overlay their
 legacy config readers (`work_finder/config.rs`, `work_finder/build_backoff.rs`,
@@ -31,7 +31,9 @@ host config → repo config — see `config_resolver.rs`).
     },
     "rework": {
       "buildBackoffHigh": 40,
-      "buildBackoffLow": 25
+      "buildBackoffLow": 25,
+      "noChangePassesPerHead": 3,
+      "reviewLaneParkHolds": 5
     }
   }
 }
@@ -57,6 +59,8 @@ below. Types/ranges are strict **on this surface** (see Validation).
 | `lifecycle` | `idleExitMinutes` | 60 | 1–10080 | Idle-exit turnaround (#4467) | `autonomous.idleExit.idleMinutes` | `LOOM_AUTONOMOUS_IDLE_EXIT_MINUTES` |
 | `rework` | `buildBackoffHigh` | 40 | 1–100000 | Per-repo PR-debt level that engages a repo's build back-off (#9410, #10624) | `autonomous.workFinder.buildBackoff.high` | — |
 | `rework` | `buildBackoffLow` | 25 | 0–100000, `< high` | Per-repo PR-debt level that releases it | `autonomous.workFinder.buildBackoff.low` | — |
+| `rework` | `noChangePassesPerHead` | 3 | 1–100 (integer) | The per-head bound on review re-dispatch (#15967): the most no-change review passes (a Judge pass without a verdict, a Doctor pass without a change) one PR head gets before the PR is held for the operator with `loom:operator`. Read at every release and reap; the windowed Judge backstop (#11855) is unchanged beside it. See [The per-head bound](#the-per-head-bound-15967). Hot-applies | — | — |
+| `rework` | `reviewLaneParkHolds` | 5 | 2–100 (integer) | The repo-level breaker over those holds (#15971): the most open PRs held for one repo-level cause (an equal `ci=` token on their hold records) a red `main`'s review lane tolerates before the repo's Judge and Doctor steps are parked and one operator item names the cause. Read at every step gather (`step_dispatch/review_lane_park.rs`). See [The repo-level breaker](#the-repo-level-breaker-15971). Hot-applies | — | — |
 | `champion` | `prSlice` | 10 | 1–1000 | PR rows Champion handles before the promotion pass (#10753) | — | `LOOM_CHAMPION_PR_SLICE` |
 | `champion` | `promotionSlice` | 3 | 1–100 | Fresh promotion verdicts per pause while PR rows remain | — | `LOOM_CHAMPION_PROMOTION_SLICE` |
 | `champion` | `tier2Cap` | 2 | 0–100 (0 disables) | No-level promotions per repo per pass (old Tier 2 cap, mapped by population #11512) | — | `LOOM_CHAMPION_TIER2_CAP` |
@@ -77,7 +81,7 @@ draw. Delete them from the config.
 
 The step tick draws **one item** from a single pool of every actionable item
 across the host's repos (`step_dispatch/item_draw.rs`; design
-[`work-finder-step-dispatch.md`](https://github.com/rjwalters/loom/blob/main/docs/design/work-finder-step-dispatch.md)
+[`work-finder-step-dispatch.md`](https://github.com/2AMLogic/loom/blob/main/docs/design/work-finder-step-dispatch.md)
 §1 ruling 1, §4.2). There is no separate repo draw. An item's weight is
 
 ```
@@ -139,9 +143,68 @@ The `champion` values enter the run digest. Champion's shell snippets read
 the `LOOM_CHAMPION_*` env vars directly, so the resolver honours them at the
 top tier (provenance `env`) with the shell's own parse: a non-negative
 integer wins (`0` included, unclamped), empty/non-integer falls through. The
-daemon does not yet export block/vector values into role sessions (follow-up
-on #10753): until it does, a config/vector value is digested but only the env
+daemon does not yet export block values into role sessions (follow-up
+on #10753): until it does, a config value is digested but only the env
 var changes Champion's behaviour.
+
+### The per-head bound (#15967)
+
+`rework.noChangePassesPerHead` (default **3**) is the limit the Judge
+no-verdict backstop's second count trips at ([`lease-record.md`](lease-record.md)
+§ "Judge no-verdict backstop"). A release or a reap that leaves a PR where its
+lease found it writes a record on the PR: a Judge pass that reached no verdict
+(`verdict=none`), a Doctor pass that did not push (`role=doctor …
+`verdict=none`: the PR is still at the head its lease recorded, whatever the
+labels did — a hand-back to review at the same head counts). Records are
+counted **per head**, across both
+roles and whatever the `loom:*` labels did in between, and never age out of
+the count. When a release makes the count reach the limit, the PR is held for
+the operator: one comment with the evidence, `loom:operator`, and a
+`hold.transition` record of reason `no-change-hold` carrying `loom.hold.role`
+and `loom.hold.count`. The hold lifts on a new head, when the head's CI state
+changes (one more look), when `lease pr backstop-clear` rewrites the records,
+or when a human removes the label; time alone never lifts it.
+
+The limit is read where it is used — `lease pr release` runs in the role's
+own process, which has no startup capture — so a committed edit applies
+without a restart. `LOOM_JUDGE_BACKSTOP=0` turns the hold off with the rest of
+the backstop (records are still written); a PR already carrying `loom:operator`
+is left alone.
+
+### The repo-level breaker (#15971)
+
+`rework.reviewLaneParkHolds` (default **5**) is how many open PRs of one repo,
+held for **one** repo-level cause, it takes to park that repo's review lane.
+When one check is red on `main`, every PR of the repo trips the per-head bound
+on its own: the operator gets one `loom:operator` hold per PR, and the repo's
+other PRs keep drawing Judge and Doctor passes that cannot reach a verdict.
+Two held PRs share a cause exactly when their hold records carry the same
+`ci=` token (a digest of the head's failing checks); a pending or an unreadable
+CI, or a head with nothing failing, is not a cause. Once ≥ K PRs share one
+token and the repo's `main` reads red, the daemon:
+
+- keeps the repo's **Judge and Doctor** steps out of the draw
+  (`review_lane_parked` on `loom.dispatch.excluded` and the `dispatch_state`
+  journal) — every other step is untouched, and so is a red-main fix's own
+  review, which is what turns `main` green again;
+- files **one** repo-level `loom:operator` issue naming the cause — the failing
+  checks, the held PRs — marked `<!-- loom:review-lane-parked ci=<token> -->`,
+  and finds it again by that marker, so a second tick or a second daemon files
+  nothing;
+- logs `repo parked: main red, N PRs held` once per park edge and emits one
+  `review_lane.park` span per change.
+
+The park clears when the cause stops tripping — `main` no longer reads red, or
+fewer than K PRs are held on the token — and the daemon then closes its item
+with a comment; the lane is drawn again on the next tick. A human closing the
+item early draws the lane again for that token until it stops tripping and
+trips again. The per-PR holds are untouched: they lift only by the per-head
+bound's own rules above. The count is fed from the release pass's own reads
+(`step_dispatch/hold_release.rs`), a few PRs per tick, so a repo that holds
+many PRs is counted over a few ticks; it adds no forge read.
+
+Like the bound, the limit is read where it is used (every step gather), so a
+committed edit applies without a restart.
 
 ### Role-runner knobs (`autonomous.roleRunner.*`)
 
@@ -172,23 +235,24 @@ semantics, is in [`daemon-reference.md`](daemon-reference.md) (search for
 
 ```
 single-knob env var                      (one-off operator override, one run)
-  > $LOOM_HYPERPARAMS vector             (JSON, programmatic — optimizer loops)
   > "hyperparameters" config block       (committed, validated, canonical)
   > legacy autonomous.* config key       (still honored; block wins where both set)
   > built-in default                     (the constant each knob used before)
 ```
 
-`$LOOM_HYPERPARAMS` is a JSON object whose keys may be nested
-(`{"dispatch":{"maxConcurrent":6}}`) or flat dotted
-(`{"dispatch.maxConcurrent":6}`). It requires no file edit, so an optimizer
-loop can tune a whole run with one env export.
+> **The optimizer’s JSON environment vector is retired (#11107).** The daemon
+> and `loom-daemon hyperparams` log one warning when they ignore the retired
+> setting. Use the `hyperparameters` config block or a single-knob environment
+> variable.
 
 Notes:
 
 - Tranche-1 fields **hot-apply** (#9768): `maxConcurrent`, the item-draw
   knobs (#12185), idle exit, and the backoff pair re-read config every tick,
-  and the lease TTL re-resolves
-  from the layer on every lease check — a committed-block edit lands without
+  the lease TTL re-resolves
+  from the layer on every lease check, `noChangePassesPerHead` (#15967)
+  is read at every release and reap, and `reviewLaneParkHolds` (#15971) at
+  every step gather — a committed-block edit lands without
   a daemon restart. The exception is `dispatch.tickIntervalSecs`, which still
   needs a restart (#12090). (The single-knob env vars are process
   environment: fixed at launch, as always.)
@@ -199,15 +263,14 @@ Notes:
 
 `hyperparams::startup_init` runs once at daemon startup (before any span
 exists) and **aborts startup** when the hyperparameters surface — the
-committed block and/or the env vector — has:
+committed block — has:
 
 - an unknown group or unknown key inside a known group (typo catcher),
 - a wrongly-typed value, or a value outside its documented range,
 - a crossed `rework` pair (`buildBackoffLow >= buildBackoffHigh`).
 
 The error names every offending dotted path, so an optimizer that samples an
-invalid vector learns exactly which coordinate was rejected. An unparseable
-`$LOOM_HYPERPARAMS` is likewise fatal at startup.
+invalid config learns exactly which coordinate was rejected.
 
 Legacy `autonomous.*` values are **never** gated by this — those keys keep
 their own documented soft-fallback semantics (e.g. a crossed legacy backoff
@@ -223,8 +286,12 @@ canonical JSON — in a process global. The trace provenance stamper
 **`loom.hyperparams.digest`** on every `loom.*` span, alongside
 `loom.daemon.revision` and `loom.prompts.digest` (policy:
 [trace-identity](trace-identity.md)). A run's telemetry is therefore
-reproducible from the exact hyperparameter vector it ran under: re-set the
-same `$LOOM_HYPERPARAMS` (or config block), get the same digest.
+reproducible from the exact hyperparameter vector it ran under.
+
+A single-step run that names a prompt modifier (`LOOM_PROMPT_MODIFIER`, #15017) has
+its name folded into the digest as a trailing `promptModifier` member, so runs that
+differ only in the modifier digest differently; with none set the serialization, and
+so every existing digest, is unchanged. `loom-daemon hyperparams` prints it.
 
 The digest covers the whole resolved vector including inherited defaults —
 two runs with identical digests ran identical tunables, even if they got
@@ -239,36 +306,16 @@ $ loom-daemon hyperparams --validate   # run the startup gate without a daemon
 ```
 
 `sources` reports, per field, which tier supplied it
-(`env | env-vector | config | legacy | default`; `env` is champion-only) —
-the first thing to check when an injected vector "didn't take".
+(`env | config | legacy | default`; `env` is champion-only) —
+the first thing to check when a value "didn't take".
 
 `--validate` runs the same strict gate daemon startup enforces (unknown
-keys, types, ranges, crossed backoff pair, unparseable vector) against a
+keys, types, ranges, crossed backoff pair) against a
 workspace **without booting one** — a config lint for a proposed
-`.loom/config.json` edit or `$LOOM_HYPERPARAMS` vector. Exit 0 and
+`.loom/config.json` edit. Exit 0 and
 `hyperparams: OK` when valid; non-zero naming every offending path
 otherwise. Combine with `--json` for a machine-readable violations array
 (#9768).
-
-## Optimizer recipe (CMA-ES)
-
-```bash
-# 1. Baseline
-digest=$(loom-daemon hyperparams --json | jq -r .digest)
-
-# 2. Sample a candidate vector and run the fleet under it
-export LOOM_HYPERPARAMS='{"dispatch.maxConcurrent": 5, "rework.buildBackoffHigh": 55}'
-restart-daemon                        # startup validates; invalid samples fail fast
-
-# 3. Confirm the injection took
-loom-daemon hyperparams --json | jq '.sources["dispatch.maxConcurrent"]'  # env-vector
-
-# 4. Attribute outcomes by digest: every span of the run carries
-#    loom.hyperparams.digest — group cycle-time / token-efficiency metrics on it.
-```
-
-Invalid samples abort startup with the offending path named — treat a
-non-booting daemon as an infeasible point, not a crash.
 
 ## Merge-queue mode: enablement prerequisites and rollback
 

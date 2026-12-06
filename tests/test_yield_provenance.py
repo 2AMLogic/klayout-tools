@@ -9,9 +9,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 
+from klayout_tools import yield_analysis
 from klayout_tools.cli import main
 from klayout_tools.yield_analysis import YieldError, derive_sample_set, run_yield
 
@@ -36,7 +38,7 @@ def _normal_grid(n, mu, sigma):
     return [mu + sigma * _norm_ppf((i - 0.5) / n) for i in range(1, n + 1)]
 
 
-def _sim_report(tmp_path, values, limits=None):
+def _sim_report(tmp_path, values, limits=None, provenance=None):
     corners = [
         {
             "corner_id": f"tt/1.800V/27C/mc{i}",
@@ -54,6 +56,8 @@ def _sim_report(tmp_path, values, limits=None):
         "measurements": [{"name": "vref", "unit": "V", "limits": limits or {}}],
         "corners": corners,
     }
+    if provenance is not None:
+        report["provenance"] = provenance
     path = tmp_path / "sim.json"
     path.write_text(json.dumps(report))
     return str(path)
@@ -96,6 +100,7 @@ def _derivation_inputs(tmp_path):
 
 _PROVENANCE = {
     "seed": 0,
+    "request_seeds": {"tt": 101, "ss": 102},
     "rng": "ngspice-sobol",
     "draws_per_population": 300,
     "common_random_numbers": True,
@@ -141,6 +146,16 @@ def test_empty_corner_matrix_is_accepted(tmp_path):
 
 
 @requires_native
+@pytest.mark.parametrize("request_seeds", [{"tt": 101, "ss": 102}, {}])
+def test_sim_report_echoes_request_seeds_without_base_seed(tmp_path, request_seeds):
+    provenance = {"request_seeds": request_seeds}
+    path = _sim_report(
+        tmp_path, _normal_grid(300, 1.2, 0.01), {"min": 1.1}, provenance=provenance
+    )
+    assert run_yield(path)["source"]["provenance"] == provenance
+
+
+@requires_native
 def test_spec_row_in_limits_file_wins_and_is_echoed(tmp_path):
     limits = tmp_path / "limits.json"
     limits.write_text(
@@ -148,6 +163,56 @@ def test_spec_row_in_limits_file_wins_and_is_echoed(tmp_path):
     )
     report = run_yield(_prov_doc(tmp_path, spec_row="ROW-A"), limits_path=str(limits))
     assert report["measurements"][0]["spec_row"] == "ROW-B"
+
+
+def test_spec_rows_round_trip_by_name_across_native_call(tmp_path, monkeypatch):
+    samples = tmp_path / "samples.json"
+    samples.write_text(
+        json.dumps(
+            {
+                "provenance": {"seed": 17},
+                "measurements": [
+                    {"name": "vref", "samples": [1.2], "spec_row": "OLD"},
+                    {"name": "iq", "samples": [4], "limits": {"max": 5}},
+                    {"name": "unbounded", "samples": [2], "spec_row": "UNUSED"},
+                ],
+            }
+        )
+    )
+    limits = tmp_path / "limits.json"
+    limits.write_text(
+        json.dumps({"measurements": {"vref": {"min": 1.1, "spec_row": "VREF-1"}}})
+    )
+
+    def analyze(request_json):
+        entries = json.loads(request_json)["measurements"]
+        assert [(e["name"], e["limits"]) for e in entries] == [
+            ("vref", {"min": 1.1}),
+            ("iq", {"max": 5}),
+        ]
+        assert all("spec_row" not in entry for entry in entries)
+        # Return the measurements in reverse order to detect positional matching.
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "measurements": [{"name": "iq"}, {"name": "vref"}],
+                "warnings": ["native warning"],
+            }
+        )
+
+    native = SimpleNamespace(analyze_yield_json=analyze)
+    monkeypatch.setattr(yield_analysis, "_load_native", lambda: native)
+    report = run_yield(str(samples), limits_path=str(limits))
+
+    assert report["measurements"] == [
+        {"name": "iq", "spec_row": None},
+        {"name": "vref", "spec_row": "VREF-1"},
+    ]
+    assert report["source"]["provenance"] == {"seed": 17}
+    assert report["source"]["sample_count"] == 2
+    skipped, native_warning = report["warnings"]
+    assert "unbounded" in skipped
+    assert native_warning == "native warning"
 
 
 @requires_native
@@ -218,6 +283,20 @@ def test_malformed_provenance_exits_1_with_json_envelope(tmp_path, capsys):
     assert error["schema_version"] == 1
     assert error["error"]["command"] == "yield"
     assert "provenance.seed must be an integer" in error["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "bad", ["abc", [], None, {"tt": "x"}, {"tt": 1.5}, {"tt": True}]
+)
+def test_malformed_request_seeds_exit_1_with_json_envelope(tmp_path, capsys, bad):
+    path = _prov_doc(tmp_path, {"request_seeds": bad})
+    assert main(["yield", path, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)
+    assert error["schema_version"] == 1
+    assert error["error"]["command"] == "yield"
+    assert "provenance.request_seeds" in error["error"]["message"]
 
 
 def test_non_string_spec_row_is_a_yield_error(tmp_path):

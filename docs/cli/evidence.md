@@ -75,7 +75,7 @@ klt evidence lint [ROOT] [--base REF] [--schema FILE.json]
 | Append-only: `git diff --name-status REF...HEAD` — any status but `A` under the evidence dir (`HEAD` pointer files exempt). `--base` defaults to `origin/main` | `append_only_violation` |
 | Supersession: targets exist, share `<block>/<scope>`, no forks, no cycles, a second record for a scope must supersede; `HEAD` file names an unsuperseded record | `supersedes_missing_target`, `supersedes_scope_mismatch`, `supersession_fork`, `supersession_cycle`, `supersedes_omitted`, `head_mismatch` |
 | Sidecar: files named by `artifacts.corners[]` exist; an optional `deck_sha256` / `log_sha256` must match | `sidecar_missing`, `sidecar_hash_mismatch` |
-| Verdict: `result.status` is re-derived from the embedded corners with `klt sim`'s own grading rule (`sim._grade_corners`); pex records are not re-derived | `verdict_mismatch` |
+| Verdict: `result.status` is re-derived from the embedded corners with `klt sim`'s own grading rule (`sim.grade_corners`); pex records are not re-derived | `verdict_mismatch` |
 | Repo schema (`--schema`) | `schema_violation` |
 
 `--schema FILE.json` is flat and declarative (no code hooks):
@@ -250,7 +250,13 @@ full shared list is `docs/json-contract.md` "Run-specific fields") and, for
 the kinds that have one, the kind's canonicalizer (bookkeeping keys dropped
 by name *at every depth* — `run_id`, `script_path`, `blackbox_path`,
 `engine_logs`, `elapsed_s`, … — plus `extract`'s `net_id` strip and
-anonymous-`$N` net renaming). Verdict-bearing fields are untouched.
+anonymous-`$N` net renaming). For LVS reports with `provenance.input.role`
+set to `layout`, anonymous device handles in `device.parameter_tolerated` and
+`device.parameter_excluded` entries become the JSON object `{"anonymous": true}`
+(issue #8736). The view sorts these disclosures by their remaining content
+within each category and retains duplicates. Names such as `$01` and `$２`
+and explicit SPICE netlist names such as `\$17` remain strings.
+Verdict-bearing fields are untouched.
 
 Guarantees:
 

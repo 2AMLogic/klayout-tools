@@ -75,21 +75,6 @@ def known_deck_names() -> list[str]:
     return sorted({str(entry.get("deck")) for entry in entries})
 
 
-def _recorded_deck_hashes() -> dict[str, str] | None:
-    """``_build_info.DECK_HASHES`` as recorded by ``hatch_build.py`` at build
-    time, ``{}`` when this install carries a ``_build_info`` record without
-    usable deck hashes (built before issue #2451), or ``None`` when there is
-    no ``_build_info`` at all (an editable/source install, probed live)."""
-    try:
-        from .. import _build_info  # type: ignore[attr-defined]
-    except ImportError:
-        return None
-    recorded = getattr(_build_info, "DECK_HASHES", None)
-    if not isinstance(recorded, dict):
-        return {}
-    return {str(k): v for k, v in recorded.items() if isinstance(v, str)}
-
-
 def _drc_deck_path(name: str) -> str | None:
     """Path of ``<name>.drc`` beside the deck modules (issue #3826), or
     ``None`` for a deck that ships no standalone KLayout DRC deck file."""
@@ -127,7 +112,7 @@ def _self_release_entries(content_hash: str, deck: str | None) -> list[dict[str,
         ident = build_identity.identity()
         if ident.get("is_release") is not True:
             return []
-        recorded = _recorded_deck_hashes()
+        recorded = build_identity.recorded_deck_hashes()
         matches: list[dict[str, Any]] = []
         for name in deck_names():
             if deck is not None and name != deck:
@@ -335,13 +320,13 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
       ``provenance.deck.content_hash``), or ``None`` if the deck's source
       file can't be hashed.
     - ``device_classes`` -- the device-class roles this deck is structurally
-      capable of recognising (``ExtractionDeck.device_classes``), e.g.
-      whether ``diode_nd2ps_06v0``/``diode_pd2nw_06v0`` are wired up at all --
+      capable of recognising (``ExtractionDeck.device_classes``) --
       independent of whether any given layout actually contains one.
-    - ``provides`` -- which capabilities this deck supplies (issue #3783),
-      any of ``curated_drc`` (``klt drc --deck`` / ``klt deck rules``),
-      ``klayout_drc`` (a shipped KLayout DRC script run via ``--engine
-      klayout --deck-file``) and ``extraction``.
+    - ``provides`` -- which capabilities this deck supplies (issue #3783):
+      ``curated_drc`` (``klt drc --deck``/``klt deck rules``),
+      ``klayout_drc`` (a shipped KLayout DRC script) and ``extraction``.
+    - ``enforced_rule_count`` -- rules the deck's curated DRC rule table
+      enforces (issue #5843); ``None`` for a deck with no table (``asap7``).
     - ``released`` -- the same tri-state signal as
       ``provenance.deck.released`` (:func:`is_deck_hash_released`): ``True``
       when this exact content hash shipped in a tagged release, ``False``
@@ -363,10 +348,8 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
       release}`` with the same semantics as the fields of the same name;
       ``path_kind`` is ``"packaged"`` (the file inside this install).
     """
-    # Imported lazily, not at module scope: `_provenance` itself imports
-    # `is_deck_hash_released` from this module, so a module-level import here
-    # would be a circular import (this module would be mid-initialization the
-    # first time anything imports `_provenance` first).
+    # Lazy imports: `_provenance` imports `is_deck_hash_released` from this
+    # module, so a module-level import here would be circular.
     from .._provenance import sha256_file
     from . import (
         UnknownExtractionDeckError,
@@ -376,6 +359,7 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
         get_unmodeled_rules,
         known_extraction_deck_names,
     )
+    from .enforced_rules import enforced_rule_count
 
     names = [name] if name is not None else list(known_extraction_deck_names())
 
@@ -394,6 +378,7 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
             "content_hash": content_hash,
             "device_classes": list(deck.device_classes),
             "provides": deck_provides(deck_name),
+            "enforced_rule_count": enforced_rule_count(deck_name),
             "released": released,
             "release": release,
             "unmodeled_rules": get_unmodeled_rules(deck_name),
@@ -699,12 +684,10 @@ def _terminal_entry(
 ) -> dict[str, Any]:
     """One terminal of a device class, in :func:`deck_devices`' shape.
 
-    ``relation`` is the terminal's
-    :class:`~klayout_tools.decks.TerminalRelation` (issue #2863) -- reported
-    as ``{"source", "op", "extents"}`` so two entries differing only in a
-    relation project differently -- or ``None`` (``null``) for a terminal
-    defined by its static layer/``requires``/``excludes`` alone, which is
-    every terminal of every non-bipolar class.
+    ``relation`` (issue #2863) is the terminal's
+    :class:`~klayout_tools.decks.TerminalRelation`, reported as ``{"source",
+    "op", "extents"}``, or ``None`` for a terminal defined by its static
+    layer/``requires``/``excludes`` alone (every non-bipolar terminal).
     """
     return {
         "name": name,
@@ -817,6 +800,21 @@ def _provenance_entry(provenance: Any) -> dict[str, Any] | None:
     }
 
 
+def _resistor_terminals(
+    resistor: Any, names: dict[tuple[int, int], str]
+) -> list[dict[str, Any]]:
+    """Resistor terminals; ``anode_marker`` (#4312) adds a third, ``anode``."""
+    body = (resistor.body, resistor.requires, resistor.excludes)
+    terminals = [
+        _terminal_entry("body", *body, names),
+        _terminal_entry("terminal", resistor.terminal, (), (), names),
+    ]
+    if resistor.anode_marker is not None:
+        marker = resistor.anode_marker
+        terminals.append(_terminal_entry("anode", marker, (), (), names))
+    return terminals
+
+
 def _project_device_classes(
     deck: Any, layer_names: dict[tuple[int, int], str]
 ) -> list[dict[str, Any]]:
@@ -832,11 +830,9 @@ def _project_device_classes(
     # MOS. Markerless by construction: recognition is the deck's own
     # active/poly/nwell stack, split by which side of the well the active
     # island sits on (see `ExtractionDeck`'s docstring). Reported anyway --
-    # "this class needs no marker" is exactly the fact a caller comparing
-    # against a marker-gated class needs to see, and the `nwell`
-    # require/exclude asymmetry is what tells NMOS from PMOS (so `pfet`
-    # reports `predicate_gated: true` on `nwell`, which is the literal
-    # truth: a PMOS is not recognised outside the well).
+    # "this class needs no marker" is a fact a caller comparing against a
+    # marker-gated class needs to see, and the `nwell` require/exclude
+    # asymmetry tells NMOS from PMOS (`pfet` is `predicate_gated` on `nwell`).
     for class_name, in_well in ((deck.nfet_class, False), (deck.pfet_class, True)):
         entries.append(
             _device_class_entry(
@@ -993,22 +989,11 @@ def _project_device_classes(
                 name=resistor.name,
                 kind="resistor",
                 marker=resistor.marker,
-                terminals=[
-                    _terminal_entry(
-                        "body",
-                        resistor.body,
-                        resistor.requires,
-                        resistor.excludes,
-                        layer_names,
-                    ),
-                    _terminal_entry("terminal", resistor.terminal, (), (), layer_names),
-                ],
+                terminals=_resistor_terminals(resistor, layer_names),
                 layer_names=layer_names,
                 provenance=resistor.provenance,
-                # Issue #2679: how `body` relates to `marker`. Under
-                # "abutting_heads" the `requires`/`excludes` above narrow
-                # the *marker* region (the resistive body itself), and the
-                # `body` layer only has to abut it as two separate heads.
+                # Issue #2679: how `body` relates to `marker` ("abutting_heads":
+                # the marker is the body; `body` is only the two heads).
                 extra={"topology": resistor.topology},
             )
         )
@@ -1083,24 +1068,23 @@ def _project_rule(
 
 
 def _rule_layers(rule: DrcRule, layer_names: dict[tuple[int, int], str]) -> list[str]:
-    """The drawn layer name(s) a rule reads, in ``layer``/``other_layer``
-    order -- the deck's published name when it has one, else the raw
-    ``"<layer>/<datatype>"`` pair so the entry is never empty."""
-    return [
-        layer_names.get(pair) or f"{pair[0]}/{pair[1]}" for pair in _rule_pairs(rule)
-    ]
+    """Names of drawn operands in order, falling back to layer/datatype pairs."""
+    return [layer_names.get((n, d)) or f"{n}/{d}" for n, d in _rule_pairs(rule)]
 
 
 def _rule_pairs(rule: DrcRule) -> list[tuple[int, int]]:
-    """The ``(layer, datatype)`` pair(s) a rule reads, in ``layer``/
-    ``other_layer`` order."""
+    """Rule layer pairs in operand order, followed by masks and spec inputs."""
+    from .sky130_cuts import CUT_SELECTION_LAYERS
+
     pairs = [rule.layer]
     if rule.other_layer is not None:
         pairs.append(rule.other_layer)
-    if rule.region_spec is not None:
-        pairs.extend(rule.region_spec.layers())
-    if rule.net_spec is not None:
-        pairs.extend(rule.net_spec.layers())
+    pairs.extend(rule.other_layer_subtract)
+    if rule.layer_selection:
+        pairs.extend(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
+    for spec in (rule.region_spec, rule.net_spec):
+        if spec is not None:
+            pairs.extend(spec.layers())
     return pairs
 
 
@@ -1198,7 +1182,7 @@ def _not_found_message(
     version: str | None = None,
 ) -> str:
     entries = _load_history()["entries"]
-    tags = sorted({str(e.get("git_tag")) for e in entries})
+    tags = list(dict.fromkeys(str(e.get("git_tag")) for e in entries))
     known_range = f"{tags[0]}..{tags[-1]}" if tags else "<empty>"
 
     if content_hash is not None:

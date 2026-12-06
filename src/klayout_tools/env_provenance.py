@@ -1,22 +1,9 @@
 """Committable environment provenance for evidence records (issue #1254).
 
-An evidence record (``docs/design/sim-evidence-discipline-spike.md``) is
-published, permanent, and append-only: a record that names the machine that
-produced it names it forever, in public, and cannot be scrubbed without
-breaking the record-ID/commit-SHA chain that makes the evidence checkable in
-the first place. A 2026-08 disclosure audit of the public canary repos found
-~3,937 committed records carrying three identifier classes written *by
-design* by each canary's own harness:
-
-    - PDK: volare `gf180mcuD`, open_pdks `f6eeac7`
-      (/Users/<author>/.volare/gf180mcuD, found via search_root:~/.volare)
-    - Host: macOS-26.6.1-arm64-arm-64bit-Mach-O (<hostname>)
-
--- an absolute home-directory path, the dispatch host's name, and (elsewhere)
-the author's login. This module is the reference emitter those harnesses call
-instead of collecting that themselves, so the hygiene rule stated in
-``docs/design-evidence-tiers.md`` ("Provenance hygiene in evidence records")
-has one implementation to converge on rather than N drifting copies:
+Evidence records are permanent. A 2026-08 audit found roughly 3,937 public
+canary records exposing home paths, dispatch hostnames, or logins. This module
+implements the shared emitter described in ``docs/design-evidence-tiers.md``
+("Provenance hygiene in evidence records").
 
 - **Repo-relative paths only.** :func:`repo_relative_path` reports a path
   inside the repo relative to its root, and reports a path *outside* it as
@@ -66,6 +53,7 @@ the evidence is published at all. The fix belongs at the writer.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -73,7 +61,7 @@ import socket
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from ._paths import _load_request_json
+from . import _jsongz
 from .env_provenance_scrub import scrub_payload
 from .env_provenance_walk import walk_lintable_string_fields, walk_string_fields
 
@@ -345,17 +333,15 @@ def scan_files(paths: Iterable[str]) -> dict[str, Any]:
 
     Returns ``{schema_version, status, leak_count, files[]}`` where ``status``
     is ``"clean"`` or ``"leaked"`` and each ``files[]`` entry is
-    ``{file, leaks[]}``. Raises :class:`EnvironmentProvenanceError` for a file
-    that cannot be read -- an unreadable file is an error, never a silent
-    "clean" verdict.
+    ``{file, leaks[]}``. Unreadable files raise :class:`EnvironmentProvenanceError`.
     """
     entries: list[dict[str, Any]] = []
     total = 0
     for path in paths:
         try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
+            with _jsongz.open_text(path, errors="replace") as handle:
                 text = handle.read()
-        except OSError as exc:
+        except _jsongz.READ_ERRORS as exc:
             raise EnvironmentProvenanceError(f"could not read {path}: {exc}") from exc
         leaks = find_leaks(text)
         total += len(leaks)
@@ -377,11 +363,11 @@ def scan_files(paths: Iterable[str]) -> dict[str, Any]:
 #: emitted once per :func:`lint_envelope_files` payload so a consumer reading
 #: only the JSON still gets the remedy, not just the complaint.
 ENVELOPE_LINT_RECOMMENDATION = (
-    "for a klt-produced envelope, re-run with request.portable_paths: true so "
-    "the writer rewrites absolute host paths to a committable form; otherwise "
-    "replace each with a repo-relative reference or a content hash -- an absolute "
-    "path is not reproducible on another checkout. Declare a genuinely machine-wide "
-    "PDK/tool install prefix with --allow-prefix if it must appear."
+    "for a klt lvs, klt drc or klt place-and-route envelope, re-run with "
+    "request.portable_paths: true so the writer rewrites absolute host paths to a "
+    "committable form; otherwise replace each with a repo-relative reference or a "
+    "content hash -- an absolute path is not reproducible on another checkout. Declare "
+    "a genuinely machine-wide PDK/tool prefix with --allow-prefix if it must appear."
 )
 
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
@@ -449,7 +435,7 @@ def _is_allowed_prefix(match: str, allow_prefixes: tuple[str, ...]) -> bool:
     return False
 
 
-def _absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
+def absolute_paths_in(text: str, allow_prefixes: tuple[str, ...]) -> list[str]:
     """Every absolute host path in ``text`` not covered by ``allow_prefixes``,
     in order of appearance (empty list when clean).
 
@@ -501,7 +487,7 @@ def find_absolute_path_fields(
     prefixes = tuple(allow_prefixes)
     findings: list[dict[str, Any]] = []
     for field, text in walk_lintable_string_fields(payload):
-        for match in _absolute_paths_in(text, prefixes):
+        for match in absolute_paths_in(text, prefixes):
             findings.append({"field": field, "match": match})
     return findings
 
@@ -539,7 +525,21 @@ def lint_envelope_files(
 
 
 def _load_json_envelope(path: str) -> Any:
-    return _load_request_json(path, EnvironmentProvenanceError)
+    try:
+        with _jsongz.open_text(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError as exc:
+        raise EnvironmentProvenanceError(f"file not found: {path}") from exc
+    except IsADirectoryError as exc:
+        raise EnvironmentProvenanceError(f"not a file: {path}") from exc
+    except _jsongz.READ_ERRORS as exc:
+        raise EnvironmentProvenanceError(
+            f"could not read request '{path}': {exc}"
+        ) from exc
+    except ValueError as exc:
+        raise EnvironmentProvenanceError(
+            f"request '{path}' is not valid JSON: {exc}"
+        ) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -602,6 +602,8 @@ def environment_provenance(
     contains any local identifier or home-shaped path -- the mechanism that
     makes the hygiene rule enforceable rather than merely documented.
     """
+    from ._provenance import klayout_version, klt_version
+
     if repo_root is None:
         repo_root = find_repo_root()
 
@@ -619,28 +621,16 @@ def environment_provenance(
             "machine": platform.machine() or None,
         },
         "python_version": platform.python_version(),
-        "klt_version": _klt_version(),
-        "klayout_version": _klayout_version(),
+        "klt_version": klt_version(),
+        "klayout_version": klayout_version(),
         "paths": normalised_paths,
     }
 
-    _assert_no_leaks(report)
+    assert_no_leaks(report)
     return report
 
 
-def _klt_version() -> str | None:
-    from ._provenance import _klt_version as resolve
-
-    return resolve()
-
-
-def _klayout_version() -> str | None:
-    from ._provenance import _klayout_version as resolve
-
-    return resolve()
-
-
-def _assert_no_leaks(report: Mapping[str, Any]) -> None:
+def assert_no_leaks(report: Mapping[str, Any]) -> None:
     identifiers = _local_identifiers()
     # Unlike the old ``_string_values`` walk, ``walk_string_fields`` skips
     # non-``str`` keys; safe here (JSON keys are strings, docs/json-contract.md).

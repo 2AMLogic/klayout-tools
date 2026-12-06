@@ -205,23 +205,36 @@ def test_build_deck_places_data_edge_relative_to_clock():
     assert stop > 0
 
 
-def test_liberty_writer_renders_setup_and_hold_groups():
-    table = liberty_writer.Table2D((0.02, 0.24), (0.02, 0.24), ((0.1, 0.2), (0.3, 0.4)))
-    arc = liberty_writer.ConstraintArc("CLK", "setup_rising", table, table)
+def _library_with_constraint(arc):
     pin = liberty_writer.Pin("D", "input", capacitance_pf=0.002, constraints=(arc,))
+    table = liberty_writer.Table2D((0.02,), (0.005,), ((0.1,),))
     clk_to_q = liberty_writer.TimingArc(
         "CLK", "non_unate", table, table, table, table, timing_type="rising_edge"
     )
     out = liberty_writer.Pin("Q", "output", arcs=(clk_to_q,))
-    lib = liberty_writer.Library(
+    return liberty_writer.Library(
         name="t",
         operating_conditions=liberty_writer.OperatingConditions("tt", 1.0, 25.0, 1.8),
         cells=(liberty_writer.Cell("dff", (pin, out)),),
     )
-    text = liberty_writer.render_library(lib)
+
+
+def test_liberty_writer_renders_setup_and_hold_groups():
+    table = liberty_writer.Table2D((0.02, 0.24), (0.02, 0.24), ((0.1, 0.2), (0.3, 0.4)))
+    arc = liberty_writer.ConstraintArc("CLK", "setup_rising", table, table)
+    text = liberty_writer.render_library(_library_with_constraint(arc))
     assert "timing_type : setup_rising;" in text
     assert "rise_constraint (klt_char_constraint_template)" in text
     assert "variable_1 : constrained_pin_transition;" in text
+
+
+def test_liberty_writer_refuses_a_constraint_arc_with_no_table():
+    arc = liberty_writer.ConstraintArc("CLK", "setup_rising")
+    with pytest.raises(
+        liberty_writer.LibertyWriteError,
+        match="a constraint arc needs at least one table",
+    ):
+        liberty_writer.render_library(_library_with_constraint(arc))
 
 
 @_SKIP_NO_NGSPICE

@@ -19,7 +19,7 @@ import subprocess
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract_runset, lvs_runset
+from klayout_tools import extract_runset
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_spef import ExtractError
 
@@ -119,7 +119,7 @@ def fake_klayout(monkeypatch, tmp_path):
             cmd, state["returncode"], state["stdout"], ""
         )
 
-    monkeypatch.setattr(lvs_runset.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     return state
 
 
@@ -329,8 +329,6 @@ def test_timeout(tmp_path, fake_klayout):
         _run(tmp_path, runset_timeout=0.5)
     message = str(exc.value)
     assert "did not complete within 0.5s" in message
-    # The shared launcher's hint names `klt lvs`' request field; this verb
-    # points at its own flag instead.
     assert "--runset-timeout" in message
     assert "options.runset_timeout_s" not in message
 
@@ -343,7 +341,7 @@ def test_unreadable_database(tmp_path, fake_klayout, monkeypatch):
         open(args["report"], "w").write("not a database\n")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(lvs_runset.subprocess, "run", truncated)
+    monkeypatch.setattr(subprocess, "run", truncated)
     with pytest.raises(ExtractError) as exc:
         _run(tmp_path)
     assert "could not read the runset's .lvsdb database" in str(exc.value)
@@ -467,3 +465,33 @@ def test_curated_engine_is_unchanged_by_the_new_parameters():
         )
         == []
     )
+
+
+@pytest.mark.parametrize("no_netlist", [False, True])
+def test_runset_nets_expose_terminal_identity(tmp_path, fake_klayout, no_netlist):
+    output = None if no_netlist else str(tmp_path / "extracted.spice")
+    report = _run(tmp_path, no_netlist=no_netlist, output=output)
+    assert len(report["nets"]) == 5
+    assert {net["structural_id"] for net in report["nets"]} == {
+        None,
+        "$anon<$1.s>",
+        "$anon<$1.g>",
+        "$anon<$1.d>",
+        "$anon<$1.b>",
+    }
+
+
+def test_unused_numbered_label_preserves_gate_identity(tmp_path, fake_klayout):
+    gds, deck = _inputs(tmp_path)
+    layout = kdb.Layout()
+    layout.read(gds)
+    child = layout.create_cell("LABELS")
+    child.shapes(layout.layer(24, 0)).insert(kdb.Text("$1", kdb.Trans()))
+    layout.cell("TOP").insert(kdb.CellInstArray(child.cell_index(), kdb.Trans()))
+    layout.write(gds)
+    result = run_extract(
+        gds, None, engine="klayout-runset", deck_file=deck, no_netlist=True
+    )
+    gate = next(net for net in result["nets"] if net["net_id"] == 1)
+    assert gate["device_count"] == 1
+    assert gate["structural_id"] == "$anon<$1.g>"

@@ -1,22 +1,66 @@
 name: CI
 
-# Green/red gate for every PR and every push to main: ruff lint + pytest.
+# Run ruff lint and pytest on PRs, merge groups, and pushes to main.
 # Everything here is headless — the KLayout Python module (`klayout.db` / `pya`)
 # is used in batch mode only; nothing requires the KLayout GUI.
+# Native jobs run on relevant PR and merge-group diffs, and on every main push
+# for toolchain drift (#8487). Scheduled and manual runs also select every
+# native job. The daily schedule is tracked in #8483. cli/parser.py mentions
+# the extensions only in help text, so it is outside the native path list.
+
+# A covered push skips the heavy jobs (#8483, 2026-12-01, operator-approved
+# exception to CI principles rules 3, 6, 10 and 11). The merge queue lands the
+# exact commit it tested, so 120 of 121 `push` runs on `main` (2026-12-01
+# audit) repeated a full suite that had already passed on the same SHA. The
+# `main-coverage` job asks the forge whether this SHA has a
+# `completed`/`success` `merge_group` run of THIS workflow
+# (scripts/ci-merge-group-coverage.sh, fail-closed); every job except `lint`
+# `needs:` it and skips when the answer is `covered=true`.
+#
+#   * Fail-closed. A direct push, a failed / cancelled / still-running group
+#     run, an API error, an unreadable answer, or a probe job that itself
+#     failed all run the full suite unchanged. Hence `!cancelled()` on the
+#     gated jobs: a plain `if:` implies `success()`, so a red probe would have
+#     SKIPPED the suite (rule 6: a skipped check must not read as a pass).
+#     `lint` has no `needs`/`if` at all, so it runs on every push with the
+#     live canary read the #7876 ruling relies on, ruff and the ratchets.
+#   * Rule 10 is paid by the daily `schedule` run below, which is never
+#     covered. Together with an uncovered push it is now what keeps the
+#     main-scoped caches (uv, cargo, klayout debs, tool builds) warm: a
+#     covered push skips the jobs holding them. Accepted cost: after a
+#     cache-key change (lockfile, install script, runner-image digest in the
+#     `klayout-debs` key) PRs rebuild until the next scheduled run. Caches
+#     are NOT saved from `merge_group`: GitHub scopes a cache to the ref that
+#     saved it, and a PR restores only from its own ref, its base or the
+#     default branch -- a `gh-readonly-queue/*` ref is none of those (see
+#     #2559 below).
+#   * The wall-clock budget's baseline reads `merge_group` runs for the same
+#     reason: a covered push has nothing to measure.
+#   * Skips are visible as `skipped` plus a `::notice::` naming the covering
+#     run URL (rule 6).
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
+  # Daily full run on `main` (#8483, see the header): pays the rule-10 debt
+  # the covered-push skip owes and re-saves every main-scoped cache inside
+  # GitHub's 7-day idle eviction. 06:19 UTC: off the hour (the shared
+  # scheduler is congested on it) and clear of the repo's other crons.
+  schedule:
+    - cron: "19 6 * * *"
 
 permissions:
   contents: read
 
 # PRs: one group per PR number; a newer push cancels the superseded run.
+# Each merge-group head SHA gets an independent run.
 # main: one shared group (github.ref) that never cancels a started run; the
 # default single pending slot still lets a newer merge replace a waiting run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # uv caches (issue #2559): every `astral-sh/setup-uv` step below RESTORES on any
@@ -52,6 +96,30 @@ concurrency:
 # `setup-uv` footprint across the full 5-way matrix (3.10-3.14) is ~210 MB
 # (measured 2026-10-01: 21 current entries, 833 MB total, ~40 MB each).
 jobs:
+  main-coverage:
+    name: Merge-group coverage probe
+    # Runs on every event so the other jobs can `needs:` it; only a `push`
+    # asks the forge, and the answer is fail-closed (header, #8483). Job-level
+    # permissions replace the workflow's, and the runs listing needs
+    # `actions: read`. Nothing here pushes, so the checkout keeps no credential.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.probe.outputs.covered }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did this commit already pass the merge queue?
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-merge-group-coverage.sh ci.yml
+
   lint:
     name: Lint (ruff)
     # Both ruff steps below GATE — if either is red, run
@@ -126,15 +194,16 @@ jobs:
         # scripts/check_file_size_baseline.py (issue #2766). It reads
         # file-size-baseline.json from the comparison revision to
         # identify allowed debt and caps growth at the sizes measured there.
-        # Existing oversized paths can carry forward a larger trusted entry
-        # after a shrink. Edited entries must match the candidate size. At
-        # or below the hard limit, or after deletion, remove the entry.
+        # Existing oversized paths record the exact candidate size (a #4748
+        # re-seed included) or any covering ceiling at or below the trusted
+        # entry. Remove the entry at or below the hard limit or after deletion.
         # Full policy and vendor-update path are in scripts/README.md.
         #
         # Comparison revision (see also fetch-depth: 0 on this job's
         # checkout): PRs use the merge-base with their ACTUAL target
         # branch -- the pull_request checkout is GitHub's merge result, so
-        # concurrent main changes are represented; pushes to main use the
+        # concurrent main changes are represented. Merge groups use the
+        # base SHA the combined tree was built on. Pushes to main use the
         # push's before SHA, which covers multi-commit pushes where a
         # merge-base with main itself would compare the push against
         # itself. A missing ref fails the step with fetch instructions
@@ -144,12 +213,16 @@ jobs:
         # that tree's measured content.
         env:
           PR_BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             git fetch --no-tags origin \
               "refs/heads/${PR_BASE_BRANCH}:refs/remotes/origin/${PR_BASE_BRANCH}"
             compare_rev="$(git merge-base HEAD "refs/remotes/origin/${PR_BASE_BRANCH}")"
+          elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
+            compare_rev="${MERGE_GROUP_BASE_SHA:?missing merge-group base SHA}"
+            git fetch --no-tags origin "$compare_rev"
           else
             if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
               echo "::error::push event has no usable 'before' SHA ('$PUSH_BEFORE'); cannot determine the comparison revision" >&2
@@ -179,17 +252,37 @@ jobs:
         # klayout_tools. GATES -- do not add continue-on-error.
         run: uv run --frozen --extra dev python scripts/check_import_boundaries.py
 
+      - name: Changelog fragment shape
+        # scripts/check_changelog_fragments.py (issue #7619): every pending
+        # changelog.d/*.md fragment must be a `- ` bullet carrying a `#<issue>`
+        # reference, the format changelog.d/README.md documents.
+        # scripts/release_prep.py concatenates fragments verbatim, so without
+        # this gate a bare paragraph or an unreferenced bullet would land in
+        # CHANGELOG.md untraceable. Stdlib-only; reads just changelog.d/. GATES
+        # -- do not add continue-on-error.
+        run: uv run --frozen --extra dev python scripts/check_changelog_fragments.py
+
+      - name: Docs cross-reference fragments
+        # scripts/check_docs_fragments.py (issue #8629): every relative
+        # `[x](path.md#fragment)` link under docs/ must resolve to a heading
+        # slug or an explicit <a id>/<a name> anchor in the target file. GitHub
+        # renders a dangling fragment as a normal link that just does not
+        # scroll, so a reworded heading or a deleted anchor breaks readers
+        # silently. Stdlib-only, offline (no external URLs), ~1 s over all of
+        # docs/. GATES -- do not add continue-on-error.
+        run: uv run --frozen --extra dev python scripts/check_docs_fragments.py
+
       - name: Canary manifest matches the forge
-        # `ingest-canary.py --check-manifest` (issue #4642): fails when a public
-        # 2AMLogic canary repo is missing from blocks/canaries.json, or a listed
-        # repo is no longer public. Only reads public repo names, so the
-        # read-only GITHUB_TOKEN a fork PR gets is enough. A `gh` failure is a
-        # failure (never a silent pass). Fix: `scripts/ingest-canary.py
-        # --sync-manifest`, then ingest the new entries (blocks/README.md).
-        # GATES -- do not add continue-on-error.
+        # GATES -- do not add continue-on-error. A failed forge read fails the check.
+        # The pytest matrix checks manifest invariants on every PR. Main CI and
+        # relevant PRs and merge groups also check the live inventory.
+        # Repair drift with python scripts/ingest-canary.py --sync-manifest,
+        # then ingest new entries as described in blocks/README.md.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --frozen --extra dev python scripts/ingest-canary.py --check-manifest
+          CANARY_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          CANARY_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: scripts/ci-canary-manifest.sh
 
       - name: Committed examples/ carry no absolute host paths
         # `klt env-provenance lint-envelope` (issue #2224) over every
@@ -222,24 +315,81 @@ jobs:
           git ls-files 'examples/**/*.json' \
             | xargs -r uv run --frozen --extra dev klt env-provenance lint-envelope
 
+      - name: Check prepared release notes
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.base_ref == github.event.repository.default_branch &&
+          startsWith(github.head_ref, 'release/v')
+        env:
+          RELEASE_BRANCH: ${{ github.head_ref }}
+        run: python3 -I scripts/release_prep.py refresh --version "${RELEASE_BRANCH#release/v}" --check
+
+  native-changes:
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    name: Detect native engine changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        with:
+          fetch-depth: 0
+
+      - name: Check native engines, callers and test inputs
+        id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NATIVE_PATHS: >-
+            native/ pyproject.toml uv.lock .github/workflows/ci.yml
+            scripts/native_source_fingerprint.py
+            scripts/mom_nec_reference.py scripts/mom_pypeec_reference.py
+            scripts/install-fastcap.sh scripts/_install_common.sh
+            scripts/patches/fastcap-2.0-modern-toolchain.patch
+            src/klayout_tools/_native.py src/klayout_tools/mom.py
+            src/klayout_tools/yield_analysis.py src/klayout_tools/yield_base.py
+            src/klayout_tools/yield_csv_control.py src/klayout_tools/yield_readers.py
+            src/klayout_tools/yield_samples.py src/klayout_tools/yield_sensitivity.py
+            src/klayout_tools/sta.py src/klayout_tools/post_route_sta.py
+            src/klayout_tools/synthesize.py src/klayout_tools/characterize.py
+            src/klayout_tools/extract.py src/klayout_tools/cli/parsers/extract.py
+            src/klayout_tools/techmap.py src/klayout_tools/cli/techmap_cmd.py
+            src/klayout_tools/wave.py src/klayout_tools/cli/wave_cmd.py
+            tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
+            tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
+            tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
+            tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
+            tests/test_mom_pypeec_cross_validation.py tests/test_sta.py tests/test_sta_corpus.py
+            tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
+            tests/test_yield_provenance.py tests/test_yield_csv_control.py tests/test_design_centering.py
+        run: |
+          changed=true
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group)
+              read -r -a paths <<< "$NATIVE_PATHS"
+              range="$BASE..$HEAD"
+              if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+                range="$BASE...$HEAD"
+              fi
+              # An empty endpoint defaults to HEAD in Git's range syntax.
+              # Only an explicit, readable, unchanged range may skip the jobs.
+              if [[ -n "$BASE" && -n "$HEAD" ]] && git diff --quiet --no-ext-diff "$range" -- "${paths[@]}"; then
+                changed=false
+              fi
+              ;;
+          esac
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
   native:
     name: ${{ matrix.job_name }}
-    # `native/mom/` (issue #718), `native/congestion/` (issue #785, Epic
-    # #700 Phase 1 §3.6) and `native/yield/` (issue #816, Phase 1a of the
-    # statistical/yield epic #710) are this repo's first three Rust
-    # components -- the `klt_mom_native`/`klt_congestion_native`/
-    # `klt_yield_native` pyo3 extensions behind `klt mom`/the congestion
-    # pre-check research spike/`klt yield`. Each crate's numerics have their
-    # own `cargo test` suite the Python job never exercises, so this job
-    # exists: fmt + clippy + unit tests, plus a real end-to-end run through
-    # the built extension. One matrix leg per crate (issue #929) collapses
-    # what used to be three structurally-identical `native`/
-    # `native-congestion`/`native-yield` jobs into a single parameterized
-    # job -- `${{ matrix.job_name }}` above preserves each leg's original,
-    # separately-attributable check name in the GitHub checks UI (GitHub
-    # names each matrix run's check after the job's `name:` with its
-    # already-interpolated matrix values, so branch-protection required
-    # status checks configured against the old three names keep matching).
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
+    # Each pyo3 extension has its own Rust tests and end-to-end Python tests.
+    # Keep the check names stable for branch protection when changing this matrix.
     #
     # `native/legalize/` and `native/statime/` are intentionally NOT in this
     # matrix -- `native/statime/` has its own pyo3-extension job below
@@ -257,10 +407,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
-      # fail-fast: false so e.g. a congestion regression doesn't cancel the
-      # in-flight mom/yield legs -- matches this repo's other multi-leg
-      # matrix (`test` below) and preserves the old three-independent-jobs
-      # behavior, where one job's failure never touched the others.
+      # Report both crates independently if one fails.
       fail-fast: false
       matrix:
         include:
@@ -274,8 +421,7 @@ jobs:
             # criterion that the rate be *reported*, not only asserted)
             # lands in this leg's log on a green run too, matching how the
             # Python step already does this for
-            # tests/test_mom_validation.py's convergence tables. Neither
-            # congestion nor yield need this.
+            # tests/test_mom_validation.py's convergence tables.
             cargo_test_args: "-- --nocapture"
             # tests/test_mom_ports_validation.py (issue #894, Phase 2b),
             # tests/test_mom_peec_validation.py (issue #797), and
@@ -294,28 +440,22 @@ jobs:
               tests/test_mom_fullwave_validation.py
             extension_module: klt_mom_native
             no_skip_message: "klt_mom_native did not install -- tests/test_mom.py would have skipped"
-          - crate: congestion
-            job_name: Native engines (Rust) — congestion pre-check
-            dir: native/congestion
-            group: congestion
-            timeout_minutes: 20
-            cargo_test_args: ""
-            test_paths: tests/test_congestion.py
-            extension_module: klt_congestion_native
-            no_skip_message: "klt_congestion_native did not install -- tests/test_congestion.py would have skipped"
           - crate: yield
             job_name: Native engines (Rust) — yield statistics
             dir: native/yield
             group: yield
             timeout_minutes: 20
             cargo_test_args: ""
-            # All three files share this one crate (issue #923, Phase 3 of the
-            # statistical/yield epic #710, added `klt yield-sensitivity` to
-            # the same `klt_yield_native` extension `klt yield` uses; issue
-            # #2675 added the `klt yield-campaign` native end-to-end tests).
-            test_paths: tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
+            # These suites consume native yield results, including the fleet signoff case.
+            test_paths: >-
+              tests/test_yield.py tests/test_yield_campaign.py
+              tests/test_yield_sensitivity.py tests/test_yield_provenance.py
+              tests/test_yield_csv_control.py tests/test_design_centering.py
+              tests/test_signoff.py::test_fleet_tier_verdict_changes_once_real_yield_evidence_is_bound
             extension_module: klt_yield_native
-            no_skip_message: "klt_yield_native did not install -- tests/test_yield.py's, tests/test_yield_campaign.py's and tests/test_yield_sensitivity.py's statistics tiers would have skipped"
+            no_skip_message: >-
+              klt_yield_native did not install -- native yield, campaign, sensitivity,
+              provenance, CSV control, design-centering and fleet-tier signoff tests would have skipped
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -384,7 +524,7 @@ jobs:
         # other wheel in the environment still comes from the cache and the
         # step stays fast. The crate name matches
         # pyproject.toml's [tool.uv.sources] keys: klt-mom-native,
-        # klt-congestion-native, klt-yield-native.
+        # klt-yield-native.
         #
         # The freshness gate below is what keeps that flag honest -- see
         # docs/design/native-extension-freshness.md.
@@ -446,9 +586,7 @@ jobs:
         # extra's own pyproject.toml comment for the marker), so this step
         # runs after the klt_mom_native checks above rather than folded into
         # the same `uv sync` line, keeping the two dependency surfaces easy
-        # to attribute independently on a failure. mom-only (issue #929's
-        # matrix has no equivalent for congestion/yield): guarded so it does
-        # not run on those legs.
+        # to attribute independently on a failure. Only the mom leg uses this oracle.
         #
         # No --reinstall-package here on purpose: klt-mom-native is already
         # installed from this checkout (and gated on above), and this sync
@@ -516,7 +654,7 @@ jobs:
         shell: bash
         run: |
           uv run --frozen --extra dev --group mom \
-            pytest tests/test_mom_capacitance_oracle.py -v --capture=tee-sys \
+            pytest tests/test_mom_capacitance_oracle.py -vv --capture=tee-sys \
             | tee pytest-fastcap-oracle.log
 
       - name: Assert the FastCap cross-check actually ran (no silent skip)
@@ -554,7 +692,7 @@ jobs:
         # scripts/mom_pypeec_reference.py, always invoked as its own
         # subprocess; and it lives in its own extra so a failure here
         # attributes to exactly one oracle. mom-only (guarded so it does not
-        # run on the congestion/yield legs).
+        # run on the yield leg).
         #
         # timeout-minutes (the per-step discipline issues #1204/#1219
         # established for every external-tool install step): pypeec's
@@ -577,7 +715,7 @@ jobs:
         run: |
           uv sync --locked --extra dev --group mom --extra mom-pypeec-cross-validation
           uv run --frozen --extra dev --group mom --extra mom-pypeec-cross-validation \
-            pytest tests/test_mom_pypeec_cross_validation.py -v --capture=tee-sys \
+            pytest tests/test_mom_pypeec_cross_validation.py -vv --capture=tee-sys \
             | tee pytest-pypeec-oracle.log
 
       - name: Assert the PyPEEC cross-validation test actually ran (no silent skip)
@@ -607,12 +745,14 @@ jobs:
 
   native-statime:
     name: Native engines (Rust) — static timing
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/statime/` (issue #809, Epic #704 Phase 1c) shipped as a plain
     # `cargo build`/`cargo test` spike binary with no CI job at all -- issue
     # #925 (Epic #704 Phase 3) promoted it to the `klt_statime_native` pyo3
     # extension backing `klt synthesize`'s additive `sta` critical-path
     # field, so it gets its own job here, per the one-job-per-native-engine
-    # precedent `native`/`native-congestion`/`native-yield` set above. The
+    # convention used for mom and yield above. The
     # crate still builds its standalone `klt-statime` CLI binary from the
     # same source -- `cargo test`/`clippy` below cover both targets
     # (`--all-targets`).
@@ -648,13 +788,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo test
-        # The engine's own unit tests (liberty tokenizer, netlist parser,
-        # timing-graph propagation). Issue #925 integrated this crate
-        # without touching its numerics, so these must keep passing
-        # unmodified. NLDM bilinear-interpolation coverage moved to
-        # `native/nldm-interp`'s own `cargo test` (issue #2272, the
-        # `native-techmap` job below) when this crate's `nldm.rs` became a
-        # thin re-export of that shared crate.
+        # Exercises timing extraction, the netlist parser, and timing propagation.
+        # The native-techmap job also runs the shared Liberty and NLDM crate tests.
         run: cargo test
 
       - name: Set up uv
@@ -705,7 +840,7 @@ jobs:
         working-directory: .
         run: |
           uv run --frozen --extra dev --group statime pytest \
-            tests/test_sta.py tests/test_sta_corpus.py \
+            tests/test_sta.py tests/test_sta_corpus.py native/statime/tests/ \
             -v --capture=tee-sys
 
       - name: Smoke-test the pyo3 boundary end to end
@@ -731,6 +866,8 @@ jobs:
 
   native-techmap:
     name: Native engines (Rust) — technology mapping
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/techmap/` (issue #874, Epic #704 Phase 2b) is a plain `cargo
     # build`/`cargo test` binary crate -- no `pyo3` extension, following
     # `native/legalize/`'s own precedent (`native/statime/` followed it too
@@ -814,8 +951,22 @@ jobs:
         working-directory: native/nldm-interp
         run: cargo test
 
+      - name: cargo fmt --check (liberty-parse)
+        working-directory: native/liberty-parse
+        run: cargo fmt --check
+
+      - name: cargo clippy (liberty-parse)
+        working-directory: native/liberty-parse
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test (liberty-parse)
+        working-directory: native/liberty-parse
+        run: cargo test
+
   native-wave:
     name: Native engines (Rust) — waveform build/query
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/wave/` (issues #1599/#1600, Epic #1585 Phases 2a/2b) is a
     # plain `cargo build`/`cargo test` binary crate -- no `pyo3` extension
     # -- following `native/techmap/`'s and `native/statime/`'s own
@@ -860,6 +1011,8 @@ jobs:
 
   signoff-example:
     name: examples/signoff round-trip
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `examples/signoff/drc.json` / `lvs.json` are real `klt drc` / `klt lvs`
     # envelopes -- the evidence `examples/signoff/manifest.json` cites. Nothing
     # regenerated them when those verbs changed, so they drifted a long way
@@ -902,6 +1055,8 @@ jobs:
 
   site:
     name: site/ (tsc + vitest)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `site/` is a self-contained Vite + React project (site/README.md) --
     # its own package.json, not part of the Python/Rust toolchains above.
     # Before this job, no CI job ran its vitest suite or `tsc -b` type
@@ -920,21 +1075,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Full history so the diff below can compare against the PR base
-          # / pre-push commit -- the default shallow (depth-1) checkout
-          # only has the tip commit.
+          # The diff needs the PR base, merge-group base, or pre-push commit.
           fetch-depth: 0
 
       - name: Check for site/** changes
         id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-            HEAD="${{ github.event.pull_request.head.sha }}"
-          else
-            BASE="${{ github.event.before }}"
-            HEAD="${{ github.sha }}"
-          fi
           # Fall back to "changed" if BASE is unavailable/unknown (e.g. a
           # force-pushed branch's `before` predates this shallow-turned-full
           # clone's history) rather than silently skipping the job.
@@ -973,6 +1122,8 @@ jobs:
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # GitHub-hosted (free on a public repo). These heavy legs ran on
     # Blacksmith autoscaled runners from 2026-09-24 (#2214) until the
     # 2026-09-30 org-wide Blacksmith outage; the operator then moved every
@@ -1002,10 +1153,10 @@ jobs:
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
-        # #2593). Each new leg costs a real ~370-420s of CI compute against
-        # .github/ci-wall-clock-budget.json's total, so add one deliberately:
-        # a leg per interpreter this package actually claims to support, not
-        # one per interpreter that exists.
+        # #2593). On 2026-12-01 the five serial jobs took 33–45 minutes
+        # including setup (run 46760128847). The 3.14 job with file-level
+        # xdist took 21 minutes in the next merge group (run 46760189277).
+        # Add a leg when the package commits to supporting another interpreter.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1358,7 +1509,7 @@ jobs:
         # rustup-managed stable Rust already (see the `native` job's own
         # comment above), so no toolchain-install step is needed. Rebuilt
         # once per matrix entry (this job has no dedicated single-crate
-        # job the way `native-mom`/`native-congestion`/`native-yield` do,
+        # job the way the mom and yield crates do,
         # since `klt-techmap` has no `pyo3` extension surface to build);
         # the cache step above keeps a warm-cache rebuild fast.
         run: cargo build --manifest-path native/techmap/Cargo.toml
@@ -1424,41 +1575,42 @@ jobs:
         # pinning/echo tests (issue #423 AC #4) -- including that two runs of
         # the same seeded request reproduce identical `tests[]` content.
         #
-        # Report-only coverage (issue #3223): COV_ARGS is non-empty on the
-        # 3.12 leg only (one leg, to respect the wall-clock budget), where it
-        # adds --cov and a JSON report that the two steps below publish.
-        # No --cov-fail-under: measure first, ratchet in a follow-up. Config
-        # lives in pyproject.toml's [tool.coverage.*]; see
+        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 leg only
+        # (one leg, to respect the wall-clock budget), and only on merge_group
+        # and push-to-main runs -- not on pull_request (issue #8489: --cov made
+        # this the slowest leg of every PR push). It adds --cov and a JSON
+        # report that the three steps below publish and gate. A PR run writes
+        # no coverage.json, so those steps skip, and a floor breach surfaces in
+        # the merge queue (the group is ejected), not on the PR. Config lives
+        # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
-        run: uv run --frozen --extra dev --extra functional-verification pytest $COV_ARGS
+        run: |
+          read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
+          uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
+          # Use that scheduling on the other four Python versions as well.
+          XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
-      - name: Assert the sv2v reproducibility tests ran (no silent skip)
-        # Issue #5956: before the pinned sv2v steps above,
-        # tests/test_synthesize_netlist_normalize.py's two `_needs_sv2v`
-        # tests skipped on every CI leg, so issue #5594's AC2/AC4 were
-        # host-only. Same no-silent-skip posture as the `test-numerical`
-        # job's cross-check assert (issue #2276): this job provisions
-        # sv2v, Yosys and the sky130 liberty, so a skip in that file is a
-        # red, never a green lie. Runs the file explicitly with -rs on
-        # one leg (3.12, the leg that already carries the coverage extra)
-        # so any skip is named in this step's own log block -- that log
-        # line is also the AC1 "tests ran, 0 skipped" evidence.
+      - name: Assert the real sv2v synthesis tests ran (no silent skip)
+        # The real frontend must run on the provisioned sv2v/Yosys/sky130
+        # worker. Include the CLI evidence for the unpacked-array case
+        # (#4277) alongside the netlist reproducibility cases (#5956).
         if: matrix.python-version == '3.12'
         run: |
           set -o pipefail
           sv2v --version
           uv run --frozen --extra dev --extra functional-verification pytest \
-            tests/test_synthesize_netlist_normalize.py -rs \
+            tests/test_synthesize_netlist_normalize.py tests/test_synthesize_sv2v_ports.py -rPs \
             | tee /tmp/sv2v-normalize-pytest.log
           summary="$(tail -n 1 /tmp/sv2v-normalize-pytest.log)"
           echo "pytest summary: $summary"
           if echo "$summary" | grep -q 'skipped'; then
-            echo "::error::test_synthesize_netlist_normalize.py reported skips -- sv2v/Yosys/sky130 liberty are all provisioned in this job, so a skip here is a bug (issue #5956: this file's real-sv2v tests must RUN, never skip)"
+            echo "::error::Real sv2v synthesis tests skipped despite provisioned sv2v, Yosys and sky130 liberty"
             exit 1
           fi
         env:
@@ -1497,6 +1649,8 @@ jobs:
 
   test-numerical:
     name: Tests (numpy cross-check)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Issue #2276. The `test` matrix above is this repo's stdlib-only surface
     # by contract -- the runtime dependency set is deliberately just
     # klayout/jsonschema (src/klayout_tools/ir_solver.py's own docstring) --
@@ -1581,7 +1735,7 @@ jobs:
         run: |
           set -o pipefail
           uv run --frozen --extra dev --group numerical pytest \
-            tests/test_ir_solver_numpy_crosscheck.py -v --capture=tee-sys \
+            tests/test_ir_solver_numpy_crosscheck.py -vv --capture=tee-sys \
             | tee /tmp/numpy-crosscheck-pytest.log
 
       - name: Assert the cross-check suite actually ran (no silent skip)
@@ -1652,6 +1806,8 @@ jobs:
 
   action-smoke-test:
     name: klt verify Action smoke test
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Dogfoods action.yml (issue #268) against this repo's own fixtures on
     # every push/PR, so a broken action fails this repo's CI before it
     # breaks a downstream block repo's workflow -- see docs/guides/github-action.md.
@@ -1719,6 +1875,8 @@ jobs:
 
   artifact-determinism:
     name: Golden artifacts (hash seed + path varied)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Issue #2225. Every other job regenerates a golden artifact at most
     # once, from one checkout, under whatever hash seed the runner happens to
     # have. Two nondeterminism classes survive that indefinitely and were
@@ -1846,6 +2004,8 @@ jobs:
 
   asap7-drc-deck:
     name: ASAP7 DRC deck fixtures (klayout binary)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # The in-repo ASAP7 deck (src/klayout_tools/decks/asap7.drc, issue #2760)
     # is a KLayout DRC-DSL script, which only the standalone `klayout`
     # application binary can run -- the pip `klayout` wheel the `test` job
@@ -1859,9 +2019,38 @@ jobs:
     # was measured to agree rule-for-rule with the in-process tip pass --
     # per-rule counts M1.S.2/M1.S.3/M1.S.4/M1.S.5 = 1/1/1/1 on both sides,
     # identical to 0.30.12 -- so the DSL semantics this job pins are the ones
-    # the wheel-side edge-check API agrees with. The shipped-cell clean run
+    # the wheel-side edge-check API agrees with. It likewise runs
+    # tests/test_place_and_route_via_enclosure.py (issue #7798): the one
+    # @skipif-no-binary test there checks the V1.M1.EN.1 repair against the
+    # packaged rule rather than the hand-written expected boxes the rest of
+    # that module asserts, and it skips silently (pytest exits 0) everywhere
+    # else. tests/test_place_and_route_m4_grid.py (issue #7817) is in the
+    # same position: its four deck-oracle tests drive the packaged deck
+    # over the reporter-shaped M4 fixtures before and after the grid
+    # repair, and skip silently wherever no binary exists. The shipped-cell clean run
     # in test_drc_asap7_deck.py still skips here: it needs
     # scripts/fetch-pdks.sh's lambdapdk payload, which CI does not fetch.
+    #
+    # It also runs tests/test_drc_klayout_engine.py (issue #8451), in its own
+    # step under a no-skip guard: that module's six @_SKIP_NO_KLAYOUT_BINARY
+    # tests are the only real-binary check of `klt drc --engine klayout`'s
+    # preflight/subprocess behaviour, and before #8451 no job ran the file
+    # with the binary, so they skipped on every leg and read as a pass. The
+    # job keeps its ASAP7 name -- a required-check context may be keyed on it
+    # -- so the misnomer is accepted rather than risked.
+    #
+    # It likewise runs, under the same guard, the four ASAP7 generator and
+    # repair modules whose deck checks gate on the binary (issue #9057):
+    # tests/test_gen_asap7.py and tests/test_gen_asap7_taps.py -- the finfet
+    # and tap DRC-clean sweeps, over a structural tmp `asap7_root` with no
+    # PDK data; tests/test_place_and_route_power_stack.py -- the power-stack
+    # repair's differential oracle against the real deck (issue #6909); and
+    # tests/test_drc_asap7_end_caps.py -- the end-cap seeded corpus against
+    # the deck. Before #9057 no job ran them with the binary, so their 56
+    # binary-gated instances skipped on every leg and read as a pass
+    # (84 passed / 56 skipped, pytest exit 0, with no `klayout` on PATH).
+    # All four pass on the apt 0.28.16 this job installs, so none is left
+    # out.
     #
     # Its own job rather than an apt step in `test`: installing the binary
     # there would also switch on every other real-binary tier of the suite
@@ -1870,6 +2059,13 @@ jobs:
     # No row in .github/ci-wall-clock-budget.json yet: an unbudgeted job
     # falls back to `default_job_budget_seconds` (600 s), the documented path
     # for a job with no measured baseline (docs/guides/ci-wall-clock-budget.md).
+    # #9057's extra pytest step gets no row either. Before it the job's compute
+    # was 124-138 s (median 133 s over 15 merge_group runs on 2026-12-05, a day
+    # its rolling budget was 269 s). Measured on a hosted runner, PR #9065's run
+    # (47576930397) put the step at 152.43 s, more than the 104 s `ASAP7 deck
+    # fixtures` step (klayout-engine step: 25 s): a 306 s job wall, 298 s of it
+    # compute, inside that run's 334 s rolling budget (median 126 s, n=15). The
+    # rolling budget absorbs it, so still no row; `timeout-minutes: 10` holds.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1886,18 +2082,25 @@ jobs:
       - name: Install dependencies (includes the klayout wheel)
         run: uv sync --locked --extra dev
 
+      - name: Identify the runner package set
+        id: klayout-runner
+        run: |
+          package_set=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | sha256sum)
+          echo "digest=${package_set%% *}" >> "$GITHUB_OUTPUT"
+
       - name: Restore cached klayout .deb closure
         # Issue #4392: the apt `klayout` package drags in a large Qt5 .deb
         # set, and a slow mirror (#4059, #4075, #4372) either failed the
         # install or pushed the job past its wall-clock budget. Caching the
         # downloaded .debs means most runs never touch the mirror. Restore
         # anywhere, save only on main (same pattern as the uv cache, #2559).
-        # Bump the `v1` in the key when the pinned version/deps change.
+        # Match the installed package versions because cached Mesa libraries
+        # can require the exact version of a library supplied by the runner.
         id: klayout-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/klayout-debs
-          key: klayout-0.28.16-ubuntu24.04-v1-${{ hashFiles('scripts/ci-apt-*.sh') }}
+          key: klayout-0.28.16-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
 
       - name: Install the klayout binary
         # Cache hit: install offline from the restored .debs; any failure
@@ -1926,7 +2129,8 @@ jobs:
               | tee -a "$GITHUB_STEP_SUMMARY"
           }
           if [ "$HIT" = "true" ] \
-             && sudo dpkg -i "$DEBS"/*.deb && klayout -v; then
+             && sudo scripts/ci-apt-install-cached.sh "$DEBS" \
+             && klayout -v; then
             echo "klayout installed from cached .debs (no network)"
             report offline
             exit 0
@@ -1959,7 +2163,357 @@ jobs:
           # The via-tip oracle's one @_needs_klayout test
           # (test_counts_match_the_real_deck) skips without the binary, so it
           # only executes here (#5762, ~+10 s measured).
-          uv run --frozen --extra dev pytest tests/test_drc_asap7_deck.py tests/test_place_and_route_via_tip.py -q -rs
+          # The enclosure module's deck-oracle test
+          # (test_packaged_deck_removes_only_the_routed_v1_marker) is its one
+          # binary-gated test and likewise only executes here (#7798).
+          uv run --frozen --extra dev pytest tests/test_drc_asap7_deck.py tests/test_place_and_route_via_tip.py tests/test_place_and_route_via_enclosure.py tests/test_place_and_route_m4_grid.py -q -rs
+
+      - name: Run the klayout-engine DRC tests against the real binary
+        # tests/test_drc_klayout_engine.py (issue #8451). Its six
+        # @_SKIP_NO_KLAYOUT_BINARY tests drive `klt drc --engine klayout`
+        # through the real binary (preflight, subprocess, CLI end-to-end)
+        # and skip silently -- pytest exits 0 -- on any leg without one.
+        # Before #8451 no job ran the file with the binary, so a provisioning
+        # regression read as a pass (.loom/docs/ci-principles.md, rule 6). A
+        # separate step with its own log, not a fifth file on the `ASAP7 deck
+        # fixtures` line: that step still legitimately skips the shipped-cell
+        # clean run (no lambdapdk payload), so a no-skip guard over ITS output
+        # would be permanently red. `-vv`, not `-v`: pyproject.toml's
+        # `addopts = "-q"` cancels a single `-v` back to dot output, and the
+        # per-test PASSED lines are the evidence the next step and a reviewer
+        # read. `shell: bash` is load-bearing for the reason spelled out at
+        # the FastCap oracle step: it selects `bash -eo pipefail`, so a real
+        # test failure is not masked by `tee`.
+        shell: bash
+        run: |
+          uv run --frozen --extra dev pytest tests/test_drc_klayout_engine.py -vv -rs \
+            | tee pytest-drc-klayout-engine.log
+
+      - name: Assert the klayout-engine binary tests actually ran (no silent skip)
+        # Reads only the log of the step above, never the `ASAP7 deck
+        # fixtures` step's output. pytest exits 0 on a skip, and this file's
+        # only skip gate is the binary this job installs -- so any skip here
+        # means provisioning silently regressed, the "green job that tested
+        # nothing" failure. Both forms are matched: a `-rs` entry
+        # (`SKIPPED [1] <file>:<line>: <reason>`) and the summary line
+        # (`N skipped`).
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-drc-klayout-engine.log; then
+            echo "::error::tests/test_drc_klayout_engine.py reported SKIPPED tests -- the klayout binary was not on PATH or a test's gate was unmet; see pytest-drc-klayout-engine.log." >&2
+            exit 1
+          fi
+          echo "klayout-engine DRC tests ran to completion (not skipped)."
+
+      - name: Run the ASAP7 generator and repair tests against the real binary
+        # The four modules of issue #9057: tests/test_gen_asap7.py (22
+        # binary-gated instances), tests/test_gen_asap7_taps.py (27),
+        # tests/test_place_and_route_power_stack.py (6) and
+        # tests/test_drc_asap7_end_caps.py (1). Their binary-gated tests
+        # check generated or repaired geometry with the packaged ASAP7 deck
+        # through the real binary, and skip silently -- pytest exits 0 --
+        # on any leg without one. No job ran them with the binary before
+        # #9057, so a regression in them read as a pass
+        # (.loom/docs/ci-principles.md, rule 6): with no `klayout` on PATH
+        # the line below reports 84 passed / 56 skipped and exits 0. None
+        # needs the lambdapdk payload this job does not fetch. Whole files
+        # run, so their 84 non-gated instances run here a second time; they
+        # cost a few seconds. A separate step with its own log, `-vv` and
+        # `shell: bash` for the reasons spelled out at the klayout-engine
+        # step above.
+        shell: bash
+        run: |
+          uv run --frozen --extra dev pytest tests/test_gen_asap7.py tests/test_gen_asap7_taps.py tests/test_place_and_route_power_stack.py tests/test_drc_asap7_end_caps.py -vv -rs \
+            | tee pytest-asap7-gen-repair.log
+
+      - name: Assert the ASAP7 generator and repair tests actually ran (no silent skip)
+        # The klayout-engine guard above's twin, over the log of the step
+        # above only. It can be this strict because `shutil.which("klayout")`
+        # is the only skip gate in all four modules, so any skip here means
+        # the binary this job installs went missing. Checked against both
+        # logs: with no `klayout` on PATH the step's line reports 56 skipped
+        # and this grep matches; with the binary it reports 140 passed and
+        # the grep finds nothing.
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-asap7-gen-repair.log; then
+            echo "::error::the ASAP7 generator and repair modules reported SKIPPED tests -- the klayout binary was not on PATH or a test's gate was unmet; see pytest-asap7-gen-repair.log." >&2
+            exit 1
+          fi
+          echo "ASAP7 generator and repair tests ran to completion (not skipped)."
+
+  native-extraction-cross-check:
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    name: Native extraction cross-checks (real PDK decks)
+    # Issue #8443. These tests check the curated decks against the open
+    # PDKs' own foundry runsets -- the only mechanism that does:
+    #   tests/test_lvs_native_extraction_cross_check.py  (sky130A, sky130.lvs)
+    #   tests/test_lvs_native_extraction_cross_check_gf180mcu.py (gf180mcuD,
+    #     gf180mcu.lvs)
+    #   tests/test_golden_deck.py                        (sky130A, sky130A.lydrc)
+    #   The GF180D Schottky native comparison uses the same pinned gf180mcu.lvs.
+    # Each one gates on a `klayout` CLI binary plus a real PDK install, and
+    # the `test` job has neither (the wheel ships no CLI, and its PDK_ROOT is
+    # a liberty-only subset), so all 274 of their tests were collected and
+    # skipped on every CI leg: every "# agrees with the native deck" verdict
+    # was asserted by a test CI never executed. This job installs the binary
+    # (the same cached apt 0.28.16 .deb closure `asap7-drc-deck` uses) and
+    # provisions both PDKs at the repo's pinned open_pdks commit with ciel,
+    # then runs the cross-checks and FAILS if any test skips, so a
+    # provisioning regression turns the job red instead of leaving a green
+    # job that tested nothing.
+    #
+    # Issue #9030: the job also runs the two klayout-runset LVS suites,
+    #   tests/test_lvs_runset_name_binding.py
+    #   tests/test_lvs_runset_abstract.py
+    # They gate on the same binary and -- through `_foundry()` in the
+    # abstract file, which both use -- on the stock `gf180mcu_fd_io`
+    # library. No job ran them either, so a red name-binding test reached
+    # main unnoticed (#8903, surfaced as #9029).
+    #
+    # Own job rather than more steps in `asap7-drc-deck`: that job's name and
+    # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
+    # Not in the `test` matrix: installing the binary there would switch on
+    # every other real-binary tier across all five legs.
+    #
+    # Measured on this job's first CI run (PR #8449, GitHub-hosted
+    # ubuntu-24.04, cold PDK cache, warm .deb/uv caches): 306 s total --
+    # 274 s of it the pytest step (274 passed, 0 skipped, KLayout 0.28.16),
+    # 11 s the offline .deb install, 5 s the cold ciel fetch + unpack. The
+    # same three files took 558-655 s of pytest on a shared 8-vCPU host
+    # under load (296 s quiet), so the step roughly doubles under
+    # contention; the job's row in .github/ci-wall-clock-budget.json is
+    # sized from the CI figure with that tail in mind.
+    #
+    # Before the two runset suites were added (#9030) the job measured
+    # 245-368 s over 14 PR and merge-group runs on 2026-12-05, the pytest
+    # step 274-283 s in the two runs whose step timings were read. The
+    # suites add 36 tests, which took 119-195 s of pytest on a shared
+    # worker host under load (KLayout 0.30.12), so the job was expected to
+    # land roughly 400-550 s: inside the 900 s row, which is left alone.
+    # Measured on the first CI run with them (PR #9043, run 47529150800,
+    # 2026-12-05, GitHub-hosted ubuntu-24.04, cold PDK cache, warm
+    # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
+    # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
+    # offline .deb install, 6 s the cold ciel fetch + unpack.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The same pins .github/actions/setup-sky130a-pdk/action.yml carries
+      # (ciel 2.6.1, open_pdks f6eeac7d...). A bump there is a bump here.
+      CIEL_VERSION: "2.6.1"
+      OPEN_PDKS_COMMIT: f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7
+      # Smallest -l set per family that still lets the job's tests resolve
+      # what they gate on. The decks live in ciel's `common` payload
+      # (libs.tech) and the three native-deck files read no libs.ref cell;
+      # `gf180mcu_fd_io` is for the two klayout-runset suites (#9030), whose
+      # `_foundry()` reads the stock IO library's gds/cdl/lef under libs.ref
+      # and skips without it -- measured against a scratch install holding
+      # only these three libraries: 312 passed, 0 skipped (276 native-deck +
+      # 36 runset). Cold fetch is 208 MB (sky130 common 6.4 MB + sky130_fd_pr
+      # 14 MB; gf180mcu common 163 MB + gf180mcu_fd_pr 51 KB +
+      # gf180mcu_fd_io 24 MB), 894 MB on disk for sky130A+sky130B+gf180mcuA..D
+      # plus 39 MB of gf180mcu_fd_io in each gf180mcu variant.
+      SKY130_LIBS: sky130_fd_pr
+      GF180MCU_LIBS: gf180mcu_fd_pr gf180mcu_fd_io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          # Restore anywhere, save only on main -- see the uv-cache note above
+          # the `jobs:` key (issue #2559).
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install dependencies (includes the klayout wheel)
+        run: uv sync --locked --extra dev
+
+      # The klayout-binary block below is `asap7-drc-deck`'s, deliberately
+      # copied rather than factored into a shared composite action (issue
+      # #8443 keeps that out of scope). Both jobs restore the same key, so
+      # whichever runs first on a fresh runner image populates it for both;
+      # a duplicate main-only save of an existing key only logs a warning.
+      - name: Identify the runner package set
+        id: klayout-runner
+        run: |
+          package_set=$(dpkg-query -W -f='${binary:Package}=${Version}\n' | sha256sum)
+          echo "digest=${package_set%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached klayout .deb closure
+        # Same cache and key as `asap7-drc-deck` (issue #4392): the apt
+        # `klayout` package drags in a large Qt5 .deb set; restoring it keeps
+        # most runs off the apt mirror.
+        id: klayout-debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/klayout-debs
+          key: klayout-0.28.16-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+
+      - name: Install the klayout binary
+        # Cache hit: install offline from the restored .debs; any failure
+        # falls through to the bounded, mirror-tolerant apt path. Sizing as
+        # in `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 =
+        # 365s fits inside the 380s deadline under the 420s backstop.
+        timeout-minutes: 7
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          CI_APT_DEADLINE: "380"
+          CI_APT_PER_CMD_TIMEOUT: "150"
+        run: |
+          DEBS="$HOME/.cache/klayout-debs"
+          HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
+          report() {
+            echo "klayout install: cache-hit=${HIT:-false} path=$1 seconds=$SECONDS" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$HIT" = "true" ] \
+             && sudo scripts/ci-apt-install-cached.sh "$DEBS" \
+             && klayout -v; then
+            echo "klayout installed from cached .debs (no network)"
+            report offline
+            exit 0
+          fi
+          [ "$HIT" = "true" ] && { sudo dpkg --configure -a || true; }
+          scripts/ci-apt-install.sh klayout
+          rm -rf "$DEBS" && mkdir -p "$DEBS"
+          if compgen -G "/var/cache/apt/archives/*.deb" >/dev/null; then
+            cp /var/cache/apt/archives/*.deb "$DEBS"/
+          else
+            echo "no .debs in /var/cache/apt/archives; nothing to cache"
+          fi
+          report apt
+
+      - name: Save klayout .deb closure (main only)
+        if: github.ref == 'refs/heads/main' && steps.klayout-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/klayout-debs
+          key: ${{ steps.klayout-debs.outputs.cache-primary-key }}
+
+      - name: Install ciel
+        run: |
+          PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --user "ciel==${CIEL_VERSION}"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+
+      - name: Compute the PDK cache key
+        # The key carries the ciel version, the open_pdks commit and BOTH
+        # families' library lists, derived from the same env the enable step
+        # consumes, so a differing payload cannot share a key (the #5658
+        # rule -- and no `restore-keys`, for the same reason).
+        id: pdk-key
+        run: |
+          slug() { printf '%s' "$1" | tr ' ' '-'; }
+          echo "key=pdks-ciel-${CIEL_VERSION}-${OPEN_PDKS_COMMIT}-sky130-$(slug "$SKY130_LIBS")-gf180mcu-$(slug "$GF180MCU_LIBS")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached PDK store
+        # On 2026-12-02 the main cache entry was 190,552,015 bytes compressed
+        # (181.7 MiB). An exact-key hit in run 46881619985 took 3 s to restore
+        # and 1 s to enable both PDKs (4 s total). We keep the cache because
+        # it fits the 300 MiB budget in #8475 and the warm run took less time
+        # to provision both PDKs than the 5 s cold enable in run 46793829995.
+        # That entry predates `gf180mcu_fd_io` (#9030), which rolls the key:
+        # the library is 39 MB on disk in each gf180mcu variant and 7.8 MB
+        # through `tar | zstd -3` (measured locally, 2026-12-05), so the
+        # entry should grow by at most ~30 MiB, to about 212 MiB: still
+        # inside the budget. The first main-branch save under the new key
+        # (run 47538132241, 2026-12-05) is 215,968,462 bytes compressed
+        # (206.0 MiB), 24.2 MiB over the 2026-12-02 entry: within that
+        # ~30 MiB bound, and inside the budget.
+        id: pdk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.ciel
+          key: ${{ steps.pdk-key.outputs.key }}
+
+      - name: Enable the pinned sky130A and gf180mcuD PDKs
+        # Idempotent: with a complete tree restored, `ciel enable` only
+        # re-points the `current` marker and the variant symlinks and makes
+        # no network request (its fetch is gated on a missing libs.tech or
+        # library); with a cold or partial one it downloads exactly what is
+        # absent. A fetch failure fails the step loudly -- never a skip.
+        # `--pdk-root` is spelled out so ciel writes where
+        # `klayout_tools.pdk` reads (`~/.ciel`, its store default): PDK_ROOT
+        # is deliberately NOT set on this job, so the resolver never sees the
+        # `test` job's liberty-only dir.
+        timeout-minutes: 15
+        run: |
+          sky_args=(); for lib in $SKY130_LIBS; do sky_args+=(-l "$lib"); done
+          gf_args=();  for lib in $GF180MCU_LIBS; do gf_args+=(-l "$lib"); done
+          ciel enable --pdk-root "$HOME/.ciel" --pdk-family sky130 "${sky_args[@]}" "$OPEN_PDKS_COMMIT"
+          ciel enable --pdk-root "$HOME/.ciel" --pdk-family gf180mcu "${gf_args[@]}" "$OPEN_PDKS_COMMIT"
+
+      - name: Save PDK store (main only)
+        if: github.ref == 'refs/heads/main' && steps.pdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.ciel
+          key: ${{ steps.pdk-key.outputs.key }}
+
+      - name: Resolve the native decks through klayout_tools.pdk
+        # The exact three resolutions the test files gate on, printed so the
+        # log names the deck files under test, and failed here -- with the
+        # missing asset named -- rather than as a pytest skip.
+        run: |
+          klayout -v
+          uv run --frozen --extra dev python - <<'EOF'
+          import sys
+          from klayout_tools import pdk
+          wanted = {
+              "sky130A lvs": lambda: pdk.lvs_deck_file(variant="sky130A"),
+              "gf180mcuD lvs": lambda: pdk.lvs_deck_file(variant="gf180mcuD"),
+              "sky130A drc": lambda: pdk.drc_deck_file(variant="sky130A"),
+          }
+          missing = []
+          for label, resolve in wanted.items():
+              path = resolve()
+              print(f"{label}: {path}")
+              if path is None:
+                  missing.append(label)
+          if missing:
+              sys.exit(f"no native deck resolved for: {', '.join(missing)}")
+          EOF
+
+      - name: Run the native-deck cross-check tests
+        # `shell: bash` is load-bearing: it selects `bash -eo pipefail`, and
+        # without pipefail the step below the `| tee` would report tee's exit
+        # status (always 0), letting a real deck disagreement go green.
+        # The two klayout-runset suites (#9030) ride in the same invocation
+        # so the guard below covers them with no guard code of their own.
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          uv run --frozen --extra dev pytest \
+            tests/test_lvs_native_extraction_cross_check.py \
+            tests/test_lvs_native_extraction_cross_check_gf180mcu.py \
+            tests/test_extract_gf180mcu_sc_diode.py::test_native_deck_measures_cathode_fingers_on_same_stream \
+            tests/test_golden_deck.py \
+            tests/test_lvs_runset_name_binding.py \
+            tests/test_lvs_runset_abstract.py \
+            -v -rs -o addopts= \
+            | tee pytest-native-extraction-cross-check.log
+
+      - name: Assert the cross-checks actually ran (no silent skip)
+        # pytest exits 0 on a skip, and this job exists to satisfy both halves
+        # of the gate (a `klayout` binary, a real PDK install) --
+        # so a skip here means provisioning silently regressed: exactly the
+        # "green job that tested nothing" this job was added to end. Same
+        # log-grep gate as the FastCap and PyPEEC asserts in the `native` job
+        # (#2307: it observes what pytest did, not a re-derivation of its
+        # inputs). The positive half is checked too: a run with zero passes
+        # is not a run. For the klayout-runset suites (#9030) this guard is
+        # the only no-skip check: their gates are the same binary and, in
+        # `_foundry()`, the `gf180mcu_fd_io` library in GF180MCU_LIBS.
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-native-extraction-cross-check.log; then
+            echo "::error::a native-deck cross-check or klayout-runset test was SKIPPED, not run -- the klayout binary or the pinned PDK store did not satisfy its gate." >&2
+            exit 1
+          fi
+          if ! grep -Eq "[0-9]+ passed" pytest-native-extraction-cross-check.log; then
+            echo "::error::no native-deck cross-check or klayout-runset test passed -- the suite did not execute." >&2
+            exit 1
+          fi
+          grep -E "[0-9]+ passed" pytest-native-extraction-cross-check.log | tail -1
 
   wall-clock-budget:
     name: CI wall-clock budget
@@ -1978,7 +2532,10 @@ jobs:
     # `needs:` every measured job so this runs last and sees their completed
     # timings; `if: always()` so a red run still gets its breakdown (a
     # slowdown that also breaks a test is exactly when you want the numbers).
+    # The covered test (#8483) is what keeps `always()` from running this on a
+    # push whose measured jobs were all skipped: nothing ran, nothing to judge.
     needs:
+      - main-coverage
       - lint
       - native
       - native-statime
@@ -1986,12 +2543,13 @@ jobs:
       - native-wave
       - signoff-example
       - asap7-drc-deck
+      - native-extraction-cross-check
       - site
       - test
       - test-numerical
       - action-smoke-test
       - artifact-determinism
-    if: always()
+    if: always() && needs.main-coverage.outputs.covered != 'true'
     # Deliberately ubuntu-latest, never the heavy pool: a ~20s check that
     # measures queue contention must not queue behind it.
     runs-on: ubuntu-24.04
@@ -2006,11 +2564,18 @@ jobs:
       - name: Fetch this run's job and run timings
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # These two payloads are the one input the budget check below has no
+        # fallback for, so unlike the history fetch they are allowed to fail
+        # the step: a transient API failure is retried a bounded number of
+        # times first (#6439), and one that survives exits nonzero here, the
+        # check step is skipped, and nobody judges a run whose timings could
+        # not be read.
         run: |
-          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100" \
-            > /tmp/ci-jobs.json
-          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            > /tmp/ci-run.json
+          python3 scripts/fetch_ci_wall_clock_timings.py \
+            --repo "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}" \
+            --jobs-out /tmp/ci-jobs.json \
+            --run-out /tmp/ci-run.json
 
       - name: Fetch the rolling comparison window
         env:

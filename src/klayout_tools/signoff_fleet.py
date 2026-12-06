@@ -10,19 +10,20 @@ T1-T4 item skeleton into one roll-up (:func:`build_fleet_report`).
 
 The rest of the subsystem moved out with it and is re-imported here *by
 name* so this module stays the subsystem's single import point (and
-``signoff.py`` re-exports every name from one place, exactly as it did
-before the split): ``signoff_fleet_reduction.py`` owns the per-block
+``signoff.py`` re-exports the public entry points and still-referenced
+helpers from one place): ``signoff_fleet_reduction.py`` owns the per-block
 blocker/coverage reduction ``build_fleet_report`` folds into the roll-up,
 and ``signoff_fleet_check.py`` owns the ``--check`` drift comparison of a
 committed report against a fresh one (issue #2249).
 
 Everything this module needs back from ``signoff.py``
-(:class:`SignoffError`, :func:`build_tier_report`, the fleet-envelope
-schema version and build identity) is imported into the function that
-needs it -- deferred into each function body, not at module level,
-because ``signoff.py`` imports this module at its own top level (the
-same circular-import hazard ``signoff_power_delivery.py`` documents for
-its own back-references into ``signoff.py``).
+(:func:`build_tier_report`, the build identity) is imported into the
+function that needs it -- deferred into each function body, not at module
+level, because ``signoff.py`` imports this module at its own top level
+(the same circular-import hazard ``signoff_power_delivery.py`` documents
+for its own back-references into ``signoff.py``). The error contract, the
+fleet-envelope schema version and the JSON reader come from the
+:mod:`.signoff_base` leaf (issue #7371), imported at module level.
 """
 
 from __future__ import annotations
@@ -31,21 +32,20 @@ from pathlib import Path
 from typing import Any
 
 from .design_evidence_tiers import doc_source_label
+from .signoff_base import (
+    FLEET_REPORT_SCHEMA_VERSION,
+    SignoffError,
+    _read_json_source,
+)
 
-# The per-block blocker reduction and the ``--check`` drift comparison
-# live in the sibling modules below; both are re-imported here *by name*
-# so this module stays the subsystem's single import point and
-# ``signoff.py`` re-exports every fleet name from one place.
+# The roll-up uses the per-block reduction helpers here. The signoff runner
+# also imports its fleet report and drift-check entry points from this module.
 from .signoff_fleet_check import DOC_PROSE_REPORT_PATHS as DOC_PROSE_REPORT_PATHS
 from .signoff_fleet_check import RUN_IDENTITY_REPORT_PATHS as RUN_IDENTITY_REPORT_PATHS
 from .signoff_fleet_check import VOLATILE_REPORT_PATHS as VOLATILE_REPORT_PATHS
 from .signoff_fleet_check import _check_signoff_report as _check_signoff_report
-from .signoff_fleet_check import (
-    _load_committed_signoff_report as _load_committed_signoff_report,
-)
 from .signoff_fleet_check import check_fleet_report as check_fleet_report
 from .signoff_fleet_check import check_tier_report as check_tier_report
-from .signoff_fleet_reduction import _blocking_item_view as _blocking_item_view
 from .signoff_fleet_reduction import (
     _blocking_t1_item,
     _drc_coverage_rows,
@@ -122,6 +122,14 @@ def build_fleet_report(
                     "block": "sky130-bandgap",
                     "source": "manifests/sky130-bandgap.json",
                     "kind": "analog",
+                    # Issue #6972: present only when this block's manifest
+                    # declared one -- the upstream repository and pinned
+                    # commit its design sources were consumed at, echoed
+                    # verbatim from the block's tier report.
+                    "upstream_source": {
+                        "repository": "https://github.com/2AMLogic/example-blocks",
+                        "commit": "0123456789abcdef0123456789abcdef01234567",
+                    },
                     "tier": "T1",
                     "t1_item_count": 11,
                     # What this build's own doc would have rendered
@@ -173,18 +181,15 @@ def build_fleet_report(
         }
 
     ``blocking_item`` is the one T1 item this roll-up names as the block's
-    blocker, or ``None`` when ``tier == "T1"``. Candidates are taken in the
-    order :func:`build_tier_report` renders items (item id, then partition
-    for a mixed-signal block), ranked in three classes
-    (:func:`_blocking_t1_item`, issues #2178 and #2203):
-
-    1. an unmet item **this build has no grading rules for**
-       (``graded_by_build: False``) wins outright -- the roll-up could not
-       evaluate it at all, which no other explanation outranks and which no
-       manifest edit can clear;
-    2. otherwise the first unmet item that has a check behind it;
-    3. otherwise the first unmet **structurally ungradeable** item (items 1,
-       2, 9 and 10, which have no `klt` verb at all).
+    blocker, or ``None`` when ``tier == "T1"``: among the block's unmet T1
+    items, taken in the order :func:`build_tier_report` renders them (item
+    id, then partition for a mixed-signal block), the first one **this build
+    has no grading rules for** (``graded_by_build: False``), else the first
+    with a check behind it, else the first **structurally ungradeable** one
+    (items 1, 2, 9 and 10). Why an ungradeable-by-build item wins outright
+    and a structurally ungradeable one is only the fallback is argued in
+    ``docs/cli/signoff.md``'s "Which unmet item the blocker names" (issues
+    #2178 and #2203); the reduction is :func:`_blocking_t1_item`.
 
     It is deliberately a single item, not the full unmet list: the roll-up's
     job is "what is the next thing to fix", not a re-rendering of the
@@ -200,8 +205,9 @@ def build_fleet_report(
     No evidence is read or graded here beyond what :func:`build_tier_report`
     already did -- this function only reduces its output, so a block's
     roll-up row and its full tier report can never disagree about *why* it
-    isn't T1 yet, and every T1 item (the ungradeable four included) still has
-    to be ``"met"`` for ``tier == "T1"``.
+    isn't T1 yet, and ``tier == "T1"`` still needs every T1 item (the
+    ungradeable four included) satisfied: ``"met"``, or item 6's
+    ``"not_applicable"``.
 
     ``drc_coverage`` (issue #2002) is the same kind of reduction over that
     per-block report's ``drc``-kind citations: what deck coverage each
@@ -255,17 +261,13 @@ def build_fleet_report(
     field. Also propagates :class:`SignoffError` /
     :class:`~klayout_tools.design_evidence_tiers.DesignEvidenceTiersError`
     from :func:`build_tier_report` for a structurally invalid per-block
-    manifest (e.g. a missing/invalid ``kind``) -- a malformed block is a
+    manifest (e.g. a missing/invalid ``kind``, or a malformed
+    ``upstream_source`` pin) -- a malformed block is a
     fleet-manifest authoring error, not a "no evidence yet" grading outcome,
     so it aborts the whole roll-up rather than rendering that one block as
     silently unmet.
     """
-    from .signoff import (
-        FLEET_REPORT_SCHEMA_VERSION,
-        SignoffError,
-        _build_identity,
-        build_tier_report,
-    )
+    from .signoff import _build_identity, build_tier_report
 
     if not isinstance(fleet, dict):
         raise SignoffError(
@@ -313,6 +315,18 @@ def build_fleet_report(
                 "block": block_name,
                 "source": source,
                 "kind": tier_report["kind"],
+                # Issue #6972: the block's declared upstream pin, echoed
+                # verbatim from its tier report -- present only when the
+                # block's manifest declared one. The row's own `source`
+                # above stays what it always was: the local manifest path
+                # (or `None` for an inline manifest) -- a locator for the
+                # *pin record*, while this is the locator for the *design
+                # sources the pin names*. Never graded.
+                **(
+                    {"upstream_source": tier_report["upstream_source"]}
+                    if tier_report.get("upstream_source")
+                    else {}
+                ),
                 "tier": tier_report["tier"],
                 "t1_item_count": tier_report["t1_item_count"],
                 # Issue #2202: carried here too, unlike per-item
@@ -332,6 +346,15 @@ def build_fleet_report(
                 **(
                     {"t1_justified_gap_count": tier_report["t1_justified_gap_count"]}
                     if tier_report.get("t1_justified_gap_count")
+                    else {}
+                ),
+                # Issue #6927: rows met by composition
+                # (`signoff_composition.py`), carried the same way -- omitted
+                # when zero, so a roll-up over manifests that compose nothing
+                # is byte-identical to the previous rendering.
+                **(
+                    {"t1_composed_count": tier_report["t1_composed_count"]}
+                    if tier_report.get("t1_composed_count")
                     else {}
                 ),
                 **(
@@ -369,8 +392,6 @@ def _read_fleet_block_manifest(raw_entry: Any, index: int) -> tuple[str | None, 
     from, or ``None`` for an inline manifest object. Raises
     :class:`SignoffError` if ``raw_entry`` is neither a string nor a JSON
     object, or a string entry cannot be read/parsed as JSON."""
-    from .signoff import SignoffError, _read_json_source
-
     if isinstance(raw_entry, dict):
         return None, raw_entry
     if isinstance(raw_entry, str):

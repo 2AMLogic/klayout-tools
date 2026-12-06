@@ -40,6 +40,19 @@ not hold (a PR that edits `spec/README.md` without declaring ratification), nor
 does a bare `Status: Proposed`. A fenced or quoted example of the phrase still
 holds: a false hold costs one operator comment, a false pass ratifies a spec.
 
+On a candidate path, a built-in or repository-configured phrase anywhere in the
+file always holds. The fallback checks a proposed or ratified status together
+with wording that links ratification to merge or approval. It skips a match
+only when the entire passage explicitly denies ratification by this merge or
+defers it to a separate PR, as in DR-015 (#15377). Mixed or ambiguous wording
+still holds, even when the denial and an affirmative declaration share a
+sentence. A period after a word such as `Inc.` can belong to an abbreviation.
+The scanner keeps the hold if a denial starts after such a period, unless the
+preceding passage ends with the status field or is itself a recognized denial
+or deferral. A denial or deferral in a numbered list also keeps the hold. The
+period in `1.` can introduce a list item governed by a condition above it.
+Each changed file is evaluated independently.
+
 A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the operator then ratifies a clean head.
 
 ## Why it is distinct from the critical-file hold
@@ -61,7 +74,10 @@ need no change), two deliberate differences:
 
 A release is scoped to a head. A later push that still declares ratification
 re-arms the hold: the text the operator released may not be the text now on the
-PR.
+PR. The re-arm is a fresh hold notice recording the new head (#14833) — the
+quiet `stands` answer is given only at the head the standing notice records —
+so the `champion:hold-state` marker that `merge-pr.sh --release-hold` reads
+never names a head the hold has moved off.
 
 ## Config
 
@@ -70,6 +86,39 @@ PR.
 (case-insensitive regexes, additive to the built-ins). Neither can remove a
 built-in. An explicit path alone does not hold; the phrase test still applies.
 Invalid phrase regexes degrade to literals.
+
+## The reviewer-pair gate (#15430)
+
+A proposed record can gate its own PR the other way round: not "merging
+ratifies", but the two reviewer keys and the flip to `Ratified` must land in
+this PR before it merges. No built-in phrase says that, and the status fallback
+linked a ratification word to a merge word only on one line, so the same policy
+held or cleared depending on where an editor wrapped it. A cleared record got
+no hold and no key reviews.
+
+With a `Status:` line in the file, one paragraph that carries all three now
+holds, whatever its wording, emphasis or line wrapping:
+
+- a ratification word (`ratif…`);
+- the reviewer pair. A `key` or `keys` noun names the pair by itself, so up to
+  two words may sit between it and `both` or `two`: `both keys`, `two keys`,
+  `both of the keys`, `both ratification keys`, `both signing keys`,
+  `two ratification keys`. The named pair needs no quantifier: `the EE and
+  market keys`. Other supported spellings: `both independent reviewer keys`,
+  `two key reviews`, `two independent reviews`, `independent reviewers`. A
+  plain `two reviews` or `two code reviews` is an ordinary review request and
+  does not count: before `review(s)`, only `independent`, `key` or `reviewer`
+  may sit in between. The `independent` lead-in has no plurality requirement,
+  so `an independent review` matches in the singular and a record that asks
+  for one holds: the false hold costs one operator comment;
+- the record's own PR: a merge word, or `this PR`, `that same PR`, `its own
+  PR`, `this record's own PR`. A "separate" or "later" PR is a deferral, not
+  this PR.
+
+The status line is still required, so a process description in a README and a
+bare `Status: Proposed` do not hold. A paragraph that names the pair, the PR
+and a ratification word without gating anything still holds: the false hold
+costs one operator comment.
 
 ## Rejected
 

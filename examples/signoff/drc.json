@@ -23,6 +23,7 @@
       "64/20",
       "65/20",
       "65/44",
+      "66/13",
       "66/20",
       "66/44",
       "67/20",
@@ -44,6 +45,7 @@
       "78/44",
       "79/20",
       "80/20",
+      "81/2",
       "81/125",
       "82/64",
       "86/20",
@@ -191,6 +193,7 @@
       "rpm.ongrid.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
@@ -269,6 +272,7 @@
       "capm.6",
       "capm.7",
       "capm.8",
+      "ct.1",
       "ct.3",
       "ct.3_a",
       "ct.3_b",
@@ -302,7 +306,6 @@
       "depmos.8",
       "depmos.9a",
       "depmos.9b",
-      "difftap.10",
       "difftap.11",
       "difftap.1_a",
       "difftap.1_b",
@@ -597,6 +600,21 @@
       "vpp.5c",
       "vpp.8",
       "vpp.9"
+    ],
+    "unmodeled_notes": [
+      {
+        "topic": "implant_enclosure_overlap",
+        "rules": [
+          "n/psdm.10a",
+          "n/psdm.10b",
+          "n/psdm.5a",
+          "n/psdm.5b",
+          "n/psdm.6",
+          "n/psdm.7",
+          "n/psdm.8"
+        ],
+        "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      }
     ],
     "schema_version": 1,
     "known": true,
@@ -1044,6 +1062,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "tap.enclosed.nwell.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "tap.enclosing.licon.1",
         "reason": "no_applicable_geometry"
       },
@@ -1168,11 +1190,11 @@
     "klt_version": null,
     "klt_git_commit": null,
     "klt_reinstall_spec": null,
-    "klayout_version": "0.30.12",
+    "klayout_version": "0.30.13",
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:f78d2c3c9e92909b5baff6e00ece15a4158a55ca027a3ca20a96a7c6f10c0f42",
+      "content_hash": "sha256:cd1b585b69182eb6f9c540b988208779842f9431589af6598e9f3cb8391e4135",
       "released": null
     },
     "input": {

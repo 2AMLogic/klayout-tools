@@ -1,5 +1,4 @@
-"""Curated device-model binding table + SPICE writer delegate for
-`klt extract --pdk ...`.
+"""Curated device-model binding table for `klt extract --pdk ...`.
 
 User-facing behaviour (per-family binding table, card shapes, geometry
 styles, scope limits) is documented in ``docs/cli/extract.md`` -> "SPICE model
@@ -22,8 +21,10 @@ Public entry points:
   them.
 - :func:`build_device_binding_map`: the ingestion-direction map used by
   `klt lvs`'s ``reference.form: "subckt-call"`` converter.
-- :func:`create_model_binding_delegate`: the
-  ``kdb.NetlistSpiceWriterDelegate`` subclass that emits the ``X`` cards.
+- :func:`create_model_binding_delegate`: thin public wrapper over
+  :mod:`klayout_tools.pdk_spice_writer`, whose
+  ``kdb.NetlistSpiceWriterDelegate`` subclass emits the ``X`` cards (issue
+  #8231 -- the delegate plumbing no longer lives in this table module).
 - :func:`equivalent_rectangle_um`: recovers ``L``/``W`` from plate area and
   perimeter for capacitors, and the junction ``l``/``w`` of a geometry-
   parameterized diode subcircuit from its measured area and perimeter.
@@ -31,12 +32,12 @@ Public entry points:
 Invariants that live only here:
 
 - The writing direction never guesses: a device class with no curated entry
-  is written as its bare primitive card (gf180mcu's bipolar, sky130's
-  ``res_generic_m*`` and sg13g2's ``res_metal*`` are verified carve-outs --
-  no real subcircuit exists to bind). The ingestion direction may fall back
-  to an assumed-identity subcircuit name, because a wrong guess there only
-  fails a conversion rather than shipping a netlist that binds a missing
-  subcircuit.
+  is written as its bare primitive card (gf180mcu's bipolar and
+  ``ppolyf_u_3k_6p0``, sky130's ``res_generic_m*`` and sg13g2's ``res_metal*``
+  are verified carve-outs -- no real subcircuit exists to bind). The ingestion
+  direction may fall back to an assumed-identity subcircuit name, because a
+  wrong guess there only fails a conversion rather than shipping a netlist
+  that binds a missing subcircuit.
 - Subcircuit names and parameter spellings were read off real fetched PDK
   installs, not guessed. Parameter names differ per family
   (``l``/``w`` vs gf180mcu's ``r_length``/``r_width``/``c_length``/
@@ -49,7 +50,9 @@ Invariants that live only here:
   whose nominal emitter area is nearest the measured ``AE``; the collector
   is the substrate, so no separate substrate pin is emitted.
 - The table stays a single small module so a future ``klt pdk device``
-  resolver can replace it without touching the delegate plumbing.
+  resolver can replace it without touching the delegate plumbing, which
+  lives in :mod:`klayout_tools.pdk_spice_writer` and
+  :mod:`klayout_tools.pdk_spice_cards` (issue #8231).
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ from .pdk_diode_models import (
     diode_write_bindings,
 )
 from .pdk_families import pdk_variant_family
+from .pdk_model_aliases import MOS_SUBCKT_ALIASES, capacitor_lookup_bindings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -217,10 +221,9 @@ MOS_FLAVOUR_PROPERTY = "mos_flavour"
 #: `libs.tech/magic/sky130A.tech:3975` (`calma HVI 75 20`).
 _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ("gf180mcu", "gf180mcu"): {
-        "06v0": {
-            "nfet": "nfet_06v0",
-            "pfet": "pfet_06v0",
-        },
+        "06v0": {"nfet": "nfet_06v0", "pfet": "pfet_06v0"},
+        # Native-Vt NMOS (#8334, `mos4('nfet_06v0_nvt')`); no native PMOS.
+        "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
         "10v0_asym_n": {
@@ -261,14 +264,14 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         },
     },
     ("sky130", "sky130"): {
-        # Native-Vt NMOS only (issue #3599, `sky130.lvs` L1214/1226/2081);
-        # deliberately no "pfet" entry -- there is no native PMOS.
+        # nvt: no "pfet" (no native PMOS; #3599). hvt: PMOS only, read-side (#8306).
         "nvt": {"nfet": "sky130_fd_pr__nfet_05v0_nvt"},
         "hvi": {
             "nfet": "sky130_fd_pr__nfet_g5v0d10v5",
             "pfet": "sky130_fd_pr__pfet_g5v0d10v5",
         },
         "lvt": {p: f"sky130_fd_pr__{p}_01v8_lvt" for p in ("nfet", "pfet")},
+        "hvt": {"pfet": "sky130_fd_pr__pfet_01v8_hvt"},
     },
 }
 
@@ -344,170 +347,6 @@ def geometry_style_for_family(family: str) -> str:
     return _GEOMETRY_STYLE_BY_FAMILY.get(family, GEOMETRY_STYLE_UNIT_SUFFIX)
 
 
-def _unbound_resistor_card(
-    name: str,
-    pins: str,
-    class_name: str,
-    resistance: float,
-    length_um: float,
-    width_um: float,
-) -> str:
-    """The plain-element card for one *unbound* (no curated model binding)
-    named resistor device, with its measured geometry carried (issue #1927).
-
-    Two-terminal classes get the KLayout-shaped ``R`` card (value + trailing
-    model-name token + the ``L=``/``W=`` suffix KLayout's own writer omits).
-    A **three-terminal** (bulk-bearing) class instead gets the issue #1157
-    ``X`` subcircuit-call form -- ngspice's native ``R`` element accepts
-    exactly two nodes, so a 3-net ``R`` card is not a parseable deck at all
-    -- with the resistance on a declared ``r=`` parameter so the extracted,
-    offset-corrected value (issues #521/#588) stays on the written card.
-    See ``create_model_binding_delegate``'s docstring for the full contract.
-    """
-    if len(pins.split()) > 2:
-        return (
-            f"X{name} {pins} {class_name} "
-            f"r={resistance:.12g} "
-            f"L={_format_um(length_um)} W={_format_um(width_um)}"
-        )
-    return (
-        f"R{name} {pins} {resistance:.12g} {class_name} "
-        f"L={_format_um(length_um)} W={_format_um(width_um)}"
-    )
-
-
-#: Terminal/parameter name shape :func:`~klayout_tools.extract
-#: .mom_capacitor_device_class` registers for every MoM-capacitor device
-#: class (``cap_cmomi``/``cap_cmomf``) -- two equivalent terminals named
-#: ``A``/``B``, geometry parameters named ``W``/``L`` and the finger stack's
-#: metal-index range ``MMIN``/``MMAX`` (deliberately no ``C``/``R`` value
-#: parameter -- the real device's capacitance is supplied
-#: by the model library, not computed here), on a non-empty class name that
-#: already equals the real upstream ``.subckt`` name. Verified unique among
-#: KLayout's own built-in ``kdb.DeviceClass*`` shapes (``DeviceClassResistor``
-#: has terminals ``A``/``B`` too, but a superset of parameter names
-#: including ``R``; ``DeviceClassInductor`` has terminals ``A``/``B`` but
-#: only parameter ``L``) -- confirmed against the installed ``klayout.db``
-#: module, issue #2355. ``_write_mom_capacitor_card_with_geometry`` below
-#: matches a device class against this shape structurally rather than via
-#: ``isinstance`` against a KLayout built-in class, because there is none
-#: for this shape (see that method's own docstring).
-#:
-#: ``MMIN``/``MMAX`` joined the set in issue #2435, when the recognition
-#: step started measuring the finger stack instead of leaving it to the
-#: ``.subckt`` defaults. This set must stay **exactly** what
-#: ``mom_capacitor_device_class`` registers: the match below is an equality
-#: test, so a parameter added on one side and not here silently stops every
-#: MoM-capacitor card being rewritten at all (it falls through to KLayout's
-#: own ``PARAMS:`` default writer -- the #2355 bug).
-_MOM_CAPACITOR_TERMINAL_NAMES = frozenset({"A", "B"})
-_MOM_CAPACITOR_PARAMETER_NAMES = frozenset({"W", "L", "MMIN", "MMAX"})
-#: ``cap_cmomi``'s parameter set: the shared one plus ``FEED`` (issue #2445).
-#: ``cap_cmomf`` keeps :data:`_MOM_CAPACITOR_PARAMETER_NAMES` -- its upstream
-#: ``.subckt`` declares no ``feed``, so its class never registers it.
-_MOM_CAPACITOR_FEED_PARAMETER_NAMES = _MOM_CAPACITOR_PARAMETER_NAMES | {"FEED"}
-
-
-def _unbound_mom_capacitor_card(
-    name: str,
-    pins: str,
-    class_name: str,
-    width_um: float,
-    length_um: float,
-    mmin: int | None = None,
-    mmax: int | None = None,
-    feed: str | None = None,
-) -> str:
-    """The plain-element ``X`` card for one *unbound* MoM-capacitor device
-    (``cap_cmomi``/``cap_cmomf``), with its measured ``W``/``L`` geometry
-    carried in the same unit-suffix style :func:`_unbound_resistor_card`
-    uses (issue #2355), plus its measured finger-stack metal range
-    ``MMIN``/``MMAX`` (issue #2435).
-
-    KLayout's own default primitive writer emits this device's generic,
-    two-terminal, no-computed-value ``kdb.DeviceClass()`` shape (see
-    ``mom_capacitor_device_class`` in ``extract.py``) as a
-    ``PARAMS:``-keyword card carrying bare-micron numbers -- e.g.
-    ``XD_$1 a b cap_cmomi PARAMS: W=40 L=40`` -- which a SPICE parser under
-    ``.option scale=1`` reads as 40 *metres*, not 40 microns (a ~1e6x
-    oversize that silently models a near-short capacitor in AC analysis).
-    This rewrite keeps the same ``X``-prefixed subcircuit-call shape (the
-    real upstream ``.subckt cap_cmomi ... w=... l=...`` interface needs
-    keyword parameters to bind onto, and this device's own trailing
-    class-name token already *is* that real subckt name -- unlike
-    :func:`_write_bare_capacitor_card`'s unbound-capacitor rewrite, nothing
-    here strips it) but drops the non-standard ``PARAMS:`` keyword and
-    formats ``W=``/``L=`` with the same unit-suffix style
-    :data:`GEOMETRY_STYLE_UNIT_SUFFIX` produces for this family's resistor
-    cards, so both geometry parameters parse as microns regardless of the
-    caller's ``.option scale``.
-
-    **Issue #2445 -- ``feed`` is written when measured.** ``feed`` (``cap_cmomi``
-    only) is the token ``none``/``same``/``double`` the extractor recovered
-    from the drawn port placement
-    (``extract_passive_regions._mom_feed_variant``); it is
-    written as ``FEED=<token>`` after ``MMAX=`` and omitted entirely when
-    ``None`` (a layout matching no PCell signature, or a ``cap_cmomf``), so an
-    unmeasured feed still falls to the ``.subckt`` default instead of being
-    guessed. See ``extract_passive_regions._mom_feed_variant`` for the settled
-    mapping.
-
-    **Four of the upstream subcircuit's parameters are always written, plus
-    ``feed`` when measured; ``subblock``/``mm_ok`` are never.** The
-    subcircuit this card's trailing class-name token binds onto
-    declares (archived ``IHP-GmbH/ihp-sg13cmos5l``,
-    now IHP-Open-PDK ``ihp-sg13cmos5l/``, at
-    ``607e18d4bd9214a52575c194b4181ef449f9252f``,
-    ``libs.tech/ngspice/models/cap_cmomi.lib:60`` /
-    ``cap_cmomf.lib:53``)::
-
-        .subckt cap_cmomi PLUS MINUS w=5e-6 l=5e-6 mmin=1 mmax=4
-                                     feed=double subblock=0 mm_ok=1
-        .subckt cap_cmomf PLUS MINUS w=5e-6 l=5e-6 mmin=1 mmax=4
-                                     subblock=0 mm_ok=1
-
-    (each is one line in the source, soft-wrapped here for width.)
-
-    ``mmin``/``mmax`` **are** written as of issue #2435, because they are
-    now measured: ``_build_mom_capacitor_extractor`` (``extract.py``) reads
-    the drawn per-metal conductor geometry enclosed by the recognition
-    marker and reports the inclusive 1-based index range it spans. That
-    closes the #2408 gap in the direction #2408 itself named as the real
-    fix -- measure them, never default them. They are written uppercase
-    (``MMIN=``/``MMAX=``) purely for consistency with the ``W=``/``L=``
-    already on this card; SPICE subcircuit parameter names are
-    case-insensitive, so they bind onto the lowercase ``mmin``/``mmax`` the
-    ``.subckt`` declares exactly as ``W=``/``L=`` already bind onto its
-    ``w``/``l``. ``mmin``/``mmax`` of ``None`` (or any non-positive value --
-    a device read back from a card that never carried them) omits both
-    tokens rather than writing a fabricated ``0``: the #2408 rule still
-    holds for a value that was not measured.
-
-    ``subblock``/``mm_ok`` are still left off, taking those ``.subckt``
-    defaults:
-
-    - ``subblock`` is a PCell layout switch (substrate isolation block) with
-      no counterpart in the recognition geometry at all.
-    - ``mm_ok`` is a documented no-op in this release ("accepted for
-      interface parity ... but a NO-OP", same ``.lib`` headers), so omitting
-      it costs nothing.
-
-    Documented for consumers in ``docs/cli/extract.md``'s "MoM capacitor
-    devices" section; pinned by ``tests/test_sg13cmos5l_deck.py``'s own
-    ``test_sg13cmos5l_mom_capacitor_card_writes_measured_metal_range`` and
-    ``test_sg13cmos5l_mom_capacitor_card_omits_unmeasured_pdk_subckt_params``.
-    """
-    card = (
-        f"X{name} {pins} {class_name} "
-        f"W={_format_um(width_um)} L={_format_um(length_um)}"
-    )
-    if mmin is not None and mmax is not None and mmin >= 1 and mmax >= 1:
-        card += f" MMIN={mmin} MMAX={mmax}"
-    if feed is not None:
-        card += f" FEED={feed}"
-    return card
-
-
 class ModelBindingError(Exception):
     """Raised when a resolved PDK variant has no curated MOS device-model
     table entry for the extraction deck in use.
@@ -560,26 +399,13 @@ def resolve_mos_model_table_for_deck(deck_name: str) -> dict[str, str]:
 
 
 def build_subckt_to_class_map(deck_name: str) -> dict[str, str]:
-    """Reverse of :func:`resolve_mos_model_table_for_deck`: a
-    ``<subckt-name> -> <device-class>`` map (e.g.
-    ``"sky130_fd_pr__nfet_01v8" -> "nfet"``) for turning a PDK schematic
-    flow's subcircuit-call device cards *back* into the curated deck's
-    plain-element device form (the ``klt lvs`` reference-netlist direction,
-    issue #280) -- the mirror of the writer delegate's plain-element ->
-    subckt-call direction (:func:`create_model_binding_delegate`).
+    """Map reference subcircuit names to the deck's base MOS device classes.
 
-    Every ``_MOS_MODEL_FLAVOURS`` subcircuit name (issue #1111, e.g.
-    gf180mcu's ``nfet_06v0``/``pfet_06v0``) resolves to the *same* base
-    ``"nfet"``/``"pfet"`` device class its default-flavour sibling does, not
-    a separate class of its own: a reference netlist that instantiates a
-    flavour subcircuit directly is still structurally an ordinary MOS device
-    for ``klt lvs`` comparison purposes (the extracted layout side reports
-    every MOS device -- flavoured or not -- under the same base class too,
-    see ``MOSFlavour``'s own docstring in ``decks/__init__.py`` for why), so
-    this reverse direction deliberately does not distinguish them.
+    For example, ``nfet_05v0`` and ``nfet_06v0`` both map to ``nfet`` in
+    gf180mcu. This matches the layout classes used for structural comparison.
+    Flavour-sensitive comparisons use :func:`mos_flavour_for_subckt` as well.
 
-    Raises :class:`ModelBindingError` (via
-    :func:`resolve_mos_model_table_for_deck`) for an unknown deck.
+    Raises :class:`ModelBindingError` for an unknown deck.
     """
     result = {
         subckt: device_class
@@ -588,6 +414,9 @@ def build_subckt_to_class_map(deck_name: str) -> dict[str, str]:
     for flavour_table in _MOS_MODEL_FLAVOURS.get((deck_name, deck_name), {}).values():
         for device_class, subckt in flavour_table.items():
             result.setdefault(subckt, device_class)
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
+        if canonical in result:
+            result[alias] = result[canonical]
     return result
 
 
@@ -602,6 +431,7 @@ def mos_flavour_for_subckt(subckt_name: str) -> str | None:
     A name shared by several decks (``sg13_hv_nmos`` in sg13g2 and
     sg13cmos5l) resolves to the same key in each.
     """
+    subckt_name = MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
     for flavours in _MOS_MODEL_FLAVOURS.values():
         for flavour, table in flavours.items():
             if subckt_name in table.values():
@@ -642,6 +472,8 @@ def known_mos_subckt_names() -> dict[str, tuple[str, str]]:
         for flavour_table in flavours.values():
             for device_class, subckt in flavour_table.items():
                 result.setdefault(subckt, (deck_name, device_class))
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
+        result[alias] = result[canonical]
     return result
 
 
@@ -664,8 +496,7 @@ class DeviceLookup:
     subcircuit's own call-site parameter spellings (``l``/``w`` for sky130,
     ``r_length``/``r_width`` or ``c_length``/``c_width`` for gf180mcu) --
     ``None`` for a kind with no geometry call-site parameter (bipolar's
-    fixed-geometry cells, see :func:`known_device_subckt_names`'s
-    docstring).
+    fixed-geometry cells, see :func:`known_device_subckt_names`'s docstring).
 
     ``emitter_area_um2`` (issue #2335) is the *bipolar* counterpart of those
     call-site parameters: a fixed-geometry cell states no geometry at its
@@ -676,9 +507,10 @@ class DeviceLookup:
     which variant to call. Carrying it here lets the ingestion direction
     state ``AE``/``PE`` on the converted ``Q`` card instead of emitting a
     geometry-free card that can never match a layout-extracted one under
-    ``DeviceClassBJT3Transistor``'s default full-parameter compare.
-    ``None`` for every non-bipolar kind, and for a bipolar binding whose
-    geometry is not curated (a caller-supplied ``device_map`` override).
+    ``DeviceClassBJT3Transistor``'s default full-parameter compare. ``None``
+    for every non-bipolar kind and for a bipolar that states none (a
+    ``device_map`` entry omitting ``emitter_area_um2``, issue #8242; the entry's
+    ``emitter_perimeter_um`` states a ``PE`` for a non-square emitter).
 
     ``fixed_length_um``/``fixed_width_um`` (issue #2459) are the
     resistor/capacitor counterpart of ``emitter_area_um2`` for a *partially*
@@ -693,11 +525,10 @@ class DeviceLookup:
     case; the symmetric fixed-length shape is supported for the same
     reason even though no curated table below currently needs it. When set,
     :mod:`klayout_tools.netlist_normalize` uses the fixed value only for the
-    dimension the call itself omits -- a call-site value always wins over
-    it, matching a real override's precedence over a subcircuit default.
-    ``None`` (the default) for a binding with no fixed dimension, meaning
-    both ``length_param`` and ``width_param`` must come from the call site
-    exactly as before this issue.
+    dimension the call omits -- a call-site value always wins, as a real
+    override's does over a subcircuit default.
+    ``None`` (the default) for a binding with no fixed dimension: both
+    ``length_param`` and ``width_param`` then come from the call site.
     """
 
     kind: str
@@ -707,6 +538,7 @@ class DeviceLookup:
     emitter_area_um2: float | None = None
     fixed_length_um: float | None = None
     fixed_width_um: float | None = None
+    emitter_perimeter_um: float | None = None
 
 
 _BindingValue = TypeVar("_BindingValue")
@@ -822,16 +654,20 @@ def known_device_subckt_names() -> dict[str, tuple[str, DeviceLookup]]:
                 deck_name, _fixed_width_resistor_bindings(deck_name, family)
             ),
         )
+    for deck_name, family in _RESISTOR_READ_ONLY_TABLE:
+        _setdefault_bindings(
+            result,
+            _tagged_bindings(
+                deck_name, _read_only_resistor_bindings(deck_name, family)
+            ),
+        )
     for (deck_name, family), table in _CAPACITOR_MODEL_TABLE.items():
-        length_param, width_param = _CAPACITOR_PARAM_STYLE.get(family, ("l", "w"))
-        for device_class, subckt in table.items():
-            result.setdefault(
-                subckt,
-                (
-                    deck_name,
-                    DeviceLookup("capacitor", device_class, length_param, width_param),
-                ),
-            )
+        _setdefault_bindings(
+            result,
+            _tagged_bindings(
+                deck_name, capacitor_lookup_bindings(table, deck_name, family)
+            ),
+        )
     for deck_name, family in _BIPOLAR_MODEL_TABLE:
         _setdefault_bindings(
             result, _tagged_bindings(deck_name, _bipolar_bindings(deck_name, family))
@@ -895,60 +731,38 @@ def build_device_binding_map(deck_name: str) -> dict[str, DeviceLookup]:
     capacitor) family has *no* curated ``(deck_name, family)`` entry in
     :data:`_RESISTOR_MODEL_TABLE` (:data:`_CAPACITOR_MODEL_TABLE`) at all
     additionally gets one binding per class its own
-    ``ExtractionDeck.resistors``/``.capacitors`` declares, taking the
-    declared LVS device-class name as its subcircuit name. Without it, a deck
-    that recognises a device for *extraction* could not read that same device
-    back on ``klt lvs``'s reference side -- the round-trip asymmetry #1464
-    originally reported for ``sg13cmos5l``'s ``rsil``/``rppd``/``rhigh``
-    (declared since #1415) and, independently, for ``sg13g2``'s ``cap_cmim``
-    (declared since #1456; now covered by a curated entry instead -- see
-    below). Because it is derived, a *future* class a deck declares is
-    covered with no edit to this module at all, as long as its declared
-    class name is genuinely its own subcircuit name.
+    ``ExtractionDeck.resistors``/``.capacitors`` declares, taking the declared
+    class name as its subcircuit name. Without it a deck that recognises a
+    device for *extraction* could not read it back on ``klt lvs``'s reference
+    side (the round-trip asymmetry #1464 reported for ``sg13cmos5l``'s
+    ``rsil``/``rppd``/``rhigh`` and ``sg13g2``'s ``cap_cmim``). A future class
+    is covered with no edit here, as long as its class name *is* its
+    subcircuit name. ``sg13g2``'s ``rfcmim`` is the counter-example (IHP ships
+    ``.subckt cap_rfcmim``); deriving a ``cap_<class>`` alias would be a guess
+    with no verified name, so issue #1470 closed it with a curated
+    ``_CAPACITOR_MODEL_TABLE`` entry (``rfcmim -> cap_rfcmim``) instead.
 
-    **What the identity assumption does not close.** A derived binding is
-    only reachable by a real netlist when the declared class name *is* the
-    upstream subcircuit name. ``sg13g2``'s other declared MIM capacitor,
-    ``rfcmim``, was the live counter-example: IHP ships it as ``.subckt
-    cap_rfcmim`` (see ``decks/sg13g2.py``), so the derived ``rfcmim`` key
-    never matched an IHP-fetched reference netlist and ``cap_rfcmim`` did not
-    resolve. Deriving a ``cap_<class>`` alias in code was deliberately *not*
-    done -- that would be a second guess with no verified name behind it,
-    exactly the failure mode the guard rails below exist to prevent. It is
-    closed instead (issue #1470) by a curated ``_CAPACITOR_MODEL_TABLE``
-    entry for ``("sg13g2", "sg13g2")``, verified against a fetched install,
-    mapping ``rfcmim -> cap_rfcmim`` (and ``cap_cmim -> cap_cmim``, since
-    adding that entry at all takes the whole family out of the fallback's
-    reach -- see the next bullet).
-
-    Three deliberate limits on that fallback, each protecting a verified
-    curated fact from being overwritten by a guess:
+    Three limits protect verified curated facts from a guess:
 
     - It is gated on the whole ``(deck_name, family)`` pair being absent, not
-      merely on the individual class being absent. A pair that *does* have a
-      curated entry was hand-verified against a real fetched PDK install --
-      including which declared classes deliberately have **no** subcircuit to
-      bind to (``sg13g2``'s ``res_metal1``/``res_metal2``; ``sky130``'s
-      ``res_generic_m1``..``res_generic_m5``, issue #1621; see
-      :data:`_RESISTOR_MODEL_TABLE`). Deriving identity for those would
-      fabricate exactly the bindings that verification ruled out.
+      the individual class. A curated pair was hand-verified against a real
+      PDK install, including which classes have **no** subcircuit to bind to
+      (``sg13g2``'s ``res_metal1``/``res_metal2``; ``sky130``'s
+      ``res_generic_m1``..``m5``, #1621); deriving identity would fabricate
+      exactly the bindings that verification ruled out.
     - Every insertion is a :meth:`dict.setdefault`, so a curated entry always
-      wins -- notably sky130's genuinely non-identity
-      ``sky130_fd_pr__model__cap_mim -> sky130_fd_pr__cap_mim_m3_1``, which
-      the pair gate already keeps out of the fallback's reach.
-    - **Bipolar is excluded.** The only deck with a declared-but-unbound
-      bipolar is gf180mcu, whose absence from :data:`_BIPOLAR_MODEL_TABLE` is
-      a *verified* "no positively-identified device cell exists" carve-out
-      (``decks/gf180mcu.py``, ``docs/cli/extract.md`` -> "Scope limits"), not
-      an unvisited pair. A bipolar ``X`` card also carries no geometry
-      parameter to cross-check the name against (see
-      :func:`known_device_subckt_names`), so a fabricated ``bjt`` binding
-      would silently rewrite a genuine hierarchical ``X ... bjt`` instance
-      into a ``Q`` card.
+      wins (e.g. sky130's non-identity ``sky130_fd_pr__model__cap_mim ->
+      sky130_fd_pr__cap_mim_m3_1``).
+    - **Bipolar is excluded.** gf180mcu's absence from
+      :data:`_BIPOLAR_MODEL_TABLE` is a *verified* "no device cell" carve-out,
+      and a bipolar ``X`` card carries no geometry to cross-check the name
+      against (see :func:`known_device_subckt_names`), so a fabricated ``bjt``
+      binding would rewrite a genuine hierarchical ``X ... bjt`` into a ``Q``.
 
     The fallback is confined to this ingestion-direction function: it does
-    **not** feed :func:`resolve_device_bindings`, so ``klt extract --pdk``'s
-    bare-primitive-card carve-outs are untouched.
+    **not** feed :func:`resolve_device_bindings`. So is
+    :data:`_RESISTOR_READ_ONLY_TABLE`, which adds subcircuits a reference may
+    call but the writer must not emit.
 
     Raises :class:`ModelBindingError` (via :func:`build_subckt_to_class_map`)
     for an unknown deck -- never returns a partial/guessed table.
@@ -965,12 +779,11 @@ def build_device_binding_map(deck_name: str) -> dict[str, DeviceLookup]:
             subckt, DeviceLookup("resistor", device_class, res_len, res_wid)
         )
     _setdefault_bindings(result, _fixed_width_resistor_bindings(deck_name, family))
-    cap_len, cap_wid = _CAPACITOR_PARAM_STYLE.get(family, ("l", "w"))
+    _setdefault_bindings(result, _read_only_resistor_bindings(deck_name, family))
     cap_table = _CAPACITOR_MODEL_TABLE.get((deck_name, family))
-    for device_class, subckt in (cap_table or {}).items():
-        result.setdefault(
-            subckt, DeviceLookup("capacitor", device_class, cap_len, cap_wid)
-        )
+    _setdefault_bindings(
+        result, capacitor_lookup_bindings(cap_table, deck_name, family)
+    )
     _setdefault_bindings(result, _bipolar_bindings(deck_name, family))
     _setdefault_bindings(result, diode_lookup_bindings(deck_name, family))
     if res_table is None or cap_table is None:
@@ -982,6 +795,7 @@ def build_device_binding_map(deck_name: str) -> dict[str, DeviceLookup]:
                     DeviceLookup("resistor", device_class, res_len, res_wid),
                 )
         if cap_table is None:
+            cap_len, cap_wid = _CAPACITOR_PARAM_STYLE.get(family, ("l", "w"))
             for device_class in declared_capacitors:
                 result.setdefault(
                     device_class,
@@ -994,14 +808,14 @@ def _round_um_text(value: float) -> str:
     """``value`` rounded to :data:`_PARAM_PRECISION_UM` decimal places and
     rendered without unnecessary trailing zeros (``8.0`` -> ``"8"``, ``0.5``
     -> ``"0.5"``, ``0.0`` -> ``"0"``) -- the shared numeric half of
-    :func:`_format_um`/:func:`_format_um2`, before either applies (or omits) a
+    :func:`format_um`/:func:`format_um2`, before either applies (or omits) a
     unit suffix."""
     rounded = round(value, _PARAM_PRECISION_UM)
     text = f"{rounded:.{_PARAM_PRECISION_UM}f}".rstrip("0").rstrip(".")
     return text or "0"
 
 
-def _format_um(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
+def format_um(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
     """Format a micrometre value for a device card's length-dimensioned
     parameter (``L``/``W``/``PS``/``PD``).
 
@@ -1018,7 +832,7 @@ def _format_um(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
     return text if style == GEOMETRY_STYLE_BARE_UM else f"{text}U"
 
 
-def _format_um2(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
+def format_um2(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
     """Format a square-micrometre value for a device card's area-dimensioned
     parameter (``AS``/``AD``, and ``A`` on a normalized ``C`` card).
 
@@ -1026,7 +840,7 @@ def _format_um2(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
     own default ``M``-card writer (``0.8`` -> ``"0.8P"``) -- ``1 um^2 ==
     1e-12 m^2``, the same order of magnitude the SPICE ``P`` (pico, ``1e-12``)
     unit suffix denotes, so a value already expressed in square micrometres
-    needs no numeric conversion at all, only swapping :func:`_format_um`'s
+    needs no numeric conversion at all, only swapping :func:`format_um`'s
     ``"U"`` (micro) suffix for ``"P"`` (issue #695). Under
     :data:`GEOMETRY_STYLE_BARE_UM` the same number is written with no suffix
     (``"0.8"``): ngspice scales a MOS card's ``as``/``ad`` by ``scale^2``, so a
@@ -1187,23 +1001,20 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
     ("gf180mcu", "gf180mcu"): {
         "ppolyf_u": "ppolyf_u",
-        # All three high-sheet-rho flavours (issue #595): which one a given
-        # extraction reports is chosen by `--deck-option poly_res={1k,2k,3k}`,
-        # so every selectable flavour needs its own binding entry or the
-        # selected device class silently falls through to a bare `R` card.
-        "ppolyf_u_1k": "ppolyf_u_1k",
-        "ppolyf_u_2k": "ppolyf_u_2k",
-        "ppolyf_u_3k": "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621) -- **unlike** that sky130
-        # family, all seven of these classes have a real `.subckt` in the
-        # vendored `sm141064.ngspice` (verified against a real fetched
-        # `gf180mcuB` install; see the module docstring's own note above and
-        # `decks/gf180mcu.py`'s module-level derivation comment for the full
-        # citation), so every one gets a binding entry here.
+        # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
+        # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
+        **{
+            f"ppolyf_u_{v}{s}": f"ppolyf_u_{v}{s}"
+            for flavours, s in ((("1k", "2k", "3k"), ""), (("1k", "2k"), "_6p0"))
+            for v in flavours
+        },
+        # Drawn metal resistors (#1640, #8354): unlike sky130's res_generic_mN
+        # (#1621), each has a real `sm141064.ngspice` `.subckt` (citation in
+        # `decks/gf180mcu.py`'s module-level derivation comment), so bound.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
+        "rm4": "rm4",
         # All four top-metal-thickness flavours (issue #1640, mirroring
         # poly_res's own all-flavours-bound discipline above): selected by
         # `--deck-option metal_top={6K,9K,11K,30K}`.
@@ -1213,41 +1024,57 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "tm30k": "tm30k",
     },
     # sg13g2's three drawn poly resistors (issue #1457; classes recognised by
-    # issues #1231/#1235). Confirmed against a real fetched IHP-Open-PDK
-    # v0.3.0 install (`scripts/fetch-ihp-sg13g2.sh`):
-    # `libs.tech/ngspice/models/resistors_mod.lib` declares `.subckt rsil 1 2
-    # bn` / `.subckt rhigh 1 2 bn` / `.subckt rppd 1 2 bn` -- each a
-    # 3-terminal (two heads plus `bn`, the bulk/substrate tie) subcircuit
-    # taking `w`/`l` in raw metres (e.g. `.param w=0.5e-6 l=0.5e-6`), matching
-    # `decks/sg13g2.py`'s own `bulk_to_substrate=True` on all three classes
-    # (so `resolve_device_bindings` already emits the matching `("A", "B",
-    # "W")` terminal triple with no code change needed there) and the
-    # no-`.option scale` raw-metre convention `sg13_lv_nmos`/`sg13_lv_pmos`
-    # already established for this family's MOS binding (issue #1231) --
-    # see `_RESISTOR_PARAM_STYLE`/`_GEOMETRY_STYLE_BY_FAMILY` below.
+    # issues #1231/#1235). Confirmed against a real fetched IHP-Open-PDK v0.3.0
+    # install (`scripts/fetch-ihp-sg13g2.sh`): `libs.tech/ngspice/models/
+    # resistors_mod.lib` declares `.subckt rsil 1 2 bn` / `rhigh 1 2 bn` /
+    # `rppd 1 2 bn` -- each 3-terminal (two heads plus `bn`, the bulk tie),
+    # taking `w`/`l` in raw metres (`.param w=0.5e-6 l=0.5e-6`), matching
+    # `decks/sg13g2.py`'s `bulk_to_substrate=True` on all three (so
+    # `resolve_device_bindings` emits the `("A", "B", "W")` triple) and the
+    # no-`.option scale` raw-metre convention of the family's MOS binding
+    # (issue #1231) -- see `_RESISTOR_PARAM_STYLE`/`_GEOMETRY_STYLE_BY_FAMILY`.
     #
-    # `res_metal1`/`res_metal2` (also recognised by issue #1235) are
-    # deliberately **not** in this table: the same fetched install's
-    # `libs.tech/ngspice/` and `libs.tech/xyce/` model trees define no
-    # `.subckt`/`.model` for either name at all (grepped directly, zero
-    # hits) -- IHP's own reference CDL netlists (under
-    # `libs.tech/klayout/tech/lvs/testing/testcases/unit/res_devices/
-    # netlist/res_metal1.cdl`) instantiate them as a bare
-    # semiconductor-resistor-with-model-reference card (`Rm2 net3 net4
-    # res_metal1 l=1.5u w=5u`) that a consumer's own simulation deck
-    # supplies the `.model res_metal1 R ...` for -- there is no real
-    # subcircuit name this table could bind to. This mirrors gf180mcu's
-    # `bjt` carve-out: a *documented* bare-primitive carve-out (see
-    # `docs/cli/extract.md` -> "Coverage" / "Scope limits"), not an
-    # oversight -- and this deck's own bare `R` card already names the
-    # correct PDK device-class token (`res_metal1`/`res_metal2`) for that
-    # consumer-supplied `.model` to attach to.
+    # `res_metal1`/`res_metal2` (issue #1235) are deliberately **not** in this
+    # table: the same install's `libs.tech/ngspice/` and `libs.tech/xyce/` trees
+    # define no `.subckt`/`.model` for either (grepped, zero hits). IHP's own
+    # reference CDL (`libs.tech/klayout/tech/lvs/testing/testcases/unit/
+    # res_devices/netlist/res_metal1.cdl`) instantiates them as a bare
+    # model-reference card (`Rm2 net3 net4 res_metal1 l=1.5u w=5u`) whose
+    # `.model` a consumer's own deck supplies -- no subcircuit name exists to
+    # bind to. Like gf180mcu's `bjt`, a *documented* bare-primitive carve-out
+    # (`docs/cli/extract.md` -> "Coverage" / "Scope limits"); this deck's bare
+    # `R` card already names the right class token for that `.model`.
     ("sg13g2", "sg13g2"): {
         "rsil": "rsil",
         "rppd": "rppd",
         "rhigh": "rhigh",
     },
 }
+
+#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``:
+#: references may call them, writer never emits them; flag marks geometry params.
+#: ``efuse`` (#4312) takes none; ``ppolyf_u_3k_6p0`` (#8554) & ``*_dw`` (#8355)
+#: take ``r_length``/``r_width`` (no ngspice model).
+_GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
+_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, bool]] = {
+    ("gf180mcu", "gf180mcu"): {
+        "efuse": False,
+        **{n: True for n in ("ppolyf_u_3k_6p0", *_GF180_DW)},
+    },
+}
+
+
+def _read_only_resistor_bindings(
+    deck_name: str, family: str
+) -> dict[str, DeviceLookup]:
+    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`."""
+    style = _RESISTOR_PARAM_STYLE.get(family, ("l", "w"))
+    table = _RESISTOR_READ_ONLY_TABLE.get((deck_name, family), {})
+    return {
+        subckt: DeviceLookup("resistor", subckt, *(style if with_geometry else ()))
+        for subckt, with_geometry in table.items()
+    }
+
 
 #: (deck_name, pdk_variant_family) -> {deck ResistorDevice.name -> ((fixed
 #: width in um, subckt name), ...)}. The **fixed-width wrapper** family
@@ -1438,17 +1265,12 @@ def resolve_device_bindings(
     capacitor class the deck declares, plus a bindable bipolar class, plus a
     bindable junction-diode class (issue #5491).
 
-    ``deck`` is the deck object (duck-typed: its ``nfet_class``/``pfet_class``,
-    ``mos_flavours``, ``resistors``, ``capacitors``, ``bipolars`` and
-    ``diodes`` attributes are read) -- kept a parameter rather than an import so this
-    module stays free of a ``decks`` dependency.
+    The caller supplies the deck's device declarations, including its MiM and
+    MOS capacitor classes. The capacitor table names the available subcircuits.
 
-    Raises :class:`ModelBindingError` (via :func:`resolve_mos_model_table`)
-    when ``pdk_variant``'s family has no curated MOS entry for ``deck_name`` --
-    the same up-front deck/PDK-mismatch guard #209 already had. A *recognised*
-    device class with no curated binding of its own (today: only gf180mcu's
-    ``bjt``) is left out of the map, so the writer keeps its bare primitive
-    card -- a documented carve-out, never a silent wrong subcircuit call.
+    A deck/PDK family mismatch raises :class:`ModelBindingError`. A class
+    without a curated binding keeps its primitive card, including GF180's
+    bipolar class and the four deep-n-well MOS capacitor classes.
 
     Each MOS ``DeviceBinding``'s ``flavour_subckts`` (issue #1111) is
     populated from ``_MOS_MODEL_FLAVOURS`` for every ``deck.mos_flavours``
@@ -1513,7 +1335,10 @@ def resolve_device_bindings(
 
     cap_table = _CAPACITOR_MODEL_TABLE.get((deck_name, family), {})
     cap_len, cap_wid = _CAPACITOR_PARAM_STYLE.get(family, ("L", "W"))
-    for capacitor in getattr(deck, "capacitors", ()):
+    for capacitor in (
+        *getattr(deck, "capacitors", ()),
+        *getattr(deck, "mos_capacitors", ()),
+    ):
         subckt = cap_table.get(capacitor.name)
         if subckt is None:
             continue
@@ -1597,484 +1422,23 @@ def _select_bipolar_variant(
     return min(variants, key=lambda entry: abs(entry[0] - emitter_area_um2))[1]
 
 
-def _apply_narrow_fallback(
-    binding: DeviceBinding,
-    subckt: str,
-    name: str,
-    length_um: float,
-    width_um: float,
-    notes: list[str],
-) -> str:
-    """Return the subckt a MOS device is written against (issue #4575).
-
-    ``subckt`` unchanged unless ``binding`` carries a ``narrow_fallback`` and
-    ``subckt`` is the binding's default (no flavour override) and ``width_um``
-    is below the fallback threshold; then the fallback subckt, with one
-    human-readable line appended to ``notes``.
-    """
-    if (
-        binding.kind != "mos"
-        or binding.narrow_fallback is None
-        or subckt != binding.subckt
-    ):
-        return subckt
-    min_width_um, fallback_subckt = binding.narrow_fallback
-    if round(width_um, _PARAM_PRECISION_UM) >= min_width_um:
-        return subckt
-    w_txt = _format_um(width_um, GEOMETRY_STYLE_BARE_UM)
-    l_txt = _format_um(length_um, GEOMETRY_STYLE_BARE_UM)
-    notes.append(
-        f"device {name} (W={w_txt} um, L={l_txt} um) is "
-        f"narrower than {subckt}'s smallest width bin "
-        f"({min_width_um:g} um); bound to {fallback_subckt}"
-    )
-    return fallback_subckt
-
-
 def create_model_binding_delegate(
-    bindings: dict[str, DeviceBinding],
+    bindings: Mapping[str, DeviceBinding],
     global_nets: Sequence[str] = (),
 ) -> kdb.NetlistSpiceWriterDelegate:
-    """Build a ``kdb.NetlistSpiceWriterDelegate`` that writes any device whose
-    class name is a key of ``bindings`` as an ``X`` subcircuit call per its
-    :class:`DeviceBinding`, and defers every other device (an unbound
-    recognised class, e.g. gf180mcu's ``bjt``, or a future deck's new class) to
-    KLayout's default primitive-card behavior.
-
-    The one exception to "defers every other device" is an **unbound
-    capacitor** class (issue #1558): KLayout's own default writer appends a
-    non-empty device-class name to the primitive ``C`` card as a trailing
-    4th token (``C$1 a b 1.119e-13 cap_mim_1f0_m4m5_noshield``), and
-    ngspice's native ``C`` element parser reads any non-numeric trailing
-    token there as a required capacitor ``.model`` reference. No deck's
-    capacitor class name is a real ``.model`` in the PDK's own model
-    library -- gf180mcu's ``cap_mim_*_m4m5_noshield``, sky130's
-    ``sky130_fd_pr__model__cap_mim*`` and sg13g2's ``cap_cmim``/``rfcmim``
-    are all ``klt``-internal class labels (or, at best, a *subcircuit*
-    name, which a ``C`` card cannot reference either) -- so that card is
-    unsimulatable as written: ngspice fails with ``could not find a valid
-    modelname``. This delegate therefore writes the bare, value-only
-    ``C`` card (``C$1 a b 1.119e-13``) for such a class, byte-identical to
-    KLayout's own card minus that one token. Reachable both with ``--pdk``
-    (a recognised flavour with no curated ``_CAPACITOR_MODEL_TABLE`` row,
-    e.g. gf180mcu's non-default ``cap_mim_1f0``/``1f5`` densities) and
-    without it (no bindings at all). The flavour identity is not lost: the
-    writer's own preceding ``* device instance ... <class>`` comment still
-    records it, and ``devices[].class`` in the JSON report is unaffected.
-    This *value-only rewrite* is deliberately scoped to capacitors -- an
-    unbound ``R`` card's trailing token is a *documented, load-bearing*
-    consumer-supplied-``.model`` reference for sg13g2's ``res_metal1``/
-    ``res_metal2`` (see ``_RESISTOR_MODEL_TABLE``'s own carve-out note), and
-    a bipolar ``Q`` card's is likewise the gf180mcu ``bjt`` carve-out's
-    model name -- so it is left to KLayout's default writer unchanged.
-
-    A *second*, independent rewrite (issue #1927) does apply to an unbound,
-    *named* resistor device: KLayout's own default writer emits its plain
-    ``R`` card with only the resistance value (``R$1 a b 120000
-    my_resistor``), dropping the ``L``/``W`` geometry
-    ``DeviceExtractorResistor``/``WithBulk`` always measures and populates
-    -- unlike the MOS path, whose own default ``M`` card natively carries
-    ``L=``/``W=`` (confirmed against the installed ``klayout.db`` module).
-    ``_write_resistor_card_with_geometry`` below reproduces KLayout's exact
-    card text (same name/terminal/value/model-name spelling) and appends
-    `` L=...U W=...U`` -- the same suffix-style
-    :data:`GEOMETRY_STYLE_UNIT_SUFFIX` the MOS path and
-    ``netlist_normalize._convert_geometry_card`` (the reference-side
-    equivalent) both default to -- so a pre-extracted ``layout.netlist``
-    stops losing the geometry its own JSON report already carries in
-    ``devices[].params.l_um``/``w_um``. Scoped to a *named* class only,
-    mirroring ``_write_bare_capacitor_card``'s own anonymous-class
-    carve-out: every ``--parasitics`` shunt/leg/DC-tie resistor
-    ``extract_parasitics.py`` creates uses an anonymous
-    ``kdb.DeviceClassResistor()`` with ``L``/``W`` never set (always
-    ``0.0``, not a real measurement), so those are left to ``super()``
-    unchanged rather than gaining a meaningless ``L=0U W=0U``. One further
-    carve-out (issue #1157): a *three-terminal* (bulk-bearing) resistor
-    class is written as an ``X`` subcircuit call rather than an ``R``
-    card, because ngspice's ``R`` primitive accepts exactly two nodes --
-    see ``_write_resistor_card_with_geometry``'s own docstring.
-
-    ``global_nets`` (issue #1503) is an independent, additive concern: when
-    non-empty, the delegate's ``write_header`` override emits one
-    ``.GLOBAL <net> <net> ...`` card, once, before the first ``.SUBCKT`` --
-    the same top-of-file position KLayout's ``NetlistSpiceWriter`` calls
-    ``write_header`` from (before it iterates device classes or circuits at
-    all -- confirmed against ``dbNetlistSpiceWriter.cc``'s ``do_write``).
-    ``extract.py``'s ``_tie_substrate_nets_to_ground`` (issue #1263) uses this
-    to make its synthesized substrate identities (``vsubs`` and any
-    ``_iso<n>`` variant) SPICE-global, so the one DC-tie shunt written inside
-    the ``.SUBCKT`` body reaches every ``X``-instantiation and the
-    instantiating testbench's own same-named node alike, rather than being
-    trapped as a per-instance-local node -- see that function's docstring for
-    the full rationale. Empty (the default) reproduces the pre-#1503
-    behavior exactly: no header line, identical output for a caller that
-    passes no PDK model bindings and no global nets.
-
-    ``import klayout.db`` is deferred to call time (mirrors every other
-    KLayout import in ``extract.py``) so importing this module never pays
-    the cost of loading the KLayout database module.
+    """The ``kdb.NetlistSpiceWriterDelegate`` that writes each bound device
+    class as an ``X`` card -- the public entry point ``extract.py`` and
+    ``extract_netlist_write.py`` call, kept here so those imports stay
+    unchanged (issue #8231). The delegate lives in
+    :mod:`klayout_tools.pdk_spice_writer`, which imports this module's tables
+    at module level, so the import is deferred to call time to keep the pair
+    acyclic -- the idiom :func:`~klayout_tools.pdk_diode_models
+    .diode_write_bindings` uses the other way round. ``klayout.db`` stays
+    lazily loaded: importing this module never loads KLayout's database
+    extension. See
+    :func:`klayout_tools.pdk_spice_writer.create_model_binding_delegate` for
+    the full contract.
     """
-    import klayout.db as kdb
+    from .pdk_spice_writer import create_model_binding_delegate as _create_delegate
 
-    class _ModelBindingSpiceWriterDelegate(kdb.NetlistSpiceWriterDelegate):
-        def __init__(
-            self, mapping: dict[str, DeviceBinding], global_net_names: Sequence[str]
-        ) -> None:
-            super().__init__()
-            self._bindings = mapping
-            self._global_nets = list(global_net_names)
-            # One human-readable line per device bound to a narrow-width
-            # fallback subcircuit (issue #4575); `extract.py` surfaces them in
-            # `warnings[]`.
-            self.substitution_notes: list[str] = []
-
-        def write_header(self) -> None:
-            if self._global_nets:
-                self.emit_line(".GLOBAL " + " ".join(self._global_nets))
-
-        def _device_param(self, device: kdb.Device, name: str) -> float | None:
-            for param in device.device_class().parameter_definitions():
-                if param.name == name:
-                    return device.parameter(param.id())
-            return None
-
-        def _write_bare_capacitor_card(self, device: kdb.Device) -> bool:
-            """Write an unbound capacitor device as a bare, value-only ``C``
-            card and report ``True``; report ``False`` (writing nothing) for
-            any device this narrow rewrite does not own.
-
-            Issue #1558: KLayout's default primitive writer would append the
-            device class's own name as a trailing 4th token, which ngspice
-            reads as a capacitor ``.model`` reference no PDK model library
-            declares -- see :func:`create_model_binding_delegate`'s
-            docstring for why that is never resolvable and why this is
-            scoped to capacitors alone. The card is otherwise byte-identical
-            to KLayout's own: the same ``format_name``/``net_to_string``
-            spellings, the same terminal order, and the same ``%.12g``
-            value formatting ``tl::to_string`` produces (verified against
-            ``NetlistSpiceWriter``'s own output across magnitudes).
-            """
-            device_class = device.device_class()
-            # An anonymous class is already written bare by KLayout (nothing
-            # to strip) -- notably every `--parasitics` ground/coupling
-            # capacitor, which `extract.py` creates from an unnamed
-            # `kdb.DeviceClassCapacitor`. Leaving those to `super()` keeps
-            # them byte-identical, rather than round-tripping them through
-            # this branch.
-            if not device_class.name:
-                return False
-            if not isinstance(device_class, kdb.DeviceClassCapacitor):
-                return False
-
-            terminal_ids = [
-                terminal.id() for terminal in device_class.terminal_definitions()
-            ]
-            nets = [device.net_for_terminal(tid) for tid in terminal_ids]
-            if not terminal_ids or any(net is None for net in nets):
-                # A dangling terminal is not a shape this rewrite models;
-                # let KLayout's own writer decide what to do with it.
-                return False
-
-            capacitance = self._device_param(device, "C")
-            if capacitance is None:
-                return False
-
-            name = self.format_name(device.expanded_name())
-            pins = " ".join(self.net_to_string(net) for net in nets)
-            self.emit_line(f"C{name} {pins} {capacitance:.12g}")
-            return True
-
-        def _write_resistor_card_with_geometry(self, device: kdb.Device) -> bool:
-            """Write a *named* (deck-declared) resistor device's plain ``R``
-            card with its own `` L=...U W=...U`` geometry suffix appended,
-            and report ``True``; report ``False`` (writing nothing) for any
-            device this rewrite does not own.
-
-            Issue #1927: see :func:`create_model_binding_delegate`'s own
-            docstring for the full rationale -- KLayout's default writer
-            drops a resistor's measured ``L``/``W`` from its plain ``R``
-            card entirely, unlike the MOS path's own default ``M`` card.
-            The card text is otherwise byte-identical to KLayout's own (the
-            same ``format_name``/``net_to_string`` spellings, the same
-            terminal order, the same ``%.12g`` value formatting, and the
-            same trailing class-name token) -- this only appends the
-            geometry suffix KLayout's own writer omits.
-
-            A **three-terminal** (bulk-bearing) resistor class instead gets
-            an ``X``-prefixed subcircuit call (issue #1157): ngspice's
-            native ``R`` element accepts exactly two nodes, so the
-            KLayout-shaped ``R<name> a b w <value> <class>`` card is not a
-            valid deck for it at all -- ngspice consumes the third net and
-            the resistance value as ``<value>``/``<model>`` positions and
-            aborts with ``unknown parameter (...)``. The ``X`` card keeps
-            the same terminal order and class-name token -- the class name
-            becomes a *caller-suppliable subcircuit name*: the simulating
-            testbench declares ``.subckt <class> <a> <b> <w> r=... l=...
-            w=...`` and ngspice binds the written literals onto those
-            declared parameters (case-insensitively). The extracted
-            resistance rides a declared ``r=`` parameter -- not dropped:
-            the written card's value is load-bearing (issue #521's
-            two-term `res_high_po` correction reaches ``klt sim`` and
-            ``klt lvs`` through the written netlist, and issue #588's
-            deferred-offset contract reads it back), so losing it would
-            trade one silent fidelity loss for another. ``L``/``W`` keep
-            the #1927 suffix spelling. This is a documented caller
-            contract, not a resolvable binding -- ``klt extract`` cannot
-            know the caller's model, it only stops writing a card no
-            simulator can parse. Two-terminal classes keep the ``R``
-            card: ngspice's semiconductor-resistor primitive handles that
-            shape natively (see ``docs/cli/extract.md``'s "Verified
-            compatible with ``klt sim``'s netlist convention" section).
-            """
-            device_class = device.device_class()
-            # An anonymous class (every `--parasitics` shunt/leg/DC-tie
-            # resistor, see this method's docstring above) never carries a
-            # real `L`/`W` measurement -- leave those to `super()` so they
-            # stay byte-identical, rather than appending `L=0U W=0U`.
-            if not device_class.name:
-                return False
-            if not isinstance(device_class, kdb.DeviceClassResistor):
-                return False
-
-            terminal_ids = [
-                terminal.id() for terminal in device_class.terminal_definitions()
-            ]
-            nets = [device.net_for_terminal(tid) for tid in terminal_ids]
-            if not terminal_ids or any(net is None for net in nets):
-                # A dangling terminal is not a shape this rewrite models;
-                # let KLayout's own writer decide what to do with it.
-                return False
-
-            resistance = self._device_param(device, "R")
-            length_um = self._device_param(device, "L")
-            width_um = self._device_param(device, "W")
-            if resistance is None or length_um is None or width_um is None:
-                return False
-
-            name = self.format_name(device.expanded_name())
-            pins = " ".join(self.net_to_string(net) for net in nets)
-            self.emit_line(
-                _unbound_resistor_card(
-                    name,
-                    pins,
-                    device_class.name,
-                    resistance,
-                    length_um,
-                    width_um,
-                )
-            )
-            return True
-
-        def _write_mom_capacitor_card_with_geometry(self, device: kdb.Device) -> bool:
-            """Write an unbound MoM-capacitor device's ``X`` card in the
-            issue #2355 ``PARAMS:``-free, unit-suffixed form, and report
-            ``True``; report ``False`` (writing nothing) for any device this
-            rewrite does not own.
-
-            Matches the device class structurally -- non-empty name,
-            terminal names exactly ``{"A", "B"}``, parameter names exactly
-            ``{"W", "L", "MMIN", "MMAX"}`` -- rather than by ``isinstance`` against a
-            KLayout built-in class, because ``mom_capacitor_device_class``
-            (``extract.py``) registers a plain ``kdb.DeviceClass()``, not a
-            ``kdb.DeviceClassCapacitor``/``DeviceClassResistor`` subclass;
-            there is no built-in class to ``isinstance``-check against. See
-            :data:`_MOM_CAPACITOR_TERMINAL_NAMES`/
-            :data:`_MOM_CAPACITOR_PARAMETER_NAMES` and
-            :func:`_unbound_mom_capacitor_card`'s own docstrings for the
-            full rationale and uniqueness verification.
-            """
-            device_class = device.device_class()
-            if not device_class.name:
-                return False
-
-            terminal_defs = list(device_class.terminal_definitions())
-            terminal_names = {terminal.name for terminal in terminal_defs}
-            if terminal_names != _MOM_CAPACITOR_TERMINAL_NAMES:
-                return False
-
-            parameter_names = {
-                param.name for param in device_class.parameter_definitions()
-            }
-            if parameter_names not in (
-                _MOM_CAPACITOR_PARAMETER_NAMES,
-                _MOM_CAPACITOR_FEED_PARAMETER_NAMES,
-            ):
-                return False
-
-            terminal_ids = [terminal.id() for terminal in terminal_defs]
-            nets = [device.net_for_terminal(tid) for tid in terminal_ids]
-            if not terminal_ids or any(net is None for net in nets):
-                # A dangling terminal is not a shape this rewrite models;
-                # let KLayout's own writer decide what to do with it.
-                return False
-
-            width_um = self._device_param(device, "W")
-            length_um = self._device_param(device, "L")
-            if width_um is None or length_um is None:
-                return False
-
-            # Issue #2435: the measured finger-stack metal range. Read
-            # through the same `_device_param` helper, and passed on as
-            # `None` when absent/non-positive so
-            # `_unbound_mom_capacitor_card` omits the tokens rather than
-            # writing a fabricated `0` (see its own docstring) -- the case
-            # for a device recovered from a pre-#2435 card.
-            mmin = self._device_param(device, "MMIN")
-            mmax = self._device_param(device, "MMAX")
-
-            # Issue #2445: `cap_cmomi`'s measured feed variant. The class
-            # carries an integer enum (`extract.MOM_FEED_*`); only a measured
-            # code (1..3) is mapped back to the `.subckt`'s string token, and
-            # `0`/absent (`cap_cmomf`, an unmeasured or pre-#2445 device)
-            # writes nothing.
-            from .extract import MOM_FEED_TOKENS
-
-            feed_code = self._device_param(device, "FEED")
-            feed_token = (
-                MOM_FEED_TOKENS.get(int(round(feed_code)))
-                if feed_code is not None
-                else None
-            )
-
-            name = self.format_name(device.expanded_name())
-            pins = " ".join(self.net_to_string(net) for net in nets)
-            self.emit_line(
-                _unbound_mom_capacitor_card(
-                    name,
-                    pins,
-                    device_class.name,
-                    width_um,
-                    length_um,
-                    int(round(mmin)) if mmin is not None else None,
-                    int(round(mmax)) if mmax is not None else None,
-                    feed_token,
-                )
-            )
-            return True
-
-        def write_device(self, device: kdb.Device) -> None:
-            device_class = device.device_class()
-            binding = self._bindings.get(device_class.name)
-            if binding is None:
-                # Issue #1558: an unbound *capacitor* class gets a bare,
-                # value-only `C` card instead of KLayout's default one,
-                # whose trailing class-name token ngspice rejects as an
-                # unresolvable `.model` reference.
-                if self._write_bare_capacitor_card(device):
-                    return
-                # Issue #1927: an unbound, named resistor class keeps
-                # KLayout's default `R` card shape (value + trailing
-                # model-name token -- see `create_model_binding_delegate`'s
-                # docstring for why that token stays, unlike the capacitor
-                # case above) but gains the `L=`/`W=` geometry suffix
-                # KLayout's own default writer drops.
-                if self._write_resistor_card_with_geometry(device):
-                    return
-                # Issue #2355: an unbound MoM-capacitor class
-                # (`cap_cmomi`/`cap_cmomf`) -- a plain, generic
-                # `kdb.DeviceClass()` with no computed value, matched
-                # structurally rather than by `isinstance` (see
-                # `_write_mom_capacitor_card_with_geometry`'s docstring) --
-                # gets a `PARAMS:`-free, unit-suffixed `X` card instead of
-                # KLayout's default bare-micron `PARAMS:` one.
-                if self._write_mom_capacitor_card_with_geometry(device):
-                    return
-                # Every other unbound class still defers to KLayout's
-                # default primitive-card writer.
-                super().write_device(device)
-                return
-
-            # The target PDK family's geometry-literal convention (#1396):
-            # bare micrometres for a deck that sets its own `.option scale`
-            # (sky130), explicit unit suffixes otherwise (gf180mcu, and any
-            # family with no curated entry).
-            style = binding.geometry_style
-
-            terminal_ids = {
-                terminal.name: terminal.id()
-                for terminal in device_class.terminal_definitions()
-            }
-
-            def net_str(terminal_name: str) -> str:
-                net = device.net_for_terminal(terminal_ids[terminal_name])
-                return self.net_to_string(net)
-
-            pins = " ".join(net_str(terminal) for terminal in binding.terminals)
-            name = self.format_name(device.expanded_name())
-
-            # Per-flavour MOS subcircuit override (issue #1111): a device
-            # `extract.py` tagged with `MOS_FLAVOUR_PROPERTY` (recognised
-            # inside one of the deck's `mos_flavours` markers, e.g. gf180mcu's
-            # `Dualgate`) rebinds to that flavour's own real subcircuit
-            # instead of the class's default one -- see `DeviceBinding
-            # .flavour_subckts`'s own docstring. No-op (falls through to
-            # `binding.subckt` below) for an unflavoured device, or a class
-            # with no declared flavours at all.
-            subckt = binding.subckt
-            if binding.kind == "mos" and binding.flavour_subckts:
-                flavour_value = device.property(MOS_FLAVOUR_PROPERTY)
-                if flavour_value is not None:
-                    subckt = binding.flavour_subckts.get(str(flavour_value), subckt)
-
-            if binding.kind == "bipolar":
-                subckt = _select_bipolar_variant(
-                    self._device_param(device, "AE") or 0.0, binding.variants
-                )
-                self.emit_line(f"X{name} {pins} {subckt}")
-                return
-
-            if binding.kind in ("capacitor", "diode"):
-                # Both kinds state a rectangle at the call site while the
-                # extractor measures area+perimeter: a MiM plate
-                # (`DeviceClassCapacitor`'s secondary `A`/`P`) and a junction
-                # diode (`DeviceClassDiode`'s only two parameters, identically
-                # named). Same recovery, same square fallback for a shape no
-                # real rectangle matches (issue #5491 reuses #339's path).
-                dims = equivalent_rectangle_um(
-                    self._device_param(device, "A") or 0.0,
-                    self._device_param(device, "P") or 0.0,
-                )
-                if dims is None:
-                    area = self._device_param(device, "A") or 0.0
-                    side = math.sqrt(area) if area > 0.0 else 0.0
-                    length_um, width_um = side, side
-                else:
-                    length_um, width_um = dims
-            else:
-                length_um = self._device_param(device, "L") or 0.0
-                width_um = self._device_param(device, "W") or 0.0
-
-            subckt = _apply_narrow_fallback(
-                binding, subckt, name, length_um, width_um, self.substitution_notes
-            )
-
-            extra_params = ""
-            if binding.kind == "mos":
-                # Source/drain junction area+perimeter (issue #695): the
-                # extractor measures these on every MOS device (see
-                # `DeviceClassMOS4Transistor`'s `AS`/`AD`/`PS`/`PD`) and both
-                # curated PDKs' target subcircuits declare matching call-site
-                # parameters (verified against a real fetched install -- see
-                # the module docstring's "Card shape" section), so nothing is
-                # dropped here the way `DeviceBinding.dropped_params`
-                # documents for bipolar. `AS`/`AD` are areas and `PS`/`PD`
-                # lengths, each written in the binding's own
-                # `geometry_style` exactly as `L`/`W` are below (#1396).
-                as_um2 = self._device_param(device, "AS") or 0.0
-                ad_um2 = self._device_param(device, "AD") or 0.0
-                ps_um = self._device_param(device, "PS") or 0.0
-                pd_um = self._device_param(device, "PD") or 0.0
-                extra_params = (
-                    f" AS={_format_um2(as_um2, style)}"
-                    f" AD={_format_um2(ad_um2, style)}"
-                    f" PS={_format_um(ps_um, style)}"
-                    f" PD={_format_um(pd_um, style)}"
-                )
-
-            self.emit_line(
-                f"X{name} {pins} {subckt} "
-                f"{binding.length_param}={_format_um(length_um, style)} "
-                f"{binding.width_param}={_format_um(width_um, style)}{extra_params}"
-            )
-
-    return _ModelBindingSpiceWriterDelegate(bindings, global_nets)
+    return _create_delegate(bindings, global_nets)

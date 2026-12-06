@@ -19,16 +19,16 @@ Scope (phase 2, this module's current state):
 * **Placement**: resolve each ``blocks[]`` entry's own ``generator_report``
   (a ``klt gen`` response, given as a file path or inline object -- see
   :func:`load_generator_report_arg`), then compute each block's ``offset_um``
-  per ``placement.strategy`` -- either a single horizontal row placement from
-  each block's own reported ``bbox_um`` plus ``placement.spacing_um``
-  (``"row"``, see :func:`compute_row_offsets`), a caller-declared
-  ``placement.origins_um`` per block id (``"explicit"``, see
-  :func:`resolve_explicit_offsets`, #321) or its bbox-target alternative
-  ``placement.target_bbox_um`` (``"explicit"``, see
-  :func:`resolve_bbox_target_offsets`, #2410 -- exactly one of the two per
-  request), or a repeated single-block R rows x
-  C cols regular tiling (``"array"``, see :func:`_parse_array_placement`,
-  #1053) -- and write a composed GDS with each block's own top cell
+  per ``placement.strategy`` -- either a single horizontal row placement from each
+  block's own reported ``bbox_um`` plus ``placement.spacing_um`` (``"row"``, see
+  :func:`compute_row_offsets`), a caller-declared ``placement.origins_um`` per block id
+  (``"explicit"``, see :func:`resolve_explicit_offsets``, #321) or its bbox-target
+  alternative ``placement.target_bbox_um`` (``"explicit"``, see
+  :func:`resolve_bbox_target_offsets``, #2410 -- exactly one of the two per request),
+  a repeated single-block R rows x C cols regular tiling (``"array"``, see
+  :func:`_parse_array_placement``, #1053), or a first-fit column stacking of
+  mixed-size footprints (``"compact"``, #8880) -- and write a composed GDS with each
+  block's own top cell
   instantiated as a translated sub-cell instance under one new top cell (an
   ``"array"``-placed block instead gets one hierarchical
   ``kdb.CellInstArray`` row/column-vector instance covering every tile, never
@@ -123,7 +123,7 @@ Scope (phase 2, this module's current state):
   check correctly rejects. ``connectivity[].layer_role`` (and
   ``connectivity[].legs[].layer_role``, plus a ``width_um`` beside each)
   names the plane an individual net -- or one named leg of it -- draws on,
-  resolved through the same :func:`_resolve_route_layer` path and floored
+  resolved through the same :func:`resolve_route_layer` path and floored
   against that plane's own deck minimum width. An explicit per-net plane
   wins over the ``cross_block_layer_role`` fallback; a net that names none
   keeps it unchanged. Legs of one net that span two planes stitch at their
@@ -155,59 +155,76 @@ Scope (phase 2, this module's current state):
 to a nonexistent block ``id``/port name is an application error, exit code
 1); geometry is *advisory* -- ``klt drc`` remains the rule-compliance
 authority on the composed output, so a routed net (``routed: true``) is not a
-DRC-clean guarantee.
+DRC-clean guarantee. Set ``options.check_placement`` to fail before writing
+on declared overlap or measured footprint growth (:func:`check_placement_overlap`).
 
 PDK resolution goes through the one resolver every other verb uses
 (:func:`klayout_tools.pdk.find_pdk`) -- this module never implements its own
-PDK lookup. A block's own geometry is consumed exactly as its
-``generator_report`` reported it (``bbox_um``, ``ports[]``, ``cell_name``,
-``gds_path``) -- this module never re-derives a block's *placement math* from
-its GDS stream; the GDS stream is read at write time, to copy each block's
-already-computed geometry into the composed output, and (#453/#469) for the
-route-layer *obstacle* shapes of a block a self-net lands on, since a port's
-reported ``width_um`` is its contact size rather than the extent of the pad
-metal drawn around it (see :func:`read_block_layer_geometry`). That is the
-one place this module looks at a block's *shapes* rather than at its
-``generator_report`` -- it reads obstacle geometry only, for a self-net's own
-block, and never touches placement. A ``blocks[].cell`` entry (#1189) is the
-one narrow exception on the placement side: when (and only when) it declares
-no ``bbox_um`` of its own, its bbox is read from the stream's own cell
-(:func:`read_cell_bbox_um`) -- there is no report to consume for a cell no
-``klt`` verb generated, and requiring the caller to hand-transcribe one is
-exactly the ergonomics gap #1189 filed. A ``generator_report`` block's bbox is
-still never read from its stream.
+PDK lookup. A generator report supplies the placement footprint, ports, cell
+name and GDS path. A library cell can also declare its footprint. When it
+omits ``bbox_um``, compose measures the cell hierarchy after reconciling it
+to the output database unit. The strict placement check compares declared
+footprints against measurements from these same hierarchies. The writer
+copies the reconciled trees into the composed output. Routing also reads
+obstacle shapes from the source stream because a port's reported
+``width_um`` describes its contact size (see :func:`read_block_layer_geometry`).
 """
 
 from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import cache, partial
 from typing import Any
 
+from . import gen_compose_layer_suggest as _layer_suggest
 from . import gen_compose_port_request as _pr
+from . import gen_compose_well_tap as _well_tap
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
-from ._paths import _load_request_json, _resolve_relative
+from ._paths import load_request_json, resolve_relative
 from ._provenance import build_provenance, layout_geometry_digest
-from .decks import (
-    ExtractionDeck,
-    UnknownDeckError,
-    get_deck,
-    get_extraction_deck,
-    get_nominal_dbu,
-)
+from .decks import ExtractionDeck, get_extraction_deck
 from .gen import (
     CONTACT_SIZE_UM,
     ENCLOSURE_MARGIN_UM,
     GenError,
-    _cut_fixed_size_um,
-    _pdk_family,
+    pdk_family,
 )
-from .gen import (
-    _fixed_cut_side_um as _fixed_cut_side_um,
+from .gen_compose_base import (
+    _ORIENTATION_KDB_ARGS as _ORIENTATION_KDB_ARGS,
+)
+from .gen_compose_base import (
+    _ORIENTATIONS as _ORIENTATIONS,
+)
+from .gen_compose_base import (
+    _VIA_DROP_SIZE_UM as _VIA_DROP_SIZE_UM,
+)
+from .gen_compose_base import (
+    _VIA_LANDING_SIZE_UM as _VIA_LANDING_SIZE_UM,
+)
+from .gen_compose_base import (
+    GenComposeError as GenComposeError,
+)
+from .gen_compose_base import (
+    _apply_orientation_um as _apply_orientation_um,
+)
+from .gen_compose_base import (
+    _nearest_grid_point_within,
+    _port_probe_position_um,
+)
+from .gen_compose_base import (
+    _orient_port as _orient_port,
+)
+from .gen_compose_base import (
+    _port_has_geometry as _port_has_geometry,
 )
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
+from .gen_compose_compact import compute_compact_placement
+from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
     _draw_routed_entry as _draw_routed_entry,
@@ -215,15 +232,30 @@ from .gen_compose_draw import (
 from .gen_compose_draw import (
     _insert_via_cuts as _insert_via_cuts,
 )
+from .gen_compose_draw import apply_interface_labels, draw_routed_entries
+from .gen_compose_footprints import _bbox_contains, check_composed_footprints
+from .gen_compose_footprints import (
+    check_placement_overlap as check_placement_overlap,
+)
+from .gen_compose_footprints import translate_bbox as translate_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
 from .gen_compose_landing_pads import (
     _landing_and_widen_pad_boxes,
-    _leg_conflict_message,
     _make_landing_pad_side_um,
+    _pad_other_block_contact_reason,
     _parse_landing_pad_override,
 )
+from .gen_compose_landing_pads import (
+    _leg_conflict_message as _leg_conflict_message,
+)
+from .gen_compose_layer_override import effective_width_um, resolve_override_layer
+from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
+from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
+from .gen_compose_pad_ports import endpoint_pad_ports
+from .gen_compose_pin_labels import plan_pin_label
+from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
 
 # The rest of this module never calls these directly -- they are re-exported
@@ -238,18 +270,18 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _drawn_leg_footprint_region,
     _drawn_leg_intermediate_pad_regions,
     _leg_block_spacing_violation_um,
-    _min_width_um_for_layer,
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
-    _resolve_label_layer,
-    _resolve_landing_pad_sizes,
-    _resolve_route_layer,
     _ring_port_side,
+    drawn_leg_footprint_region,
+    min_width_um_for_layer,
     read_block_layer_geometry,
+    resolve_label_layer,
+    resolve_landing_pad_sizes,
+    resolve_route_layer,
     route_bundle,
 )
 from .gen_compose_routing import _cleanup_points as _cleanup_points
@@ -270,12 +302,13 @@ from .gen_compose_routing import (
 )
 from .gen_compose_routing import manhattan_backbone as manhattan_backbone
 from .gen_compose_routing import route_two_pin as route_two_pin
-from .gen_compose_via_cuts import (
-    own_via_cut_clearance_reason,
-    via_drop_cut_side_um,
-)
+from .gen_compose_via_cuts import _via_fixed_size_um as _via_fixed_size_um
+from .gen_compose_via_cuts import cut_fixed_size_um as cut_fixed_size_um
+from .gen_compose_via_cuts import fixed_cut_side_um as fixed_cut_side_um
+from .gen_compose_via_cuts import own_via_cut_clearance_reason, via_drop_cut_side_um
 from .gen_layer_params import mfg_grid_um
 from .pdk import PdkNotFoundError, find_pdk
+from .pdk_output_dbu import required_stream_dbu
 
 #: Contract identifier for the request envelope (spike section 2).
 REQUEST_SCHEMA = "klt.gen_compose.request/1"
@@ -284,151 +317,22 @@ REQUEST_SCHEMA = "klt.gen_compose.request/1"
 #: response JSON shape -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
 
-#: Placement strategies implemented at this phase. ``"row"`` computes a
-#: single horizontal row from each block's own ``bbox_um`` plus a shared
-#: ``spacing_um``; ``"explicit"`` instead takes a caller-declared per-block
-#: origin (``placement.origins_um``, #321) -- see :func:`resolve_explicit_offsets`;
-#: ``"array"`` repeats one block on a regular R rows x C cols grid
-#: (``placement.rows``/``cols``/``row_pitch_um``/``col_pitch_um``/
-#: ``origin_um``, #1053) -- see :func:`_parse_array_placement`.
-#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the
-#: accepted spike for a later phase (a row-wrap layout of *distinct* blocks,
-#: see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
-#: not the name used for this module's repeated-single-block array strategy,
-#: to avoid colliding with that reservation.
-SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array"}
+#: Placement strategies implemented at this phase. ``"row"`` computes a single
+#: horizontal row from each block's own ``bbox_um`` plus a shared ``spacing_um``;
+#: ``"explicit"`` takes a caller-declared per-block origin (``placement.origins_um``,
+#: #321) -- see :func:`resolve_explicit_offsets`; ``"array"`` repeats one block on a
+#: regular R rows x C cols grid (``placement.rows``/``cols``/``row_pitch_um``/
+#: ``col_pitch_um``/``origin_um``, #1053) -- see :func:`_parse_array_placement`;
+#: ``"compact"`` stacks mixed-size blocks into columns (#8880, gen_compose_compact.py).
+#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the accepted
+#: spike for a later phase (a row-wrap layout of *distinct* blocks into a caller-chosen
+#: column count, see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
+#: not the name of the repeated-single-block array strategy, to avoid colliding with it.
+SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array", "compact"}
 
-#: Unit outward vector (dx, dy) for each orthogonal ``direction_deg`` a
-#: ``klt gen`` port reports. Ports only ever face an axis (0/90/180/270 --
-#: see ``gen.py``'s generators), so the router never has to snap a diagonal.
-_DIRECTION_VECTORS: dict[int, tuple[int, int]] = {
-    0: (1, 0),
-    90: (0, 1),
-    180: (-1, 0),
-    270: (0, -1),
-}
-
-#: Supported ``blocks[].orientation`` values (#1166) -- a block's own
-#: mirror/rotation, applied about that block's own local (pre-translation)
-#: origin *before* ``offset_um`` translates it into the composed frame.
-#: ``"mirror_x"`` negates local ``x`` (a horizontal flip -- a block's
-#: right-edge port moves to its left edge, and vice versa; this is the
-#: minimum case that unblocks a CMOS inverter's shared-drain net, per
-#: #1164's root cause #1), ``"mirror_y"`` negates local ``y`` (a vertical
-#: flip), ``"rotate_180"`` negates both. See :func:`_apply_orientation_um`
-#: for the point transform and :data:`_ORIENTATION_KDB_ARGS` for the
-#: equivalent ``kdb.Trans`` construction every geometry-writing consumer
-#: (:func:`_write_composed_gds`, :func:`read_block_layer_geometry`) applies
-#: to actually-drawn shapes, so a block's reported metadata (``bbox_um``,
-#: ``ports[]``) never disagrees with its drawn geometry.
-_ORIENTATIONS = frozenset({"none", "mirror_x", "mirror_y", "rotate_180"})
-
-#: ``kdb.Trans(rot, mirrx, x, y)`` arguments -- ``rot`` a 0..3 count of
-#: 90-degree CCW rotation steps, ``mirrx`` whether to mirror at the x-axis
-#: *before* that rotation is applied -- producing the identical point
-#: transform as :func:`_apply_orientation_um` for each orientation. Verified
-#: against ``klayout.db.Trans``'s own semantics: ``rot=0, mirrx=True`` maps
-#: ``(x, y) -> (x, -y)`` (``"mirror_y"``), ``rot=2, mirrx=True`` maps
-#: ``(x, y) -> (-x, y)`` (``"mirror_x"``), and ``rot=2, mirrx=False`` maps
-#: ``(x, y) -> (-x, -y)`` (``"rotate_180"``).
-_ORIENTATION_KDB_ARGS: dict[str, tuple[int, bool]] = {
-    "none": (0, False),
-    "mirror_x": (2, True),
-    "mirror_y": (0, True),
-    "rotate_180": (2, False),
-}
-
-#: ``direction_deg`` -> ``direction_deg`` remap for each orientation
-#: (#1166): a mirrored/rotated block's ports face a different absolute
-#: direction even though the port's own name/role is unchanged (e.g. a
-#: ``mirror_x``'d block's drain, still named ``D``, now faces ``-x`` instead
-#: of ``+x``). Applied once, in :func:`_parse_blocks`, to every port's own
-#: ``direction_deg`` -- every downstream consumer (:func:`_DIRECTION_VECTORS`
-#: lookups, ring-side classification, stub-widen) then reads an
-#: already-correct direction without repeating this remap itself.
-_ORIENTATION_DIRECTION_MAP: dict[str, dict[int, int]] = {
-    "none": {0: 0, 90: 90, 180: 180, 270: 270},
-    "mirror_x": {0: 180, 90: 90, 180: 0, 270: 270},
-    "mirror_y": {0: 0, 90: 270, 180: 180, 270: 90},
-    "rotate_180": {0: 180, 90: 270, 180: 0, 270: 90},
-}
-
-
-def _apply_orientation_um(x: float, y: float, orientation: str) -> tuple[float, float]:
-    """Transform one local-frame point per a block's own ``orientation``
-    (#1166), applied about that block's own origin -- *before* ``offset_um``
-    translates it into the composed frame. See :data:`_ORIENTATIONS`'s
-    docstring for the exact per-value semantics.
-    """
-    if orientation == "mirror_x":
-        return -x, y
-    if orientation == "mirror_y":
-        return x, -y
-    if orientation == "rotate_180":
-        return -x, -y
-    return x, y
-
-
-#: Via-drop square side (um, issue #454) -- the same generic contact/via
-#: budget every `klt gen` generator's own unit devices already use
-#: (`gen.CONTACT_SIZE_UM`), so a via-drop's via is never a second, unvalidated
-#: size. `compose()` widens it per via layer to the deck's own minimum (#1501)
-#: and clamps it down to the layer's fixed size where the foundry rule is a
-#: maximum too (#2585, :func:`_via_fixed_size_um`).
-_VIA_DROP_SIZE_UM = CONTACT_SIZE_UM
-
-
-def _via_fixed_size_um(variant: str, via_layer: tuple[int, int]) -> float:
-    """The fixed drawn side (um) of a via-drop cut on ``via_layer`` for the
-    resolved PDK ``variant`` (issue #2585, see
-    :func:`klayout_tools.gen_layer_params._cut_fixed_size_um`), or ``0.0``
-    when the layer has no upper size bound or the family cannot be resolved
-    at all -- an unresolvable family degrades to the unclamped via size,
-    exactly like :func:`_min_width_um_for_layer`'s own floor lookup."""
-    try:
-        family = _pdk_family(variant)
-    except GenError:
-        return 0.0
-    return _cut_fixed_size_um(family, via_layer)
-
-
-#: Landing-pad square side (um, issue #454) drawn on *both* sides of a
-#: via-drop (the backbone's own ``route_layer`` and the target pin's own
-#: layer), independent of the route's own ``width_um`` -- the same
-#: `CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM` contact-enclosure convention
-#: `gen.py`'s own unit-device layouts already use (e.g. `_bjt_unit_layout`'s
-#: `contact_region_um`), not a new unvalidated margin. Drawing an explicit
-#: landing pad -- rather than relying on the backbone's own trace width --
-#: guarantees the via's enclosure requirement is met even when a caller
-#: requests a `routing.width_um` narrower than a full contact-enclosure
-#: footprint (e.g. sky130's own `li1.width.1` minimum, 0.17um).
-_VIA_LANDING_SIZE_UM = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
-
-
-class GenComposeError(Exception):
-    """Raised when a composition request cannot be fulfilled.
-
-    Covers an unresolvable PDK, a malformed request shape, a ``blocks[]``/
-    ``connectivity[]`` reference to a nonexistent ``id``/port, an
-    unsupported ``placement.strategy``, and a GDS read/write failure -- the
-    CLI turns this into a clean stderr message + exit code 1, never a
-    traceback (see ``docs/cli/gen-compose.md``'s exit code table).
-
-    ``code`` / ``details`` are an optional machine-readable classification
-    (``error.code`` and extra ``error`` fields in the JSON envelope); only the
-    ``pins[].request`` failures (#3971) set them today.
-    """
-
-    def __init__(
-        self,
-        message: str = "",
-        *,
-        code: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.details = details
+# The shared drawing defaults follow the generator's contact and enclosure rules.
+assert _VIA_DROP_SIZE_UM == CONTACT_SIZE_UM
+assert _VIA_LANDING_SIZE_UM == CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
 
 
 def load_generator_report_arg(
@@ -445,7 +349,7 @@ def load_generator_report_arg(
     A relative path string resolves against ``request_dir`` (the directory
     holding the request document itself -- defaults to the current working
     directory when omitted, e.g. for a caller with no request file at all),
-    mirroring ``klt lvs``'s ``load_request_arg``/``_resolve_relative``
+    mirroring ``klt lvs``'s ``load_request_arg``/``resolve_relative``
     convention (``lvs.py``) rather than the process's own cwd. An absolute
     path is unaffected by ``request_dir``.
 
@@ -460,11 +364,11 @@ def load_generator_report_arg(
             "blocks[].generator_report must be a JSON object or a path to one"
         )
 
-    resolved = _resolve_relative(value, request_dir or os.getcwd())
+    resolved = resolve_relative(value, request_dir or os.getcwd())
     if not os.path.isfile(resolved):
         raise GenComposeError(f"generator_report file not found: '{resolved}'")
 
-    data = _load_request_json(resolved, GenComposeError)
+    data = load_request_json(resolved, GenComposeError)
 
     if not isinstance(data, dict):
         raise GenComposeError(
@@ -515,7 +419,7 @@ def resolve_explicit_offsets(
 
     Unlike :func:`compute_row_offsets`, a block's own ``bbox_um`` plays no
     role here at all -- ``origins_um[block_id]`` *is* the block's
-    ``offset_um`` directly, applied by :func:`_translate_bbox` exactly the
+    ``offset_um`` directly, applied by :func:`translate_bbox` exactly the
     same way a ``"row"`` offset is (added straight to ``bbox_um``'s
     x0/y0/x1/y1). This mirrors how ``compute_row_offsets`` already treats the
     first block's ``offset_um`` as ``{0, 0}`` regardless of that block's own
@@ -583,22 +487,29 @@ def resolve_bbox_target_offsets(
     }
 
 
-def _resolve_explicit_placement_offsets(
+def _resolve_placement(
+    strategy: str,
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
+    spacing_um: float,
     origins_um: dict[str, dict[str, float]] | None,
     target_bbox_um: dict[str, dict[str, float]] | None,
-) -> dict[str, dict[str, float]]:
-    """Dispatch ``strategy: "explicit"``'s offset resolution to whichever
-    placement source was declared.
-
-    Exactly one of ``origins_um``/``target_bbox_um`` is non-``None`` here --
-    :func:`_parse_placement`'s exactly-one-of check guarantees it (#2410).
-    """
+    array_params: dict[str, Any] | None,
+    drawing_dbu: float,
+) -> tuple[dict[str, dict[str, float]], float | None]:
+    """Return writer translations and the shared placement gap, when defined."""
+    if strategy == "compact":
+        return compute_compact_placement(order, bboxes_um, spacing_um, drawing_dbu)
+    if strategy == "row":
+        return compute_row_offsets(order, bboxes_um, spacing_um), spacing_um
+    if strategy == "array":
+        assert array_params is not None
+        # The instance array vectors place the remaining tiles relative to this one.
+        return {order[0]: dict(array_params["origin_um"])}, None
     if origins_um is not None:
-        return resolve_explicit_offsets(order, origins_um)
+        return resolve_explicit_offsets(order, origins_um), None
     assert target_bbox_um is not None
-    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um)
+    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um), None
 
 
 def array_placement_bbox_um(
@@ -633,17 +544,6 @@ def array_placement_bbox_um(
         "y0": bbox_um["y0"] + origin["y"],
         "x1": bbox_um["x1"] + origin["x"] + (cols - 1) * col_pitch_um,
         "y1": bbox_um["y1"] + origin["y"] + (rows - 1) * row_pitch_um,
-    }
-
-
-def _translate_bbox(
-    bbox_um: dict[str, float], offset_um: dict[str, float]
-) -> dict[str, float]:
-    return {
-        "x0": bbox_um["x0"] + offset_um["x"],
-        "y0": bbox_um["y0"] + offset_um["y"],
-        "x1": bbox_um["x1"] + offset_um["x"],
-        "y1": bbox_um["y1"] + offset_um["y"],
     }
 
 
@@ -750,7 +650,7 @@ def _explicit_placement_clearance_warnings(
             if other_id == owner_id:
                 continue
             clearance_um = _bbox_clearance_um(owner_bbox, placed_bboxes_um[other_id])
-            if clearance_um >= min_spacing_um:
+            if clearance_um >= min_spacing_um - 1e-9:  # #8613: float noise
                 continue
             if other_id in blocks[owner_id].get("abuts", ()) or owner_id in blocks[
                 other_id
@@ -772,62 +672,10 @@ def _explicit_placement_clearance_warnings(
     return clearance_warnings, abutment_notes
 
 
-# Tolerance (um) for comparing a block's declared ``bbox_um`` against its own
-# real, stream-read ``kdb.Cell.dbbox()`` in
-# :func:`_declared_bbox_overlap_warnings` below -- large enough to absorb dbu
-# quantization noise between an analytically-computed declared bbox and the
-# same geometry's dbu-rounded drawn extent (dbu is typically 0.001um, so
-# quantization alone can differ by up to half a dbu step), far too small to
-# ever mask a real "declared bbox undershoots the block's own guard ring/seal
-# ring" discrepancy (#1679), which is always at least tens of nm.
-_BBOX_REALITY_TOLERANCE_UM = 1e-4
-
-
-def _bbox_contains(outer: dict[str, float], inner: dict[str, float]) -> bool:
-    """Whether ``outer`` fully contains ``inner`` (within
-    :data:`_BBOX_REALITY_TOLERANCE_UM`)."""
-    tol = _BBOX_REALITY_TOLERANCE_UM
-    return (
-        inner["x0"] >= outer["x0"] - tol
-        and inner["y0"] >= outer["y0"] - tol
-        and inner["x1"] <= outer["x1"] + tol
-        and inner["y1"] <= outer["y1"] + tol
-    )
-
-
-def _block_real_placed_bbox_um(
-    block_id: str, block: dict[str, Any], offset_um: dict[str, float]
-) -> dict[str, float] | None:
-    """A block's own *real* placed bbox -- read straight from its stream via
-    :func:`read_cell_bbox_um`, oriented and translated exactly like its
-    declared ``bbox_um`` already is -- or ``None`` when it cannot be read
-    (bad ``gds_path``/``cell_name``, or an empty cell).
-
-    Never raises: this is an advisory cross-check (#1679), and a block whose
-    stream genuinely cannot be read fails identically -- loudly, as a
-    :class:`GenComposeError` -- later in :func:`compose` regardless (when its
-    geometry is actually copied into the composed output), so silently
-    skipping the advisory here for that block costs nothing.
-    """
-    try:
-        real_bbox_um = read_cell_bbox_um(
-            block["gds_path"], block["cell_name"], where=f"block '{block_id}'"
-        )
-    except GenComposeError:
-        return None
-    orientation = block.get("orientation", "none")
-    if orientation != "none":
-        real_bbox_um = _orient_bbox_um(real_bbox_um, orientation)
-    return _translate_bbox(real_bbox_um, offset_um)
-
-
 def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
     """Load ``block``'s GDS and resolve its cell, raising ``GenComposeError``
     on a bad path or a missing cell name.
 
-    Shared by :func:`read_block_layer_geometry` and
-    :func:`_read_all_block_layers_geometry` -- both need the same
-    read-then-resolve step before diverging on which layer(s) to read.
     Returns ``(src_layout, src_cell)`` as a ``(kdb.Layout, kdb.Cell)`` pair.
     """
     import klayout.db as kdb
@@ -852,7 +700,7 @@ def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
 
 
 def _read_all_block_layers_geometry(
-    block_id: str, block: dict[str, Any], offset_um: dict[str, float]
+    src_layout: Any, src_cell: Any, orientation: str, offset_um: dict[str, float]
 ) -> dict[tuple[int, int], dict[str, Any]]:
     """Every layer ``block`` draws on, read into the composed frame -- the
     same per-layer read :func:`read_block_layer_geometry` performs for one
@@ -870,10 +718,8 @@ def _read_all_block_layers_geometry(
     """
     import klayout.db as kdb
 
-    src_layout, src_cell = _load_block_cell(block_id, block)
-
     dbu = src_layout.dbu
-    rot, mirrx = _ORIENTATION_KDB_ARGS[block.get("orientation", "none")]
+    rot, mirrx = _ORIENTATION_KDB_ARGS[orientation]
     trans = kdb.Trans(
         rot,
         mirrx,
@@ -893,11 +739,32 @@ def _read_all_block_layers_geometry(
     return geometry
 
 
+def _local_footprints(
+    blocks: dict[str, dict[str, Any]], cells: dict[str, tuple[Any, Any]]
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Measure oriented geometry on the writer's grid, retaining declared footprints."""
+    placement, measured = {}, {}
+    for name, (layout, cell) in cells.items():
+        block = blocks[name]
+        placement[name] = block["bbox_um"]
+        box = cell.bbox()
+        if box.empty():
+            continue  # An empty cell can still have a declared placement footprint.
+        measured[name] = _orient_bbox_um(
+            _bbox_edges_um(box, layout.dbu), block["orientation"]
+        )
+        if block["bbox_from_stream"]:
+            placement[name] = measured[name]
+    return placement, measured
+
+
 def _declared_bbox_overlap_warnings(
     order: list[str],
     blocks: dict[str, dict[str, Any]],
     offsets_um: dict[str, dict[str, float]],
     placed_bboxes_um: dict[str, dict[str, float]],
+    real_placed_bbox_um: dict[str, dict[str, float]],
+    cells: dict[str, tuple[Any, Any]],
 ) -> list[str]:
     """Real per-layer geometry overlap advisory for a block whose declared
     ``bbox_um`` understates its own real drawn extent (#1679).
@@ -916,7 +783,7 @@ def _declared_bbox_overlap_warnings(
     `klt extract`'s ``merged_net_labels`` diagnostic, corrupting the macro's
     own extracted connectivity.
 
-    Scoped to blocks whose real placed bbox (:func:`_block_real_placed_bbox_um`)
+    Scoped to blocks whose measured bbox on the composed grid
     is not contained in their own declared ``placed_bboxes_um`` entry -- the
     (hopefully rare) "declared bbox lies" case this bug depends on. A block
     whose declared bbox already matches (or exceeds) its own real geometry
@@ -932,19 +799,14 @@ def _declared_bbox_overlap_warnings(
 
     Never raises and never blocks composition, matching every other check in
     this module's "geometry is advisory" philosophy.
+
+    Compose shares its measured boxes with the optional strict check.
     """
     warnings: list[str] = []
-    real_placed_bbox: dict[str, dict[str, float]] = {}
-    for block_id in order:
-        real_bbox = _block_real_placed_bbox_um(
-            block_id, blocks[block_id], offsets_um[block_id]
-        )
-        if real_bbox is not None:
-            real_placed_bbox[block_id] = real_bbox
 
     leaky_ids = [
         block_id
-        for block_id, real_bbox in real_placed_bbox.items()
+        for block_id, real_bbox in real_placed_bbox_um.items()
         if not _bbox_contains(placed_bboxes_um[block_id], real_bbox)
     ]
     if not leaky_ids:
@@ -955,13 +817,13 @@ def _declared_bbox_overlap_warnings(
     def _geometry_for(block_id: str) -> dict[tuple[int, int], dict[str, Any]]:
         if block_id not in geometry_cache:
             geometry_cache[block_id] = _read_all_block_layers_geometry(
-                block_id, blocks[block_id], offsets_um[block_id]
+                *cells[block_id], blocks[block_id]["orientation"], offsets_um[block_id]
             )
         return geometry_cache[block_id]
 
     reported_pairs: set[frozenset[str]] = set()
     for leaky_id in leaky_ids:
-        leaky_real_bbox = real_placed_bbox[leaky_id]
+        leaky_real_bbox = real_placed_bbox_um[leaky_id]
         for other_id in order:
             if other_id == leaky_id:
                 continue
@@ -1001,17 +863,22 @@ def _declared_bbox_overlap_warnings(
 def _require_bbox(value: Any, where: str) -> dict[str, float]:
     if not isinstance(value, dict):
         raise GenComposeError(f"{where}.bbox_um must be a JSON object")
-    try:
-        return {
-            "x0": float(value["x0"]),
-            "y0": float(value["y0"]),
-            "x1": float(value["x1"]),
-            "y1": float(value["y1"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise GenComposeError(
-            f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
-        ) from exc
+    box = {}
+    for edge in ("x0", "y0", "x1", "y1"):
+        try:
+            coordinate = float(value[edge])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GenComposeError(
+                f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
+            ) from exc
+        except OverflowError:
+            coordinate = math.inf
+        if not math.isfinite(coordinate):
+            raise GenComposeError(
+                f"{where}.bbox_um.{edge} must be a finite number (um)"
+            )
+        box[edge] = coordinate
+    return box
 
 
 def _require_navigable_regions(value: Any, where: str) -> list[dict[str, float]]:
@@ -1076,29 +943,6 @@ def _orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, fl
     }
 
 
-def _orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
-    """One ``ports[]`` entry, transformed by a block's own ``orientation``
-    (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors
-    :func:`_port_has_geometry`'s own tolerance for a port that reports none)
-    via :func:`_apply_orientation_um`, and its ``direction_deg`` (if present)
-    via :data:`_ORIENTATION_DIRECTION_MAP`. Every other field (``name``,
-    ``width_um``, ``layer``, ...) is copied unchanged -- orientation moves a
-    port's *position*, it never changes its *identity* or contact size.
-    """
-    oriented = dict(port)
-    x_um, y_um = port.get("x_um"), port.get("y_um")
-    if is_finite_number(x_um) and is_finite_number(y_um):
-        oriented["x_um"], oriented["y_um"] = _apply_orientation_um(
-            float(x_um), float(y_um), orientation
-        )
-    direction_deg = port.get("direction_deg")
-    if is_int(direction_deg):
-        oriented["direction_deg"] = _ORIENTATION_DIRECTION_MAP[orientation].get(
-            direction_deg, direction_deg
-        )
-    return oriented
-
-
 def _block_cell_name_source(block: dict[str, Any]) -> str:
     """Which request field a block's ``cell_name`` came from (#1189) -- used
     only to make a "no such cell in that stream" error name the field the
@@ -1111,12 +955,9 @@ def _block_cell_name_source(block: dict[str, Any]) -> str:
 def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, float]:
     """Read one existing cell's bounding box straight out of its stream (#1189).
 
-    Returns ``{"x0", "y0", "x1", "y1"}`` -- this module's (and ``klt gen``'s)
-    own bbox convention -- from ``kdb.Cell.dbbox()``, which reports the same
-    box ``klt cells`` does under its ``{left, bottom, right, top}`` field
-    names. Doing the translation *here* is the point: a caller placing a PDK
-    library cell should never have to re-key one tool's bbox report into
-    another tool's field names by hand.
+    Convert the stream's integer bbox edges to decimal micrometres and return
+    them under the ``{x0, y0, x1, y1}`` keys used by compose and ``klt gen``.
+    This is the box ``klt cells`` reports under ``{left, bottom, right, top}``.
 
     Used only for a ``blocks[].cell`` entry that declares no ``bbox_um`` of
     its own. A ``generator_report`` block's placement math is still never
@@ -1149,18 +990,24 @@ def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, fl
             f"available: {shown}{suffix}"
         )
 
-    dbbox = cell.dbbox()
-    if dbbox.empty():
+    bbox = cell.bbox()
+    if bbox.empty():
         raise GenComposeError(
             f"{where}: cell '{cell_name}' in '{gds_path}' draws no geometry, so "
             "its bounding box cannot be read from the stream -- declare "
             "cell.bbox_um explicitly"
         )
+    return _bbox_edges_um(bbox, layout.dbu)
+
+
+def _bbox_edges_um(bbox: Any, dbu_um: float) -> dict[str, float]:
+    # A binary product from dbbox() can look like a sub-grid extension to the gate.
+    dbu = Fraction(str(dbu_um))
     return {
-        "x0": dbbox.left,
-        "y0": dbbox.bottom,
-        "x1": dbbox.right,
-        "y1": dbbox.top,
+        "x0": float(bbox.left * dbu),
+        "y0": float(bbox.bottom * dbu),
+        "x1": float(bbox.right * dbu),
+        "y1": float(bbox.top * dbu),
     }
 
 
@@ -1239,10 +1086,8 @@ def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
         if layer is not None:
             if (
                 not isinstance(layer, dict)
-                or isinstance(layer.get("layer"), bool)
-                or not isinstance(layer.get("layer"), int)
-                or isinstance(layer.get("datatype"), bool)
-                or not isinstance(layer.get("datatype"), int)
+                or not is_int(layer.get("layer"))
+                or not is_int(layer.get("datatype"))
             ):
                 raise GenComposeError(
                     f"{at} (name '{name}').layer must be a JSON object with "
@@ -1291,7 +1136,7 @@ def _parse_cell_block(
     # #2935: keep the spelling the request used for the response's
     # `source_path` echo -- the resolved (absolute) value is internal only.
     spelled_gds_path = gds_path
-    gds_path = _resolve_relative(gds_path, request_dir or os.getcwd())
+    gds_path = resolve_relative(gds_path, request_dir or os.getcwd())
 
     ports = _parse_cell_ports(raw_cell.get("ports"), where)
 
@@ -1322,14 +1167,15 @@ def _merge_label_ports(
     block_id: str,
     parsed_cell: dict[str, Any],
     pdk_variant: str | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """``(ports, derived_port_reports, warnings)`` for a ``cell`` block:
-    its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
+    pad_override_um: float | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], Any]:
+    """``(ports, derived_port_reports, warnings, label_nets)`` for a ``cell``
+    block: its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
     derived ports. A name in both is rejected as ambiguous."""
     spec = parsed_cell["ports_from_labels"]
     declared = parsed_cell["ports"]
     if spec is None:
-        return declared, [], []
+        return declared, [], [], None
     if pdk_variant is None:
         raise GenComposeError(
             f"block '{block_id}': ports_from_labels needs a resolved PDK"
@@ -1340,16 +1186,22 @@ def _merge_label_ports(
             f"block '{block_id}': port name(s) {', '.join(sorted(ambiguous))} "
             "declared in both ports[] and ports_from_labels -- ambiguous"
         )
-    derived, reports, warnings = derive_label_ports(
-        block_id, parsed_cell["gds_path"], parsed_cell["cell_name"], spec, pdk_variant
+    derived, reports, warnings, label_nets = derive_label_ports(
+        block_id,
+        parsed_cell["gds_path"],
+        parsed_cell["cell_name"],
+        spec,
+        pdk_variant,
+        pad_override_um,
     )
-    return declared + derived, reports, warnings
+    return declared + derived, reports, warnings, label_nets
 
 
 def _parse_blocks(
     raw_blocks: Any,
     request_dir: str | None = None,
     pdk_variant: str | None = None,
+    pad_override_um: float | None = None,
 ) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_blocks, list) or not raw_blocks:
         raise GenComposeError("request.blocks must be a non-empty array")
@@ -1400,13 +1252,15 @@ def _parse_blocks(
             gds_path = parsed_cell["gds_path"]
             spelled_gds_path = parsed_cell["spelled_gds_path"]
             bbox_um = parsed_cell["bbox_um"]
-            ports, derived_reports, derived_warnings = _merge_label_ports(
-                block_id, parsed_cell, pdk_variant
+            bbox_from_stream = raw_cell.get("bbox_um") is None
+            ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
+                block_id, parsed_cell, pdk_variant, pad_override_um
             )
             navigable_regions = parsed_cell["navigable_regions"]
             report: dict[str, Any] = {}
         else:
             source = "generator_report"
+            bbox_from_stream = False
             report = load_generator_report_arg(raw_report, request_dir)
             raw_generator = report.get("generator")
             cell_name = report.get("cell_name")
@@ -1438,7 +1292,7 @@ def _parse_blocks(
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
             )
             ports = report.get("ports") or []
-            derived_reports, derived_warnings = [], []
+            derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
                 report.get("navigable_regions"),
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
@@ -1504,6 +1358,7 @@ def _parse_blocks(
             "gds_path": gds_path,
             "spelled_gds_path": spelled_gds_path,
             "bbox_um": bbox_um,
+            "bbox_from_stream": bbox_from_stream,
             "port_names": set(ports_by_name),
             "ports": ports_by_name,
             "matched_group_id": matched_group_id,
@@ -1516,6 +1371,7 @@ def _parse_blocks(
             "abuts": _parse_abuts(raw_block, index, block_id),
             "derived_ports": derived_reports,
             "derived_port_warnings": derived_warnings,
+            "label_nets": label_nets,
         }
 
     _validate_abuts(blocks)
@@ -1815,19 +1671,17 @@ def _parse_placement(
 ]:
     """Parse and validate ``request.placement``.
 
-    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um,
-    array_params)``. ``spacing_um`` is ``0.0`` (unused) and
-    ``origins_um``/``target_bbox_um``/``array_params`` are ``None`` for
-    ``strategy: "row"``; for ``strategy: "explicit"`` exactly one of
-    ``origins_um`` (a parsed dict, #321) or ``target_bbox_um`` (a parsed
-    dict, #2410) is set -- declaring both, or neither, is an application
-    error, mirroring the exactly-one-source rule ``blocks[]`` already
-    applies to ``generator_report``/``cell`` (the other is ``None``;
-    ``spacing_um``/``array_params`` unused, and ``placement.spacing_um``
-    alongside an ``"explicit"`` strategy is simply ignored, not rejected);
-    ``array_params`` is a parsed dict (and ``spacing_um``/``origins_um``/
-    ``target_bbox_um`` unused) for ``strategy: "array"`` (#1053, see
-    :func:`_parse_array_placement`).
+    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um, array_params)``.
+    ``spacing_um`` is ``0.0`` (unused) and ``origins_um``/``target_bbox_um``/
+    ``array_params`` are ``None`` for ``strategy: "row"`` and ``"compact"`` (#8880);
+    for ``strategy: "explicit"`` exactly one of ``origins_um`` (a parsed dict, #321) or
+    ``target_bbox_um`` (a parsed dict, #2410) is set -- declaring both, or neither, is
+    an application error, mirroring the exactly-one-source rule ``blocks[]`` already
+    applies to ``generator_report``/``cell`` (the other is ``None``; ``spacing_um``/
+    ``array_params`` unused, and ``placement.spacing_um`` alongside an ``"explicit"``
+    strategy is simply ignored, not rejected); ``array_params`` is a parsed dict (and
+    ``spacing_um``/``origins_um``/``target_bbox_um`` unused) for ``strategy: "array"``
+    (#1053, see :func:`_parse_array_placement`).
     """
     if not isinstance(raw_placement, dict):
         raise GenComposeError("request.placement must be a JSON object")
@@ -2004,7 +1858,7 @@ def _parse_layer_role_override(raw_role: Any, where: str) -> str | None:
     field is purely additive with no ``schema_version`` bump. Anything else
     must be a non-empty string naming a layer role; it is *resolved* against
     the request's own PDK variant later, by :func:`compose`, through the
-    same :func:`_resolve_route_layer` path ``routing.layer_role`` goes
+    same :func:`resolve_route_layer` path ``routing.layer_role`` goes
     through (never a second, private layer map).
     """
     if raw_role is None:
@@ -2023,7 +1877,7 @@ def _parse_width_override(raw_width: Any, where: str) -> float | None:
     ``None``/absent means "inherit" (``routing.width_um`` for a net, the
     net's own effective width for a leg). Floored against the *effective*
     layer's own minimum-width rule by :func:`compose` (the same
-    :func:`_min_width_um_for_layer` lookup ``routing.width_um`` and
+    :func:`min_width_um_for_layer` lookup ``routing.width_um`` and
     ``routing.cross_block_width_um`` already go through), not here.
     """
     if raw_width is None:
@@ -2193,6 +2047,7 @@ _CONNECTIVITY_ENTRY_KEYS = {
     # docs/design/gen-compose-per-net-layer.md.
     "layer_role",
     "width_um",
+    "well_taps",  # endpoints repaired with a deck-derived well tie (#8879)
 }
 
 
@@ -2385,6 +2240,9 @@ def _parse_connectivity(
                     entry.get("width_um"),
                     f"request.connectivity[{index}] (net '{net}').width_um",
                 ),
+                "well_taps": _well_tap.parse_well_taps(  # well-tap repairs (#8879)
+                    entry.get("well_taps"), parsed_pins, net, index
+                ),
             }
         )
 
@@ -2513,80 +2371,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-def _port_has_geometry(port: Any) -> bool:
-    """Whether ``port`` carries the ``{x_um, y_um, layer{layer, datatype}}``
-    geometry a ``pins[]`` label needs to be placed. A block report that omits
-    a port's position/layer cannot be labelled -- reported as a partial-success
-    note rather than crashing (#210)."""
-    if not isinstance(port, dict):
-        return False
-    # is_finite_number also refuses NaN/+-inf and an int too large for a float
-    # (10**400), which every caller would otherwise hit as an uncaught
-    # OverflowError/ValueError in its position arithmetic (#6539).
-    if not (is_finite_number(port.get("x_um")) and is_finite_number(port.get("y_um"))):
-        return False
-    layer = port.get("layer")
-    return (
-        isinstance(layer, dict)
-        and isinstance(layer.get("layer"), int)
-        and isinstance(layer.get("datatype"), int)
-    )
-
-
-def _plan_pin_label(
-    entry: dict[str, Any],
-    port: Any,
-    variant: Any,
-    offsets_um: dict[str, dict[str, float]],
-    notes: list[str],
-) -> tuple[bool, dict[str, Any] | None]:
-    """Decide how one promoted ``pins[]`` entry is labelled (#210, #2881).
-
-    Returns ``(labelled, placement)``: ``placement`` is the composed-frame
-    ``{net, x_um, y_um, layer}`` label to write as a ``kdb.Text``, or ``None``
-    when no label is written. Three cases write no label, each appending a
-    ``notes`` entry: a ``router_labelled`` pin (a connectivity[] net of the
-    same name -- the router already labels it, so ``labelled`` is ``True``), a
-    port with no reported geometry, and a port whose drawn layer has no PDK
-    label-layer convention (both ``labelled`` ``False``).
-    """
-    net_label = entry["net"]
-    where = f"pin '{net_label}' (block '{entry['block']}' port '{entry['port']}')"
-    if entry.get("router_labelled"):
-        # #2881: promotion of a connectivity[]-wired net -- the router
-        # already labels it; a second kdb.Text would be a duplicate.
-        notes.append(
-            f"{where} is also wired by a connectivity[] net of the same name -- "
-            "reported in ports[] only; its label is supplied by the router, no "
-            "duplicate label was written"
-        )
-        return True, None
-    if not _port_has_geometry(port):
-        notes.append(
-            f"{where} has no reported {{x_um, y_um, layer}} geometry -- it was "
-            "not labelled"
-        )
-        return False, None
-    draw_layer = (port["layer"]["layer"], port["layer"]["datatype"])
-    pin_label_layer = _resolve_label_layer(variant, draw_layer)
-    if pin_label_layer is None:
-        notes.append(
-            f"{where} is on layer {draw_layer[0]}/{draw_layer[1]}, which has no "
-            "PDK label-layer convention `klt extract` recognises -- the pin was "
-            "not labelled, so it will not survive as a named .SUBCKT pin "
-            "after extraction"
-        )
-        return False, None
-    offset = offsets_um[entry["block"]]
-    placement = {
-        "net": net_label,
-        "x_um": port["x_um"] + offset["x"],
-        "y_um": port["y_um"] + offset["y"],
-        "layer": pin_label_layer,
-    }
-    return True, placement
-
-
 def _label_promoted_pins(
     promoted_pins: list[dict[str, Any]],
     blocks: dict[str, dict[str, Any]],
@@ -2595,9 +2379,10 @@ def _label_promoted_pins(
     port_request_plans: dict[int, dict[str, Any]],
     routed_geometry: list[dict[str, Any]],
     notes: list[str],
+    labelled_nets: set[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Label every ``pins[]`` entry (#210); returns ``(label placements,
-    response pins)``.
+    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
 
     An entry with a planned ``request`` (#3971) is labelled at its achieved
     coordinate, its stub is appended to ``routed_geometry`` (drawn by
@@ -2616,7 +2401,9 @@ def _label_promoted_pins(
                 "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
                 "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
             }
-        labelled, placement = _plan_pin_label(entry, port, variant, offsets_um, notes)
+        labelled, placement = plan_pin_label(
+            entry, port, variant, offsets_um, notes, labelled_nets
+        )
         if placement is not None:
             pin_placements.append(placement)
         response_pin: dict[str, Any] = {
@@ -2716,7 +2503,7 @@ def promote_composed_ports(
         offset = offsets_um[block_id]
         ports.append(
             {
-                "name": net_label,
+                "name": entry.get("label_text", net_label),
                 "net": net_label,
                 "layer": port["layer"],
                 "x_um": port["x_um"] + offset["x"],
@@ -2832,7 +2619,7 @@ def _pdk_mfg_grid_um(pdk_info: dict[str, Any], layer: tuple[int, int] | None) ->
     """The manufacturing grid (um) for ``layer`` in ``pdk_info``'s PDK family,
     or ``0.0`` (no snap) when the family cannot be resolved (issue #2932)."""
     try:
-        return mfg_grid_um(_pdk_family(pdk_info["variant"]), layer)
+        return mfg_grid_um(pdk_family(pdk_info["variant"]), layer)
     except GenError:
         return 0.0
 
@@ -2931,34 +2718,6 @@ def _snap_port_to_grid(
     return new_port
 
 
-def _nearest_grid_point_within(
-    composed: float, grid: float, limit: float | None
-) -> float | None:
-    """The grid point nearest ``composed`` that lies within ``limit`` of it
-    (``None`` limit = unconstrained), or ``None`` when no candidate fits."""
-    steps = composed / grid
-    base = math.floor(steps + 0.5 + 1e-9)
-    candidates = sorted((base, base - 1, base + 1), key=lambda c: abs(c - steps))
-    for cand in candidates:
-        value = cand * grid
-        if limit is None or abs(value - composed) <= limit + 1e-9:
-            return value
-    return None
-
-
-def _port_probe_position_um(port: dict[str, Any]) -> tuple[float, float] | None:
-    """The port's own ``(x_um, y_um)``, or ``None`` when it declares no usable
-    numeric position (the same "nothing to check" case the rest of the
-    landing-connectivity path tolerates rather than fails). ``bool`` is
-    rejected explicitly because it is a subclass of ``int``."""
-    x_um, y_um = port.get("x_um"), port.get("y_um")
-    if not is_finite_number(x_um):
-        return None
-    if not is_finite_number(y_um):
-        return None
-    return float(x_um), float(y_um)
-
-
 def _pin_landed_on_block(
     pin: dict[str, Any],
     blocks: dict[str, dict[str, Any]],
@@ -3048,8 +2807,22 @@ def _net_landing_verdicts(
     return legs_landed, (all(drawn) if drawn else None)
 
 
-def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str, Any]:
+def compose(
+    request: dict[str, Any],
+    request_dir: str | None = None,
+    *,
+    interface_labels: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """Run one composition request end-to-end and return the response envelope.
+
+    ``interface_labels`` (#8617) is a caller-side argument, not a request
+    field: ``{net: label text}`` for the nets that make up the composed cell's
+    interface (``klt layout-plan execute`` passes its subcircuit's ports). When
+    given, only those nets are labelled -- under the mapped text, which may
+    spell the net differently -- and every other routed net is internal and
+    written unlabelled; JSON fields keep the net's own identifier. ``None``
+    (every other caller, ``klt gen-compose`` included) labels each routed net
+    by its own name.
 
     ``request`` follows the ``klt.gen_compose.request/1`` shape (spike
     section 2)::
@@ -3073,47 +2846,30 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
 
     ``pdk``/``connectivity``/``routing``/``options`` are all optional.
     ``request.pdk`` only accepts ``variant``/``root`` (:data:`_ALLOWED_PDK_KEYS`)
-    -- an unrecognised key (e.g. ``name``, a plausible typo for ``variant``)
-    is an application error, not a silent fallback to ``$PDK``/the default
-    search order (#328). ``connectivity[]`` is always validated (every
-    referenced block ``id``/port must exist). Whether it is also *routed*
-    depends on ``routing`` (#1188): when ``routing`` is absent or ``{}``, this
-    is a **declare-only** request -- every net lands in the response with
-    ``status: "unrouted"``/``reason: "routing not requested"`` and no metal is
-    drawn, which still exercises the ``{block, port}`` validation and reports
-    the intended net list without requiring the caller to also draw routing
-    metal. Supplying ``routing.layer_role``/``routing.width_um`` opts into
-    point-to-point routing instead -- both become required once any key of
-    ``routing`` is given at all. Returns a dict matching the documented
-    response schema (see ``docs/cli/gen-compose.md``).
+    -- an unrecognised key (e.g. ``name``) is an application error, not a
+    silent fallback to ``$PDK``/the default search order (#328).
+    ``connectivity[]`` is always validated (every referenced block ``id``/port
+    must exist); it is *routed* only when ``routing`` is given (#1188): with
+    ``routing`` absent or ``{}`` this is a **declare-only** request whose nets
+    all land in the response with ``status: "unrouted"``/``reason: "routing
+    not requested"`` and no metal drawn. Supplying any ``routing`` key opts
+    into point-to-point routing and requires both ``routing.layer_role`` and
+    ``routing.width_um``. Returns a dict matching ``docs/cli/gen-compose.md``.
 
-    ``request_dir`` is the directory a relative ``blocks[].generator_report``
-    path string resolves against (mirrors ``klt lvs``'s
-    ``load_request_arg``/``_resolve_relative`` convention, ``lvs.py``) --
-    normally the request document's own directory, passed in by
-    ``cli/gen_compose_cmd.py``. Defaults to the current working directory
-    when omitted (``None``), so a direct/library caller with no request file
-    at all (e.g. an inline dict, as ``tests/test_metrics_regression.py``
-    calls this function) keeps resolving cwd-relative paths unchanged. An
-    absolute ``generator_report`` path, or one given as an inline JSON
-    object, is unaffected by ``request_dir`` either way.
+    Resolve relative ``blocks[].generator_report`` paths against
+    ``request_dir`` (the request file's directory in the CLI, or the
+    current working directory when omitted by a library caller). Absolute
+    paths and inline JSON objects are unaffected.
 
-    The response carries the shared ``provenance`` block (issue #2035) built
-    by :func:`~klayout_tools._provenance.build_provenance` -- see
-    ``docs/json-contract.md``'s "Shared ``provenance`` block". Its point here
-    is ``klt_version``/``klayout_version``: a project that commits a composed
-    layout *and this report* as evidence and recomposes later could otherwise
-    not tell a real geometry change from a klt/KLayout upgrade. A compose
-    request carries no rule/model deck and no single input layout stream (it
-    composes parameters plus the blocks' own generator sub-reports, not a
-    layout file), so ``provenance.deck``/``provenance.input`` are always
-    ``None`` -- matching ``klt lvs`` against a pre-extracted netlist.
-    ``provenance.pdk`` carries the same identity as the response's top-level
-    ``pdk`` field, in the shared block's own ``{name, source, version}``
-    spelling. Additive field, no ``schema_version`` bump -- and additive in
-    the ``blocks[].generator_report`` sense too: a compose response remains a
-    valid input block for a further ``compose()`` call (#1189), which ignores
-    keys it does not consume.
+    The response carries the shared ``provenance`` block (issue #2035, see
+    ``docs/json-contract.md``): ``klt_version``/``klayout_version`` let a
+    project that commits a layout and this report tell a real geometry change
+    from a klt/KLayout upgrade. A compose request carries no rule/model deck
+    and no single input layout stream, so ``provenance.deck``/``input`` are
+    always ``None`` (as for ``klt lvs`` against a pre-extracted netlist);
+    ``provenance.pdk`` repeats the top-level ``pdk`` identity. Additive, with
+    no ``schema_version`` bump: the response stays a valid input block for a
+    further ``compose()`` call (#1189).
 
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
@@ -3140,8 +2896,47 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     except PdkNotFoundError as exc:
         raise GenComposeError(str(exc)) from exc
 
+    routing = request.get("routing") or {}
+    if _layer_suggest.suggestions_enabled(routing):
+        return _layer_suggest.compose_with_layer_suggestions(
+            request, pdk_info["variant"], request_dir, interface_labels=interface_labels
+        )
+    routing = _layer_suggest.ordinary_routing(routing)
+    landing_pad_override_um = None
+    # Minimal ladders size intermediate pads at their per-pair floors.
+    # Reject conflicting pad policies before searching label-derived landings.
+    minimal_ladder = False
+    if request.get("connectivity") and routing:
+        landing_pad_override_um = _parse_landing_pad_override(
+            routing.get("landing_pad_size_um"), "request.routing.landing_pad_size_um"
+        )
+        raw_minimal_ladder = routing.get("minimal_ladder")
+        if raw_minimal_ladder is not None:
+            if not isinstance(raw_minimal_ladder, bool):
+                raise GenComposeError(
+                    "request.routing.minimal_ladder must be a boolean when given"
+                )
+            minimal_ladder = raw_minimal_ladder
+        if minimal_ladder and landing_pad_override_um is not None:
+            # Issue #6058: the two fields are competing pad-sizing policies
+            # -- the override replaces the fixed baseline for *every* pad,
+            # the mode drops the baseline from *intermediate* pads only --
+            # so honouring both would silently pick one per hop. Name both
+            # fields and let the caller choose.
+            raise GenComposeError(
+                "request.routing.minimal_ladder and "
+                "request.routing.landing_pad_size_um select two different "
+                "pad-sizing policies and cannot be combined -- "
+                "minimal_ladder sizes a ladder's intermediate hop pads at "
+                "their own per-pair enclosure/area floors while keeping "
+                "the terminal pads, landing_pad_size_um replaces the fixed "
+                "baseline for every pad; set one or the other"
+            )
     blocks = _parse_blocks(
-        request.get("blocks"), request_dir or os.getcwd(), pdk_info["variant"]
+        request.get("blocks"),
+        request_dir or os.getcwd(),
+        pdk_info["variant"],
+        landing_pad_override_um,
     )
     strategy, order, spacing_um, origins_um, target_bbox_um, array_params = (
         _parse_placement(request.get("placement"), set(blocks))
@@ -3149,35 +2944,32 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     connectivity = _parse_connectivity(request.get("connectivity"), blocks)
     promoted_pins = _parse_pins(request.get("pins"), blocks, connectivity)
 
-    routing = request.get("routing") or {}
-    if not isinstance(routing, dict):
-        raise GenComposeError("request.routing must be a JSON object")
-
     options = request.get("options") or {}
     if not isinstance(options, dict):
         raise GenComposeError("request.options must be a JSON object")
     cell_name = options.get("cell_name") or "gen_compose_0"
     output_path = options.get("output") or f"{cell_name}.gds"
     boundary_bbox_um = parse_boundary(options.get("boundary"), GenComposeError)
+    check_placement = options.get("check_placement", False)
+    if not isinstance(check_placement, bool):
+        raise GenComposeError("request.options.check_placement must be a boolean")
 
     output_dir = os.path.dirname(os.path.abspath(output_path))
     if output_dir and not os.path.isdir(output_dir):
         raise GenComposeError(f"output directory does not exist: {output_dir}")
 
-    bboxes_um = {block_id: block["bbox_um"] for block_id, block in blocks.items()}
-    if strategy == "row":
-        offsets_um = compute_row_offsets(order, bboxes_um, spacing_um)
-    elif strategy == "array":
-        assert array_params is not None  # guaranteed by _parse_placement for "array"
-        # The single blocks[] entry's own offset_um is the base (row 0, col 0)
-        # tile's origin -- every other tile is expressed only via the
-        # kdb.CellInstArray row/column vectors _write_composed_gds emits, not
-        # as a separate offsets_um entry (#1053; see the module docstring).
-        offsets_um = {order[0]: dict(array_params["origin_um"])}
-    else:
-        offsets_um = _resolve_explicit_placement_offsets(
-            order, bboxes_um, origins_um, target_bbox_um
-        )
+    sources = _prepare_block_cells(blocks, order, required_stream_dbu(pdk_info))
+    bboxes_um, local_boxes = _local_footprints(blocks, sources.cells)
+    offsets_um, placement_gap_um = _resolve_placement(
+        strategy,
+        order,
+        bboxes_um,
+        spacing_um,
+        origins_um,
+        target_bbox_um,
+        array_params,
+        sources.dbu,
+    )
 
     if strategy == "array":
         assert array_params is not None
@@ -3186,7 +2978,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         }
     else:
         placed_bboxes_um = {
-            block_id: _translate_bbox(bboxes_um[block_id], offsets_um[block_id])
+            block_id: translate_bbox(bboxes_um[block_id], offsets_um[block_id])
             for block_id in order
         }
     composed_bbox_um = _union_bbox([placed_bboxes_um[block_id] for block_id in order])
@@ -3215,30 +3007,37 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         warnings.extend(clearance_warnings)
         notes.extend(abutment_notes)
 
-    # #1679: every check above (and every placement strategy's own math)
-    # trusts a block's *declared* bbox_um -- accurate for a `klt gen` block,
-    # but a `generator_report` block's bbox_um is taken verbatim
-    # (_parse_blocks) and never cross-checked against its own stream. A
-    # block whose real drawn geometry (e.g. a guard/seal ring) extends past
-    # its declared bbox can silently overlap a neighbour placed just outside
-    # the *declared* box -- a `klt drc`-clean same-layer merge that only
-    # surfaces later via `klt extract`'s merged_net_labels diagnostic.
-    # Real-geometry-based, so (unlike the declared-bbox check above) it
-    # applies to every strategy -- "row"/"array" place from the same
-    # unreliable declared bbox_um and are no less exposed; "array" is a
-    # no-op here in practice (exactly one blocks[] entry, so no pairwise
-    # comparison is possible).
+    # The placement gate and the advisory share one measurement for each source.
+    if check_placement:
+        real_placed_bboxes_um = check_composed_footprints(
+            order,
+            bboxes_um,
+            local_boxes,
+            offsets_um,
+            target_bbox_um,
+            spacing_um if strategy == "row" else None,
+        )
+    else:
+        real_placed_bboxes_um = {
+            name: translate_bbox(box, offsets_um[name])
+            for name, box in local_boxes.items()
+        }
+
     warnings.extend(
-        _declared_bbox_overlap_warnings(order, blocks, offsets_um, placed_bboxes_um)
+        _declared_bbox_overlap_warnings(
+            order,
+            blocks,
+            offsets_um,
+            placed_bboxes_um,
+            real_placed_bboxes_um,
+            sources.cells,
+        )
     )
 
     # --- Routing (phase 2) --------------------------------------------------
     # A connectivity[] net is routed only when routing.layer_role/width_um are
-    # given. #1188: routing being entirely absent/{} is *not* an error -- it
-    # is a declare-only request (every net still validated against blocks'
-    # ports, none of it drawn; see declare_only below). Supplying routing
-    # with only *some* keys set is still an application error (there is no
-    # unambiguous "partial" routing spec) -- unchanged from before #1188.
+    # given; routing absent/{} is a declare-only request instead (#1188, see
+    # declare_only below), and a partial routing spec is an application error.
     declare_only = connectivity and not routing
     route_layer: tuple[int, int] | None = None
     label_layer: tuple[int, int] | None = None
@@ -3258,14 +3057,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # width up to satisfy the cross layer's own (typically stricter) deck
     # minimum. None unless a cross layer is configured; resolved below.
     cross_block_width_um: float | None = None
-    # routing.landing_pad_size_um (issue #5803): None keeps the pre-#5803 pads.
-    landing_pad_override_um = None
-    # routing.minimal_ladder (issue #6058): False keeps every pad at today's
-    # sizing; True sizes a ladder's intermediate hop pads at their own
-    # per-pair enclosure/area floors (see _resolve_intermediate_landing_pad_
-    # sizes). The two fields select competing pad-sizing policies and are
-    # rejected together below.
-    minimal_ladder = False
     side_for_pair = _make_landing_pad_side_um(pdk_info["variant"])
     if connectivity and not declare_only:
         layer_role = routing.get("layer_role")
@@ -3281,7 +3072,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 "connectivity[] is non-empty"
             )
         width_um = float(raw_width)
-        route_layer = _resolve_route_layer(pdk_info["variant"], layer_role)
+        route_layer = resolve_route_layer(pdk_info["variant"], layer_role)
         # #1501: routing.width_um must clear the resolved PDK deck's own
         # minimum-width rule for route_layer -- the same deck `klt drc`
         # judges the drawn backbone with. Without this, a request that omits
@@ -3291,7 +3082,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # warning at generation time, and the resulting `klt drc` violation
         # count is silently mis-attributed to placement/routing rather than
         # this units mismatch.
-        route_width_floor = _min_width_um_for_layer(pdk_info["variant"], route_layer)
+        route_width_floor = min_width_um_for_layer(pdk_info["variant"], route_layer)
         if route_width_floor is not None and width_um < route_width_floor[0] - 1e-9:
             floor_um, rule_id = route_width_floor
             raise GenComposeError(
@@ -3300,7 +3091,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 f"routing.layer_role '{layer_role}' -- '{rule_id}' requires "
                 f">= {floor_um}um"
             )
-        label_layer = _resolve_label_layer(pdk_info["variant"], route_layer)
+        label_layer = resolve_label_layer(pdk_info["variant"], route_layer)
         if label_layer is None:
             notes.append(
                 f"routing.layer_role '{layer_role}' has no PDK label-layer "
@@ -3311,33 +3102,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # Resolved once for the whole request (issue #454) -- route_two_pin's
         # via-drop check (5) consults this same ExtractionDeck.metals/.vias
         # stack per net, never a second, private via table.
-        extraction_deck = get_extraction_deck(_pdk_family(pdk_info["variant"]))
+        extraction_deck = get_extraction_deck(pdk_family(pdk_info["variant"]))
 
-        landing_pad_override_um = _parse_landing_pad_override(
-            routing.get("landing_pad_size_um"), "request.routing.landing_pad_size_um"
-        )
-        raw_minimal_ladder = routing.get("minimal_ladder")
-        if raw_minimal_ladder is not None:
-            if not isinstance(raw_minimal_ladder, bool):
-                raise GenComposeError(
-                    "request.routing.minimal_ladder must be a boolean when given"
-                )
-            minimal_ladder = raw_minimal_ladder
-        if minimal_ladder and landing_pad_override_um is not None:
-            # Issue #6058: the two fields are competing pad-sizing policies
-            # -- the override replaces the fixed baseline for *every* pad,
-            # the mode drops the baseline from *intermediate* pads only --
-            # so honouring both would silently pick one per hop. Name both
-            # fields and let the caller choose.
-            raise GenComposeError(
-                "request.routing.minimal_ladder and "
-                "request.routing.landing_pad_size_um select two different "
-                "pad-sizing policies and cannot be combined -- "
-                "minimal_ladder sizes a ladder's intermediate hop pads at "
-                "their own per-pair enclosure/area floors while keeping "
-                "the terminal pads, landing_pad_size_um replaces the fixed "
-                "baseline for every pad; set one or the other"
-            )
         if landing_pad_override_um is not None:  # baseline resolver when absent
             side_for_pair = _make_landing_pad_side_um(
                 pdk_info["variant"], landing_pad_override_um
@@ -3365,7 +3131,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             # each plane" never has to spell either width out; explicitly
             # supplying one is still validated against that layer's own
             # floor, exactly as width_um is against route_layer's above.
-            cross_width_floor = _min_width_um_for_layer(
+            cross_width_floor = min_width_um_for_layer(
                 pdk_info["variant"], cross_route_layer
             )
             raw_cross_width = routing.get("cross_block_width_um")
@@ -3392,7 +3158,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     f"routing.cross_block_layer_role '{cross_layer_role}' -- "
                     f"'{rule_id}' requires >= {floor_um}um"
                 )
-            cross_label_layer = _resolve_label_layer(
+            cross_label_layer = resolve_label_layer(
                 pdk_info["variant"], cross_route_layer
             )
             if cross_label_layer is None:
@@ -3444,19 +3210,22 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # from route_layer). So this cache is keyed by (block_id, layer) instead,
     # read lazily the same way, and reused by every leg that drops onto the
     # same block/layer pair.
-    own_block_layer_geometry_cache: dict[
-        tuple[str, tuple[int, int]], dict[str, Any] | None
-    ] = {}
-
+    @cache
     def _own_block_layer_geometry(
-        block_id: str, layer: tuple[int, int]
+        block_id: str, layer: tuple[int, int], dbu: float | None = None
     ) -> dict[str, Any] | None:
-        key = (block_id, layer)
-        if key not in own_block_layer_geometry_cache:
-            own_block_layer_geometry_cache[key] = read_block_layer_geometry(
-                block_id, blocks[block_id], offsets_um[block_id], layer
-            )
-        return own_block_layer_geometry_cache[key]
+        return read_block_layer_geometry(
+            block_id, blocks[block_id], offsets_um[block_id], layer, dbu
+        )
+
+    # #8879: well-tap repairs share that reader, the landing-pad sizes and grid.
+    well_taps = _well_tap.WellTapLog(
+        extraction_deck,
+        pdk_info["variant"],
+        side_for_pair,
+        _own_block_layer_geometry,
+        sources.dbu,
+    )
 
     # --- Per-net/per-leg routing-plane override (#1655) ----------------------
     # `routing.layer_role` resolves ONE plane for the whole composition, so a
@@ -3466,7 +3235,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # route-vs-route check (#1057) correctly rejects. `connectivity[].
     # layer_role` (and `legs[].layer_role`) lets a caller name a *different*
     # plane per net (per leg), resolved through the same
-    # `_resolve_route_layer()` path `routing.layer_role` goes through. See
+    # `resolve_route_layer()` path `routing.layer_role` goes through. See
     # docs/design/gen-compose-per-net-layer.md for the decision record --
     # including why an explicit per-net choice wins over the
     # `routing.cross_block_layer_role` fallback (which still applies, exactly
@@ -3476,27 +3245,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     _override_geometry_fetchers: dict[tuple[int, int], Any] = {}
     _labelless_override_roles: set[str] = set()
 
-    def _resolve_override_layer(role: str, where: str) -> tuple[int, int]:
-        """Resolve a per-net/per-leg ``layer_role`` to ``(layer, datatype)``.
-
-        Deliberately the *same* resolver (and therefore the same role table,
-        the same unknown-role/absent-layer errors) ``routing.layer_role``
-        uses -- only the field name quoted in the message is re-labelled, so
-        a bad per-net role points the caller at their own field rather than
-        at the request-level one (mirrors
-        :func:`_resolve_cross_block_route_layer`'s own re-labelling).
-        """
-        if role not in _override_role_layers:
-            try:
-                _override_role_layers[role] = _resolve_route_layer(
-                    pdk_info["variant"], role
-                )
-            except GenComposeError as exc:
-                raise GenComposeError(
-                    str(exc).replace("routing.layer_role", where)
-                ) from exc
-        return _override_role_layers[role]
-
     def _override_label_layer(
         layer: tuple[int, int], role: str
     ) -> tuple[int, int] | None:
@@ -3505,7 +3253,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         own notes above -- an unlabelled net still draws, it just will not
         survive as a named ``.SUBCKT`` pin)."""
         if layer not in _override_label_layers:
-            _override_label_layers[layer] = _resolve_label_layer(
+            _override_label_layers[layer] = resolve_label_layer(
                 pdk_info["variant"], layer
             )
         resolved = _override_label_layers[layer]
@@ -3526,7 +3274,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         request with no per-net override resolves exactly the layers it did
         before #1655); any other plane -- reachable only through a per-net or
         per-leg ``layer_role`` -- resolves through the same
-        :func:`_resolve_label_layer` convention, cached per layer.
+        :func:`resolve_label_layer` convention, cached per layer.
         """
         if layer is None:
             return None
@@ -3535,7 +3283,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         if cross_route_layer is not None and layer == cross_route_layer:
             return cross_label_layer
         if layer not in _override_label_layers:
-            _override_label_layers[layer] = _resolve_label_layer(
+            _override_label_layers[layer] = resolve_label_layer(
                 pdk_info["variant"], layer
             )
         return _override_label_layers[layer]
@@ -3553,80 +3301,33 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 block_id: str, _cache=cache, _layer=layer
             ) -> dict[str, dict[str, Any] | None]:
                 if block_id not in _cache:
-                    _cache[block_id] = _own_block_layer_geometry(block_id, _layer)
+                    _cache[block_id] = _own_block_layer_geometry(
+                        block_id, _layer, sources.dbu
+                    )
                 return _cache
 
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
 
-    def _effective_width_um(
+    def _leg_regions(
+        points: list[tuple[float, float]],
+        width: float,
+        drops: list[dict[str, Any]],
+        stub_widen: list[dict[str, Any]],
         layer: tuple[int, int] | None,
-        requested_um: float | None,
-        inherited_um: float,
-        where: str,
-    ) -> float:
-        # `where` names this entry's own width field (e.g.
-        # "request.connectivity[2] (net 'VBIAS').width_um").
-        """Resolve (and floor-check) one net's/leg's own drawn width.
-
-        ``requested_um`` is that entry's own ``width_um`` when it declared
-        one; otherwise the width is *inherited* (``routing.width_um`` for a
-        net, the net's own effective width for a leg), which is what keeps a
-        request that names only a ``layer_role`` from silently changing the
-        width it draws at. Either way the result is floored against the
-        effective layer's own minimum-width rule from the same curated deck
-        `klt drc` judges the composed layout with (#1501's lookup, reused) --
-        an inherited width that does not clear a *different* plane's stricter
-        floor is an application error naming this entry's own ``width_um``
-        as the fix, never a silent widening of the primary plane (the
-        regression #1620 fixed for ``cross_block_width_um``).
-        """
-        width = inherited_um if requested_um is None else requested_um
-        floor = _min_width_um_for_layer(pdk_info["variant"], layer)
-        if floor is not None and width < floor[0] - 1e-9:
-            floor_um, rule_id = floor
-            if requested_um is None:
-                raise GenComposeError(
-                    f"the layer this entry routes on has a stricter PDK deck "
-                    f"minimum width ('{rule_id}', >= {floor_um}um) than the "
-                    f"inherited routing width ({width}um) -- set {where} "
-                    "rather than widening routing.width_um for every net"
-                )
-            raise GenComposeError(
-                f"{where} ({width}um) is narrower than the resolved PDK "
-                "deck's own minimum width for the layer this entry routes on "
-                f"-- '{rule_id}' requires >= {floor_um}um"
+    ) -> dict[tuple[int, int] | None, Any]:
+        """Use the same drawn footprint to check a candidate and to register it."""
+        dbu = sources.dbu
+        side, cut = side_for_pair.drawn_side, side_for_pair.via_side_um
+        regions = {
+            layer: drawn_leg_footprint_region(
+                points, width, drops, stub_widen, dbu, layer, side, cut
             )
-        return width
-
-    # dbu for the route-vs-route collision check below (#1057), read lazily
-    # (only once connectivity[] actually has a net to check) from any one
-    # block's own GDS -- this pre-flight check only ever compares continuous
-    # micron-space geometry quantized at *some* fine resolution, so any
-    # single block's own dbu is precise enough to reuse here even though (as
-    # of #1514) it need not be identical to every other block's dbu, nor to
-    # the composed layout's own dbu `_write_composed_gds` resolves below
-    # (the finest dbu across all blocks, reconciling any coarser block onto
-    # it) -- a difference of, at most, one block's own dbu step is far below
-    # any DRC-relevant tolerance.
-    _route_dbu_cache: list[float] = []
-
-    def _route_dbu() -> float:
-        if not _route_dbu_cache:
-            import klayout.db as kdb
-
-            probe_block_id = order[0]
-            probe_gds_path = blocks[probe_block_id]["gds_path"]
-            probe_layout = kdb.Layout()
-            try:
-                probe_layout.read(probe_gds_path)
-            except Exception as exc:  # klayout raises RuntimeError for bad paths
-                raise GenComposeError(
-                    f"block '{probe_block_id}': could not read gds_path "
-                    f"'{probe_gds_path}': {exc}"
-                ) from exc
-            _route_dbu_cache.append(probe_layout.dbu)
-        return _route_dbu_cache[0]
+        }
+        regions.update(
+            _drawn_leg_intermediate_pad_regions(drops, dbu, layer, side, cut).items()
+        )
+        return regions
 
     nets: list[dict[str, Any]] = []
     unrouted_nets: list[str] = []
@@ -3666,49 +3367,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         tuple[str, frozenset[tuple[str, str]], tuple[int, int] | None, Any]
     ] = []
 
-    # Minimum same-layer spacing cache (issue #1386): looked up at most once
-    # per distinct effective route layer actually used, from the *same*
-    # curated DRC deck `klt drc --deck <family>` runs -- never a second,
-    # private threshold table. Feeds both the spacing-aware route-vs-route
-    # half of `_leg_conflict` below and its own-block pad self-notch check
-    # (#1520, added later in the same function): #1057's original
-    # route-vs-route check only ever
-    # caught a literal footprint *overlap*, which is a strict subset of what
-    # a same-layer minimum-spacing rule (e.g. sky130's `li1.space.1`/
-    # `met1.space.1`) actually forbids -- two legs whose footprints never
-    # touch can still sit closer together than that rule allows, and #1057
-    # reported both `routed: true` for it. A layer with no matching `"space"`
-    # rule in the resolved deck (or an unresolvable PDK family) caches
-    # ``None`` and this check degrades to exactly its pre-#1386 overlap-only
-    # behaviour for that layer.
-    _min_spacing_um_cache: dict[tuple[int, int], tuple[float, str] | None] = {}
-
-    def _min_spacing_um_for_layer(
-        layer: tuple[int, int] | None,
-    ) -> tuple[float, str] | None:
-        if layer is None:
-            return None
-        if layer not in _min_spacing_um_cache:
-            try:
-                family = _pdk_family(pdk_info["variant"])
-                deck_rules = get_deck(family)
-                nominal_dbu_um = get_nominal_dbu(family)
-            except (GenError, UnknownDeckError):
-                _min_spacing_um_cache[layer] = None
-                return None
-            best: tuple[float, str] | None = None
-            for rule in deck_rules:
-                if (
-                    rule.check == "space"
-                    and rule.layer == layer
-                    and rule.other_layer is None
-                    and rule.derived_layer is None
-                ):
-                    threshold_um = rule.threshold_dbu * nominal_dbu_um
-                    if best is None or threshold_um > best[0]:
-                        best = (threshold_um, rule.id)
-            _min_spacing_um_cache[layer] = best
-        return _min_spacing_um_cache[layer]
+    _min_spacing_um_for_layer = partial(_route_spacing_rule, pdk_info["variant"])
 
     _snap_routed_ports_to_grid(
         connectivity,
@@ -3719,6 +3378,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         notes,
     )
 
+    endpoint_ports = endpoint_pad_ports(connectivity, blocks, offsets_um)
     for net_index, entry in enumerate(connectivity):
         net_label = entry["net"]
         pins = entry["pins"]
@@ -3729,13 +3389,9 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # net that names no layer_role of its own routes byte-identically to
         # how it did before this field existed -- including keeping the
         # `routing.cross_block_layer_role` fallback. A net that *does* name
-        # one routes on that plane instead, and the automatic cross-block
-        # fallback no longer applies to it: the caller has taken explicit
-        # control of this net's plane, and silently retrying it on a second,
-        # request-level plane it never asked for would make the drawn layer
-        # unpredictable (and is ill-defined when the two name one metal).
-        # The per-leg escape hatch (`legs[].layer_role`) is how a net that
-        # genuinely needs two planes says so explicitly.
+        # one routes on that plane instead, and no automatic fallback applies
+        # to it (cross-block, or the #6920 plane climb): the caller took
+        # explicit control of the plane (`legs[].layer_role` says two).
         net_where = f"request.connectivity[{net_index}] (net '{net_label}')"
         net_layer_role = entry.get("layer_role")
         net_route_layer = route_layer
@@ -3744,12 +3400,18 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         net_cross_geometry_for = _cross_block_geometry_for
         net_cross_width_um = cross_block_width_um
         net_width_um = width_um
+        # #6920 plane climb: off when this net named its own plane (#1655).
+        net_auto_climb = net_layer_role is None
         if not declare_only:
             if net_layer_role is not None:
-                net_route_layer = _resolve_override_layer(
-                    net_layer_role, f"{net_where}.layer_role"
+                net_route_layer = resolve_override_layer(
+                    pdk_info,
+                    net_layer_role,
+                    f"{net_where}.layer_role",
+                    _override_role_layers,
                 )
-            net_width_um = _effective_width_um(
+            net_width_um = effective_width_um(
+                pdk_info,
                 net_route_layer,
                 entry.get("width_um"),
                 width_um,
@@ -3788,11 +3450,17 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 leg_layer = (
                     net_route_layer
                     if leg_role is None
-                    else _resolve_override_layer(leg_role, f"{leg_where}.layer_role")
+                    else resolve_override_layer(
+                        pdk_info,
+                        leg_role,
+                        f"{leg_where}.layer_role",
+                        _override_role_layers,
+                    )
                 )
                 resolved_leg = dict(leg)
                 if leg_role is not None or leg.get("width_um") is not None:
-                    leg_width_um = _effective_width_um(
+                    leg_width_um = effective_width_um(
+                        pdk_info,
                         leg_layer,
                         leg.get("width_um"),
                         net_width_um,
@@ -3830,8 +3498,10 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     leg_where,
                     net_width_um,
                     leg_layer_widths,
-                    resolve_layer=_resolve_override_layer,
-                    effective_width=_effective_width_um,
+                    resolve_layer=partial(
+                        resolve_override_layer, pdk_info, cache=_override_role_layers
+                    ),
+                    effective_width=partial(effective_width_um, pdk_info),
                     label_layer=_override_label_layer,
                 )
                 resolved_legs.append(resolved_leg)
@@ -3856,10 +3526,14 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             via_drops: list[dict[str, Any]],
             stub_widen: list[dict[str, Any]],
             layer: tuple[int, int] | None,
+            *,
+            candidate_width_um: float | None = None,
             _net_pin_set: frozenset[tuple[str, str]] = net_pin_set,
+            _net_label: str = net_label,
             _net_layer_widths: dict[tuple[int, int], float] = net_layer_widths,
             _net_width_um: float = net_width_um,
-        ) -> str | None:
+            _endpoint_ports=endpoint_ports[net_index],
+        ) -> RouteConflict | None:
             """Route-vs-route collision check (#1057, spacing-aware since
             #1386) for one candidate leg.
 
@@ -3886,7 +3560,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             regardless of its layer, preserving this check's pre-#1386
             behaviour exactly.
 
-            The compared region is built by :func:`_drawn_leg_footprint_region`,
+            The compared region is built by :func:`drawn_leg_footprint_region`,
             not the bare backbone alone (issue #1197): a via-drop's landing
             pad or a stub-widen box can extend past the backbone far enough
             to land on another net's already-accepted route even when the
@@ -3898,25 +3572,12 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             silently merged them onto one node. Scoped to ``layer`` (issue
             #1567): a multi-hop via-drop ladder's intermediate/far landing
             pads sit on layers *other* than this leg's own primary ``layer``
-            -- :func:`_drawn_leg_footprint_region` excludes them here, the
+            -- :func:`drawn_leg_footprint_region` excludes them here, the
             same as it always excluded a single-hop drop's *far* (port-side)
             pad.
 
-            Those intermediate pads are *not* left unchecked, though (issue
-            #1913): :func:`_drawn_leg_intermediate_pad_regions` returns them
-            separately, keyed by each pad's own layer, and ``layer_checks``
-            below folds each one in as a further ``(layer, region,
-            check_spacing=False)`` entry -- compared against
-            ``accepted_route_regions`` for a literal overlap the same way as
-            the primary entry, just keyed to a different layer. This is the
-            only place that *can* catch a short living entirely on a plane
-            neither net's own primary layer names: two shapes that overlap
-            on one physical layer merge into a single polygon in the
-            composed GDS, which is a short, not a spacing violation, so
-            `klt drc` -- however complete its rule deck -- has nothing to
-            flag there. (The own-block pad self-notch check below, #1520, is
-            a distinct, narrower case: the *same* block's own other geometry
-            on a pad's layer, not a different net's.)
+            Intermediate and far pads are checked on their own physical layers
+            against routes, bystander blocks and an endpoint's foreign metal (#8716).
 
             Intermediate entries skip the *spacing* half of the check
             (``check_spacing=False``) that the primary entry still runs --
@@ -3936,58 +3597,19 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             already-accepted net whose own primary-layer geometry merely
             passes nearby, not through, that fixed point.
 
-            A literal positive-area overlap is still always rejected first
-            (mirrors check 4's "positive area only, not a mere edge touch"
-            rule: a ``kdb.Region`` boolean AND between two backbones already
-            yields an empty region for a mere edge touch). For the primary
-            entry, when the two regions do *not* overlap but sit closer
-            together than the resolved deck's own same-layer ``"space"``
-            rule for ``layer`` (:func:`_min_spacing_um_for_layer`), one side
-            is grown by that threshold (``kdb.Region.sized`` -- the standard
-            "distance < d" Minkowski-sum test, symmetric regardless of which
-            side grows) before the same intersection test -- catching the
-            class of violation issue #1386 reported (`nets[].legs[].routed:
-            true` legs that still failed `klt drc`'s
-            `li1.space.1`/`met1.space.1`) that the overlap-only version of
-            this check could not see. A layer with no known ``"space"`` rule
-            keeps the overlap-only test.
-            """
-            # candidate_width_um (#1620): this candidate's own drawn width --
-            # cross_block_width_um when it resolved on cross_route_layer,
-            # this net's own width otherwise -- so the compared footprint
-            # matches what _write_composed_gds actually draws for it, not the
-            # primary plane's width for a leg that never drew on that plane.
-            # `net_layer_widths` (#1655) generalises that to whichever plane
-            # this net (or one of its own legs) actually named.
-            candidate_width_um = _net_layer_widths.get(layer, _net_width_um)
-            region = _drawn_leg_footprint_region(
-                points_um,
-                candidate_width_um,
-                via_drops,
-                stub_widen,
-                _route_dbu(),
-                layer,
-                side_for_pair,
+            Automatic climbs and GF180 9K/11K top-metal landings also
+            check intermediate and far pads for spacing.
+
+            Check order and rationale: see ``_leg_route_conflict`` (#1386,
+            #6961, #7024, #7221). A via-drop leg also needs room between its
+            landing pad and its own backbone on the primary route layer."""
+            # A new automatic via ladder must clear other nets on every plane.
+            automatic = candidate_width_um is not None
+            if candidate_width_um is None:
+                candidate_width_um = _net_layer_widths.get(layer, _net_width_um)
+            layer_regions = _leg_regions(
+                points_um, candidate_width_um, via_drops, stub_widen, layer
             )
-            # layer_checks (#1913): the primary (layer, region) entry (with
-            # its own spacing check, exactly as before), plus one further
-            # overlap-only entry per additional layer this leg's via-drop
-            # ladder lands an intermediate/far pad on -- see this closure's
-            # own docstring above. Empty from
-            # `_drawn_leg_intermediate_pad_regions` when `layer` is `None`:
-            # every pad is already folded into `region` itself in that case
-            # (the pre-#1567 conservative fallback), so there is nothing
-            # left to separate out.
-            layer_checks: list[tuple[tuple[int, int] | None, Any, bool]] = [
-                (layer, region, True)
-            ]
-            if layer is not None:
-                layer_checks.extend(
-                    (pad_layer, pad_region, False)
-                    for pad_layer, pad_region in _drawn_leg_intermediate_pad_regions(
-                        via_drops, _route_dbu(), layer, side_for_pair
-                    ).items()
-                )
             for (
                 other_net,
                 other_pins,
@@ -3996,7 +3618,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             ) in accepted_route_regions:
                 if _net_pin_set & other_pins:
                     continue  # shared pin -- an intended merge, not a short
-                for cand_layer, cand_region, check_spacing in layer_checks:
+                for cand_layer, cand_region in layer_regions.items():
                     if (
                         cand_layer is not None
                         and other_layer is not None
@@ -4004,66 +3626,49 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     ):
                         continue  # different physical layers can't touch or short
 
-                    # Issue #5803: the #1057/#1386 verdict, upgraded to
-                    # name a pad-vs-pitch conflict when it is a landing pad.
-                    message = _leg_conflict_message(
+                    conflict = _leg_route_conflict(
                         pdk_info["variant"],
                         via_drops,
                         cand_layer,
                         other_net,
                         cand_region,
                         other_region,
-                        _route_dbu(),
+                        sources.dbu,
                         side_for_pair,
                         _min_spacing_um_for_layer,
-                        check_spacing=check_spacing,
+                        check_spacing=automatic
+                        or cand_layer == layer
+                        or _is_gf180_9k_11k_top(pdk_info["variant"], cand_layer),
                     )
-                    if message is not None:
-                        return message
+                    if conflict is not None:
+                        return conflict
 
-            # Own-block pad self-notch check (#1520): everything above
-            # compares this leg's drawn footprint against a *different*
-            # net's already-accepted geometry. Nothing yet checks a
-            # via-drop's landing pad or a stub-widen box -- both drawn
-            # independent of routing.width_um, at a fixed size sized from
-            # the PDK's own contact-enclosure convention -- against the
-            # *same* block's own other drawn shapes on the pad's own layer.
-            # A pad legitimately lands on (merges with) the wire at its own
-            # declared port; that touch is never a violation. But when that
-            # port was hand-declared on a pre-existing `blocks[].cell`
-            # stream's own internal wire (the only way to declare a port on
-            # a cell no `klt` verb generated -- see the module docstring's
-            # "blocks[].cell" note), the pad can still land close enough to
-            # a *different* part of that same wire (e.g. a perpendicular leg
-            # near a corner the port sits close to) to violate the resolved
-            # deck's own same-layer spacing rule -- a real `klt drc` finding
-            # even though both shapes are the same electrical node, since a
-            # rule-deck space check is net-agnostic.
-            # :func:`_pad_self_notch_violation_um` catches exactly this via
-            # ``kdb.Region.notch_check`` (a same-*polygon* self-space check),
-            # which the overlap/inflate comparisons above cannot see -- the
-            # pad and the wire it lands on merge into one polygon, so there
-            # is no *other* shape here to intersect against.
-            #
-            # The box collection lives in :func:`_landing_and_widen_pad_boxes`
-            # (issue #5803: shared with the pad-vs-pitch message path).
+            # A pad can merge with its port wire and leave a notch against
+            # another part of the same wire. Check that spacing first (#1520).
+            drawing_dbu = sources.dbu
             pad_boxes = _landing_and_widen_pad_boxes(
-                via_drops, stub_widen, layer, side_for_pair
+                via_drops,
+                stub_widen,
+                layer,
+                side_for_pair,
+                drawing_dbu,
             )
 
-            for pad_layer, block_id, box, _drop in pad_boxes:
+            for pad_layer, block_id, box, drop in pad_boxes:
                 pad_spacing = _min_spacing_um_for_layer(pad_layer)
                 if pad_spacing is None:
                     continue
                 pad_spacing_um, pad_rule_id = pad_spacing
-                pad_geometry = _own_block_layer_geometry(block_id, pad_layer)
+                pad_geometry = _own_block_layer_geometry(
+                    block_id, pad_layer, drawing_dbu if drop is not None else None
+                )
                 if pad_geometry is None:
                     continue
                 violation_um = _pad_self_notch_violation_um(
                     box, pad_geometry, pad_spacing_um
                 )
                 if violation_um is not None:
-                    return (
+                    return RouteConflict(
                         f"draws a pad ({box[0]:.4g}, {box[1]:.4g}) - "
                         f"({box[2]:.4g}, {box[3]:.4g}) on layer {pad_layer} "
                         f"that comes within {violation_um:.4g}um of block "
@@ -4077,6 +3682,17 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                         "sits close to; move the declared port further along "
                         "its own wire, away from the corner)"
                     )
+
+            contact_reason = _pad_other_block_contact_reason(
+                pad_boxes,
+                _net_label,
+                sorted(blocks),
+                _endpoint_ports,
+                _own_block_layer_geometry,
+                drawing_dbu,
+            )
+            if contact_reason is not None:
+                return RouteConflict(contact_reason)
 
             # Own-block approach spacing check (#1904): everything above is
             # either a route-vs-route comparison or a *pad*-sized one. Nothing
@@ -4100,10 +3716,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             # half of this very function (overlap-only -> spacing-rule aware),
             # applied to the route-vs-own-block case, and it reuses the same
             # `_min_spacing_um_for_layer` deck lookup rather than a second,
-            # private threshold. Scoped to the blocks *this net's own pins sit
-            # on* -- the blocks a leg is guaranteed to draw an approach stub
-            # inside, and the ones check 5 deliberately funds an allowance for;
-            # every other block stays check 5's business. Deliberately *not*
+            # private threshold. Ordinary legs check their endpoint blocks.
+            # Climbs check every block on the candidate plane. Deliberately *not*
             # restricted to `blocks[].cell` blocks the way #1527's own-block
             # escape check is: that scoping exists because an *overlap* with a
             # `generator_report` block's unreported-but-legitimate geometry
@@ -4118,8 +3732,16 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             )
             if own_spacing is not None and layer is not None:
                 own_spacing_um, own_rule_id = own_spacing
-                for block_id in sorted({block for block, _port in _net_pin_set}):
-                    own_geometry = _own_block_layer_geometry(block_id, layer)
+                # An automatic climb can approach metal in any placed cell.
+                checked_blocks = (
+                    blocks.keys()
+                    if automatic
+                    else {block for block, _port in _net_pin_set}
+                )
+                for block_id in sorted(checked_blocks):
+                    own_geometry = _own_block_layer_geometry(
+                        block_id, layer, sources.dbu
+                    )
                     if own_geometry is None:
                         continue
                     violation_um = _leg_block_spacing_violation_um(
@@ -4132,7 +3754,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                         own_spacing_um,
                     )
                     if violation_um is not None:
-                        return (
+                        return RouteConflict(
                             f"this leg's drawn {candidate_width_um:.4g}um metal "
                             f"comes within {violation_um:.4g}um of block "
                             f"'{block_id}''s own drawn geometry on layer "
@@ -4148,11 +3770,16 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                             "routing.cross_block_layer_role), or supply "
                             "waypoints_um that approach from a clear side"
                         )
-            return own_via_cut_clearance_reason(
+            cut_conflict = own_via_cut_clearance_reason(
                 via_drops,
                 pdk_info["variant"],
                 _min_spacing_um_for_layer,
                 _own_block_layer_geometry,
+            )
+            if cut_conflict is not None or not via_drops:
+                return cut_conflict
+            return leg_pad_notch_conflict(
+                layer_regions[layer], layer, own_spacing, sources.dbu
             )
 
         # Bundle (>2-pin) nets route as a spanning tree of two-pin legs
@@ -4167,6 +3794,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         if declare_only:
             result = _declare_only_bundle_result(pins)
         else:
+            _well_tap.arm(well_taps, net_label, net_index, entry, blocks, offsets_um)
             result = route_bundle(
                 pins,
                 blocks,
@@ -4184,8 +3812,14 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 explicit_legs=resolved_legs,
                 geometry_for_layer=_geometry_for_layer,
                 grid_um=net_grid_um,
+                pdk_variant=pdk_info["variant"],
+                auto_plane_climb=net_auto_climb,
+                width_aware_conflict=_leg_conflict,
+                landing_pad_side=side_for_pair.drawn_side,
+                route_dbu=lambda: sources.dbu,
             )
             notes.extend(_offgrid_leg_notes(net_label, result["legs"], net_grid_um))
+        _well_tap.report(well_taps, net_label, net_index, result, blocks)
         # landed_on_block (issue #2210): computed once per leg, outside the
         # dict comprehension below, so the net-level aggregate and each leg's
         # own reported value come from the identical call. See
@@ -4239,7 +3873,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                                 "landed_on_block": landed,
                             }
                             if leg["routed"]
-                            else {}
+                            else _blocking_net_field(leg)  # blocking_net (#6961)
                         ),
                     }
                     for leg, landed in zip(
@@ -4284,40 +3918,17 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             # instead). Falls back to width_um for a leg that predates this
             # field (defensive; every leg compose() produces itself sets it).
             leg_width_um = leg.get("width_um", net_width_um)
-            accepted_route_regions.append(
-                (
-                    net_label,
-                    net_pin_set,
-                    leg_route_layer,
-                    _drawn_leg_footprint_region(
-                        leg["points_um"],
-                        leg_width_um,
-                        leg["via_drops"],
-                        leg["stub_widen"],
-                        _route_dbu(),
-                        leg_route_layer,
-                        side_for_pair,
-                    ),
-                )
+            regions = _leg_regions(
+                leg["points_um"],
+                leg_width_um,
+                leg["via_drops"],
+                leg["stub_widen"],
+                leg_route_layer,
             )
-            # Intermediate/far via-drop landing pads (issue #1913): the
-            # complement `_drawn_leg_footprint_region` excludes above --
-            # a multi-hop ladder's pad on a layer *other* than this leg's own
-            # `leg_route_layer` -- fed into `accepted_route_regions` too, one
-            # entry per additional layer, keyed to that pad's own layer. A
-            # later net's `_leg_conflict` call compares its own drawn
-            # footprint against these the same way it compares against any
-            # other accepted entry, which is what lets it catch a short that
-            # lives entirely on a plane neither net's own primary layer
-            # names (invisible to `klt drc` by construction -- see
-            # `_leg_conflict`'s own docstring).
-            if leg_route_layer is not None:
-                for pad_layer, pad_region in _drawn_leg_intermediate_pad_regions(
-                    leg["via_drops"], _route_dbu(), leg_route_layer, side_for_pair
-                ).items():
-                    accepted_route_regions.append(
-                        (net_label, net_pin_set, pad_layer, pad_region)
-                    )
+            accepted_route_regions.extend(
+                (net_label, net_pin_set, layer, region)
+                for layer, region in regions.items()
+            )
             leg_label_layer = _label_layer_for(leg_route_layer)
             routed_geometry.append(
                 {
@@ -4343,15 +3954,11 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
-    # Each pins[] entry gets one kdb.Text at its port's own composed-frame
-    # position, on the label layer resolved for that port's OWN drawn layer
-    # (resolved per-entry -- each port can be on a different physical layer,
-    # unlike connectivity[]'s single shared routing.layer_role). A port whose
-    # layer has no ExtractionDeck label convention is a partial success: a
-    # drc_hints note, pin not labelled -- never a hard failure.
-    # pins[].request (#3971): stubs to caller-selected coordinates, planned
-    # (and validated) only when some entry asks -- otherwise this block is a
-    # no-op and nothing above is read a second time.
+    # Each entry gets one kdb.Text at its port's composed-frame position, on
+    # the label layer for that port's OWN drawn layer (resolved per-entry); a
+    # layer with no label convention is a partial success (a drc_hints note,
+    # pin not labelled), never a hard failure. pins[].request (#3971) stubs
+    # are planned (and validated) only when some entry asks.
     port_request_plans: dict[int, dict[str, Any]] = {}
     if any("request" in entry for entry in promoted_pins):
         port_request_plans = _pr.plan_port_requests(
@@ -4359,20 +3966,26 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             blocks=blocks,
             offsets_um=offsets_um,
             placed_bboxes_um=placed_bboxes_um,
-            resolve_layer=lambda role: _resolve_override_layer(
-                role, "request.pins[].request.layer_role"
+            resolve_layer=lambda role: resolve_override_layer(
+                pdk_info,
+                role,
+                "request.pins[].request.layer_role",
+                _override_role_layers,
             ),
             grid_for_layer=lambda layer: _pdk_mfg_grid_um(pdk_info, layer),
             min_width_for_layer=lambda layer: (
-                _min_width_um_for_layer(pdk_info["variant"], layer) or (None,)
+                min_width_um_for_layer(pdk_info["variant"], layer) or (None,)
             )[0],
             min_spacing_for_layer=lambda layer: (
                 _min_spacing_um_for_layer(layer) or (None,)
             )[0],
-            block_geometry=_own_block_layer_geometry,
+            block_geometry=partial(_own_block_layer_geometry, dbu=sources.dbu),
             routed_regions=accepted_route_regions,
-            dbu=_route_dbu(),
+            dbu=sources.dbu,
         )
+    labelled_nets = apply_interface_labels(
+        routed_geometry, promoted_pins, interface_labels, label_layer
+    )
     pin_placements, response_pins = _label_promoted_pins(
         promoted_pins,
         blocks,
@@ -4381,6 +3994,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         port_request_plans,
         routed_geometry,
         notes,
+        labelled_nets,
     )
 
     # The composed cell's own ports[] (#1189) -- promoted from the pins[]
@@ -4431,12 +4045,12 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # #2074 adds each pair's enclosure floor using the resolved via size
     # above, independently on both sides of each hop. Missing area or
     # enclosure rules leave the other floors intact. The loop itself lives in
-    # `_resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
-    # which was likewise extracted rather than inlined) instead of inline
+    # `resolve_landing_pad_sizes` (beside `_landing_pad_floor_um`, which was
+    # likewise extracted rather than inlined) instead of inline
     # here, so this function -- already the worst entry in the repo's `C901`
     # ratchet baseline -- does not grow by drawing DRC-clean landing pads
     # (PR #2075 review).
-    landing_pad_size_um = _resolve_landing_pad_sizes(
+    landing_pad_size_um = resolve_landing_pad_sizes(
         routed_geometry,
         pdk_info["variant"],
         via_drop_size_um,
@@ -4471,29 +4085,15 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         landing_pad_size_um=landing_pad_size_um,
         intermediate_landing_pad_size_um=intermediate_landing_pad_size_um,
         boundary_bbox_um=boundary_bbox_um,
+        prepared_sources=sources,
     )
     warnings.extend(dbu_rescale_warnings)
 
     # --- drc_hints: matched-group echo + tightest spacing used --------------
     matched_groups = _collect_matched_groups(blocks, order)
 
-    min_spacing_um: float | None = None
-    if routed_geometry and strategy == "row":
-        # "row" placement always applies spacing_um between adjacent blocks;
-        # routing adds no spacing tighter than that at this phase (routes run
-        # through the placed channels), so the tightest spacing actually used
-        # is the placement gap. Left null when nothing was routed (phase-1
-        # behaviour) -- checked via `routed_geometry` (populated only by legs
-        # that actually drew metal, #1198), not mere `connectivity[]`
-        # presence: a declare-only request (`routing` absent/{}, #1188) or an
-        # all-unroutable `connectivity[]` populates `connectivity[]` without
-        # ever drawing anything, and must still report `null` here. Also
-        # left null for "explicit" (#321) and "array" (#1053) placement --
-        # neither has a single shared spacing value to report ("explicit"'s
-        # per-pair separation is exactly what a caller-declared origin
-        # expresses; "array" has two independent pitches,
-        # row_pitch_um/col_pitch_um, not one).
-        min_spacing_um = spacing_um
+    # Only legs that drew metal exercised the placement channels (#1198).
+    min_spacing_um = placement_gap_um if routed_geometry else None
 
     source_digests = _block_source_digests(blocks, order)
     response_blocks = [
@@ -4529,7 +4129,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         for block_id in order
     ]
 
-    return {
+    response = {
         "schema_version": SCHEMA_VERSION,
         # #1189: this response is itself a valid blocks[].generator_report for
         # another gen-compose run -- `generator` is the required marker that
@@ -4563,6 +4163,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # stream, so `deck`/`input` are both `None` here.
         "provenance": build_provenance(pdk=pdk_info),
     }
+    return _well_tap.with_report(response, well_taps)  # adds `well_taps` (#8879)
 
 
 def _block_source_digests(
@@ -4620,41 +4221,45 @@ def _collect_matched_groups(
     ]
 
 
-#: Relative tolerance for :func:`_integer_dbu_ratio`'s float-division check.
-#: Every dbu value this module ever sees comes from ``1.0 / DATABASE
-#: MICRONS`` (an integer denominator, #1512) or a hardcoded decimal
-#: constant (``klt draw``'s ``0.001``), so a genuine integer ratio lands
-#: within float noise of the nearest whole number -- this tolerance is many
-#: orders of magnitude looser than that noise while still being far tighter
-#: than any *non*-integer ratio a real DATABASE MICRONS mismatch could
-#: produce (e.g. 1000 vs. 1500 -> ratio 1.5).
-_DBU_RATIO_TOLERANCE = 1e-6
+def _rescale_block_layout(
+    src_layout: Any, src_cell: Any, dbu: float, block_id: str, gds_path: str
+) -> str | None:
+    """Reconcile the block before polygonizing its paths or copying its cell tree."""
+    original_dbu = src_layout.dbu
+    try:
+        ratio = reconcile_block_dbu(src_layout, src_cell, dbu)
+    except DbuReconcileError as exc:
+        raise GenComposeError(f"block '{block_id}': gds '{gds_path}' {exc}") from exc
+    if ratio == 1:
+        return None
+    return (
+        f"block '{block_id}' gds '{gds_path}' was rescaled from its own "
+        f"dbu={original_dbu} onto the composed cell's dbu={dbu} "
+        f"(exact integer ratio {ratio})"
+    )
 
 
-def _integer_dbu_ratio(coarse_dbu: float, fine_dbu: float) -> int | None:
-    """Whether ``coarse_dbu`` is an exact whole-number multiple of
-    ``fine_dbu`` -- i.e. every ``fine_dbu``-grid coordinate maps onto the
-    ``coarse_dbu`` grid with zero remainder -- returning that integer
-    multiplier, or ``None`` when it is not (issue #1514).
+@dataclass
+class _BlockCells:
+    dbu: float
+    cells: dict[str, tuple[Any, Any]]
+    rescale_warnings: list[str]
 
-    Order matters: this only ever answers "how many ``fine_dbu`` steps make
-    up one ``coarse_dbu`` step" -- callers must pass the larger dbu value as
-    ``coarse_dbu``. Scaling a block's own integer database-unit coordinates
-    *up* by this returned integer (coarser grid -> finer grid) is always
-    exact; the reverse direction (finer -> coarser) would require *dividing*
-    those coordinates, which is only exact when every single coordinate
-    happens to already be a multiple of the ratio -- not guaranteed for
-    arbitrary drawn geometry -- so this module never attempts it.
-    """
-    if fine_dbu <= 0:
-        return None
-    ratio = coarse_dbu / fine_dbu
-    nearest = round(ratio)
-    if nearest < 1:
-        return None
-    if abs(ratio - nearest) > _DBU_RATIO_TOLERANCE * max(1, nearest):
-        return None
-    return int(nearest)
+
+def _prepare_block_cells(
+    blocks: dict[str, dict[str, Any]], order: list[str], required_dbu: float | None
+) -> _BlockCells:
+    """Reconcile each hierarchy once so its measured bbox and written tree agree."""
+    cells = {name: _load_block_cell(name, blocks[name]) for name in order}
+    dbu = required_dbu or min(layout.dbu for layout, _ in cells.values())
+    warnings = []
+    for name, (layout, cell) in cells.items():
+        warning = _rescale_block_layout(
+            layout, cell, dbu, name, blocks[name]["gds_path"]
+        )
+        if warning:
+            warnings.append(warning)
+    return _BlockCells(dbu, cells, warnings)
 
 
 def _create_placed_sub_cell(
@@ -4699,13 +4304,18 @@ def _write_composed_gds(
     | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
     boundary_bbox_um: dict[str, float] | None = None,
+    required_output_dbu_um: float | None = None,
+    prepared_sources: _BlockCells | None = None,
 ) -> tuple[float, list[str]]:
     """Write ``output_path``: one new top cell (``cell_name``) instantiating
     every block's own top cell as a translated sub-cell instance, plus any
     routed metal. Returns ``(dbu, rescale_warnings)`` -- ``dbu`` is the
     composed layout's own dbu (:func:`compose` echoes it as the response's
-    ``dbu_um``, issue #1496), resolved as the *finest* dbu among all blocks
-    (see the reconciliation logic below, issue #1514); ``rescale_warnings``
+    ``dbu_um``, issue #1496), resolved as the PDK's required stream dbu when
+    ``required_output_dbu_um`` is given (issue #5721: the family's *declared*
+    requirement only, :func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`
+    -- 0.001 for gf180mcu, ``None`` for every family with no declared entry),
+    else the *finest* dbu among all blocks (issue #1514); ``rescale_warnings``
     is one string per block whose own dbu differed and was rescaled onto it,
     which :func:`compose` folds into the response's top-level ``warnings``.
 
@@ -4742,7 +4352,7 @@ def _write_composed_gds(
     #1168, see :func:`route_two_pin`), which carries that second layer
     instead. When an entry's own ``label_layer`` (falling back to this
     function's ``label_layer`` parameter, resolved by
-    :func:`_resolve_label_layer`) is not ``None``, that routed net also gets
+    :func:`resolve_label_layer`) is not ``None``, that routed net also gets
     one :class:`kdb.Text` label -- named after its own ``net`` field -- on
     that layer, at the arc-length midpoint of its drawn path
     (:func:`_polyline_midpoint_um`), so `klt extract`'s label-recognition
@@ -4813,74 +4423,16 @@ def _write_composed_gds(
     layout = kdb.Layout()
     top = layout.create_cell(cell_name)
 
-    # Read every block's own GDS once, up front (#1514). The composed
-    # layout's own dbu is resolved as the *finest* (smallest-valued) dbu
-    # among all blocks -- not simply the first block processed, as before
-    # #1514 -- so every coarser block's own dbu (expected, per DATABASE
-    # MICRONS convention, to be a whole-number multiple of the finest one)
-    # can be rescaled *up* onto it losslessly: multiplying already-integer
-    # database-unit coordinates by an exact integer factor is exact, whereas
-    # dividing a finer grid's coordinates *down* onto a coarser one is the
-    # direction that can silently drop precision, so that direction is never
-    # attempted -- see `_integer_dbu_ratio` below.
-    src_layouts: dict[str, Any] = {}
-    for block_id in order:
-        gds_path = blocks[block_id]["gds_path"]
-        src_layout = kdb.Layout()
-        try:
-            src_layout.read(gds_path)
-        except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
-            raise GenComposeError(
-                f"block '{block_id}': could not read gds_path '{gds_path}': {exc}"
-            ) from exc
-        src_layouts[block_id] = src_layout
-
-    dbu = min(src_layouts[block_id].dbu for block_id in order)
+    sources = prepared_sources or _prepare_block_cells(
+        blocks, order, required_output_dbu_um
+    )
+    dbu = sources.dbu
     layout.dbu = dbu
-    dbu_rescale_warnings: list[str] = []
-
+    dbu_rescale_warnings = list(sources.rescale_warnings)
     for block_id in order:
         block = blocks[block_id]
-        gds_path = block["gds_path"]
-        src_layout = src_layouts[block_id]
-
-        if abs(src_layout.dbu - dbu) > 1e-12:
-            # #1514: klt draw (always 0.001) and pre-#1512 `klt gen` output
-            # composed against a #1512-and-later `klt gen` block resolved
-            # against a finer-grid PDK (e.g. gf180mcu's 0.0005) used to hit
-            # a hard refusal here. Reconcile it instead, whenever the ratio
-            # is an exact integer, by rescaling this block's geometry onto
-            # `dbu` -- the same scale/transform pattern `_merge_gds_view`
-            # (place_and_route.py) already uses for the analogous DEF/LEF
-            # merge problem (#1090). `kdb.Layout.transform()` rescales every
-            # shape *and* every instance array vector in the layout, so a
-            # block's own internal hierarchy (and any array pitch inside it)
-            # survives the rescale intact.
-            ratio = _integer_dbu_ratio(src_layout.dbu, dbu)
-            if ratio is None:
-                raise GenComposeError(
-                    f"block '{block_id}': gds '{gds_path}' has dbu={src_layout.dbu}, "
-                    f"which does not evenly divide the composed cell's dbu={dbu} "
-                    "-- every block's dbu must be an exact integer multiple of "
-                    "the finest block's own dbu to be losslessly reconciled"
-                )
-            original_dbu = src_layout.dbu
-            src_layout.transform(kdb.ICplxTrans(float(ratio)))
-            src_layout.dbu = dbu
-            dbu_rescale_warnings.append(
-                f"block '{block_id}' gds '{gds_path}' was rescaled from its own "
-                f"dbu={original_dbu} onto the composed cell's dbu={dbu} "
-                f"(exact integer ratio {ratio})"
-            )
-
+        _, src_cell = sources.cells[block_id]
         src_cell_name = block["cell_name"]
-        src_cell = src_layout.cell(src_cell_name)
-        if src_cell is None:
-            raise GenComposeError(
-                f"block '{block_id}': gds '{gds_path}' has no cell named "
-                f"'{src_cell_name}' (from its {_block_cell_name_source(block)})"
-            )
-
         sub_cell = _create_placed_sub_cell(
             layout, block, block_id, src_cell_name, dbu_rescale_warnings
         )
@@ -4923,37 +4475,17 @@ def _write_composed_gds(
                 kdb.CellInstArray(sub_cell.cell_index(), kdb.Trans(rot, mirrx, ox, oy))
             )
 
-    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
-    # with no routing plane at all still draws it.
-    if routed_geometry and (
-        route_layer is not None
-        or any(route.get("route_layer") for route in routed_geometry)
-    ):
-        # Per-entry drawing layer (#1168): each `routed_geometry` entry may
-        # carry its own "route_layer"/"label_layer" -- the *effective* layer
-        # that particular leg drew on, which can differ from the request's
-        # primary `route_layer`/`label_layer` when a same-block self-net leg
-        # fell back to a configured `routing.cross_block_layer_role` (see
-        # route_two_pin's docstring). `.get(..., route_layer)`/`.get(...,
-        # label_layer)` fall back to the primary pair for any entry that
-        # omits the key, so a pre-#1168 caller's hand-built entries (or a
-        # unit test constructing `routed_geometry` directly) draw exactly as
-        # before. `kdb.Layout.layer()` is itself idempotent for a repeated
-        # `(layer, datatype)` pair, but resolving it once per distinct pair
-        # here avoids a redundant lookup per entry on the common single-layer
-        # path.
-        for route in routed_geometry:
-            _draw_routed_entry(
-                layout,
-                top,
-                route,
-                dbu,
-                route_layer,
-                label_layer,
-                via_drop_size_um,
-                landing_pad_size_um,
-                intermediate_landing_pad_size_um,
-            )
+    draw_routed_entries(
+        layout,
+        top,
+        routed_geometry,
+        dbu,
+        route_layer,
+        label_layer,
+        via_drop_size_um,
+        landing_pad_size_um,
+        intermediate_landing_pad_size_um,
+    )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)
 

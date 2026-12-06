@@ -8,6 +8,7 @@ from typing import Any
 from . import functional_verification as fv
 from ._provenance import INPUT_ROLE_SOURCE
 from ._report_verify import build_check_result, hash_check, load_committed_report
+from .functional_verification_initial_state import resolve_module_plusargs
 from .functional_verification_run_inputs import resolve_run_inputs
 
 
@@ -95,17 +96,15 @@ def _current_pins(
     verilog_tb = fv._resolve_verilog_top(testbench, None, engine, options)
     if verilog_tb is None:
         fv._resolve_testbench(testbench, request_dir, require_module=False)
+        # Issue #6906: `testbench.plusargs` is validated offline too, so a
+        # committed request with a malformed or klt-reserved entry fails the
+        # check (exit 1) rather than passing as an unread field.
+        resolve_module_plusargs(testbench, fv.FunctionalVerificationError)
     _, _, _, _, _, _, sdf, _ = fv._resolve_options(
         options, engine, request_dir, require_include_dirs=False
     )
     fv._check_verilog_top_sdf(verilog_tb, sdf, doc.get("parameters"))
-    initial_state = fv._resolve_initial_state(
-        options, engine, request_dir, require_netlist=False
-    )
-    if initial_state is not None and sdf is not None:
-        raise fv.FunctionalVerificationError(
-            "options.initial_state cannot be combined with options.sdf"
-        )
+    fv._resolve_initial_state(options, engine, request_dir, require_netlist=False)
     fv._resolve_parameters(doc.get("parameters"))
     fv._resolve_env(doc.get("env"), verilog_top=verilog_tb is not None)
     fv._requires_tool_entries(doc.get("requires_tools"))

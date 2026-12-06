@@ -6,35 +6,83 @@ Registered from :func:`klayout_tools.cli.parsers.extract.add_extract_parser`.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+
+from .._extract_passthrough_args import add_shared_arg
 
 
 def add_extract_args_part2(
     extract_parser: argparse.ArgumentParser,
-    _parasitic_variant_arg: Callable[[str], str],
 ) -> None:
     """Add the second block of ``klt extract`` arguments."""
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--resistance-graph-r-cut",
-        dest="resistance_graph_r_cut",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "per-cut via/contact resistance for --resistance-graph (issue "
-            "#2983); 0 is an ideal via. The shipped decks do curate a per-cut "
-            "table (issue #3053) but klt extract does not consume it yet, so "
-            "without this flag a net with a cross-level landing is "
-            "`unsupported` and `resistance_graph.selected_resistance_ohm` "
-            "falls back to the legacy scalar. Must be >= 0. Requires "
-            "--resistance-graph. See docs/cli/extract.md's "
-            "'--resistance-graph' section."
+            "#2983); 0 is an ideal via, and when given it overrides every "
+            "landing. Without it, each landing takes the deck's nominal "
+            "per-cut value where curated (issue #6917); a landing type the "
+            "deck does not curate is `unsupported` and "
+            "`resistance_graph.selected_resistance_ohm` falls back to the "
+            "legacy scalar. Must be >= 0. Requires --resistance-graph. See "
+            "docs/cli/extract.md's '--resistance-graph' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
+        "--resistance-graph-max-terminals",
+        help=(
+            "--resistance-graph terminal cap (positive integer, default 64) "
+            "per net (issue #6964): a net with more terminals is "
+            "`graph_too_large` before its geometry is examined and keeps the "
+            "legacy R. Raising it lets a multi-terminal rail solve, at the "
+            "cost of an N x N `pair_resistance_ohm` matrix and N - 1 "
+            "injection solves for one connected net. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-graph-max-*' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--resistance-graph-max-cells",
+        help=(
+            "--resistance-graph mesh-cell cap (positive integer, default "
+            "4096) per merged conductor polygon (issue #6964): one whose "
+            "Manhattan decomposition needs more cells is `graph_too_large` "
+            "and its net keeps the legacy R. The grid is every vertex x line "
+            "times every vertex y line, so the count grows with the product "
+            "of both, and each cell becomes a graph node. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-graph-max-*' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--resistance-graph-max-nodes",
+        help=(
+            "--resistance-graph node cap (positive integer, default 5000) "
+            "per net (issue #6964): one node per mesh piece plus one per "
+            "port; a larger net is `graph_too_large` and keeps the legacy R. "
+            "Raise it together with --resistance-graph-max-cells for a large "
+            "poured polygon. Requires --resistance-graph. See "
+            "docs/cli/extract.md's '--resistance-graph-max-*' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--resistance-graph-max-edges",
+        help=(
+            "--resistance-graph edge cap (positive integer, default 20000) "
+            "per net (issue #6964): in-plane piece edges plus port and via "
+            "edges; a larger net is `graph_too_large` and keeps the legacy "
+            "R. A mesh of n pieces has at most about 2 n in-plane edges, plus "
+            "one edge per port attachment. Requires --resistance-graph. See "
+            "docs/cli/extract.md's '--resistance-graph-max-*' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--distributed-rc",
-        dest="distributed_rc",
-        action="store_true",
         help=(
             "model every --critical-net-named net's parasitic R/C as a "
             "distributed, multi-segment ladder instead of a single lumped "
@@ -50,12 +98,9 @@ def add_extract_args_part2(
             "See docs/cli/extract.md's '--distributed-rc' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--substrate-tie-ohms",
-        dest="substrate_tie_ohms",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "resistance of the DC-reference tie each synthesized substrate "
             "net gets to ground under --parasitics (issue #3089). Default "
@@ -113,17 +158,15 @@ def add_extract_args_part2(
             "`limit_exceeded` before any search. Requires --resistance-path."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--parasitic-variant",
-        dest="parasitic_variants",
-        type=_parasitic_variant_arg,
-        action="append",
-        default=None,
-        metavar="VARIANT",
         help=(
             "drop parasitic elements at injection time (issue #3056); "
             "repeatable and composable. One of drop-r:NET|* (short the "
             "net's star legs into its hub -- no series R), "
+            "drop-r-body:NET|* (keep body/bulk terminals on the hub, "
+            "signal terminals keep the star, issue #7317), "
             "drop-c-ground:NET|* (omit the net's ground C), or "
             "drop-c-coupling (omit every Ccc_* card). Requires "
             "--parasitics. Anything else is a usage error; a NET matching "
@@ -132,11 +175,9 @@ def add_extract_args_part2(
             "'--parasitic-variant' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--mom-rlc-net",
-        dest="mom_rlc_net",
-        default=None,
-        metavar="NET",
         help=(
             "substitute a caller-supplied R/L/C for this one net's "
             "--parasitics Phase 1/2 lumped-RC ground model -- e.g. from a "
@@ -156,24 +197,18 @@ def add_extract_args_part2(
             "'--mom-rlc-net' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--mom-rlc-resistance-ohm",
-        dest="mom_rlc_resistance_ohm",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "the --mom-rlc-net net's substituted total series resistance, "
             "ohms; replaces its written SPICE `R` card(s)' total and its "
             "`parasitics.nets[].resistance_ohm`. Requires --mom-rlc-net."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--mom-rlc-capacitance-ff",
-        dest="mom_rlc_capacitance_ff",
-        type=float,
-        default=None,
-        metavar="FF",
         help=(
             "the --mom-rlc-net net's substituted total ground capacitance, "
             "femtofarads; replaces its written SPICE `C` card's value and "
@@ -181,12 +216,9 @@ def add_extract_args_part2(
             "--mom-rlc-net."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--mom-rlc-inductance-nh",
-        dest="mom_rlc_inductance_nh",
-        type=float,
-        default=None,
-        metavar="NH",
         help=(
             "add one series inductor (henries, in the written SPICE `L` "
             "card) between the --mom-rlc-net net's hub and its ground "
@@ -251,9 +283,9 @@ def add_extract_args_part2(
             "emitted either way. See docs/cli/extract.md."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--pins",
-        default=None,
         help=(
             "comma-separated declared pin set (e.g. 'A,B,VDD,VSS'), issue "
             "#514. Orthogonal to --top-cell-pins (a per-cell filter): this "
@@ -294,11 +326,9 @@ def add_extract_args_part2(
             "docs/cli/extract.md's 'DEF-derived declared pins' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--rename-declared-pins",
-        dest="rename_declared_pins",
-        action="store_true",
-        default=False,
         help=(
             "rename each surviving promoted pin net to its declared name "
             "(issue #2854): a net whose comma-joined component labels "

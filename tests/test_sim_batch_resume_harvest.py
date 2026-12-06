@@ -37,11 +37,11 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 # --- `--resume`'s harvest of a retained shard map (issue #5775) ---------------
 
 
-def _harvest(tmp_path, request, *, fingerprint="fp-async", known=()):
+def _harvest(tmp_path, request, *, fingerprint="fp-async", known=(), units=10):
     return sbr.harvest_resume_shards(
         artifacts_dir=str(tmp_path / "artifacts"),
-        config=sb._resolve_batch_config(request, corner_count=10, timeout_s=120.0),
-        corner_points=_corner_points(10),
+        config=sb.resolve_batch_config(request, corner_count=units, timeout_s=120.0),
+        corner_points=_corner_points(units),
         request=request,
         netlist_path=str(_write_body(tmp_path)),
         timeout_s=120.0,
@@ -253,7 +253,7 @@ def test_resume_harvest_without_a_map_is_a_noop(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("empty_environment", [None, {}])
 @pytest.mark.parametrize("all_empty", [False, True])
-def test_resume_harvest_preserves_shards_without_provenance(
+def test_resume_harvest_requires_a_remote_block_before_reusing_measurements(
     tmp_path, monkeypatch, empty_environment, all_empty
 ):
     _, request, payload = _harvest_fixture(tmp_path, monkeypatch)
@@ -269,11 +269,20 @@ def test_resume_harvest_preserves_shards_without_provenance(
     monkeypatch.setattr(sb, "_run_batch_job", collect)
     corners, version, environment = _harvest(tmp_path, request)
 
+    if empty_environment is None:
+        if all_empty:
+            assert (corners, version, environment) == ([], None, None)
+        else:
+            assert len(corners) == 6
+            assert [entry["job_id"] for entry in environment["fleet"]] == [
+                entry["job_id"] for entry in payload["shards"][1:]
+            ]
+        return
     assert len(corners) == 10
     assert version == "46"
     fleet = environment["fleet"]
     assert len(fleet) == 3
-    expected = None if empty_environment is None else {"resumed": True}
+    expected = {"resumed": True}
     assert fleet[0] == expected
     if all_empty:
         assert fleet == [expected] * 3
@@ -314,6 +323,16 @@ def test_resume_environment_merges_jobs_without_changing_inputs(sharded):
     assert (harvested, dispatched) == originals
 
 
+def test_resume_environment_uses_latest_job_observation_for_shared_limit():
+    recovered = {"job_id": "recovered", "max_launch_attempts": 2}
+    prior = {"job_id": "reobserved"}
+    current = {"job_id": "reobserved", "max_launch_attempts": 2}
+
+    merged = sbr.merge_resume_environment({"fleet": [recovered, prior]}, current)
+
+    assert merged == {"fleet": [recovered, current], "max_launch_attempts": 2}
+
+
 @pytest.mark.parametrize("environment", [None, {"job_id": "one"}, {"fleet": [None]}])
 def test_resume_environment_without_harvest_leaves_dispatch_unchanged(environment):
     assert sbr.merge_resume_environment(None, environment) is environment
@@ -340,6 +359,9 @@ def test_shard_map_is_removed_only_when_the_sweep_finishes(
     first = _run(path, tmp_path, hosts=2)
     assert probe
     if lose_a_corner:
+        # Drop the finished run's completion record (#8379), which would
+        # otherwise re-report it, so the rerun dispatches and loses a corner.
+        (manifest_path.parent / "batch-complete.json").unlink()
         manifest_path.write_text(
             json.dumps(
                 {"schema_version": 1, "fingerprint": "fp", "hosts": 2, "shards": []}

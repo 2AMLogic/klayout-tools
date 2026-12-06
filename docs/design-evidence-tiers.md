@@ -247,7 +247,11 @@ written to every block.
    nothing about the internals of those cells. `klt signoff` grades this from
    a `foundry_cell_exceptions` list on the item 3 evidence entry
    (`docs/cli/signoff.md` → "Foundry-cell DRC exceptions") and lists each
-   applied exception in item 3's citation.
+   applied exception in item 3's citation. A report capped by
+   `--max-violations` (`violations_truncated: true`) cannot carry the
+   exception: only its first N violations are serialized, so the dropped
+   ones cannot be checked against the excepted cells, and the item stays
+   `unmet` (`violations_truncated`) until an uncapped report is cited.
 4. **LVS clean** — latest LVS report (or, per cell, a list of reports — all must
    pass) `status: match`, fresh, engine named,
    checked against the netlist from item 1 (schematic netlist for analog,
@@ -263,10 +267,13 @@ written to every block.
    than the tool that grades it. What the check verifies is
    per-standard-cell-instance *pin-to-net* correctness: on every abstracted
    instance, each pin the PDK library declares power/ground must reach the
-   net the caller declared (`options.power_connectivity.expected_nets`) or,
-   absent a declaration, the same net every other instance's same-named pin
-   reaches; a disagreement renders `power.inconsistent_pin_net` /
-   `power.unexpected_pin_net`, and a pin on no net at all renders
+   net the caller declared (`options.power_connectivity.expected_nets`), or
+   the net of the power domain an `options.power_connectivity.domains`
+   entry claims it for (issue #8996), or, absent a declaration, the same net
+   every other instance's same-named pin reaches; a disagreement renders
+   `power.inconsistent_pin_net` / `power.unexpected_pin_net`, a declared
+   domain sharing its net with the instances outside it renders
+   `power.merged_domains`, and a pin on no net at all renders
    `power.unconnected_pin`. **The check's reach is narrower than "the power
    grid is verified", and a claim must not say otherwise.** A
    `power_connectivity.status` of `"unchecked"` — every `reference.form`
@@ -310,18 +317,26 @@ written to every block.
    same `--check` re-hash guarantees as a curated-deck report (layout hash,
    reference netlist hash, plus the runset hash); (3) the report names its
    engine, and `klt signoff` carries `engine` and the runset hash distinctly in
-   the check detail and the `met` citation; (4) every device is recognised — a
-   non-empty `coverage.declared_not_recognized`, or a `device_census` whose
-   per-class layout and reference counts differ, is a failure
+   the check detail and the `met` citation; (4) every device is recognised —
+   a `device_census` whose per-class layout and reference counts differ
+   (compared case-insensitively; issue #6902), a report without the
+   reference-source device evidence (`device_census.reference_source`,
+   emitted by `klt lvs` since #6902 — a pre-#6902 report fails closed), or a
+   source class with too few converted devices after accounting for
+   documented runset renames on the affected cards, is a failure
    (`runset_unrecognised_device`), never a warning, even when `status` reads
-   `match`. A report from a runset that is not in the allowlist is refused
+   `match`. Classes the runset declares with zero instances anywhere are not
+   graded — `coverage.declared_not_recognized` is disclosure only (issue
+   #6902: no real block instantiates every class a PDK runset declares; the
+   2026-10-08 ruling itself — every device recognised, nothing dropped — is
+   unchanged). A report from a runset that is not in the allowlist is refused
    `runset_not_pinned`; one whose runset file changed since the run,
    `runset_hash_mismatch`. **This does not change** the default: curated decks
    stay the route wherever they recognise every device in the block, and a
    block may not choose the runset to avoid a curated-deck finding. The
    allowlist (`signoff_runset.PINNED_RUNSETS`, listed by
    `klt signoff --describe-grader` under `pinned_runsets`) holds the SG13G2,
-   SG13CMOS5L and gf180mcu `*.lvs` runsets as of 2026-10-27.
+   SG13CMOS5L, gf180mcu and sky130 `*.lvs` runsets as of 2026-11-21.
    **Adding an entry** is a reviewed trust decision, never a copy of a hash
    from a report: fetch the PDK's runset file from its upstream repo at a
    named commit, `sha256` it (the same digest `_provenance.sha256_file`
@@ -338,8 +353,9 @@ written to every block.
      envelope passes and every declared row is covered, and rows no
      envelope can express are declared gaps that keep it unmet.
      A row defined by an analytical/linear-model run may instead cite a
-     committed `model-run` envelope (same per-row, limits-bearing
-     coverage rule; `klt` does not execute the model).
+     committed `model-run` envelope (same per-row coverage rule: a
+     passing measurement with a recognised, non-null `min`/`max` bound;
+     `klt` does not execute the model).
    - *Digital* — multi-corner static timing analysis (setup and hold
      across the PVT corner set) plus a bit-exact functional test suite,
      with per-corner and per-test pass/fail recorded. For the full-custom
@@ -416,6 +432,11 @@ written to every block.
    partition only; an analog partition (including the analog half of a
    mixed-signal block) always requires Monte Carlo evidence. `klt signoff`
    reports it as `not_applicable`, never as `met`.
+   For a mixed-signal block sharing one ratified spec, `spec_rows."6.digital"`
+   scopes this statement and scan to the digital rows. Every spec row must be
+   assigned under `6.digital` or `6.analog`. A statistical row assigned to the
+   digital partition still prevents this outcome. Analog rows are graded
+   independently against their yield evidence.
    **Analog partitions** (issue #4183, operator ruling 2026-10-28): this
    restriction is intentional. Analog performance is inherently statistical
    (offset, mismatch, bias spread), so an analog spec with no statistical row
@@ -674,9 +695,11 @@ written to every block.
       entry `klt erc` reports as degenerate (`erc_coverage.skipped[]`,
       reason `degenerate_tap_declaration`, issue #2199,
       `degenerate_well_assertion`, issue #2255,
-      `degenerate_well_selection`, issue #2339, or `empty_well_region`,
+      `degenerate_well_selection`, issue #2339, `empty_well_region`,
       issue #2377 — a drawn `well_layer` with no geometry at all in the
-      stream) returns zero for a
+      stream — or `degenerate_connect_target`, issue #7419 — a
+      through-less tie whose `connect_to` role touches none of its tap
+      sites, so it cannot pass by construction) returns zero for a
       reason that has nothing to do with taps, and renders
       `supply_spec_incomplete` rather than a met item — the same rule that
       already rejects a spec declaring no `ties[]` at all. **A stream with
@@ -706,9 +729,11 @@ written to every block.
       provenance, not a weaker bar: a met citation's
       `power_delivery.ties_checked_by_well_assertion` names which ties
       rested on the caller's word about the well side, beside
-      `ties_checked_by_assertion` for the tap side — two distinct claims,
-      reported distinctly, so "the well itself was the caller's word" never
-      hides inside "a tap box was asserted".
+      `ties_checked_by_assertion`, which names those whose tap region or
+      net did (`ties[].tap_boxes`, issue #2234, or `ties[].anchor`, issue
+      #9067) — two distinct claims, reported distinctly, so "the well
+      itself was the caller's word" never hides inside "a tap box or a net
+      was asserted".
       **A block whose one drawn tub layer carries two differently-biased
       well classes** — device-body wells on one rail beside a vertical
       bipolar's base tub on the other, ordinary for a bandgap/bias block on

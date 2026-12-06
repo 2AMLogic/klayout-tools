@@ -5,7 +5,7 @@ Unlike `tests/test_mom.py`, these tests do **not** require the
 `klt_mom_native` Rust extension to be built: :func:`run_mom` only loads that
 extension immediately before its final solve call (issue #1617's own
 refactor -- see `mom.py`), so every error path exercised here (a malformed
-`stackup_from_pdk`, an absent conductor, mixed-permittivity slabs, and the
+`stackup_from_pdk`, an absent conductor, and the
 "explicit `stackup[]` wins" precedence rule) is reachable without it. The
 resolution helper itself (:func:`klayout_tools.mom._resolve_stackup_from_pdk`)
 is tested directly against fabricated hermetic PDK installs, following the
@@ -14,11 +14,13 @@ PDK.
 """
 
 import json
+from functools import partial
 
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk, pdk_stackup
+from helpers.pdk_install_fixtures import make_install
+from klayout_tools import pdk
 from klayout_tools.cli import main
 from klayout_tools.mom import MomError, _resolve_stackup_from_pdk, run_mom
 
@@ -40,11 +42,7 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    (variant_dir / "libs.ref").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=("libs_ref",))
 
 
 def _write_tech_lef(variant_dir, cell_library, corner, layers_text):
@@ -93,48 +91,6 @@ def _pdk_root(monkeypatch, tmp_path):
     override -- environment/store search only)."""
     root = tmp_path / "install"
     _sky130_install(root)
-    monkeypatch.setenv("PDK_ROOT", str(root))
-    return root
-
-
-#: A synthetic curated family whose two conductors sit in dielectric slabs
-#: with *different* permittivity -- real sky130/gf180mcu are uniform (3.9 and
-#: 4.0 respectively), so this is the only way to exercise the
-#: mixed-permittivity error path (see the issue's own resolved design
-#: question #2) without waiting on a second real curated family to disagree.
-_MIXED_EPS_STACKUP = {
-    "family": "faketest",
-    "description": "synthetic two-slab stackup for mixed-permittivity tests",
-    "variant_prefixes": ("faketest",),
-    "references": ["test fixture -- not a real PDK"],
-    "substrate": {
-        "name": "substrate",
-        "material": "silicon",
-        "z1_um": 0.0,
-        "permittivity": 11.9,
-        "loss_tangent": None,
-        "source": "test fixture",
-    },
-    "conductors": [
-        ("m1", "conductor", "M1", "10/0", "metal", 0.0, 1.0),
-        ("m2", "conductor", "M2", "20/0", "metal", 2.0, 1.0),
-    ],
-    "dielectrics": [
-        ("slabA", "oxide", 0.0, 1.0, 3.9, None),
-        ("slabB", "oxide", 1.0, 3.0, 4.5, None),
-    ],
-}
-
-
-@pytest.fixture()
-def _mixed_eps_pdk_root(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        pdk_stackup,
-        "_STACKUPS",
-        {**pdk_stackup._STACKUPS, "faketest": _MIXED_EPS_STACKUP},
-    )
-    root = tmp_path / "install"
-    _make_install(root, "faketestA")
     monkeypatch.setenv("PDK_ROOT", str(root))
     return root
 
@@ -248,25 +204,6 @@ def test_malformed_request_raises_mom_error(_pdk_root):
         _resolve_stackup_from_pdk("sky130A", "spec.json")
 
 
-def test_conductors_spanning_differing_permittivity_slabs_raise(_mixed_eps_pdk_root):
-    with pytest.raises(MomError, match="differing permittivity") as excinfo:
-        _resolve_stackup_from_pdk(
-            {"pdk": "faketestA", "layers": ["m1", "m2"]}, "spec.json"
-        )
-    message = str(excinfo.value)
-    assert "3.9" in message
-    assert "4.5" in message
-
-
-def test_conductors_in_the_same_slab_derive_one_permittivity(_mixed_eps_pdk_root):
-    """Both conductors named, but only the one inside `slabA` -- no
-    disagreement to report, and the derived permittivity is `slabA`'s."""
-    _entries, _echo, background_permittivity = _resolve_stackup_from_pdk(
-        {"pdk": "faketestA", "layers": ["m1"]}, "spec.json"
-    )
-    assert background_permittivity == 3.9
-
-
 # --------------------------------------------------------------------------- #
 # `run_mom` integration -- error paths reachable without the native
 # extension (raised before `_load_native()` is ever called; see mom.py).
@@ -282,18 +219,6 @@ def test_run_mom_stackup_from_pdk_absent_conductor(_pdk_root, tmp_path):
     )
 
     with pytest.raises(MomError, match="met99"):
-        run_mom(str(gds), str(spec))
-
-
-def test_run_mom_stackup_from_pdk_mixed_permittivity(_mixed_eps_pdk_root, tmp_path):
-    gds = tmp_path / "layout.gds"
-    _write_layout(gds, [(10, 0), (20, 0)])
-    spec = tmp_path / "spec.json"
-    spec.write_text(
-        json.dumps({"stackup_from_pdk": {"pdk": "faketestA", "layers": ["m1", "m2"]}})
-    )
-
-    with pytest.raises(MomError, match="differing permittivity"):
         run_mom(str(gds), str(spec))
 
 

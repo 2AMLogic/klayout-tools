@@ -1,33 +1,36 @@
-"""Run a quasi-static capacitance request on a supplied mesh or a GDS region.
+"""Run a field-solver request on a supplied mesh or a capacitance layout region.
 
 The engine and mesher are subprocesses. See docs/cli/em.md for the contract.
 """
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 import tempfile
 import time
-from typing import Any, TypeGuard
+from typing import Any
 
 from ._artifact_envelope import hashed_path_envelope
 from ._digest import sha256_file
+from ._em_thermal import THERMAL_MODES, parse_thermal_report, validate_thermal_request
 from ._geode import (
+    GEODE_SPEC_SCHEMA_VERSION,
     EmError,
     _probe_version,
     _reorder_matrix,
     build_geode_spec,
     generate_mesh,
     resolve_geode_binary,
-    solve_mesh,
+    run_solver,
     write_geode_json,
 )
 from ._geode import (
     parse_capacitance_report as parse_capacitance_report,
 )
-from ._paths import _load_request_json
+from ._jsonnum import is_finite_number
+from ._paths import load_request_json
+from .env_provenance import find_repo_root
 
 SCHEMA_VERSION = 1
 
@@ -41,14 +44,6 @@ DEFAULT_TIMEOUT_S = 1800
 _UNIT_SCALE = {"F": 1.0, "pF": 1e-12, "fF": 1e-15}
 
 __all__ = ["EmError", "run_em"]
-
-
-def _is_finite_number(value: object) -> TypeGuard[int | float]:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(value)
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +64,7 @@ def _validate_mesh(raw: Any) -> dict[str, Any]:
     if not isinstance(path, str) or not path:
         raise EmError("mesh.path is required and must be a non-empty string")
     unit = raw.get("length_unit_m")
-    if not _is_finite_number(unit) or unit <= 0:
+    if not is_finite_number(unit) or unit <= 0:
         raise EmError(
             "mesh.length_unit_m must be a finite number > 0 "
             "(metres per mesh length unit)"
@@ -134,7 +129,7 @@ def _validate_eps_r(where: str, entry: dict[str, Any]) -> list[float]:
     if (
         not isinstance(eps, list)
         or len(eps) != 2
-        or not all(_is_finite_number(v) for v in eps)
+        or not all(is_finite_number(v) for v in eps)
     ):
         raise EmError(f"{where}.eps_r must be [re, im]: two finite numbers")
     if eps[1] != 0 or eps[0] <= 0:
@@ -191,7 +186,7 @@ def _validate_check_limits(where: str, limits: Any) -> dict[str, Any]:
     normalized = {"min": None, "max": None, **limits}
     for bound in ("min", "max"):
         v = normalized[bound]
-        if v is not None and not _is_finite_number(v):
+        if v is not None and not is_finite_number(v):
             raise EmError(f"{where}: limits.{bound} must be a finite number")
     return normalized
 
@@ -245,7 +240,7 @@ def _validate_options(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise EmError("request field 'options' must be an object")
     timeout = raw.get("timeout_s", DEFAULT_TIMEOUT_S)
-    if not _is_finite_number(timeout) or isinstance(timeout, float) or timeout <= 0:
+    if not is_finite_number(timeout) or isinstance(timeout, float) or timeout <= 0:
         raise EmError("options.timeout_s must be a positive integer")
     if not isinstance(raw.get("keep_artifacts", True), bool):
         raise EmError("options.keep_artifacts must be a boolean")
@@ -257,7 +252,7 @@ def _validate_options(raw: Any) -> dict[str, Any]:
 
 def load_request(request_path: str) -> dict[str, Any]:
     """Read and validate a ``klt em`` request; raises :class:`EmError`."""
-    request = _load_request_json(request_path, EmError)
+    request = load_request_json(request_path, EmError)
     if not isinstance(request, dict):
         raise EmError(f"request '{request_path}' must be a JSON object")
 
@@ -267,9 +262,16 @@ def load_request(request_path: str) -> dict[str, Any]:
             f'unsupported engine {engine!r}: this slice supports only "{ENGINE}"'
         )
     mode = request.get("solve_mode", SOLVE_MODE)
+    request["_options"] = _validate_options(request.get("options") or {})
+    if mode in THERMAL_MODES:
+        validate_thermal_request(request, mode)
+        request["_mesh"] = _validate_mesh(request.get("mesh"))
+        request["_geometry"] = None
+        return request
     if mode != SOLVE_MODE:
         raise EmError(
-            f'unsupported solve_mode {mode!r}: this slice supports only "{SOLVE_MODE}"'
+            f"unsupported solve_mode {mode!r}: expected quasi_static, "
+            "thermal or self_heating"
         )
     outputs = request.get("outputs", list(SUPPORTED_OUTPUTS))
     if outputs != list(SUPPORTED_OUTPUTS):
@@ -300,7 +302,6 @@ def load_request(request_path: str) -> dict[str, Any]:
         request.get("checks"), {t["name"] for t in terminals}
     )
     request["_terminals"] = terminals
-    request["_options"] = _validate_options(request.get("options") or {})
     return request
 
 
@@ -357,6 +358,16 @@ def _output_directory(
     return tempfile.mkdtemp(prefix="klt-em-")
 
 
+def _capacitance_results(request: dict, text: str) -> tuple[dict, list]:
+    terminals = request["_terminals"]
+    names = [t["name"] for t in terminals]
+    surfaces = [t["surface"] for t in terminals]
+    engine_names, engine_matrix = parse_capacitance_report(text)
+    matrix = _reorder_matrix(engine_names, engine_matrix, surfaces)
+    checks = [_evaluate_check(c, names, matrix) for c in request["_checks"]]
+    return {"c": {"unit": "F", "terminals": names, "matrix": matrix}}, checks
+
+
 def run_em(request_path: str) -> dict[str, Any]:
     """Run one ``klt em`` request; returns the response payload.
 
@@ -365,11 +376,12 @@ def run_em(request_path: str) -> dict[str, Any]:
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
+    # Issue #6764: every artifact envelope is relative to the *request's*
+    # repo, never the cwd's, so one request yields one committed report.
+    repo_root = find_repo_root(request_dir)
     options = request["_options"]
-    terminals = request["_terminals"]
-    names = [t["name"] for t in terminals]
-    surfaces = [t["surface"] for t in terminals]
-
+    mode = request.get("solve_mode", SOLVE_MODE)
+    thermal = mode in THERMAL_MODES
     geometry = request["_geometry"]
     if geometry is None:
         mesh = os.path.join(request_dir, request["_mesh"]["path"])
@@ -380,16 +392,24 @@ def run_em(request_path: str) -> dict[str, Any]:
     version = _probe_version(binary)
 
     keep = options.get("keep_artifacts", True)
-    outdir = _output_directory(request_path, request_dir, options, geometry is not None)
+    outdir = _output_directory(
+        request_path, request_dir, options, thermal or geometry is not None
+    )
     try:
         timeout = options.get("timeout_s", DEFAULT_TIMEOUT_S)
         environment = {}
         diagnostics = []
         files = {"spec": "spec.json", "report": "report.json", "log": "solve.log"}
         if geometry is None:
-            write_geode_json(
-                os.path.join(outdir, "spec.json"), build_geode_spec(request, mesh)
-            )
+            if thermal:
+                spec = {
+                    "schema_version": GEODE_SPEC_SCHEMA_VERSION,
+                    "mesh": {**request["_mesh"], "path": mesh},
+                    mode: request[mode],
+                }
+            else:
+                spec = build_geode_spec(request, mesh)
+            write_geode_json(os.path.join(outdir, "spec.json"), spec)
         else:
             deadline = time.monotonic() + timeout
             mesh, stats = generate_mesh(
@@ -405,20 +425,25 @@ def run_em(request_path: str) -> dict[str, Any]:
                 mesh_report="mesh-report.json",
                 mesh_log="mesh.log",
             )
-        engine_names, engine_matrix = solve_mesh(binary, outdir, timeout, keep)
-        matrix = _reorder_matrix(engine_names, engine_matrix, surfaces)
-
-        check_results = [_evaluate_check(c, names, matrix) for c in request["_checks"]]
+        command = mode.replace("_", "-") if thermal else "capacitance"
+        text = run_solver(binary, command, outdir, timeout, keep)
+        if thermal:
+            results = {"temperature": parse_thermal_report(text, mode)}
+            check_results: list[dict[str, Any]] = []
+        else:
+            results, check_results = _capacitance_results(request, text)
         status = "fail" if any(c["status"] == "fail" for c in check_results) else "pass"
 
         mesh_digest = sha256_file(mesh)
         artifacts: dict[str, Any] = {}
         if keep or geometry is None:
-            artifacts["mesh"] = hashed_path_envelope(mesh)
+            artifacts["mesh"] = hashed_path_envelope(mesh, repo_root=repo_root)
         if keep:
             artifacts.update(
                 {
-                    k: hashed_path_envelope(os.path.join(outdir, v))
+                    k: hashed_path_envelope(
+                        os.path.join(outdir, v), repo_root=repo_root
+                    )
                     for k, v in files.items()
                 }
             )
@@ -433,12 +458,12 @@ def run_em(request_path: str) -> dict[str, Any]:
         "environment": {
             "engine": ENGINE,
             "engine_version": version,
-            "solve_mode": SOLVE_MODE,
+            "solve_mode": mode,
             "binary": os.path.basename(binary),
             "mesh_sha256": mesh_digest,
             **environment,
         },
-        "results": {"c": {"unit": "F", "terminals": names, "matrix": matrix}},
+        "results": results,
         "checks": check_results,
         "diagnostics": diagnostics,
         "artifacts": artifacts,

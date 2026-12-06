@@ -52,6 +52,22 @@ downstream project that legitimately wants the newest KLayout bugfixes
 an unrelated `klayout-tools` release. Pinning trades away the common case
 to fix an edge case that has a cheaper, opt-in fix (see (c)).
 
+*Re-asked and reaffirmed (2026-12-01, issue
+[#8511](https://github.com/2AMLogic/klayout-tools/issues/8511)).* A consumer
+observed the same `klayout-tools==0.9.1` spec resolving `klayout` 0.30.12,
+then 0.30.13, then 0.30.14 over a few weeks and asked again for a pin or an
+upper bound, because a committed report's `provenance.klayout_version` is not
+re-derivable from the klt pin alone. Nothing in that report is new evidence
+against (a)'s reasoning — a hard pin still turns every KLayout point release
+into a forced `klayout-tools` release — so the floor stays. What was genuinely
+missing was discoverability of (b)'s recipe (now also in `README.md`'s
+Install section) and a check from the *report* side: `klt env-provenance
+check-engine FILE…` compares each committed report's recorded engine with the
+one the current environment would use (`docs/cli/env-provenance.md`), where
+`provenance.klayout_version_mismatch` compares only against the
+*tested-against* version and `--rerun` excludes the recorded field as
+volatile.
+
 **(b) An explicit `--klayout-version` / environment-variable override at
 install time.** Rejected as unnecessary additional surface, because it
 already exists without any new code: `uv tool install "klayout-tools @
@@ -152,16 +168,25 @@ history table. `klt version --format json`'s `klayout_version_expected`
 keeps the live-probe fallback, since it is a single explicit command, not a
 per-report hot path.
 
-## Why only `drc`/`lvs`, not every `build_provenance` caller
+## Why only `drc`/`lvs`/`extract`, not every `build_provenance` caller
 
 `klayout_version_mismatch` is opt-in
 (`build_provenance(include_klayout_version_mismatch=True)`, default `False`)
-and is passed only by `klt drc` and `klt lvs`. Those are the two verbs whose
+and is passed by `klt drc` and `klt lvs`. Those are the two verbs whose
 output is most commonly committed as a byte-comparable regression baseline
 and re-verified later (`docs/json-contract.md`'s `--check`/`--rerun`
 section) — extending the same field to every provenance-carrying verb
-(`extract`, `sim`, `size`, `precheck`, …) is a reasonable future extension
+(`sim`, `size`, `precheck`, …) is a reasonable future extension
 but is out of this issue's scope; this decision does not preclude it.
+
+`klt extract`'s default in-process engine joined them in issue #7824: an
+extracted netlist's measured device parameters and parasitic R/C are
+first-class KLayout engine outputs (not bookkeeping around a verdict), so
+a pinned `klayout-tools==X.Y.Z` used as an evidence standard has the same
+provenance hole DRC/LVS had — the pin does not cover the engine, and the
+drift is otherwise only discovered by byte-diffing committed reports. The
+`--engine klayout-runset` path stays out: its engine is the standalone
+`klayout` application, which `--with klayout==` does not pin.
 
 ## Interaction with `--check`/`--rerun` (`_report_verify.py`)
 

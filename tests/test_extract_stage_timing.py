@@ -6,6 +6,11 @@ heartbeat silent throughout) and folded the parasitics compute into
 `device_extraction`. `StageTimer.stage` now credits a nested stage's seconds to
 the nested stage alone, and the two phases carry their own stage.
 
+Also covers the `l2n_extract_netlist` stage (issue #8469): KLayout's C++
+`LayoutToNetlist.extract_netlist()` holds the GIL for minutes on a full die, so
+the heartbeat cannot print during it; its entry is narrated with a `note`
+instead, so the silence is distinguishable from a hang.
+
 Split out of `test_extract.py` (the per-file size ratchet forbids growing it).
 """
 
@@ -19,6 +24,8 @@ import pytest
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_progress import StageTimer, active_timer, stage
 from test_extract import _make_inverter_layout, _write_gds
+
+_NOTE = "no further output until it returns"
 
 
 def test_nested_stage_time_is_exclusive_and_reconciles():
@@ -109,3 +116,159 @@ def test_parasitics_stages_recorded_when_no_geometry_is_ground_eligible(tmp_path
     path = _write_gds(layout, tmp_path / "empty.gds")
     timing = run_extract(path, "sky130", parasitics=True)["timing"]
     assert "parasitics_inject" in timing["stages"]
+
+
+def test_unsupported_and_unmodeled_diagnostics_have_their_own_stages(tmp_path):
+    # Issue #5893: both diagnostics re-read whole-chip marker layers and
+    # (for the unsupported-device one) re-run MOS-capacitor recognition, so
+    # an unstaged run attributed them to `unattributed_seconds` -- ~70% of
+    # wall time on a routed gf180mcu block. They must be attributed, the
+    # same contract #3408 set for the normalized hash.
+    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+    result = run_extract(path, "sky130")
+    assert {
+        "unsupported_devices",
+        "unmodeled_marker_diagnostic",
+    } <= set(result["timing"]["stages"])
+    assert result["timing"]["stages"]["unsupported_devices"] >= 0
+    assert result["timing"]["stages"]["unmodeled_marker_diagnostic"] >= 0
+
+
+def test_stage_note_is_appended_to_the_started_line_only():
+    stream = io.StringIO()
+    timer = StageTimer(progress=True, stream=stream)
+    with active_timer(timer):
+        with stage("l2n_extract_netlist", note=_NOTE):
+            time.sleep(0.02)
+    lines = stream.getvalue().splitlines()
+    assert lines[0].endswith(f"l2n_extract_netlist started (0s total) -- {_NOTE}")
+    assert lines[1].startswith("klt extract: l2n_extract_netlist finished in")
+    assert _NOTE not in lines[1]
+    assert set(timer.report()["stages"]) == {"l2n_extract_netlist"}
+
+
+def test_stage_without_note_keeps_its_started_line_unchanged():
+    stream = io.StringIO()
+    with active_timer(StageTimer(progress=True, stream=stream)):
+        with stage("device_extraction"):
+            pass
+    assert stream.getvalue().splitlines() == [
+        "klt extract: device_extraction started (0s total)",
+        "klt extract: device_extraction finished in 0.0s (0s total)",
+    ]
+
+
+def test_stage_note_is_silent_in_heartbeat_mode():
+    stream = io.StringIO()
+    timer = StageTimer(progress="heartbeat", stream=stream, heartbeat_s=0.02)
+    with active_timer(timer):
+        with stage("l2n_extract_netlist", note=_NOTE):
+            time.sleep(0.1)
+    assert "started" not in stream.getvalue()
+    assert _NOTE not in stream.getvalue()
+    assert "l2n_extract_netlist" in timer.report()["stages"]
+
+
+def test_stage_note_is_silent_without_progress():
+    stream = io.StringIO()
+    timer = StageTimer(stream=stream)
+    with active_timer(timer):
+        with stage("l2n_extract_netlist", note=_NOTE):
+            pass
+    assert stream.getvalue() == ""
+    assert "l2n_extract_netlist" in timer.report()["stages"]
+
+
+def test_stage_note_is_a_noop_without_an_active_timer():
+    with stage("l2n_extract_netlist", note=_NOTE):
+        pass
+
+
+def test_l2n_extract_netlist_stage_closes_cleanly_on_runtime_error():
+    from klayout_tools.extract import _extract_connected_netlist
+
+    class _RaisingL2N:
+        def extract_netlist(self) -> None:
+            raise RuntimeError("unconnected terminal")
+
+    stream = io.StringIO()
+    timer = StageTimer(progress=True, stream=stream)
+    with active_timer(timer), pytest.raises(RuntimeError, match="unconnected terminal"):
+        _extract_connected_netlist(_RaisingL2N(), False)  # type: ignore[arg-type]
+    lines = stream.getvalue().splitlines()
+    assert lines[0].endswith(f"l2n_extract_netlist started (0s total) -- {_NOTE}")
+    assert lines[1].startswith("klt extract: l2n_extract_netlist finished in")
+    assert "l2n_extract_netlist" in timer.report()["stages"]
+
+
+def _only(lines: list[str], fragment: str) -> tuple[int, str]:
+    hits = [(i, line) for i, line in enumerate(lines) if fragment in line]
+    assert len(hits) == 1, (fragment, lines)
+    return hits[0]
+
+
+def test_l2n_extract_netlist_is_narrated_nested_inside_device_extraction(
+    tmp_path, capsys
+):
+    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+    result = run_extract(path, "sky130", progress=True)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    device_start, _ = _only(lines, "device_extraction started")
+    start, started = _only(lines, "l2n_extract_netlist started")
+    finish, finished = _only(lines, "l2n_extract_netlist finished in")
+    device_finish, _ = _only(lines, "device_extraction finished in")
+    assert started.endswith(f" -- {_NOTE}")
+    assert _NOTE not in finished
+    assert device_start < start < finish < device_finish
+    timing = result["timing"]
+    assert timing["stages"]["l2n_extract_netlist"] >= 0
+    assert sum(timing["stages"].values()) + timing["unattributed_seconds"] == (
+        pytest.approx(timing["total_seconds"], abs=0.01)
+    )
+
+
+def test_l2n_extract_netlist_adds_no_stderr_line_in_heartbeat_mode(tmp_path, capsys):
+    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+    timing = run_extract(path, "sky130", progress="heartbeat")["timing"]
+    assert capsys.readouterr().err == ""
+    assert "l2n_extract_netlist" in timing["stages"]
+
+
+def test_finfet_path_narrates_l2n_extract_netlist(tmp_path, capsys):
+    from test_asap7_finfet import _draw_device, _write
+
+    path = _write(_draw_device(), tmp_path)
+    result = run_extract(
+        path, "asap7", output=str(tmp_path / "dev.spice"), progress=True
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    _, started = _only(captured.err.splitlines(), "l2n_extract_netlist started")
+    assert started.endswith(f" -- {_NOTE}")
+    assert "l2n_extract_netlist finished in" in captured.err
+    assert "l2n_extract_netlist" in result["timing"]["stages"]
+
+
+def test_lvs_inline_extraction_narrates_l2n_extract_netlist_on_stderr_only(
+    tmp_path, capsys
+):
+    import json
+
+    from klayout_tools.lvs import run_lvs
+    from test_lvs import _def_request
+
+    request = _def_request(tmp_path)
+    run_extract(
+        request["layout"]["file"], "sky130", output=request["reference"]["netlist"]
+    )
+    capsys.readouterr()
+    run_lvs(json.dumps(request), progress=True)
+    captured = capsys.readouterr()
+    _, started = _only(captured.err.splitlines(), "l2n_extract_netlist started")
+    assert started.endswith(f" -- {_NOTE}")
+    assert "l2n_extract_netlist finished in" in captured.err
+    assert "extract_layout started" in captured.err
+    assert "l2n_extract_netlist" not in captured.out
+    assert _NOTE not in captured.out

@@ -7,14 +7,18 @@ on the SPICE side: it produces the netlist `klt sim` simulates and (eventually)
 `klt lvs` compares a layout against.
 
 ```
-klt netlist <schematic> -o <netlist> [--check] [--block] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
+klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
 ```
 
 - `<schematic>` — path to the xschem schematic to netlist (`.sch`). Checked
   for existence/readability **before** any subprocess is launched.
-- `-o`, `--output` — **required**. Where the SPICE netlist goes: the artifact
-  a repo commits. Under `--check` this file is *read and compared*, never
+- `-o`, `--output` — write the top-level SPICE netlist to this file. Under `--check` this file is *read and compared*, never
   written. Parent directories are created as needed.
+- `--output-dir DIR` — publish the original bytes of the top-level netlist and
+  any fresh per-symbol `.spice` files under their xschem basenames. Choose one
+  destination. Directory export requires local generation and accepts
+  `--no-provenance-header`. It rejects `--check`, `--block`,
+  `--relative-paths`, and `--canonical-wrap`.
 - `--check` — do not write anything. Regenerate into a temp directory and
   diff against the committed file at `--output`, reporting `status: "match"`
   (exit `0`) or `"drifted"` (exit `3`). See
@@ -54,6 +58,32 @@ klt netlist <schematic> -o <netlist> [--check] [--block] [--timeout-s <s>] [--rc
   while keeping a repo-level root (see "What is uploaded").
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
+### Export a split hierarchy
+
+For a project rcfile with `set split_files 1`, use the directory destination
+to keep the subcircuit definitions alongside the top-level deck.
+
+```bash
+klt netlist driver.sch --rcfile project.xschemrc --backend local \
+  --output-dir build/netlists --format json
+```
+
+A run that generates `driver.spice`, `a.spice`, and `b.spice` reports
+`"produced_files": ["a.spice", "b.spice", "driver.spice"]`. The `output` and
+`netlist.path` fields name `build/netlists/driver.spice`. Its size and hash
+describe xschem's original bytes. No provenance header or port rewrite is
+applied. Other files already in the destination stay in place.
+
+Directory export checks every delivered deck for unresolved symbols and
+unevaluated `expr(...)` before replacing any destination file. A child error
+identifies its filename and line. With `--allow-unevaluated-expr`, the
+warning for a child includes its basename in `file` and its bytes are
+preserved. Unresolved symbols still prevent publication.
+
+With `--output FILE`, local generation still post-processes the top-level
+netlist. If xschem also writes split siblings, the `split_netlists_omitted`
+warning lists their basenames in `files` and echoes them to stderr.
+
 ## Why this verb exists
 
 Every block repo on the open flow (xschem + ngspice) was hand-rolling the same
@@ -63,7 +93,7 @@ wrapper and rediscovering the same tool behaviours, one of which is silent
 | Behaviour | What a hand-rolled wrapper does wrong | What `klt netlist` does |
 | --- | --- | --- |
 | Omitting `-x` **hangs** instead of failing | A command line without `-x` starts the GUI, writes a plausible-looking netlist, then never exits | The flag set is not caller-supplied — `-n -s -q -x -r` is always passed |
-| Batch netlisting **exits non-zero on success** | `set -e` kills the script, or the script swallows `$?` and then has no error signal at all | The exit status is recorded, not trusted; the verdict is the fresh output file |
+| Batch netlisting **exits non-zero on success** | `set -e` kills the script, or the script swallows `$?` and then has no error signal at all | A fresh output file can pass with a non-zero exit. A disk-undo failure rejects the export. |
 | A committed netlist **drifts silently** | Nothing asks whether the committed netlist still matches the schematics | `--check` regenerates and diffs, exit `3` on drift |
 
 ### The forced flag set
@@ -222,17 +252,18 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 
 ## Success is the output file, not the exit status
 
-`xschem -n -s -q -x` returns a **non-zero** status after a *successful* batch
-netlist. So the verdict is not `$?`; it is:
+`xschem -n -s -q -x` can return a **non-zero** status after a successful batch
+netlist. The export requires a file in the private output directory with an
+mtime at or after launch. This keeps `--check` from comparing against a stale
+file from an earlier run. A one-second tolerance accommodates filesystems with
+whole-second mtime granularity.
 
-> a file exists in the private output directory **and** its mtime is at or
-> after the moment xschem was launched.
-
-Both halves matter. Existence alone would accept a netlist left behind by an
-earlier run — the exact drift failure `--check` exists to catch, re-introduced
-one layer down. (A one-second tolerance is allowed on the mtime comparison,
-because HFS+ and some network/container filesystems carry whole-second mtime
-granularity.)
+xschem uses undo snapshots while walking a hierarchy. If it reports a snapshot
+write or restore failure, a fresh deck can still contain the top-level instance
+and `.end` while omitting the child definition. `klt netlist` exits 1, quotes
+the diagnostic (for example, `gzip: stdout: No space left on device`), and
+leaves the destination untouched. Subcircuits supplied by an external
+`.include` remain valid.
 
 xschem's exit status is still reported, in `xschem.exit_status`, alongside
 `xschem.exit_status_trusted: false` — so a consumer reading the payload is
@@ -312,9 +343,11 @@ continues and whitespace runs inside non-comment lines are collapsed to single
 spaces — exactly the layout `--check` compares — so two hosts whose xschem
 builds wrap long cards differently write byte-identical files from the same
 schematic. Comment lines are left byte-intact: the informational
-`**.subckt <name> <ports...>` port order is not rewritten, a `+` line is never
-joined onto a comment, and a quoted expression with embedded spaces
-(`ad='int((nf+1)/2) * w/nf * 0.29'`) survives verbatim. The fold is idempotent,
+`**.subckt <name> <ports...>` port order is not rewritten and a `+` line is
+never joined onto a comment. Non-comment lines are preserved token for token,
+with whitespace runs collapsed to single spaces — including runs inside a
+quoted expression, so `ad='int((nf+1)/2)  *  w/nf * 0.29'` is written back
+as `ad='int((nf+1)/2) * w/nf * 0.29'` (issue #6099). The fold is idempotent,
 so canonical output is a fixed point of the comparison: a netlist written with
 the flag still checks `match` (with or without the flag on the checking run).
 It is honoured under `--backend batch` too, applied client-side after the
@@ -341,7 +374,7 @@ different xschem builds differ on that line whatever the wrapping. Without
 the flags the written netlist keeps the generating host's form, and
 `--check` still forgives all three surfaces when comparing.
 
-**Generation inputs are recorded** (issue #4945). The line is a stable, strippable contract; pass `--no-provenance-header` (issue #5085) to omit it, so the written netlist is byte-identical to xschem's own export (for projects that hash-pin committed netlists). The payload reports `provenance_header` (`true` by default), and `netlist.content_hash` and `netlist.bytes` describe the bytes actually written. `--check` is unaffected, and a headerless committed netlist still checks cleanly. Not supported with `--backend batch`. A written netlist starts with
+**Single-file generation records its inputs** (issue #4945). Pass `--no-provenance-header` (issue #5085) to omit the header. Single-file generation still rewrites comma-joined bus ports. Use `--output-dir` for exact xschem bytes. The payload reports `provenance_header` (`true` by default), and `netlist.content_hash` and `netlist.bytes` describe the bytes actually written. `--check` is unaffected, and a headerless committed netlist still checks cleanly. Not supported with `--backend batch`. A written netlist starts with
 one comment line, `** klt-netlist-inputs: {"pdk_variant": ..., "rcfile": ...,
 "xschem_version": ...}`: the xschem version, the `--rcfile` *basename* (its
 directory is checkout-specific) and the PDK variant that produced it —
@@ -807,7 +840,8 @@ rcfile declaring the other variant's directory fires both.
 | --- | --- | --- |
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`). |
 | `schematic` | string | The input schematic path exactly as provided on the command line. |
-| `output` | string | The `--output` path exactly as provided. Written in `generate` mode; read and compared in `check` mode. |
+| `output` | string | The supplied `--output` path, or the top-level netlist path in `--output-dir`. |
+| `produced_files` | array of strings | Directory generation only. Sorted basenames of the netlists delivered by this run. |
 | `mode` | `"generate"` \| `"check"` | Which mode ran (`"check"` iff `--check` was passed). |
 | `status` | `"generated"` \| `"match"` \| `"drifted"` | `"generated"` in `generate` mode; `"match"`/`"drifted"` in `check` mode. |
 | `canonical_wrap` | boolean | **`generate` mode only**: whether `--canonical-wrap` folded the written netlist onto the layout `--check` compares (issue #5715). Absent in `check` mode. |
@@ -886,7 +920,7 @@ never an absent key, in either backend.
 | `rcfile_pdk_root` | string \| null | PDK root the `--rcfile` statically declares; `null` if none/computed/no rcfile. |
 | `consistent` | boolean \| null | Whether `rcfile_pdk_root` matches `root`; `null` when there is nothing to compare. |
 | `warning` | string \| null | Mismatch explanation when `consistent` is `false`. |
-| `ambiguity_warning` | string \| null | `klt pdk`'s multiple-installs warning, when applicable. |
+| `ambiguity_warning` | string \| null | `klt pdk`'s multiple-installs warning, when applicable. Paths it names under the user's home directory use the `~` form (`~/.volare`), not the expanded path — unlike `root` above, which stays absolute (issue #8975). |
 | `variant_established` | boolean | `false` when the variant was defaulted, not selected (no `--pdk`/`$PDK` and the root holds more than one) — the record's `pdk_variant` is then `null`. Additive (issue #5639). |
 | `unestablished_warning` | object \| null | The `pdk_variant_unestablished` entry also carried in `payload.warnings`; `null` when the variant was established. Additive (issue #5639). |
 
@@ -976,7 +1010,7 @@ $ klt netlist <sch> -o <spice> --block --format json \
 | Code | Meaning |
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), or `--check` found the committed netlist still matches (`"match"`). |
-| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
+| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
 | `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 

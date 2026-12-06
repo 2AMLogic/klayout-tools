@@ -8,23 +8,18 @@ defaulting to ``text``. New subcommands register themselves here and point their
 import argparse
 import sys
 
-from .. import (
-    arith_gen,
-    pdk_stackup,
-)
+from .. import arith_gen
 from ..equiv import SUPPORTED_ENGINES as SUPPORTED_EQUIV_ENGINES
 from ..equiv import SUPPORTED_SIM_BACKENDS
-from ..extract_parasitics import parse_parasitic_variants
 from ..render import DEFAULT_HEIGHT, DEFAULT_WIDTH
 from . import (
     arith_gen_cmd,
-    array_check_cmd,
+    cell_hash_cmd,
     cells_cmd,
     clip_cmd,
     corner_matrix_cmd,
     design_centering_cmd,
     draw_cmd,
-    drc_cmd,
     env_provenance_cmd,
     equiv_cmd,
     erc_cmd,
@@ -43,7 +38,6 @@ from . import (
     lef_abstract_cmd,
     mcp_cmd,
     mom_cmd,
-    pdk_cmd,
     place_and_route_cmd,
     power_cmd,
     power_intent_cmd,
@@ -76,7 +70,6 @@ from ._argv_flags import _REQUEST_ARGV_FLAG_EXCLUDE as _REQUEST_ARGV_FLAG_EXCLUD
 from ._argv_flags import _record_request_argv_flags as _record_request_argv_flags
 from ._argv_flags import _require_one_input as _require_one_input
 from ._doc_paths import DocArgumentParser
-from ._drc_parser_args import add_klayout_app_args, add_rule_listing_args
 from ._lvs_parser_args import add_lvs_parser
 from .parser_artifact import add_artifact_parser
 from .parser_characterize import add_characterize_parser
@@ -84,13 +77,17 @@ from .parser_diff import add_diff_parser
 from .parser_economy import add_economy_parser
 from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
-from .parser_pex import add_pex_parser
-from .parser_sim import add_sim_parser
+from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
 from .parsers.deck import add_deck_parser
+from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
+from .parsers.env_provenance import add_emit_parser
 from .parsers.extract import add_extract_parser
+from .parsers.pdk import add_pdk_parser
+from .parsers.pex import add_pex_parser
 from .parsers.signoff import add_signoff_parser
+from .parsers.sim import add_sim_parser
 from .parsers.version import add_version_parser
 
 
@@ -106,13 +103,6 @@ def _add_format_arg(
     to override for the few subcommands with non-standard format options.
     """
     parser.add_argument("--format", choices=list(choices), default="text", help=help)
-
-
-def _parasitic_variant_arg(value: str) -> str:
-    """argparse ``type=`` for ``--parasitic-variant`` (issue #3056): a value
-    outside the closed grammar is a usage error (exit 2)."""
-    parse_parasitic_variants([value], argparse.ArgumentTypeError)
-    return value
 
 
 def _drc_deck_names_str() -> str:
@@ -196,21 +186,6 @@ def _add_pdk_args(
     parser.add_argument("--pdk-root", dest="pdk_root", default=None, help=pdk_root_help)
 
 
-def _add_expect_version_arg(parser: argparse.ArgumentParser) -> None:
-    """Register ``--expect-version`` on ``klt pdk find``/``check`` (issue #3810)."""
-    parser.add_argument(
-        "--expect-version",
-        dest="expect_version",
-        default=None,
-        metavar="STAMP_OR_SHA",
-        help=(
-            "assert the installed PDK identity: an open_pdks commit SHA "
-            "(>= 7 hex) or SOURCES stamp, or a fetched-version string. Exit 6 "
-            "(payload still emitted) on mismatch or unknown identity"
-        ),
-    )
-
-
 def create_parser() -> argparse.ArgumentParser:
     parser = DocArgumentParser(
         prog="klt",
@@ -231,18 +206,25 @@ def create_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
 
     _add_layers_parser(subparsers)
-
     _add_stats_parser(subparsers)
     add_diff_parser(subparsers, _add_format_arg)
 
     add_economy_parser(subparsers, _add_format_arg)
 
     _add_cells_parser(subparsers)
-
+    cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     _add_clip_parser(subparsers)
     add_components_parser(subparsers, _add_format_arg)
 
-    _add_drc_parser(subparsers)
+    add_drc_parser(
+        subparsers,
+        _add_pdk_args,
+        _add_format_arg,
+        _drc_deck_names_str,
+        _record_request_argv_flags,
+        _require_one_input,
+        _REQUEST_ARGV_FLAG_EXCLUDE,
+    )
 
     _add_precheck_parser(subparsers)
 
@@ -258,12 +240,12 @@ def create_parser() -> argparse.ArgumentParser:
     keepout_check_cmd.add_parser(subparsers, _add_format_arg)
     route_cmd.add_parser(subparsers, _add_format_arg)
     fill_cmd.add_parser(subparsers, _add_format_arg)
-    _add_array_check_parser(subparsers)
+    add_array_check_parser(subparsers, _add_format_arg)
     _add_tap_distance_parser(subparsers)
 
     _add_layout_metrics_parser(subparsers)
     _add_render_parser(subparsers)
-    _add_pdk_parser(subparsers)
+    add_pdk_parser(subparsers, _no_subcommand_handler, _add_pdk_args, _add_format_arg)
     add_deck_parser(
         subparsers,
         _no_subcommand_handler,
@@ -283,7 +265,6 @@ def create_parser() -> argparse.ArgumentParser:
         _record_request_argv_flags,
         _require_one_input,
         _deck_names_str,
-        _parasitic_variant_arg,
         _REQUEST_ARGV_FLAG_EXCLUDE,
     )
     add_lvs_parser(subparsers, _deck_names_str, _add_format_arg)
@@ -330,7 +311,6 @@ def create_parser() -> argparse.ArgumentParser:
         _add_pdk_args,
         _add_format_arg,
         _deck_names_str,
-        _parasitic_variant_arg,
     )
 
     _add_size_parser(subparsers)
@@ -352,7 +332,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_yield_parser(subparsers)
 
     _add_yield_samples_parser(subparsers)
-    _add_yield_csv_parser(subparsers)
+    yield_csv_cmd.add_parser(subparsers, _add_format_arg)
 
     _add_yield_campaign_parser(subparsers)
 
@@ -383,54 +363,51 @@ def _add_sta_parser(subparsers: argparse._SubParsersAction) -> None:
             "routed DEF, or of a bare gate-level netlist with no DEF"
         ),
         description=(
-            "Run a standalone OpenSTA timing/power analysis over one fixed "
-            "geometry source, independent of `klt place-and-route`'s own "
-            "in-flow STA (issue #1099). Exactly one geometry source is "
-            "required, and they are mutually exclusive: `def` -- an "
-            "already-routed (or pre-route) DEF -- or, DEF-free, `verilog` "
-            "-- a structural gate-level netlist (e.g. `klt synthesize`'s own "
-            "`netlist_path`) linked with `read_lef`/`read_verilog`/"
-            "`link_design` and timed against liberty + "
-            "`constraints.clock_port`/`clock_period_ns` alone, with no "
-            "placement or routing of any kind and OpenSTA's own ideal "
-            "wire-load estimate (optional `constraints.wire_load_model`/"
-            "`wire_load_mode`); its response is labelled "
-            '`geometry_source: "netlist_estimate"` rather than `def` '
-            'mode\'s `"routed"`, so an estimate is never mistaken for a '
-            "post-route number (issue #1825). Unlike `klt "
-            "place-and-route`, this command never places, routes, or runs "
-            "CTS -- there is no `target_stage`; the geometry handed "
-            "in is the one and only geometry analysed. This is what makes "
-            "correct corner characterization possible: analysing one fixed "
-            "piece of geometry at N corners, rather than re-running "
-            "`place-and-route` N times (which produces N different "
-            "placements/routings, since global placement and detailed "
-            "routing are not corner-invariant). `pdk.cell_library`/`corner` "
+            "Run a standalone OpenSTA timing/power analysis over one fixed geometry "
+            "source, independent of `klt place-and-route`'s own in-flow STA (issue "
+            "#1099). Exactly one geometry source is required, and they are mutually "
+            "exclusive: `def` -- an already-routed (or pre-route) DEF -- or, "
+            "DEF-free, `verilog` -- a structural gate-level netlist (e.g. `klt "
+            "synthesize`'s own `netlist_path`) linked with "
+            "`read_lef`/`read_verilog`/`link_design` and timed against liberty + "
+            "`constraints.clock_port`/`clock_period_ns` alone, with no placement or "
+            "routing of any kind and OpenSTA's own ideal wire-load estimate (optional "
+            "`constraints.wire_load_model`/`wire_load_mode`); its response is "
+            'labelled `geometry_source: "netlist_estimate"` rather than `def` mode\'s '
+            '`"routed"`, so an estimate is never mistaken for a post-route number '
+            "(issue #1825). Unlike `klt place-and-route`, this command never places, "
+            "routes, or runs CTS -- there is no `target_stage`; the geometry handed "
+            "in is the one and only geometry analysed. This is what makes correct "
+            "corner characterization possible: analysing one fixed piece of geometry "
+            "at N corners, rather than re-running `place-and-route` N times (which "
+            "produces N different placements/routings, since global placement and "
+            "detailed routing are not corner-invariant). `pdk.cell_library`/`corner` "
             "resolve via the same `find_pdk()`/`libs_ref` discovery `klt "
-            "place-and-route` uses; `pdk.corners` (a list, mutually "
-            "exclusive with the scalar `corner`) characterizes the same "
-            "loaded geometry at N corners in one request/response round "
-            "trip instead of N external invocations. "
+            "place-and-route` uses; `pdk.corners` (a list, mutually exclusive with "
+            "the scalar `corner`) characterizes the same loaded geometry at N corners "
+            "in one request/response round trip instead of N external invocations. "
             "`constraints.clock_port`/`clock_period_ns` are required (a standalone "
             "STA run has no meaning without a clock) -- or, for a multi-clock design, "
             "`constraints.clocks` (a list of {port, period_ns}; the first is primary) "
             "instead, with optional `constraints.clock_groups` declaring asynchronous "
             "clock groups (issue #4241). With `pdk.corners`, a "
             "`constraints.clocks[].period_ns` may be a {corner: period} map whose "
-            "keys equal `pdk.corners` exactly (issue #5240). An optional `spef` path "
-            "feeds a caller-supplied SPEF (e.g. from `klt extract --parasitics`) in "
-            "via `read_spef`, with the same net-name-correlation sanity check `klt "
-            "place-and-route`'s own `post_route_spef` pass runs. See docs/cli/sta.md "
-            "for the full request/response contract. Runs `openroad` as a subprocess "
-            "-- requires an `openroad` binary on `$PATH`. Takes a request-document "
-            "path (like `klt place-and-route`/`klt synthesize`), not positional file "
-            "args."
+            "keys equal `pdk.corners` exactly (issue #5240). A per-port "
+            "`constraints.input_delays`/`.output_delays` entry may name the declared "
+            "clock it is relative to via an optional `clock` key (issue #7399) -- "
+            "e.g. a data pin against a secondary strobe clock -- defaulting to the "
+            "primary clock. An optional `spef` path feeds a caller-supplied SPEF "
+            "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "
+            "net-name-correlation sanity check `klt place-and-route`'s own "
+            "`post_route_spef` pass runs. See docs/cli/sta.md for the full "
+            "request/response contract. Runs `openroad` as a subprocess -- requires "
+            "an `openroad` binary on `$PATH`. Takes a request-document path (like "
+            "`klt place-and-route`/`klt synthesize`), not positional file args."
         ),
     )
     sta_parser.add_argument("request", help="path to a klt sta request JSON file")
     _add_pdk_args(sta_parser)
-    _add_format_arg(sta_parser)
-    sta_parser.set_defaults(func=sta_cmd.run)
+    sta_cmd.configure(sta_parser, _add_format_arg, _add_flow_verify_args)
 
 
 def _add_eval_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -629,9 +606,9 @@ def _add_report_parser(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Read one or more `klt` JSON envelope files (or '-' for stdin) "
             "and render them into a single combined report. Each envelope's "
-            "kind (a klt drc/lvs-style violations/mismatches report, a klt "
-            "layout-metrics-style key-metrics report, or a captured error "
-            "envelope) is detected from its own JSON structure, per "
+            "kind (a klt drc/lvs-style report, a klt sim/yield-style "
+            "measurements rollup, a klt layout-metrics-style report, or a "
+            "captured error envelope) is detected from its own JSON structure, per "
             "docs/json-contract.md -- not hardcoded per verb. "
             "`--format github-summary` emits GitHub Flavored Markdown "
             "suitable for `$GITHUB_STEP_SUMMARY`. See docs/cli/report.md."
@@ -1073,79 +1050,6 @@ def _add_yield_threshold_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(parser)
     parser.set_defaults(func=yield_threshold_cmd.run)
-
-
-def _add_yield_csv_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``yield-csv`` verb (issue #2931).
-
-    Derives a `klt yield` sample-set document from a long-format per-draw
-    Monte Carlo CSV (one row per draw) so a non-`klt sim` harness needs no
-    bespoke converter. Pure transformation; needs no native extension.
-    """
-    parser = subparsers.add_parser(
-        "yield-csv",
-        help="per-draw Monte Carlo CSV -> a `klt yield` sample-set document",
-        description=(
-            "Derive a `klt yield` sample-set document from a long-format "
-            "per-draw Monte Carlo CSV: one measurement per --group-by value, "
-            "samples from --value. Rows whose --status-col is not --pass-value, "
-            "and passing rows with an empty/non-numeric/non-finite value, count "
-            "as errored. The --format json output is the sample-set document "
-            "(plus a `derivation` block with the CSV path and SHA-256 hash); "
-            "redirect it to a file and pass that to `klt yield`. See "
-            "docs/cli/yield.md's 'Deriving a sample set from a per-draw CSV'."
-        ),
-    )
-    parser.add_argument("csv", help="path to the per-draw CSV (UTF-8, header row)")
-    parser.add_argument(
-        "--group-by",
-        dest="group_by",
-        required=True,
-        metavar="COL",
-        help="column whose distinct values each become one measurement",
-    )
-    parser.add_argument(
-        "--value", required=True, metavar="COL", help="column holding the draw's value"
-    )
-    parser.add_argument(
-        "--status-col",
-        dest="status_col",
-        default=None,
-        metavar="COL",
-        help="column holding the draw's status (requires --pass-value)",
-    )
-    parser.add_argument(
-        "--pass-value",
-        dest="pass_value",
-        default=None,
-        metavar="V",
-        help="status value marking a good draw; any other value counts errored",
-    )
-    parser.add_argument(
-        "--draw-col",
-        dest="draw_col",
-        default=None,
-        metavar="COL",
-        help="draw-index column; a repeated (group, draw) pair is rejected",
-    )
-    parser.add_argument(
-        "--unit", default=None, help="unit recorded on each measurement"
-    )
-    parser.add_argument(
-        "--min", type=float, default=None, help="limits.min per measurement"
-    )
-    parser.add_argument(
-        "--max", type=float, default=None, help="limits.max per measurement"
-    )
-    parser.add_argument(
-        "--target-yield",
-        dest="target_yield",
-        type=float,
-        default=None,
-        help="limits.target_yield per measurement",
-    )
-    _add_format_arg(parser)
-    parser.set_defaults(func=yield_csv_cmd.run)
 
 
 def _add_yield_campaign_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1627,17 +1531,17 @@ def _add_gen_compose_parser(subparsers: argparse._SubParsersAction) -> None:
             "blocks[]/placement/connectivity[]/routing/options shape -- see "
             "docs/design/gen-composition-spike.md section 2 for the contract "
             "and docs/cli/gen-compose.md for the CLI surface. Supports "
-            'placement.strategy: "row" (single left-to-right strip), '
-            '"explicit" (each block at its own declared origin), and "array" '
-            "(one block repeated on a regular rows x cols grid, emitted as a "
-            "single hierarchical instance); "
+            'placement.strategy: "row" (single left-to-right strip), "explicit" '
+            '(each block at its own declared origin), "array" (one block repeated '
+            "on a regular rows x cols grid, emitted as a single hierarchical "
+            'instance), and "compact" (mixed-size blocks stacked into columns at '
+            "spacing_um); "
             "connectivity[] is always validated, and routed when `routing` "
             "is supplied (omitting/emptying `routing` is a declare-only "
             "validate-without-drawing request, #1188). Its own response is a "
             "valid blocks[].generator_report for a further run (generator: "
             "'gen-compose', plus a ports[] promoted from pins[]), so "
-            "compositions nest. A distinct top-level "
-            "verb (not a "
+            "compositions nest. A distinct top-level verb (not a "
             "`gen` sub-subcommand) -- see docs/cli/gen-compose.md's "
             "'CLI shape' note for why. Runs fully headless via KLayout's "
             "native pya -- no GUI, no Qt. Takes a request-document path (like "
@@ -1770,7 +1674,6 @@ def _add_equiv_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     equiv_parser.add_argument(
         "--resume",
-        dest="resume",
         action="store_true",
         default=False,
         help=(
@@ -1970,10 +1873,7 @@ def _add_render_parser(subparsers: argparse._SubParsersAction) -> None:
     render_parser.add_argument(
         "--top",
         default=None,
-        help=(
-            "top cell to render when the stream has more than one; omit to "
-            "render every top cell"
-        ),
+        help="top cell to render when the stream has more than one; omit to render all",
     )
     render_parser.add_argument(
         "--layers",
@@ -1998,6 +1898,7 @@ def _add_render_parser(subparsers: argparse._SubParsersAction) -> None:
             "not stretched, to match --width/--height."
         ),
     )
+    render_cmd.add_view_arguments(render_parser)
     _add_format_arg(render_parser)
     render_parser.set_defaults(func=render_cmd.run)
 
@@ -2136,7 +2037,7 @@ def _add_synthesize_parser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     _add_format_arg(synthesize_parser)
-    synthesize_parser.set_defaults(func=synthesize_cmd.run)
+    synthesize_cmd.configure(synthesize_parser)  # --yosys-timeout-s + func=run
 
 
 def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -2182,6 +2083,7 @@ def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
     place_and_route_parser.add_argument(
         "request", help="path to a klt place-and-route request JSON file"
     )
+    place_and_route_cmd.add_shared_arguments(place_and_route_parser)
     _add_pdk_args(place_and_route_parser)
     place_and_route_parser.add_argument(
         "--backend",
@@ -2264,7 +2166,7 @@ def _add_flow_verify_args(
             "provenance.klt_version/klayout_version/pdk.version, "
             "engine_version, and run-scoped bookkeeping (see "
             f"{docs}). Requires --check; a clean error (exit 1) otherwise"
-            + (f" {rerun_extra}" if rerun_extra else "")
+            + (f". {rerun_extra}" if rerun_extra else "")
         ),
     )
 
@@ -2404,307 +2306,6 @@ def _add_wave_parser(subparsers: argparse._SubParsersAction) -> None:
     query_parser.set_defaults(func=wave_cmd.run_query)
 
 
-def _add_pdk_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``pdk`` verb with nested ``find``/``list``/``env``/
-    ``cells``/``macros``/``decks``/``corners``/``em-limits``/``pcell-check``/``stackup``
-    subcommands.
-
-    The other verbs are flat; ``pdk`` groups discovery operations under one
-    verb (kicad-tools convention for multi-operation capabilities), so it uses
-    argparse sub-subparsers. Each ``--format`` stays a per-subcommand option,
-    matching the flat verbs.
-    """
-    pdk_parser = subparsers.add_parser(
-        "pdk",
-        help="discover and resolve an installed PDK",
-        description=(
-            "Locate an installed open_pdks-layout PDK (open_pdks, volare, or "
-            "ciel) and report its root, variant, version stamp, and per-tool "
-            "asset directories as structured data. This is the one shared "
-            "PDK_ROOT resolver every downstream tool imports instead of "
-            "re-implementing the lookup. Fully headless; safe in CI."
-        ),
-    )
-    pdk_sub = pdk_parser.add_subparsers(dest="pdk_command", metavar="<subcommand>")
-
-    pdk_parser.set_defaults(func=_no_subcommand_handler(pdk_parser))
-
-    find_parser = pdk_sub.add_parser(
-        "find",
-        help="resolve one PDK install/variant and report its paths",
-        description=(
-            "Resolve a single PDK install and variant via the documented "
-            "resolution order and emit its root, variant, version, how it was "
-            "resolved, and its per-tool asset directories."
-        ),
-    )
-    _add_pdk_args(
-        find_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_expect_version_arg(find_parser)
-    _add_format_arg(find_parser)
-    find_parser.set_defaults(func=pdk_cmd.run_find)
-
-    list_parser = pdk_sub.add_parser(
-        "list",
-        help="enumerate every PDK install and variant discovered",
-        description=(
-            "Enumerate every install and variant found across the full search "
-            "order. An empty result is success (exit 0), not an error."
-        ),
-    )
-    _add_pdk_args(
-        list_parser,
-        pdk_root_help="restrict the scan to this install root",
-        include_pdk=False,
-    )
-    _add_format_arg(list_parser)
-    list_parser.set_defaults(func=pdk_cmd.run_list)
-
-    env_parser = pdk_sub.add_parser(
-        "env",
-        help="emit the resolved paths as eval-able shell exports",
-        description=(
-            "Emit the resolved install as shell `export` lines "
-            '(`eval "$(klt pdk env)"`) so an interactive simulator or '
-            "schematic-editor session uses the same install the automated "
-            "tooling picked. --format json emits the same payload as `find`."
-        ),
-    )
-    _add_pdk_args(
-        env_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(
-        env_parser, help="output format (default: text; text emits shell exports)"
-    )
-    env_parser.set_defaults(func=pdk_cmd.run_env)
-
-    check_parser = pdk_sub.add_parser(
-        "check",
-        help="resolve one PDK install/variant and flag dangling symlinks",
-        description=(
-            "Resolve a single PDK install/variant (same paths `find` emits) "
-            "and additionally exit non-zero when any of its asset "
-            "directories contain a dangling symlink -- a symlink whose "
-            "target does not exist, e.g. a standalone `ihp-sg13cmos5l` "
-            "install whose xschem device symbols are relative symlinks into "
-            "a sibling `ihp-sg13g2` checkout the install does not contain. "
-            "`find`/`list` already resolve such an install (it looks "
-            "complete on disk); `check` is the scriptable CI gate that "
-            "catches part of it being unusable."
-        ),
-    )
-    _add_pdk_args(
-        check_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_expect_version_arg(check_parser)
-    _add_format_arg(check_parser)
-    check_parser.set_defaults(func=pdk_cmd.run_check)
-
-    cells_parser = pdk_sub.add_parser(
-        "cells",
-        help="report standard-cell library device flavor(s) / nominal supply",
-        description=(
-            "Report, per standard-cell digital library (libs.ref entries "
-            "named `*_fd_sc_*` or `*_stdcell*`) under the resolved variant: "
-            "the nfet/pfet device flavor(s) its cells instantiate "
-            "(spice/<lib>.spice), and "
-            "the nominal supply its .lib timing views are characterised at. "
-            "With --supply, adds a per-library compatibility verdict and "
-            "exits non-zero (3) when no library matches, so this can gate CI."
-        ),
-    )
-    _add_pdk_args(
-        cells_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    cells_parser.add_argument(
-        "--supply",
-        type=float,
-        default=None,
-        help=(
-            "caller-stated supply in volts; adds a compatibility verdict per "
-            "library and exits 3 when no library is compatible"
-        ),
-    )
-    _add_format_arg(cells_parser)
-    cells_parser.set_defaults(func=pdk_cmd.run_cells)
-
-    macros_parser = pdk_sub.add_parser(
-        "macros",
-        help="report hard-macro IP libraries (`*_fd_ip_*` or lef+lib) and their views",
-        description=(
-            "Report, per hard-macro IP library (libs.ref entries named "
-            "`*_fd_ip_*`, or ones shipping both `lef` and `lib` views such as "
-            "IHP's `sg13g2_sram`; e.g. an SRAM/ROM compiler output) under the "
-            "resolved variant: which views it ships (GDS, LEF, Liberty "
-            "(`lib`), CDL, SPICE, Verilog). This is the sibling command to "
-            "`klt pdk cells`, which deliberately excludes these libraries -- "
-            "see `klt pdk cells --help`."
-        ),
-    )
-    _add_pdk_args(
-        macros_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(macros_parser)
-    macros_parser.set_defaults(func=pdk_cmd.run_macros)
-
-    decks_parser = pdk_sub.add_parser(
-        "decks",
-        help="list the KLayout DRC decks a PDK ships and the -rd globals each reads",
-        description=(
-            "List the `.lydrc`/`.drc` KLayout DRC deck files under the "
-            "resolved variant's libs.tech/klayout/drc, which one `klt drc "
-            "--pdk` runs (`is_default`), and a best-effort static scan of the "
-            "`-rd` globals each consumes (`required_by_caller`, `default`). "
-            "Use it to pick a sibling deck for `klt drc --deck-file` and the "
-            "`--deck-var` flags it needs."
-        ),
-    )
-    _add_pdk_args(
-        decks_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(decks_parser)
-    decks_parser.set_defaults(func=pdk_cmd.run_decks)
-
-    corners_parser = pdk_sub.add_parser(
-        "corners",
-        help="report SPICE process corners and which device families they skew",
-        description=(
-            "Report, for the resolved variant's golden ngspice model deck: "
-            "the available top-level SPICE process corner names, and per "
-            "corner, which curated device families (mos/bjt/diode/resistor/"
-            "mim_cap/mos_cap for gf180mcu; mos/resistor_cap for sky130) "
-            "resolve to a skewed section, a param-driven skew on a shared "
-            "model, or the typical section. `complete` flags a corner that "
-            "leaves one or more families at typical -- the silent-typical "
-            "bug this command exists to surface."
-        ),
-    )
-    _add_pdk_args(
-        corners_parser,
-        pdk_help="variant to resolve (e.g. gf180mcuD); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(corners_parser)
-    corners_parser.set_defaults(func=pdk_cmd.run_corners)
-
-    em_limits_parser = pdk_sub.add_parser(
-        "em-limits",
-        help="report per-layer electromigration current-density limits",
-        description=(
-            "Parse every tech LEF the resolved variant ships (every "
-            "libs_ref entry with a techlef/ directory, whatever its naming "
-            "convention -- not just _fd_sc_-named standard-cell libraries) "
-            "and report, per ROUTING/CUT layer, the DCCURRENTDENSITY/"
-            "ACCURRENTDENSITY limits declared -- flagging any layer where "
-            "the shipped tech LEFs disagree, and returning the "
-            "conservative (lower) value by default. A cut/via layer with "
-            "no declared current density (e.g. a diffusion/poly contact "
-            "layer) is reported with an explicit 'not shipped' result "
-            "rather than being silently omitted."
-        ),
-    )
-    _add_pdk_args(
-        em_limits_parser,
-        pdk_help="variant to resolve (e.g. gf180mcuD); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(em_limits_parser)
-    em_limits_parser.set_defaults(func=pdk_cmd.run_em_limits)
-
-    pcell_check_parser = pdk_sub.add_parser(
-        "pcell-check",
-        help="probe whether the resolved variant's own KLayout PCell "
-        "packages are importable here",
-        description=(
-            "Attempt to import every KLayout PyCell package the resolved "
-            "variant ships under `libs.tech/klayout/python/` and report "
-            "which ones loaded (with their library/cell names) vs. which "
-            "are unavailable here and why -- naming the missing Python "
-            "module for a genuinely missing third-party dependency, and "
-            "flagging a vendored git-submodule directory that checked out "
-            "empty (a release tarball install that omits submodule "
-            "contents) with a dedicated, actionable reason. This is the "
-            "same probe `klt gen --list-pdk-pcells` already computes "
-            "(issue #1535), surfaced here so a caller checking PDK health "
-            "does not need to invoke `klt gen` at all. A PDK shipping no "
-            "PyCell library at all is still exit 0 -- there is nothing to "
-            "import."
-        ),
-    )
-    _add_pdk_args(
-        pcell_check_parser,
-        pdk_help="variant to resolve (e.g. ihp-sg13g2); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    _add_format_arg(pcell_check_parser)
-    pcell_check_parser.set_defaults(func=pdk_cmd.run_pcell_check)
-
-    stackup_parser = pdk_sub.add_parser(
-        "stackup",
-        help="report the variant's process cross-section (elevation, "
-        "thickness, permittivity, conductivity)",
-        description=(
-            "Emit the resolved variant's process stack-up as structured "
-            "data -- the z-axis information a GDSII/OASIS file does not "
-            "carry and an external E&M/field solver requires. Per "
-            "conductor/via layer: elevation (z0/z1), thickness, sheet "
-            "resistance (or per-cut resistance) and derived conductivity; "
-            "per dielectric: z-range and relative permittivity. Thickness "
-            "and resistance are parsed live out of the install's own tech "
-            "LEFs at the selected parasitic corner; elevation and "
-            "permittivity are not stated in any tech LEF and come from a "
-            "curated per-family table whose published, open sources each "
-            "entry cites (see `curated_source.references`). A variant whose "
-            "family has no curated entry is an explicit error, not a "
-            "partial stack."
-        ),
-    )
-    _add_pdk_args(
-        stackup_parser,
-        pdk_help="variant to resolve (e.g. sky130A); overrides $PDK",
-        pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
-    )
-    stackup_parser.add_argument(
-        "--corner",
-        default=pdk_stackup.DEFAULT_CORNER,
-        help=(
-            "tech-LEF parasitic corner to read thickness/resistance from "
-            f"(default: {pdk_stackup.DEFAULT_CORNER}); real sky130 installs "
-            "ship min/nom/max and their sheet resistances differ by corner"
-        ),
-    )
-    stackup_parser.add_argument(
-        "--thickness",
-        choices=pdk_stackup.THICKNESS_SOURCES,
-        default=pdk_stackup.DEFAULT_THICKNESS_SOURCE,
-        help=(
-            "which published film thickness drives the emitted geometry "
-            f"(default: {pdk_stackup.DEFAULT_THICKNESS_SOURCE}). `curated` "
-            "keeps the stack gap-free (each level's z1 is exactly the next "
-            "level's z0); `tech-lef` uses the install's own declared "
-            "THICKNESS, which in real sky130 installs is ~10 nm thinner and "
-            "so leaves each metal short of the via above it. Both readings "
-            "are reported either way (curated_thickness_um / "
-            "lef_thickness_um)"
-        ),
-    )
-    _add_format_arg(stackup_parser)
-    stackup_parser.set_defaults(func=pdk_cmd.run_stackup)
-
-
 def _add_evidence_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``evidence`` verb (#4044): the ``evidence-record/1`` writer
     (docs/design/sim-evidence-discipline-spike.md) + lint/claims/render/canon."""
@@ -2819,28 +2420,27 @@ def _add_evidence_parser(subparsers: argparse._SubParsersAction) -> None:
 
 def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``env-provenance`` verb with nested ``emit``/``scan``/
-    ``lint-envelope`` subcommands (issues #1254, #2224), mirroring
-    ``deck``/``pdk``'s grouped-verb pattern -- all three are one subject (what
-    a committed record may say about the machine that produced it) approached
-    from different ends: write it safely, check that what was written names
-    nobody, or check that what was written still resolves elsewhere.
-    """
+    ``lint-envelope``/``check-engine`` subcommands (issues #1254, #2224,
+    #8511), mirroring ``deck``/``pdk``'s grouped-verb pattern."""
     env_parser = subparsers.add_parser(
         "env-provenance",
         help="emit committable environment provenance for an evidence "
-        "record, scan records for leaked home paths, or lint committed "
-        "JSON envelopes for absolute host paths",
+        "record, scan records for leaked home paths, lint committed JSON "
+        "envelopes for absolute host paths, or check reports' recorded "
+        "KLayout engine against this environment",
         description=(
             "Environment provenance an evidence record can carry in public "
             "forever: repo-relative paths only, a stable pseudonymous "
             "`host-<8hex>` id instead of the hostname, and no login/author "
             "field beyond what git already records (see "
             "docs/design-evidence-tiers.md, 'Provenance hygiene in evidence "
-            "records'). `emit` produces that block; `scan` reports "
-            "home-directory-shaped absolute paths in files that already "
-            "exist, so a regression is caught at PR time. A Python harness "
-            "can import klayout_tools.env_provenance directly for the same "
-            "payload with no subprocess."
+            "records'). `emit` produces that block; `scan` reports home-"
+            "directory-shaped absolute paths in existing files, so a "
+            "regression is caught at PR time; `lint-envelope` flags any "
+            "absolute host path in a committed JSON envelope; `check-engine` "
+            "compares a report's recorded KLayout engine with this "
+            "environment's. A Python harness can import "
+            "klayout_tools.env_provenance directly: same payload, no subprocess."
         ),
     )
     env_sub = env_parser.add_subparsers(
@@ -2848,33 +2448,7 @@ def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     env_parser.set_defaults(func=_no_subcommand_handler(env_parser))
 
-    emit_parser = env_sub.add_parser(
-        "emit",
-        help="emit the environment-provenance block for an evidence record",
-        description=(
-            "Emit the environment-provenance block: schema_version, host_id, "
-            "os (system/release/machine), python_version, klt_version, "
-            "klayout_version, and any --path entries normalised to "
-            "repo-relative form. A path outside the repo is reported as "
-            "{path: null, scope: 'external'} -- never as an absolute path; "
-            "pin such an input by identity (name/version/content hash) "
-            "instead. Refuses to emit (exit 1) if any collected value would "
-            "carry a local identifier."
-        ),
-    )
-    emit_parser.add_argument(
-        "--path",
-        dest="paths",
-        action="append",
-        metavar="LABEL=PATH",
-        default=None,
-        help=(
-            "a path to record under LABEL, normalised repo-relative (e.g. "
-            "--path netlist=sim/bandgap/bandgap.spice). Repeatable."
-        ),
-    )
-    _add_format_arg(emit_parser)
-    emit_parser.set_defaults(func=env_provenance_cmd.run_emit)
+    add_emit_parser(env_sub, _add_format_arg)
 
     scan_parser = env_sub.add_parser(
         "scan",
@@ -2938,12 +2512,13 @@ def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(lint_parser)
     lint_parser.set_defaults(func=env_provenance_cmd.run_lint_envelope)
+    env_provenance_cmd.add_check_engine_parser(env_sub, _add_format_arg)
 
 
 def _add_kb_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``kb`` verb with nested ``list``/``show``/``search``/
     ``validate`` subcommands, mirroring ``pdk``'s grouped-verb pattern (see
-    ``_add_pdk_parser``): ``--format`` stays a per-subcommand option.
+    ``parsers/pdk.py``): ``--format`` stays a per-subcommand option.
     """
     kb_parser = subparsers.add_parser(
         "kb",
@@ -3275,363 +2850,6 @@ def _add_layout_metrics_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(layout_metrics_parser)
     layout_metrics_parser.set_defaults(func=layout_metrics_cmd.run)
-
-
-def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``drc`` verb: run a headless DRC deck against a layout."""
-    drc_parser = subparsers.add_parser(
-        "drc",
-        help="run a headless DRC deck against a GDSII/OASIS stream",
-        description=(
-            "Run a DRC rule deck against a GDSII or OASIS layout file and "
-            "report violations as structured data. By default (--engine "
-            "curated), runs fully headless via KLayout's native Region "
-            "check primitives — no GUI, no Qt, no standalone klayout "
-            "binary. --engine klayout opts into shelling out to a "
-            "standalone klayout binary to run a PDK-native DRC-DSL deck "
-            "instead (issue #565)."
-        ),
-    )
-    # `--check` (issue #1106), `--list-rules` (issue #2768) and
-    # `--list-rule-categories` (issue #5444) are mutually exclusive input
-    # modes. `file` (positional) is *not* in the group: since issue #2699 it
-    # may accompany `--check` as an explicit input override. "One of them is
-    # required" and "a listing mode takes no file" are still usage errors
-    # (exit 2), enforced after parsing by `_require_one_input` so the
-    # pre-#1106 contract (omitting `file` is a usage error, not an
-    # application-level one) is preserved.
-    drc_input_group = drc_parser.add_mutually_exclusive_group()
-    drc_parser.add_argument(
-        "file",
-        nargs="?",
-        default=None,
-        metavar="file|request",
-        help=(
-            "path to a GDSII or OASIS layout file, OR a `klt drc` request "
-            "document (issue #1867): a path to a JSON file, '-' to read the "
-            "request from stdin, or an inline JSON object string. The two "
-            "forms share this slot and are told apart by value shape, never "
-            "by position -- '-', a value starting with '{', or a file whose "
-            "first non-whitespace byte is '{' is a request document; "
-            "anything else is a layout path. A request document is mutually "
-            "exclusive with this command's own flags (--deck/--top/--engine/"
-            "--deck-file/--deck-var/--pdk/--pdk-root/--timeout-s/--rules), "
-            "which it carries as fields instead -- see docs/cli/drc.md, "
-            "'Request document'. Omit when using --check (the input path is "
-            "read from the committed report instead; give it alongside "
-            "--check to override that recorded path, issue #2699) or "
-            "--list-rules/--list-rule-categories (no layout is read)"
-        ),
-    )
-    drc_parser.add_argument(
-        "--deck",
-        default=None,
-        help=(
-            f"DRC deck to run (currently: {_drc_deck_names_str()}). Required "
-            "for --engine curated (the default); ignored for --engine "
-            "klayout. ASAP7 DRC is a KLayout script, not a curated deck: "
-            "run it with --engine klayout --deck-file "
-            "src/klayout_tools/decks/asap7.drc (docs/cli/drc.md, 'ASAP7 deck'). "
-            "Not validated by argparse -- an unknown deck name exits 1 with "
-            "a clean error, per docs/cli/drc.md's exit-code contract, "
-            "rather than argparse's usage-error exit 2."
-        ),
-    )
-    drc_parser.add_argument(
-        "--top",
-        default=None,
-        help=(
-            "top cell to check when the stream has more than one; omit to "
-            "check every top cell. With --engine klayout, a stream with "
-            "several top cells requires --top (the deck runs against that "
-            "cell's subtree only)."
-        ),
-    )
-    drc_parser.add_argument(
-        "--engine",
-        choices=("curated", "klayout", "both"),
-        default="curated",
-        help=(
-            "'both' (issue #3973): run the curated deck (--deck) and the "
-            "PDK-native deck on the same layout and report where they "
-            "differ; an unavailable native run is not_checked, never clean. "
-            "'curated' (default): klt's own pip-only Region-primitive deck "
-            "(--deck required). 'klayout' (issue #565, opt-in): shells out "
-            "to a standalone klayout binary on PATH to run a PDK-native "
-            "DRC-DSL script (.lydrc/.drc), resolved via --pdk/--pdk-root or "
-            "given directly via --deck-file. See docs/cli/drc.md, 'Engine'."
-        ),
-    )
-    drc_parser.add_argument(
-        "--deck-file",
-        dest="deck_file",
-        default=None,
-        help=(
-            "KLayout DRC-DSL script (.lydrc/.drc) for --engine klayout, "
-            "overriding --pdk/--pdk-root; with --check, the deck to re-hash"
-        ),
-    )
-    _add_pdk_args(
-        drc_parser,
-        pdk_help=(
-            "PDK variant (e.g. sky130A); resolves the native deck for "
-            "--engine klayout, and, for either engine, is recorded in "
-            "provenance.pdk (issue #1901) when given. Overrides $PDK"
-        ),
-    )
-    drc_parser.add_argument(
-        "--timeout-s",
-        dest="timeout_s",
-        type=float,
-        default=300.0,
-        help=(
-            "wall-clock budget in seconds for the klayout subprocess "
-            "(--engine klayout only)"
-        ),
-    )
-    drc_parser.add_argument(
-        "--deck-var",
-        dest="deck_var",
-        action="append",
-        metavar="NAME=VALUE",
-        default=None,
-        help=(
-            "extra '-rd NAME=VALUE' script global to pass to the klayout "
-            "subprocess, beyond the always-set 'input'/'report' (--engine "
-            "klayout only; ignored for --engine curated). Repeatable -- "
-            "pass once per variable. Some PDK-native decks gate every rule "
-            "behind additional globals (FEOL/BEOL enable flags, a "
-            "metal-stack selector, etc.) their PDK's own run wrapper would "
-            "normally set; without this, such a deck silently checks "
-            "nothing and still reports a clean, empty report. Not needed "
-            "for a self-contained deck (e.g. sky130A's sky130A.lydrc). "
-            "See docs/cli/drc.md, 'Engine' -> 'klayout'."
-        ),
-    )
-    drc_parser.add_argument(
-        "--allow-deck-errors",
-        dest="allow_deck_errors",
-        action="store_true",
-        help=(
-            "accept a partial report from a deck run that klayout itself "
-            "reported an error for (--engine klayout only; ignored for "
-            "--engine curated). By default a non-zero klayout exit status "
-            "or an ERROR line in its output fails the run even when a "
-            "report file exists (issue #1941), since a deck that calls "
-            "report(...) early and then aborts leaves a partial report "
-            "behind whose zero violations are not a clean verdict. Use "
-            "this only when you have deliberately scoped around a "
-            "known-unrunnable rule; the tolerated exit status and ERROR "
-            "lines are recorded in the report's own engine_deck_errors "
-            "field. See docs/cli/drc.md, 'Engine' -> 'klayout'."
-        ),
-    )
-    add_klayout_app_args(drc_parser)
-    drc_parser.add_argument(
-        "--negative-control",
-        dest="negative_control",
-        metavar="LAYOUT",
-        default=None,
-        help=(
-            "known-bad fixture layout the same deck must flag (curated "
-            "and klayout engines): run first with identical options "
-            "(waivers not applied); zero violations fails the run "
-            "(error.code negative_control_failed), proving the deck "
-            "executed. See docs/cli/drc.md, 'Negative control'."
-        ),
-    )
-    drc_parser.add_argument(
-        "--negative-control-categories",
-        dest="negative_control_categories",
-        metavar="NAMES",
-        default=None,
-        help=(
-            "comma-separated rule categories the --negative-control "
-            "fixture must additionally produce (requires --negative-control)."
-        ),
-    )
-    drc_parser.add_argument(
-        "--expect-rule-categories",
-        dest="expect_rule_categories",
-        type=int,
-        metavar="N",
-        default=None,
-        help=(
-            "opt-in coverage assertion (--engine klayout only; ignored for "
-            "--engine curated): vouch that the deck declares exactly N "
-            "unique RDB rule categories (positive integer). A mismatch "
-            "fails the run naming both counts; an exact match with zero "
-            "findings is reported as clean (exit 0) instead of "
-            "coverage_unknown (exit 4), and the assertion is recorded in "
-            "the report's coverage_assertion field. Never satisfied by a "
-            "run that tolerated deck errors (--allow-deck-errors). "
-            "A count cannot tell a swapped category from a match; prefer "
-            "--expect-rule-categories-file. "
-            "See docs/cli/drc.md, 'Engine' -> 'klayout'."
-        ),
-    )
-    drc_parser.add_argument(
-        "--expect-rule-categories-file",
-        dest="expect_rule_categories_file",
-        metavar="PATH",
-        default=None,
-        help=(
-            "opt-in exact-set coverage assertion (--engine klayout only; "
-            "ignored for --engine curated; mutually exclusive with "
-            "--expect-rule-categories): a UTF-8 file naming, one per line, "
-            "exactly the RDB rule categories the deck must declare "
-            "(surrounding whitespace trimmed, blank lines ignored, "
-            "duplicates merged, case-sensitive; no comments or globs). Any "
-            "missing or unexpected name fails the run listing both -- even "
-            "when the counts agree; an exact match is graded like a "
-            "satisfied --expect-rule-categories and recorded in the "
-            "report's coverage_assertion field. The list must be reviewed "
-            "independently for this deck revision, its switches and inputs: "
-            "copying the accepted run's own categories is circular, and "
-            "categories declared inside data-dependent branches can vary "
-            "with the layout. See docs/cli/drc.md, 'Engine' -> 'klayout'."
-        ),
-    )
-    drc_parser.add_argument(
-        "--allow-missing-host-tools",
-        dest="allow_missing_host_tools",
-        action="store_true",
-        help=(
-            "skip the host preflight that refuses to run a deck script "
-            "shelling out to a command missing from PATH (--engine klayout "
-            "only; ignored for --engine curated). By default such a deck "
-            "fails up front naming the utility (issue #2333), because a "
-            "PDK driver's host assumptions -- e.g. a logger that shells out "
-            "to procps pmap(1) -- abort the deck before any rule runs, with "
-            "a downstream error that names something else entirely. Use "
-            "this when the shell-out is on a branch your run never takes. "
-            "See docs/cli/drc.md, 'Engine' -> 'klayout'."
-        ),
-    )
-    drc_input_group.add_argument(
-        "--check",
-        default=None,
-        metavar="REPORT",
-        help=(
-            "verify a previously committed 'klt drc --format json' report "
-            "(REPORT) instead of running a fresh check (issue #1106). The "
-            "input layout is read from REPORT itself unless the positional "
-            "'file' is also given, which then overrides REPORT's recorded "
-            "input unconditionally (issue #2699: needed when REPORT's input "
-            "is outside any repository). Cheap mode (default): "
-            "re-hash the input layout and deck named in REPORT's "
-            "provenance block and compare against the recorded "
-            "content_hash values, no DRC engine re-run. Combine with "
-            "--rerun for full mode (re-run the deck and diff "
-            "verdict-bearing fields). Exits 0 if still consistent, 3 if "
-            "drifted -- see docs/cli/drc.md, '--check'"
-        ),
-    )
-    drc_parser.add_argument(
-        "--rerun",
-        action="store_true",
-        help=(
-            "full mode for --check (issue #1106): re-run the DRC deck "
-            "named in REPORT and diff verdict-bearing fields against the "
-            "committed report, excluding provenance.klt_version/"
-            "klayout_version/pdk.version (fields that legitimately vary "
-            "between runs of identical inputs). Requires --check; a clean "
-            "error (exit 1) otherwise"
-        ),
-    )
-    # Issues #2768/#5444: the two listing input modes beside `file` and
-    # `--check` -- neither reads a layout, so argparse itself rejects
-    # combining them with either (or with each other).
-    add_rule_listing_args(drc_input_group)
-    drc_parser.add_argument(
-        "--rules",
-        default=None,
-        metavar="ID[,ID...]",
-        help=(
-            "run only these curated deck rules (issue #2768): comma-separated "
-            "exact rule ids and/or case-sensitive shell-style globs over ids "
-            "-- quote globs, e.g. --rules 'met1.*,via.width.1'. Whitespace is "
-            "trimmed; empty or unmatched tokens are an error. Unselected "
-            "rules are not executed; a proper subset is reported as partial "
-            "(status clean_partial when clean) and recorded in the report's "
-            "rule_selection block, so it never counts as full DRC signoff. "
-            "Not supported with --engine klayout or --check (--check --rerun "
-            "replays a report's recorded selection)"
-        ),
-    )
-    drc_parser.add_argument(
-        "--waivers",
-        dest="waivers",
-        metavar="PATH",
-        default=None,
-        help=(
-            "rule-scoped cell waivers (issue #3483, --engine curated only): "
-            'a JSON file {"waivers": [{"cell": ..., "rule": <id|glob>, '
-            '"justification": ...}]}. Markers whose source_cell and rule '
-            "match move out of violations/violation_count/status into a "
-            "separate waived array (with waiver_justification), never "
-            "dropped silently; the file is pinned in provenance.waivers. "
-            "See docs/cli/drc.md, 'Waivers'"
-        ),
-    )
-    drc_parser.add_argument(
-        "-o",
-        "--output",
-        dest="output",
-        default=None,
-        metavar="PATH",
-        help=(
-            "also write the report envelope to PATH, byte-identical to "
-            "`--format json` stdout, whether the run is clean or exits 3 on "
-            "violations; gzip-compressed (deterministic) when PATH ends "
-            "`.gz`. Stdout and exit codes are unchanged (issue #4393). Not "
-            "supported with --check or --list-rules. See docs/cli/drc.md"
-        ),
-    )
-    drc_parser.add_argument(
-        "--tile",
-        dest="tile",
-        metavar="COLSxROWS",
-        default=None,
-        help=(
-            "abutment context (issue #4226, --engine curated only): check "
-            "each top cell as the centre of a COLSxROWS array of itself at "
-            "its prBoundary (else bbox) pitch, e.g. 3x1; counts must be odd. "
-            "Only markers in the centre instance are reported, so a "
-            "boundary-cut tileable cell is judged among its neighbours. "
-            "See docs/cli/drc.md, 'Abutment context'"
-        ),
-    )
-    drc_parser.add_argument(
-        "--max-violations",
-        dest="max_violations",
-        metavar="N",
-        type=int,
-        default=None,
-        help=(
-            "issue #4464, --engine klayout only: serialize at most N entries "
-            "in `violations[]` (first N in the report's sort order); 0 = "
-            "summary-only. `violation_count`, `rule_counts` and `status` "
-            "keep the true totals and `violations_truncated` marks a capped "
-            "report. Default: unlimited. See docs/cli/drc.md"
-        ),
-    )
-    _add_format_arg(drc_parser)
-    _record_request_argv_flags(
-        drc_parser,
-        exclude=(*_REQUEST_ARGV_FLAG_EXCLUDE, "list_rules", "list_rule_categories"),
-    )
-    drc_parser.set_defaults(
-        func=drc_cmd.run,
-        post_parse=_require_one_input(
-            drc_parser,
-            "file",
-            "check",
-            "list_rules",
-            "list_rule_categories",
-            exclusive=("list_rules", "list_rule_categories"),
-        ),
-    )
 
 
 def _add_precheck_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -4111,71 +3329,6 @@ def _add_seam_check_parser(subparsers: argparse._SubParsersAction) -> None:
     seam_parser.set_defaults(func=seam_check_cmd.run)
 
 
-def _add_array_check_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``array-check`` verb: symmetry and abutment of a cell array."""
-    p = subparsers.add_parser(
-        "array-check",
-        help="assert mirror/translation symmetry and pitch abutment of a cell array",
-        description=(
-            "Assert structural regularity of a cell array: layer-by-layer "
-            "mirror or translation symmetry (XOR residual per layer) and/or "
-            "abutment of the unit-cell placements at a declared pitch and "
-            "count (no gap, no overlap, length == count x pitch). Purely "
-            "geometric; fully headless via KLayout's batch database API. "
-            "See docs/cli/array-check.md."
-        ),
-    )
-    p.add_argument("file", help="path to a GDSII or OASIS layout file")
-    p.add_argument(
-        "--cell",
-        default=None,
-        help=(
-            "symmetry: root cell to flatten (default: every top cell); "
-            "abutment: the unit cell whose placements are checked"
-        ),
-    )
-    p.add_argument(
-        "--layers",
-        default=None,
-        help=(
-            "symmetry layer set: a path to a JSON file or an inline JSON array "
-            "of [layer, datatype] pairs. Required with --mirror-axis/--translate."
-        ),
-    )
-    p.add_argument(
-        "--mirror-axis",
-        choices=("x", "y"),
-        default=None,
-        help="mirror about the line x = AT ('x') or y = AT ('y'); needs --at",
-    )
-    p.add_argument("--at", default=None, help="mirror line coordinate in um")
-    p.add_argument(
-        "--translate",
-        default=None,
-        help="translation symmetry vector 'dx,dy' in um (exclusive with --mirror-axis)",
-    )
-    p.add_argument(
-        "--tolerance",
-        default=None,
-        help="ignore deviations below this many um (default 0)",
-    )
-    p.add_argument("--pitch", default=None, help="abutment pitch in um (> 0)")
-    p.add_argument("--count", default=None, help="expected number of placements")
-    p.add_argument(
-        "--direction",
-        choices=("x", "y"),
-        default="x",
-        help="array direction for the abutment check (default x)",
-    )
-    p.add_argument(
-        "--top",
-        default=None,
-        help="top cell to check when the stream has more than one; omit for all",
-    )
-    _add_format_arg(p)
-    p.set_defaults(func=array_check_cmd.run)
-
-
 def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``erc`` verb: connectivity model + antenna-ratio verdict."""
     erc_parser = subparsers.add_parser(
@@ -4200,36 +3353,25 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
             "the JSON contract."
         ),
     )
-    # `file`/`spec` (positional) and `--check` (issue #3060) are mutually
-    # exclusive input sources, as in `klt lvs`. `file` and `spec` are optional
-    # positionals, so "neither given" is enforced in `erc_cmd.run` (exit 1)
-    # rather than here.
     erc_input_group = erc_parser.add_mutually_exclusive_group()
     erc_input_group.add_argument(
         "file",
         nargs="?",
-        default=None,
-        help=(
-            "path to a routed GDSII or OASIS layout file. Required unless "
-            "--check is given (the input paths are then read from the "
-            "committed report instead)"
-        ),
+        help=("path to the routed GDSII or OASIS layout for an ERC run"),
     )
     erc_parser.add_argument(
         "spec",
         nargs="?",
-        default=None,
         help=(
             "path to a JSON spec file: a 'stackup' array (>= 2 entries) "
             "mapping GDS layer/datatype pairs to fabrication-order "
             'conductor roles -- stackup[0] sets "role": "gate" -- and '
             "an optional 'vias' array -- see docs/cli/erc.md's 'Spec file' "
-            "section. Required unless --check is given"
+            "section. Required for an ERC run"
         ),
     )
     erc_parser.add_argument(
         "--top",
-        default=None,
         help=(
             "top cell to analyse when the stream has more than one "
             "(required in that case -- klt erc operates on exactly one "
@@ -4238,7 +3380,6 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     erc_parser.add_argument(
         "--pdk",
-        default=None,
         help=(
             "PDK antenna-ratio limit table to check each level's "
             "antenna_ratio against (currently: sky130, ihp-sg13g2, gf180mcu). "
@@ -4251,7 +3392,6 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     erc_parser.add_argument(
         "--deck",
-        default=None,
         help=(
             "curated extraction deck (currently: "
             f"{_deck_names_str()}) whose own device-body marker "
@@ -4320,9 +3460,14 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
             "output is byte-identical."
         ),
     )
+    erc_parser.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="also write the full ERC report as JSON (gzip for .gz) on a layout run",
+    )
     erc_input_group.add_argument(
         "--check",
-        default=None,
         metavar="REPORT",
         help=(
             "verify a previously committed 'klt erc --format json' report "
@@ -4338,8 +3483,12 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     erc_input_group.add_argument(
+        "--pnr-response",
+        metavar="RUN",
+        help="generate a Sky130 HD supply spec from a routed place-and-route response",
+    )
+    erc_input_group.add_argument(
         "--validate-spec",
-        default=None,
         metavar="SPEC",
         help=(
             "validate the JSON spec file SPEC (schema, unknown keys, and "
@@ -4348,7 +3497,7 @@ def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:
             "layout and without producing a verdict (issue #4034). Exits 0 "
             "with status 'valid', or 1 with the usual field-path error. "
             "Mutually exclusive with 'file' and --check; the layout-only "
-            "flags (--top, --pdk, --deck, --findings-only, "
+            "flags (--output, --top, --pdk, --deck, --findings-only, "
             "--omit-antenna-tables, --compact, --rerun) are rejected"
         ),
     )

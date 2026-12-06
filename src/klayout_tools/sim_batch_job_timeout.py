@@ -6,7 +6,7 @@ per-file size ratchet (same shape as :mod:`klayout_tools.sim_batch_warn`).
 ``request.batch.job_timeout_s`` lets the caller state one batch job's wall
 bound directly. Every job shape today is sized from the fully-serial worst
 case (``options.timeout_s x units + 120``,
-:func:`~klayout_tools.sim_batch_contract_jobspec._default_batch_job_timeout_s`)
+:func:`~klayout_tools.sim_batch_contract_jobspec.default_batch_job_timeout_s`)
 -- `job.json`'s ``timeout_seconds``, the pre-submit ceiling assessment and
 the default poll budget all derive from it -- but a job's units run
 *concurrently* on the job instance, so a caller covering per-unit contention
@@ -19,22 +19,38 @@ Unset, nothing here is reached and behavior is the serial bound, unchanged.
 
 This module does not import :mod:`klayout_tools.sim_batch` at runtime (only
 for typing), so :mod:`klayout_tools.sim_batch` can import it freely.
+:func:`check_single_unit_job_ceiling` -- the pre-submit ceiling check the
+single-unit batch verbs (``klt drc``, ``klt extract``) share, issue #8550 --
+follows the same rule: it binds :mod:`klayout_tools.sim_batch` when called,
+never at import.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from ._jsonnum import is_finite_number
+from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
     _BATCH_PROVISION_SLACK_S,
     BATCH_MAX_UNITS_CODE,
+    DEFAULT_POLL_INTERVAL_S,
     JOB_CEILING_BASIS_CALLER,
     JOB_CEILING_CHECK_MODES,
 )
+from .sim_errors import SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+
+_E = TypeVar("_E", bound=Exception)
+
+#: Machine-readable ``error.code`` of an invalid ``request.batch.poll_interval_s``
+#: or ``poll_timeout_s`` (issue #7543). Defined here, beside the resolvers that
+#: raise it, so ``sim_batch_contract`` (at its 500-line limit) does not grow.
+#: ``sim_batch.dry_run_runner_check`` re-raises it even on a host with no
+#: configured batch runner.
+BATCH_POLL_KNOB_CODE = "batch_poll_knob_invalid"
 
 
 def resolve_job_timeout_s(batch_spec: dict[str, Any]) -> float | None:
@@ -44,8 +60,6 @@ def resolve_job_timeout_s(batch_spec: dict[str, Any]) -> float | None:
     :class:`~klayout_tools.sim.SimError` before any S3 write, the same
     early-refusal discipline as the other ``batch.*`` resolvers. ``None``
     (the key absent or ``null``) keeps the serial upper bound."""
-    from .sim import SimError
-
     value = batch_spec.get("job_timeout_s")
     if value is None:
         return None
@@ -53,6 +67,48 @@ def resolve_job_timeout_s(batch_spec: dict[str, Any]) -> float | None:
         raise SimError(
             "request.batch.job_timeout_s must be a positive number of "
             f"seconds (got {value!r})"
+        )
+    return float(value)
+
+
+def resolve_poll_interval_s(batch_spec: dict[str, Any]) -> float:
+    """``request.batch.poll_interval_s`` (issue #7543): how often the client
+    re-reads ``status.json`` while polling a batch job -- a finite,
+    non-negative number of seconds (default
+    :data:`~klayout_tools.sim_batch_contract.DEFAULT_POLL_INTERVAL_S`),
+    else :class:`~klayout_tools.sim.SimError` raised from
+    :func:`~klayout_tools.sim_batch.resolve_batch_config`, i.e. before any
+    S3 write, the same early-refusal discipline as the other ``batch.*``
+    resolvers. A ``bool`` is refused even though it is an ``int`` subclass,
+    and ``0`` is accepted (a poll-every-loop request). Replaces the bare
+    ``float(batch_spec.get(...))`` that let a malformed value escape as an
+    uncaught ``ValueError``/``TypeError`` traceback and silently accepted
+    ``true``/non-finite/negative values."""
+    value = batch_spec.get("poll_interval_s", DEFAULT_POLL_INTERVAL_S)
+    if not is_finite_number(value) or value < 0:
+        raise SimError(
+            "request.batch.poll_interval_s must be a non-negative number of "
+            f"seconds (got {value!r})",
+            code=BATCH_POLL_KNOB_CODE,
+        )
+    return float(value)
+
+
+def resolve_poll_timeout_s(batch_spec: dict[str, Any], default: float) -> float:
+    """Validate the explicit polling timeout or the caller's derived budget.
+
+    Both must be finite, non-negative seconds. Zero stops at the first poll.
+    """
+    value = batch_spec.get("poll_timeout_s", default)
+    if not is_finite_number(value) or value < 0:
+        source = (
+            "request.batch.poll_timeout_s"
+            if "poll_timeout_s" in batch_spec
+            else "derived batch poll timeout"
+        )
+        raise SimError(
+            f"{source} must be a non-negative number of seconds (got {value!r})",
+            code=BATCH_POLL_KNOB_CODE,
         )
     return float(value)
 
@@ -73,7 +129,7 @@ def assess_caller_job_timeout(
 ) -> dict[str, Any]:
     """The ``environment.remote.job_ceiling`` assessment for a request that
     states ``batch.job_timeout_s`` (issue #5544): the same object
-    :func:`~klayout_tools.sim_batch._assess_job_ceiling` returns under the
+    :func:`~klayout_tools.sim_batch.assess_job_ceiling` returns under the
     serial bound, with every field defined by the caller's stated bound.
 
     The stated bound is unit-count-independent, which fixes every field the
@@ -101,8 +157,6 @@ def assess_caller_job_timeout(
     ceiling = config.max_job_seconds
     bound_value = config.job_timeout_s
     if bound_value is None:
-        from .sim import SimError
-
         raise SimError(
             "request.batch.job_timeout_s must be set to assess the "
             f"caller-stated job ceiling (got {bound_value!r})"
@@ -135,6 +189,52 @@ def assess_caller_job_timeout(
     return assessment
 
 
+def check_single_unit_job_ceiling(
+    config: BatchConfig,
+    timeout_s: float,
+    *,
+    verb: str,
+    timeout_flag: str,
+    err_cls: Callable[..., _E],
+    no_fallback: str,
+) -> dict[str, Any]:
+    """The pre-submit whole-job ceiling assessment for a single-unit batch
+    verb (``unit_count=1``), acted on before any S3 write: refused as
+    ``err_cls`` (``code`` ``sim_batch.BATCH_JOB_CEILING_CODE``) under
+    ``job_ceiling_check: enforce``, else a ``klt <verb>: warning:`` line on
+    stderr, as for ``klt sim`` -- the message names what to raise, not
+    ``remote.hosts``. Shared by ``klt drc`` and ``klt extract`` (issue
+    #8550): ``verb`` names the job and the warning, ``timeout_flag`` the
+    flag to lower and ``no_fallback`` the verb's no-fallback suffix.
+    ``sim_batch`` is looked up by attribute at call time, so
+    ``monkeypatch.setattr(sim_batch, "assess_job_ceiling", ...)`` reaches
+    it as before."""
+    from . import _warn, sim_batch
+
+    assessment = sim_batch.assess_job_ceiling(
+        unit_count=1, per_unit_timeout_s=timeout_s, config=config
+    )
+    if not assessment["exceeds_ceiling"]:
+        return assessment
+    ceiling = assessment["max_job_seconds"]
+    message = (
+        f"{verb} job bound {assessment['job_bound_s']:g}s ({timeout_flag} "
+        f"{timeout_s:g} + {assessment['overhead_s']:g}s overhead) exceeds the "
+        f"fleet's whole-job ceiling of {ceiling:g}s (max_job_seconds from "
+        f"{assessment['max_job_seconds_source']}); a job still running at the "
+        f"ceiling is killed. Raise the fleet's max_job_seconds "
+        f"(${sim_batch.MAX_JOB_SECONDS_ENV}), or lower {timeout_flag} to at "
+        f"most {max(0.0, ceiling - assessment['overhead_s']):g}"
+    )
+    if assessment["check"] == "enforce":
+        raise err_cls(
+            f"backend 'batch' refused before submission: {message} {no_fallback}",
+            code=sim_batch.BATCH_JOB_CEILING_CODE,
+        )
+    _warn.warn(f"klt {verb}: warning: {message}")
+    return assessment
+
+
 def _resolve_job_ceiling_check(batch_spec: dict[str, Any]) -> str:
     """``request.batch.job_ceiling_check``: ``"warn"`` (default),
     ``"enforce"`` or ``"split"`` (issue #3446), else
@@ -142,8 +242,6 @@ def _resolve_job_ceiling_check(batch_spec: dict[str, Any]) -> str:
 
     Moved verbatim from :mod:`klayout_tools.sim_batch` (issue #5544) so its
     size ratchet stays green; re-imported there under the same name."""
-    from .sim import SimError
-
     value = batch_spec.get("job_ceiling_check", "warn")
     if value not in JOB_CEILING_CHECK_MODES:
         raise SimError(
@@ -165,12 +263,10 @@ def _resolve_max_units_per_job(
 
     Moved verbatim from :mod:`klayout_tools.sim_batch` (issue #5544) so its
     size ratchet stays green; re-imported there under the same name."""
-    from .sim import SimError
-
     value = batch_spec.get("max_units_per_job")
     if value is None:
         return None
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+    if not is_int(value) or value < 1:
         raise SimError(
             "request.batch.max_units_per_job must be a positive integer "
             f"(got {value!r})",

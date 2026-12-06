@@ -2,9 +2,9 @@
 
 Validates the ``measurements[]`` / ``options.fail_on_diagnostic`` request fields
 and raises :class:`~klayout_tools.sim_errors.SimError`; nothing depends on
-``run_sim`` or the corner runner. ``sim.py`` re-exports every name (self-aliased)
-and ``sim_steps`` imports from here directly (issue #3689; precedent
-``sim_remote.py``, #1764)."""
+``run_sim`` or the corner runner. ``sim.py`` re-exports the still-referenced
+names (self-aliased) and ``sim_steps`` imports from here directly (issue #3689;
+precedent ``sim_remote.py``, #1764)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 from . import (
     sim_crossings,
     sim_cycle_mean,
+    sim_derive,
     sim_energy,
     sim_eye,
     sim_forms,
@@ -26,10 +27,12 @@ from . import (
     sim_stress,
     sim_tian,
     sim_transfer_meas,
+    sim_windowed,
 )
 from ._meas_lint import check_meas_signal_position
 from .sim_case_names import validate_case_variant_names, validate_measurement_shapes
 from .sim_errors import SimError
+from .sim_fail_on_diagnostic import require_selectable_code
 
 #: A `.meas` card's declared analysis type (the token right after
 #: ``.meas``/``.measure``), e.g. ``tran`` in ``.meas tran vout find v(out)``.
@@ -298,7 +301,9 @@ def _require_measurement_form(name: Any, has_form: bool) -> None:
         )
 
 
+# `derive` is last: the first validator to see a conflict names its form first.
 _EXCLUSIVE_FORM_VALIDATORS = (
+    sim_windowed.validate_form_exclusive,
     sim_slope_band_meas.validate_form_exclusive,
     sim_settled.validate_form_exclusive,
     sim_step_resolution.validate_form_exclusive,
@@ -307,14 +312,12 @@ _EXCLUSIVE_FORM_VALIDATORS = (
     sim_snm_meas.validate_form_exclusive,
     sim_tian.validate_form_exclusive,
     sim_transfer_meas.validate_form_exclusive,
+    sim_derive.validate_form_exclusive,
 )
 
 
 def _validate_measurement_form(spec: dict[str, Any]) -> None:
-    """One ``request.measurements[]`` entry's form: a ``name`` plus exactly
-    one of ``spice``/``expr``, and -- for an ``expr`` -- a name that survives
-    the round trip through the deck and back out of the log. See
-    :func:`_validate_measurement_forms` for why each rule exists."""
+    """Validate the measurement form and its name."""
     for validator in _EXCLUSIVE_FORM_VALIDATORS:
         if validator(spec):
             return
@@ -383,10 +386,9 @@ def _validate_measurement_form(spec: dict[str, Any]) -> None:
 
 
 def _validate_on_unreached(name: Any, spec: dict[str, Any], *, has_spice: bool) -> None:
-    """``measurements[].on_unreached`` (issue #3108): ``"error"`` | ``"null"``,
-    and only on a ``spice`` (``.meas``) measurement -- an ``expr`` or
-    ``crossings`` entry has no "target" to leave unreached, so it is rejected
-    rather than silently ignored."""
+    """``measurements[].on_unreached`` (issue #3108): ``"error"`` | ``"null"``, and only
+    on a ``spice`` (``.meas``) measurement -- an ``expr`` or ``crossings`` entry has no
+    "target" to leave unreached, so it is rejected rather than silently ignored."""
     if "on_unreached" not in spec:
         return
     value = spec["on_unreached"]
@@ -465,20 +467,18 @@ def _validate_expr_names_unique(measurements_spec: list[dict[str, Any]]) -> None
 
 def _measurement_name_key(name: Any) -> Any:
     """A ``measurements[].name`` reduced to the identity ngspice actually
-    round-trips: the lower-cased string. A non-string name is returned
-    unchanged so this stays total (``_validate_measurement_form`` is what
-    rejects one)."""
+    round-trips: the lower-cased string. A non-string name is returned unchanged
+    so this stays total (``_validate_measurement_form`` is what rejects one)."""
     return name.lower() if isinstance(name, str) else name
 
 
 def _expr_measurements(
     measurements_spec: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The ``measurements[]`` entries declared as an ``expr`` (issue #2533),
-    in the caller's own declaration order -- which is also the order their
-    ``let`` lines are emitted in, so a later expression may reference an
-    earlier one's name (verified against ngspice 46: ``let b = a * 2`` after
-    ``let a = ...`` resolves)."""
+    """The ``measurements[]`` entries declared as an ``expr`` (issue #2533), in the
+    caller's own declaration order -- which is also the order their ``let`` lines are
+    emitted in, so a later expression may reference an earlier one's name (verified
+    against ngspice 46: ``let b = a * 2`` after ``let a = ...`` resolves)."""
     return [
         spec
         for spec in measurements_spec
@@ -504,9 +504,11 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     exists to remove. Listing a *valid* code that simply never occurs in
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
-    """
-    from .sim import DIAGNOSTIC_CODES  # defined in sim.py, which imports this module
 
+    An emitted code outside the selectable vocabulary (``_GRADING_MARKER_CODES``,
+    issue #8552) is an application error too: see
+    :func:`~klayout_tools.sim_fail_on_diagnostic.require_selectable_code`.
+    """
     if value is None:
         return ()
     if isinstance(value, str) or not isinstance(value, (list, tuple)):
@@ -522,11 +524,7 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
                 "diagnostic code strings"
             )
         code = entry.strip()
-        if code not in DIAGNOSTIC_CODES:
-            raise SimError(
-                f"options.fail_on_diagnostic names an unknown diagnostic code "
-                f"{code!r} (known codes: {', '.join(sorted(DIAGNOSTIC_CODES))})"
-            )
+        require_selectable_code(code)
         if code not in codes:
             codes.append(code)
     return tuple(codes)

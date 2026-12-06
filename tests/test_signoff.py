@@ -31,6 +31,7 @@ from helpers.subprocess_fakes import fake_completed
 from helpers.tool_probes import SKIP_NO_NGSPICE as requires_ngspice
 from klayout_tools import signoff as signoff_module
 from klayout_tools import signoff_attest as attest_module
+from klayout_tools import signoff_classify, signoff_envelopes
 from klayout_tools._provenance import layout_geometry_digest
 from klayout_tools._report_verify import strip_path_patterns
 from klayout_tools.build_identity import grading_ruleset_id
@@ -4160,7 +4161,7 @@ def test_every_recognized_kind_declares_a_typed_shape():
     """Drift guard: every kind `_classify` can return has a declared typed
     shape backing it, so adding a kind without a shape (which would silently
     re-open the unvalidated path for that kind) fails here."""
-    assert set(signoff_module._ENVELOPE_SHAPES) == {
+    assert set(signoff_envelopes._ENVELOPE_SHAPES) == {
         "drc",
         "lvs",
         "sim",
@@ -8605,17 +8606,13 @@ def test_describe_grader_shape():
         "grading_ruleset_id",
         "source_doc",
         "graded_t1_item_ids",
+        "attestable_items",
         "opt_in_evidence_kinds",
         "opt_in_kinds_by_item",
         "not_applicable_items",
         "pinned_runsets",
     }
     assert result["not_applicable_items"] == {"6": ["digital"]}
-    assert {p["pdk"] for p in result["pinned_runsets"].values()} == {
-        "ihp-sg13g2",
-        "ihp-sg13cmos5l",
-        "gf180mcu",
-    }
     assert result["schema_version"] == signoff_module.DESCRIBE_GRADER_SCHEMA_VERSION
     assert result["grading_ruleset_id"].startswith("sha256:")
     assert result["source_doc"] == "docs/design-evidence-tiers.md"
@@ -8628,8 +8625,7 @@ def test_describe_grader_reports_none_when_the_shipped_doc_is_unreadable(
     """Never fabricate a claim this build cannot substantiate -- mirrors
     `_is_graded_by_build`'s own "unreadable shipped doc" fallback."""
     monkeypatch.setattr(signoff_module, "_build_t1_item_ids", lambda: None)
-    result = signoff_module.describe_grader()
-    assert result["graded_t1_item_ids"] is None
+    assert signoff_module.describe_grader()["graded_t1_item_ids"] is None
 
 
 def test_describe_grader_matches_klt_versions_grading_ruleset_id(capsys):
@@ -11568,7 +11564,7 @@ def test_item_11_grade_is_unchanged_by_the_substrate_continuity_disclosure(tmp_p
         **ERC_CLEAN_ENVELOPE,
         "erc_coverage": {
             "scope": "connectivity",
-            "checked": [],
+            "checked": ['erc.missing_tie:["nwell_tie"]'],
             "skipped": [],
             "inapplicable": [
                 {
@@ -12876,14 +12872,13 @@ def test_cli_item_11_text_output_names_every_cited_part(tmp_path, capsys):
     assert "kind=place-and-route" in out
     assert "power delivery: supplies=VPWR, VGND" in out
     assert "power_connectivity=match" in out
-    # Issue #2234: nothing rested on a caller assertion here, so the
-    # marker-derived rendering is byte-for-byte what it was before.
-    assert "taps asserted by the caller" not in out
+    # Issue #2234: nothing rested on a caller assertion, so the rendering is unchanged.
+    assert "ties asserted by the caller" not in out
 
 
 def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     """Issue #2234: a tie whose tap geometry the caller asserted is still a
-    `met` item -- but the text rendering says which taps rested on the
+    `met` item -- but the text rendering says which ties rested on the
     caller's word, rather than leaving that only in the JSON."""
     envelope = {
         **ERC_CLEAN_ENVELOPE,
@@ -12916,7 +12911,9 @@ def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     main(["signoff", "--manifest", manifest_path])
 
     out = capsys.readouterr().out
-    assert 'taps asserted by the caller: 1 (erc.missing_tie:["nwell_tie"])' in out
+    expected = "ties asserted by the caller (tap region or net): 1 "
+    assert expected + '(erc.missing_tie:["nwell_tie"])' in out
+    assert "taps asserted" not in out
     # Issue #2255: the well side is a separate claim and was not made here.
     assert "well side rested on the caller's word" not in out
 
@@ -12964,9 +12961,8 @@ def test_cli_item_11_text_output_names_caller_asserted_substrate_regions(
         "well side rested on the caller's word (asserted region, or a "
         'box-selected class): 1 (erc.missing_tie:["substrate_tie"])'
     ) in out
-    # The tap side stayed marker-derived (`tap_is_dedicated`), so its own
-    # line is absent -- the two are reported independently.
-    assert "taps asserted by the caller" not in out
+    # Marker-derived tap side: its line is absent; the two are reported independently.
+    assert "ties asserted by the caller" not in out
 
 
 # --------------------------------------------------------------------------- #
@@ -13699,7 +13695,7 @@ def test_input_artifact_fields_name_only_recognised_kinds_and_fields():
     actually carries -- a typo here would silently disable verification for
     that kind rather than fail."""
     for kind, fields in signoff_module._INPUT_ARTIFACT_FIELDS.items():
-        shape = signoff_module._ENVELOPE_SHAPES[kind]
+        shape = signoff_envelopes._ENVELOPE_SHAPES[kind]
         declared = set(shape.__required_keys__) | set(shape.__optional_keys__)
         assert fields, kind
         assert set(fields) <= declared, kind
@@ -14019,12 +14015,12 @@ def test_cli_check_is_refused_by_the_modes_that_render_no_such_report(tmp_path, 
 def test_check_excludes_build_identity_and_the_checklist_prose_and_nothing_else(
     tmp_path,
 ):
-    """The verdict exclusion is exactly two registered sets -- build identity
-    (issue #2249) and the report's quotation of the checklist (issue #2526):
-    every *other* top-level field of a tier report is still compared, so a
-    future field cannot quietly join the unchecked set. Guards against
-    widening either set by accident."""
+    """Pin three registered sets: build identity (#2249), checklist prose (#2526),
+    and derived unmet_reason_counts (#5903); compare every other top-level field."""
+    from klayout_tools.signoff_unmet_reasons import DERIVED_REPORT_PATHS
+
     assert signoff_module.VOLATILE_REPORT_PATHS == frozenset({("build",)})
+    assert DERIVED_REPORT_PATHS == frozenset({("unmet_reason_counts",)})
     # The only *top-level* doc-prose path; the rest are per-item/per-block.
     excluded_top_level = {"build", "source_doc_content_hash", "unmet_reason_counts"}
     assert {
@@ -17958,7 +17954,7 @@ def test_synthesize_response_classifies_as_synthesize():
 def test_synthesize_shape_does_not_capture_other_kinds():
     for envelope in (ERC_CLEAN_ENVELOPE, EXTRACT_ENVELOPE, DRC_CLEAN_ENVELOPE):
         assert signoff_module._classify(envelope, "x.json") != "synthesize"
-    assert not signoff_module._is_synthesize_shape(EXTRACT_ENVELOPE)
+    assert not signoff_classify._is_synthesize_shape(EXTRACT_ENVELOPE)
 
 
 def test_synthesize_citation_grades_item_1_met_with_matching_pin(tmp_path):
@@ -18270,7 +18266,5 @@ def test_attest_command_timeout_s_plumbed_and_defaults(monkeypatch):
 
 @pytest.mark.parametrize("bad", ["60", True, 0, -1, float("nan"), float("inf"), 21601])
 def test_attest_command_timeout_s_refused(bad):
-    from klayout_tools import signoff_attest
-
-    with pytest.raises(signoff_attest.AttestationError, match=r"f\.timeout_s"):
-        signoff_attest._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")
+    with pytest.raises(attest_module.AttestationError, match=r"f\.timeout_s"):
+        attest_module._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")

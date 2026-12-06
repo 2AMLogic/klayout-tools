@@ -8,12 +8,12 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Sequence
+from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
-from .remote_launcher import (
-    RemoteLaunchError,
-    published_runner_identities,
-)
+from ._digest import normalize_sha256
+from ._jsonnum import is_int
+from .pdk_store import worker_store_evidence_source
 from .sim_batch_contract import (
     _BATCH_PREFLIGHT_REJECT_EXIT,
     _DECKS_BASE_RELEASE,
@@ -26,6 +26,7 @@ from .sim_batch_contract import (
 from .sim_batch_contract_spec import (
     _release_segment,
 )
+from .sim_errors import SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -54,6 +55,29 @@ def _bounded_str(value: Any, limit: int = WORKER_CAPTURE_STR_MAX) -> str | None:
         return None
     cleaned = "".join(ch if (ch >= " " or ch in "\n\t") else "?" for ch in value)
     return cleaned[:limit]
+
+
+def _capture_engine_digest(request: dict[str, Any]) -> bool:
+    return "decks" not in request and request.get("engine", "ngspice") == "ngspice"
+
+
+def _bounded_simulator(
+    raw: Any, request: dict[str, Any] | None
+) -> dict[str, str | None]:
+    """Sanitize the simulator capture before incorporating it into a report."""
+    sim = raw if isinstance(raw, dict) else {}
+    result = {
+        "requested_binary": _bounded_str(sim.get("requested_binary")),
+        "binary_source": _bounded_str(sim.get("binary_source"), 40),
+        "selected_path": _bounded_str(sim.get("selected_path")),
+        "version_banner": _bounded_str(
+            sim.get("version_banner"), WORKER_CAPTURE_BANNER_MAX
+        ),
+        "version_probe": _bounded_str(sim.get("version_probe"), 40),
+    }
+    if "binary_sha256" in sim and _capture_engine_digest(request or {}):
+        result["binary_sha256"] = normalize_sha256(sim["binary_sha256"])
+    return result
 
 
 def _bounded_model_inputs(doc: dict[str, Any]) -> list[dict[str, str | None]] | None:
@@ -117,7 +141,7 @@ def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
     """The launch pin recorded by the worker's simulation report, when known."""
     env = report.get("environment") if isinstance(report, dict) else None
     pin = env.get("threads_per_worker") if isinstance(env, dict) else None
-    if isinstance(pin, int) and not isinstance(pin, bool) and pin > 0:
+    if is_int(pin) and pin > 0:
         return pin
     return None
 
@@ -129,11 +153,17 @@ def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
 #: it always exits 0 -- a failed capture is a ``diagnostics`` entry, never a
 #: job failure. Only allowlisted environment variables are read.
 _WORKER_CAPTURE_PROGRAM = r"""
+@DESCRIPTOR_READER@
 import hashlib, json, os, shutil, sys
 import subprocess as sp
 BAN, STR, T = @BAN@, @STR@, @TIMEOUT@
-out, req_bin, variant, staged = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-model_names = sys.argv[5:5 + @MODELS@]
+capture_digest = sys.argv[1] != "--omit-binary-digest"
+args = sys.argv[1:] if capture_digest else sys.argv[2:]
+pinned_root = None
+if args[0] == "--pdk-root":
+    pinned_root, args = args[1], args[2:]
+out, req_bin, variant, staged = args[:4]
+model_names = args[4:4 + @MODELS@]
 diag = []
 def clip(v, n=STR):
     if not isinstance(v, str):
@@ -149,6 +179,12 @@ def guard(label, fn, default=None):
 def read(path, n):
     with open(path, "rb") as h:
         return h.read(n + 1)[:n].decode("utf-8", "replace")
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 doc = {"schema": 1}
 def sim():
     sel = req_bin or os.environ.get("KLT_NGSPICE_BINARY") or "ngspice"
@@ -158,6 +194,8 @@ def sim():
          "selected_path": clip(path) if path else None, "version_banner": None,
          "version_probe": "unavailable"}
     if path:
+        if capture_digest:
+            s["binary_sha256"] = guard("simulator digest", lambda: file_sha256(path))
         try:
             r = sp.run([path, "--version"], stdin=sp.DEVNULL,
                                stdout=sp.PIPE, stderr=sp.STDOUT,
@@ -173,22 +211,22 @@ def sim():
         diag.append("simulator binary not found on worker")
     return s
 doc["simulator"] = guard("simulator", sim, {"selected_path": None, "version_banner": None})
-def store_version(vdir):
-    try:
-        d = json.loads(read(os.path.join(os.path.dirname(os.path.realpath(vdir)), ".pdk-store.json"), 65536))
-    except (OSError, ValueError):
-        return None
-    v = d.get("version") if isinstance(d, dict) else None
-    return v.strip() if isinstance(v, str) and v.strip() else None
+@STORE_EVIDENCE@
 def pdk():
     root = os.environ.get("PDK_ROOT")
     p = {"variant": clip(variant) or None, "root": clip(root), "stamp_scheme": None,
-         "stamp_sha256": None, "stamp_text": None, "models_staged": staged == "1"}
+         "stamp_sha256": None, "stamp_text": None, "models_staged": staged == "1",
+         "install": None, "store_layout": None}
+    tree = guard("pdk variant", lambda: evidence_tree(root, variant, pinned_root))
+    if tree is not None:
+        search_root, vdir = tree
+        p["install"] = guard("pdk install", lambda: store_install(vdir))
+        p["store_layout"] = guard("pdk store layout", lambda: store_layout(vdir, search_root))
     if not (root and variant):
         if staged != "1":
             diag.append("pdk root or variant unknown on worker")
         return p
-    # root/<variant> only, deliberately: this standalone payload cannot import klayout_tools, so a flat install (#522) degrades to the "pdk stamp unreadable" diagnostic below, never a wrong stamp (#6445).
+    # Preserve the root/<variant> stamp used for revision comparison (#6445).
     stamp = os.path.join(root, variant, "SOURCES")
     try:
         text = read(stamp, 16384)
@@ -235,11 +273,7 @@ def model_inputs():
     base = os.environ.get("EDA_INPUT_DIR") or "."
     found = []
     for name in model_names:
-        h = hashlib.sha256()
-        with open(os.path.join(base, name), "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        found.append({"name": clip(name), "sha256": h.hexdigest()})
+        found.append({"name": clip(name), "sha256": file_sha256(os.path.join(base, name))})
     return found
 doc["model_inputs"] = guard("model inputs", model_inputs)
 doc["diagnostics"] = diag[:20]
@@ -249,11 +283,14 @@ with open(tmp, "w") as h:
     h.write(body)
 os.replace(tmp, out)
 """  # noqa: E501
+_DESCRIPTOR_READER = files("klayout_tools").joinpath("_pdk_descriptor_reader.py")
 _WORKER_CAPTURE_PROGRAM = (
     _WORKER_CAPTURE_PROGRAM.replace("@BAN@", str(WORKER_CAPTURE_BANNER_MAX))
     .replace("@STR@", str(WORKER_CAPTURE_STR_MAX))
     .replace("@TIMEOUT@", str(WORKER_CAPTURE_PROBE_TIMEOUT_S))
     .replace("@MODELS@", str(WORKER_CAPTURE_MODEL_INPUTS_MAX))
+    .replace("@STORE_EVIDENCE@", worker_store_evidence_source())
+    .replace("@DESCRIPTOR_READER@", _DESCRIPTOR_READER.read_text("utf-8"))
 )
 
 
@@ -269,17 +306,21 @@ def _worker_capture_command(
     variant = models.get("pdk")
     staged = "1" if options.get("stage_model_inputs") else "0"
     args = [
+        f'"$EDA_OUTPUT_DIR/{BATCH_WORKER_ENVIRONMENT_FILENAME}"',
         shlex.quote(str(binary) if isinstance(binary, str) else ""),
         shlex.quote(str(variant) if isinstance(variant, str) else ""),
         staged,
         *(shlex.quote(name) for name in model_names[:WORKER_CAPTURE_MODEL_INPUTS_MAX]),
     ]
-    target = f'"$EDA_OUTPUT_DIR/{BATCH_WORKER_ENVIRONMENT_FILENAME}"'
+    if isinstance(root := models.get("pdk_root"), str):
+        args[:0] = ["--pdk-root", shlex.quote(root)]
+    if not _capture_engine_digest(remote_request):
+        args.insert(0, "--omit-binary-digest")
     return (
         'wt=; command -v timeout >/dev/null 2>&1 && wt="timeout 30"; '
         "{ command -v python3 >/dev/null 2>&1 && "
         f"$wt python3 -I -c {shlex.quote(_WORKER_CAPTURE_PROGRAM)} "
-        f"{target} {' '.join(args)} 2>/dev/null; true; }}"
+        f"{' '.join(args)} 2>/dev/null; true; }}"
     )
 
 
@@ -325,7 +366,7 @@ def _runner_supports_since(version: str, first_dev: int) -> bool | None:
 
 def _deck_preflight_lines() -> str:
     """Shell appended to the runner preflight of a deck-list job (issue
-    #3303; needs ``$rv`` from :func:`_runner_preflight_script`). Unlike the
+    #3303; needs ``$rv`` from :func:`runner_preflight_script`). Unlike the
     version gate this is not relaxed by ``runner_version_check: warn``: a
     runner that cannot read ``decks[]`` fails the job for certain, so the
     job exits :data:`_BATCH_PREFLIGHT_REJECT_EXIT` with a klt error envelope
@@ -392,7 +433,7 @@ def _capability_preflight_lines(
 
 def _assess_deck_support(request: dict[str, Any], config: BatchConfig) -> None:
     """Refuse a deck-list batch submit before any S3 write or launch when
-    every image the AMI manifest could boot is known to predate ``decks[]``
+    every image the batch image pointer could boot is known to predate ``decks[]``
     (issue #3303). Same candidate selection as
     :func:`_assess_published_runner`; anything less certain (no manifest,
     a legacy entry without ``klt_version``, a mix) proceeds to the
@@ -433,13 +474,8 @@ def _assess_capability_support(
     predates: str,
     remedy: str,
 ) -> None:
-    from .sim import SimError
-
     pdk = (request.get("models") or {}).get("pdk")
-    try:
-        images = published_runner_identities(str(pdk) if pdk else None, config.region)
-    except (RemoteLaunchError, OSError, TypeError, ValueError, AttributeError):
-        return
+    images = config.runner_identities(str(pdk) if pdk else None)
     if not images:
         return
     support = [
@@ -455,7 +491,7 @@ def _assess_capability_support(
         for image in images
     )
     raise SimError(
-        f"backend 'batch' refused before submission: the AMI manifest "
+        f"backend 'batch' refused before submission: the batch image pointer "
         f"publishes the fleet runner image as {published}, which predates "
         f"{predates} -- the request was not submitted and no "
         f"instance was launched ({remedy})",

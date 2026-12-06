@@ -62,9 +62,10 @@ tag, a ``pip install git+...@<tag>`` snapshot of that same tag, and an
 editable checkout that has moved past it on ``main`` can all report
 overlapping or identical version strings while grading a tier-verdict report
 by different rules. :func:`grading_ruleset_id` is a content hash of the
-shipped ``signoff.py`` module, so two installs of byte-identical grading code
-report the same id regardless of how each was installed, and any edit to
-that module's logic changes it. ``klt version --format json`` reports it
+shipped ``signoff*.py`` grading modules, so two installs of byte-identical
+grading code report the same id regardless of how each was installed, and
+any edit to any of those modules' logic changes it. ``klt version --format
+json`` reports it
 alongside the rest of the build identity, and it is echoed into every
 tier-verdict/fleet report's own ``build`` block (``signoff.py``'s
 ``_BUILD_IDENTITY_FIELDS``) so a committed report names the grading rules
@@ -73,10 +74,10 @@ that produced it, not just the source checkout.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
-import subprocess
 from typing import Any
 
 from . import __version__, _version_scheme
@@ -93,22 +94,10 @@ _UV_LOCK_KLAYOUT_RE = re.compile(
 
 
 def _git(directory: str, *args: str) -> str | None:
-    """Stripped stdout of ``git -C <directory> <args>``, or ``None`` when git
-    is missing, the command fails, or it does not finish promptly. Never
-    raises -- an identity probe must not be able to break ``klt --version``.
-    """
-    try:
-        completed = subprocess.run(
-            ["git", "-C", directory, *args],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if completed.returncode != 0:
-        return None
-    return completed.stdout.strip()
+    """``_version_scheme._git`` on ``directory``, under this module's own 5s
+    budget: an identity probe must not be able to hang or break ``klt
+    --version``."""
+    return _version_scheme._git(directory, *args, timeout=_GIT_TIMEOUT_S)
 
 
 def tag_matches_package_version(tag: str | None, package_version: str) -> bool:
@@ -251,12 +240,12 @@ def klayout_version() -> str | None:
     """``klayout.__version__`` (the KLayout Python engine build actually
     resolved into this process), or ``None`` when unresolvable.
 
-    Duplicates ``_provenance._klayout_version`` (both are a three-line
-    try/import) rather than importing it, so this module carries no
-    dependency edge back onto ``_provenance`` -- which itself imports
+    The single implementation; ``_provenance.klayout_version`` delegates
+    here rather than the reverse, so this module carries no dependency edge
+    back onto ``_provenance`` -- which itself imports
     :func:`klayout_version_expected` from here to populate
-    ``provenance.klayout_version_mismatch`` (issue #1490); either direction
-    alone is fine, both together would be circular.
+    ``provenance.klayout_version_mismatch`` (issue #1490); both directions
+    together would be circular.
     """
     try:
         import klayout
@@ -265,7 +254,7 @@ def klayout_version() -> str | None:
     return getattr(klayout, "__version__", None)
 
 
-def _recorded_klayout_version_expected() -> str | None:
+def recorded_klayout_version_expected() -> str | None:
     """``_build_info.KLAYOUT_VERSION_EXPECTED`` (the ``klayout`` version this
     checkout's ``uv.lock`` pinned at build time -- see ``hatch_build.py``), or
     ``None`` when this install carries no such record."""
@@ -280,20 +269,16 @@ def _recorded_klayout_version_expected() -> str | None:
 def _checkout_klayout_version_expected(directory: str | None = None) -> str | None:
     """The ``klayout`` version pinned in the checkout's own ``uv.lock``,
     probed live -- the editable/source-install counterpart of
-    :func:`_recorded_klayout_version_expected`, mirroring
+    :func:`recorded_klayout_version_expected`, mirroring
     :func:`_checkout_identity`'s own build-time-vs-live-probe split.
 
-    Applies the same "must be a git working tree with files this directory
-    actually tracks" guard as :func:`_checkout_identity`, so a non-editable
-    install into a ``.venv/`` that happens to sit inside some unrelated
-    checkout does not inherit that checkout's ``uv.lock`` either.
+    Resolves its checkout through :func:`_checkout_root`, so it applies the
+    same "must be a git working tree with files this directory actually
+    tracks" guard as :func:`_checkout_identity` and a non-editable install
+    into a ``.venv/`` that happens to sit inside some unrelated checkout
+    does not inherit that checkout's ``uv.lock`` either.
     """
-    directory = directory or os.path.dirname(os.path.abspath(__file__))
-    if _git(directory, "rev-parse", "--is-inside-work-tree") != "true":
-        return None
-    if _git(directory, "ls-files", "--error-unmatch", "--", directory) is None:
-        return None
-    root = _git(directory, "rev-parse", "--show-toplevel")
+    root = _checkout_root(directory)
     if root is None:
         return None
     try:
@@ -318,76 +303,74 @@ def klayout_version_expected() -> str | None:
     made before this field existed, or a checkout with no reachable
     ``uv.lock`` (e.g. an unpacked sdist with no git history).
     """
-    recorded = _recorded_klayout_version_expected()
+    recorded = recorded_klayout_version_expected()
     if recorded is not None:
         return recorded
     return _checkout_klayout_version_expected()
 
 
-def _grading_module_path() -> str:
-    """Absolute path to ``signoff.py`` next to this module, in whichever
-    install layout is running -- a wheel unpacks it into ``site-packages``
-    beside this file, an editable/source install has it in the same
-    ``src/klayout_tools`` directory. Never imports the module itself: this
-    only needs its *bytes*, not its behaviour, and ``signoff.py`` already
-    imports :func:`version_report` from this module, so importing back would
-    be circular.
+def recorded_deck_hashes() -> dict[str, str] | None:
+    """``_build_info.DECK_HASHES`` as recorded by ``hatch_build.py`` at build
+    time, ``{}`` when this install carries a ``_build_info`` record without
+    usable deck hashes (built before issue #2451), or ``None`` when there is
+    no ``_build_info`` at all (an editable/source install, probed live).
+
+    Read by ``decks/history.py``'s self-release lookup (issue #8103): an
+    installed distribution compares a deck hash against these per-deck
+    build-time hashes, never the current on-disk bytes. The import stays
+    inside the function so an editable install never fails at import time.
     """
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "signoff.py")
+    try:
+        from . import _build_info  # type: ignore[attr-defined]
+    except ImportError:
+        return None
+    recorded = getattr(_build_info, "DECK_HASHES", None)
+    if not isinstance(recorded, dict):
+        return {}
+    return {str(k): v for k, v in recorded.items() if isinstance(v, str)}
+
+
+def _grading_module_paths() -> list[str]:
+    """Find shipped signoff modules beside this file, ordered by basename."""
+    package_dir = os.path.dirname(os.path.abspath(__file__))
+    try:
+        names = os.listdir(package_dir)
+    except OSError:
+        return []
+    return [
+        os.path.join(package_dir, name)
+        for name in sorted(names)
+        if fnmatch.fnmatch(name, "signoff*.py")
+    ]
 
 
 def grading_ruleset_id() -> str | None:
-    """A content hash identifying the grading rules ``klt signoff``'s
-    tier-verdict mode ships in *this* build (issue #2216) -- the missing
-    half ``git_commit``/``git_tag`` cannot answer.
+    """Identify the installed grading rules by their source bytes (#2216, #7434).
 
-    Three installs can report the exact same ``klt`` version string while
-    grading a tier-verdict report by different rules: a registry wheel built
-    from a release tag, a ``pip install git+...@<tag>`` snapshot of that
-    same tag, and a full-repo checkout that has moved past the tag on
-    ``main``. ``git_commit``/``git_tag`` identify the *source checkout* each
-    of those was built from, not the grading logic actually compiled into
-    the running build -- and a consumer who commits a tier-verdict report as
-    evidence has no way to tell, from ``klt version`` alone, which grading
-    rules produced it.
+    Hash every shipped ``signoff*.py`` module in basename order, including each
+    basename and a NUL before its contents. Wheels and checkouts with identical
+    files then agree, while a change to a grading leaf or its name changes the
+    digest. Reading the files directly also avoids importing the grader here.
 
-    Deliberately a **content** hash of the shipped ``signoff.py`` module
-    rather than something derived from ``git_commit``:
+    Modules outside the ``signoff*.py`` family (``design_evidence_tiers.py``,
+    ``coverage.py``, ``metrics.py``, ...) are deliberately not covered; the
+    T1 checklist doc itself is covered separately by the report's
+    ``source_doc_content_hash``.
 
-    - Two installs built from the *same* commit -- a PyPI-published wheel
-      and a ``git+...`` snapshot of the same release tag -- ship
-      byte-identical ``signoff.py`` source and must report the *same* id,
-      with no shared git history to compare against (a wheel's
-      ``site-packages`` install carries no ``.git`` directory at all).
-      Hashing the file achieves that for free; comparing commits does not.
-    - An edit to ``signoff.py``'s grading logic changes this id even when
-      unrelated files elsewhere in the repo also changed in the same commit
-      -- a stable, scoped answer to "did the grading rules change", rather
-      than the much coarser "did *anything* change" ``git_commit`` answers.
-
-    Hashes the **whole** ``signoff.py`` module (not just its per-item
-    grading functions): the module has no sharp internal boundary between
-    "grading logic" and "everything else" that would not itself need
-    updating -- and require re-verification -- every time a helper is
-    renamed or refactored across that line. A doc-only edit inside
-    ``signoff.py`` (e.g. a docstring correction) does move this id; that
-    false-positive is the deliberately conservative trade-off for never
-    missing a real grading-logic change, mirroring
-    :func:`~.design_evidence_tiers.parse_tier_doc`'s own whole-file
-    ``content_hash`` for the checklist doc (issue #2175) rather than a
-    narrower, harder-to-keep-accurate per-item extraction.
-
-    ``None`` only in the pathological case where the shipped module cannot
-    be read at all (e.g. a corrupted or hand-truncated install) -- never
-    fabricated.
+    Return None if the orchestrator is missing or any grading file is unreadable.
     """
-    path = _grading_module_path()
-    if not os.path.isfile(path):
+    paths = _grading_module_paths()
+    if not any(os.path.basename(path) == "signoff.py" for path in paths):
         return None
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
+    try:
+        for path in paths:
+            digest.update(os.path.basename(path).encode("utf-8") + b"\x00")
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+    except OSError:
+        return None
     return f"sha256:{digest.hexdigest()}"
 
 

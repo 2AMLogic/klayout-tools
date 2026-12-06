@@ -317,8 +317,8 @@ this pilot's geometry.
 | `capm2.width.1` | A | `violate` | violations | clean | Same FEOL-gated CAPM/CAP2M section as `capm.width.1`. |
 | `capm2.space.1` | A | `violate` | violations | clean | Same FEOL-gated CAPM/CAP2M section as `capm.width.1`. |
 | `licon1.width.1` | A | `violate` | violations | clean | Same `FEOL = false` gate (issue #2594) -- the native `licon.1` lives inside the script's `if FEOL ... end` block, so the real deck reports zero rules checked on either fixture. |
-| `mcon.space.1` | B | `clean` | clean | violations (`ct.1`, `ct.4`) | A bare, isolated mcon shape trips `ct.1` (mcon edges must be exactly 0.17um -- a fixed size this deck's own `mcon.width.1` carries only the minimum half of, pending #2388) and `ct.4` (mcon must be covered by li), neither of which this pilot's geometry can satisfy. |
-| `mcon.width.1` | B | `clean` | clean | violations (`ct.1`, `ct.4`) | Same pair as `mcon.space.1` (issue #2594): `ct.1` is an exact min *and* max 0.17um, so any bar wide enough to pass this engine's min-only `width_check` is over the native maximum -- the `via.1a` mismatch one stack level down. |
+| `mcon.space.1` | B | `clean` | clean | violations (`ct.4`) | Both 0.17 µm cuts satisfy the size rule. Each lacks the underlying li1 that the native deck requires. |
+| `mcon.width.1` | B | `clean` | clean | violations (`ct.4`) | The 0.17 µm cut satisfies the size rule and lacks underlying li1. The undersized fixture also trips native `ct.1`. |
 | `via.width.1` | B | `clean` | clean | violations (`via.1a`, `m2.via`, `via.4c.5c`) | The native `via.1a` demands an *exact* 0.15um square (`edges.without_length(0.15)`), not a minimum width; any fixture wide enough to pass this engine's min-only `width_check` is by construction wider than the native max. |
 | `via.space.1` | B | `clean` | clean | violations (`m2.5`, `m2.via`, `via.1a`, `via.4c.5c`) | Same exact-size `via.1a` mismatch, plus the native deck's met2-enclosure rules that this single-layer fixture never draws. |
 | `via2.width.1` | B | `clean` | clean | violations (`via2.1a`, `via2`, `m3.via2`, `via2.5`) | Same rectangularity-only residual (`via2.1a`; the exact-size max half is enforced as of issue #2443), plus met2/met3 enclosure rules and `via2.5`'s 2-adjacent-edges-relaxed refinement this curated deck does not model. |
@@ -352,6 +352,13 @@ c6d73a35f524070e85faff4a6a9eef49553ebc2b`) and KLayout 0.30.10, the
 same `if FEOL ... end` block that suppresses
 `diff.width.1`/`poly.width.1`/`nwell.width.1`. It therefore now carries a
 non-null `expected_disagreement` and appears as a class-A row above.
+
+> **Superseded revision (historical, `c6d73a3`).** Re-qualified 2026-10-29
+> under open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` (ciel 2.6.1),
+> issue #3420: the `tap.width.1` FEOL-gated disagreement above is unchanged
+> under `f6eeac7` — covered by the tier-3 re-qualification note above,
+> whose re-run found every manifest `expected_disagreement` value
+> unchanged.
 
 If you add a rule to `sky130/manifest.json`, add it to the class-A/class-B
 table above (or state the new class in prose) in the same change -- the

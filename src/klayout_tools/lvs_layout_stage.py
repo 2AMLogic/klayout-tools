@@ -9,18 +9,34 @@ imported from it at module level; ``lvs.py`` imports this module only inside
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_NETLIST
-from .lvs import _apply_finfet_bulk_policy, _resolve_layout, _select_circuit
+from .lvs import (
+    _reachable_circuits,
+    _resolve_layout,
+    select_circuit,
+)
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
+    _flatten_netlist_safely,
     _resolve_combine_devices_per_circuit_targets,
     _unmatched_combine_devices_per_circuit_warnings,
 )
+from .lvs_coverage import _implausible_dimensions
+from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
+from .lvs_flatten import root_selected_circuit
+from .lvs_known_limits import count_unsupported_asap7_instances
+from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
+from .lvs_stack_normalise import (
+    is_flat,
+    normalise_stacks_pairs,
+    pairs_cover_devices,
+)
 from .lvs_supply import supply_fragmentation_findings
 
 if TYPE_CHECKING:
@@ -38,7 +54,9 @@ class _LayoutStage(NamedTuple):
     extracted_netlist_path: str | None
     layout_pin_renames: Any
     layout_abstracted_cells: Any
+    layout_pin_options_echo: dict[str, Any]
     supply_findings: list[dict[str, Any]]
+    dimensions: list[dict[str, Any]]
     layout_input_role: str
     flatten_warnings: list[dict[str, Any]]
     power_only_pruning_warnings: list[dict[str, Any]]
@@ -46,6 +64,8 @@ class _LayoutStage(NamedTuple):
     combine_per_circuit_warnings: list[dict[str, Any]]
     layout_circuit_names: set[str]
     finfet_bulk_records: Any
+    layout_known_limit_counts: dict[str, int]
+    layout_short_nets_warnings: list[dict[str, Any]]
 
 
 def _resolve_layout_stage(
@@ -54,6 +74,7 @@ def _resolve_layout_stage(
     request_dir: str,
     opts: _LvsRunOptions,
     progress: bool | str,
+    coverage: dict[str, Any] | None = None,
 ) -> _LayoutStage:
     """Resolve the layout netlist and take the pre-flatten snapshots.
 
@@ -75,6 +96,7 @@ def _resolve_layout_stage(
         layout_net_label_positions,
         layout_pin_renames,
         layout_abstracted_cells,
+        layout_pin_options_echo,
     ) = _resolve_layout(
         layout_spec,
         request_dir,
@@ -87,16 +109,36 @@ def _resolve_layout_stage(
         opts.def_net_names,
         opts.def_pins,
         progress,
+        coverage,
+        join_same_named_nets=opts.join_same_named_nets,
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
     supply_findings = supply_fragmentation_findings(
-        _select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
         opts.supply_nets,
         layout_net_label_positions,
     )
 
+    dimensions = _implausible_dimensions(
+        layout_netlist,
+        _reachable_circuits(layout_netlist, layout_spec.get("top"), "layout"),
+        "layout",
+    )
     split_layout_mos_flavours(layout_netlist, opts.compare_mos_flavour)
+
+    # Issue #5632: `hints.layout_short_nets` joins named layout nets on the
+    # selected top circuit before anything below can consume the joined
+    # result -- before the per-circuit and whole-netlist `combine_devices`
+    # steps, before `flatten_layout` (which merges sub-cell nets by
+    # connectivity, so a tie made here survives it -- the constraint
+    # `apply_finfet_bulk_hierarchy`'s docstring records for a layout-side
+    # `join_nets`), and before the gate-level power-only prune. A no-op
+    # (empty list) unless the request declares the hint.
+    layout_short_nets_warnings = apply_layout_short_nets(
+        opts.layout_short_nets,
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+    )
 
     # Issue #2027: which *kind* of artifact `layout_hash_source` is, for
     # `provenance.input.role`. `_resolve_layout` returns the original
@@ -203,7 +245,23 @@ def _resolve_layout_stage(
     finfet_bulk_records = _apply_finfet_bulk_policy(
         layout_netlist, layout_spec, opts.finfet_layout, opts.finfet_bulk
     )
-    if opts.flatten_layout:
+    # Issue #6931: census of pinned unsupported ASAP7 masters beneath the
+    # selected top, taken while the netlist still carries its hierarchy --
+    # the FinFET extractor names each circuit after its GDS cell (verified:
+    # `LayoutToNetlist` with a `RecursiveShapeIterator` keeps per-cell
+    # circuits and one subcircuit entry per placement), and the optional
+    # flatten right below is what discards it. Consumed by `note_known_limit`
+    # only on a mismatching FinFET compare; gathered unconditionally because
+    # the walk is O(circuits + subcircuit edges).
+    layout_known_limit_counts = count_unsupported_asap7_instances(
+        layout_netlist, layout_spec.get("top")
+    )
+    # Issue #8191: with `options.normalize_stacks` the flatten waits until the
+    # reference has been read, so the normalisation sees both sides' circuits
+    # (`_normalise_stacks_and_flatten`, called by `run_lvs`).
+    if opts.flatten_layout and not opts.normalize_stacks:
+        if "netlist" in layout_spec:
+            root_selected_circuit(layout_netlist, layout_spec.get("top"))
         flatten_layout_netlist(layout_netlist, opts.finfet_layout, flatten_warnings)
     return _LayoutStage(
         layout_netlist,
@@ -211,7 +269,9 @@ def _resolve_layout_stage(
         extracted_netlist_path,
         layout_pin_renames,
         layout_abstracted_cells,
+        layout_pin_options_echo,
         supply_findings,
+        dimensions,
         layout_input_role,
         flatten_warnings,
         power_only_pruning_warnings,
@@ -219,4 +279,81 @@ def _resolve_layout_stage(
         combine_per_circuit_warnings,
         layout_circuit_names,
         finfet_bulk_records,
+        layout_known_limit_counts,
+        layout_short_nets_warnings,
     )
+
+
+def _apply_finfet_bulk_policy(
+    layout_netlist: kdb.Netlist,
+    layout_spec: Mapping[str, Any],
+    finfet_layout: bool,
+    finfet_bulk: Mapping[str, str] | None,
+) -> list[dict[str, Any]]:
+    """Run ``options.finfet_bulk`` per circuit; a no-op (no top lookup) unless
+    the layout is FinFET and the policy is set."""
+    if not (finfet_layout and finfet_bulk):
+        return []
+    return apply_finfet_bulk_hierarchy(
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        finfet_bulk,
+    )
+
+
+def _stack_normalise(
+    netlists: tuple[kdb.Netlist, kdb.Netlist],
+    request: Mapping[str, Any],
+    opts: _LvsRunOptions,
+    flatten_warnings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Issue #8191: with ``options.normalize_stacks`` both stages leave their
+    optional flatten to here, so the reduction sees every circuit pair the
+    two netlists share by name while both still carry their hierarchy (the
+    cost is per library cell, not per placement). ``netlists`` is
+    ``(layout, reference)``. Returns the normalisation records; a no-op
+    (``[]``) without the option, the stages having flattened themselves.
+
+    A flat side against a hierarchical one has no per-cell pairs; it is
+    reduced only once both flattens have made every device sit in the two
+    tops, and not at all when the request keeps such sides as they are (the
+    compare would report the hierarchy difference regardless, and rewriting
+    one side alone could turn a matching stack into a mismatching one)."""
+    if not opts.normalize_stacks:
+        return []
+    layout_netlist, reference_netlist = netlists
+    layout_spec, reference_spec = request["layout"], request["reference"]
+    layout_top, reference_top = layout_spec.get("top"), reference_spec.get("top")
+    covered = pairs_cover_devices(
+        layout_netlist, reference_netlist, layout_top, reference_top
+    )
+    records = (
+        normalise_stacks_pairs(
+            layout_netlist, reference_netlist, layout_top, reference_top
+        )
+        if covered
+        else []
+    )
+    if opts.flatten_layout:
+        # `layout.netlist` is refused on a FinFET deck, so the
+        # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
+        flatten_layout_netlist(layout_netlist, opts.finfet_layout, flatten_warnings)
+    if opts.flatten_reference:
+        root_selected_circuit(reference_netlist, reference_spec.get("top"))
+        warning = _flatten_netlist_safely(
+            reference_netlist,
+            "reference",
+            keep=opts.flatten_reference
+            if isinstance(opts.flatten_reference, list)
+            else None,
+        )
+        if warning is not None:
+            flatten_warnings.append(warning)
+    if (
+        not covered
+        and is_flat(layout_netlist, layout_top)
+        and is_flat(reference_netlist, reference_top)
+    ):
+        records = normalise_stacks_pairs(
+            layout_netlist, reference_netlist, layout_top, reference_top
+        )
+    return records

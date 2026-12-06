@@ -36,6 +36,8 @@ FINFET_STUB = {
     "expected_nets": None,
     "unchecked_expected_pins": [],
     "excluded_pins": [],
+    "well_pin_method": None,
+    "substrate_pin_method": None,
     "findings": [],
     "finding_count": 0,
 }
@@ -227,9 +229,11 @@ def test_assemble_lvs_report_wires_the_derivation():
         opts = SimpleNamespace(
             deck_options=None,
             label_layers=None,
+            join_same_named_nets=False,
             def_net_names=False,
             def_pins_echo=None,
             layout_abstraction=SimpleNamespace(patterns=(), echo={}),
+            layout_conversion_echo={},
             parameter_tolerance=None,
             combine_devices=False,
             combine_devices_per_circuit=None,
@@ -246,6 +250,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             ignore_mos_bulk=False,
             supply_nets=["VPWR", "VGND"],
             finfet_bulk=None,
+            normalize_stacks=False,
             finfet_layout=True,
             power_connectivity_enabled=True,
         )
@@ -257,10 +262,11 @@ def test_assemble_lvs_report_wires_the_derivation():
             netgen_binary="/usr/bin/netgen",
             layout_deck_name=None,
             layout_hash_source=LAYOUT_PATH,
+            layout_coverage={},
             layout_input_role="layout",
-            layout_circuit=SimpleNamespace(name="TOP"),
+            layout_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
             layout_abstracted_cells=[],
-            reference_circuit=SimpleNamespace(name="TOP"),
+            reference_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
             reference_form="gate-level-verilog",
             reference_spec={},
             reference_pdk_info=None,
@@ -272,6 +278,8 @@ def test_assemble_lvs_report_wires_the_derivation():
             constant_bindings=[],
             power_connectivity=dict(FINFET_STUB),
             body_verification=None,
+            anchor_top_level_pins=False,
+            anchored_pins=[],
             device_parameter_coverage=None,
             counts={},
             device_classes={},
@@ -285,6 +293,12 @@ def test_assemble_lvs_report_wires_the_derivation():
     assert matched["status"] == "match"
     assert matched["power_connectivity"]["status"] == "match"
     assert "expanded-cell compare" in matched["power_connectivity"]["reason"]
+    # Issue #8197: the block is always present, here as the netgen engine's
+    # inapplicable anchoring, whatever the `gate-level-verilog` form defaults.
+    assert matched["top_level_pin_anchoring"] == {
+        "enabled": False,
+        "anchored_pin_count": 0,
+    }
 
     mismatched = _run("mismatch")
     assert mismatched["power_connectivity"] == FINFET_STUB

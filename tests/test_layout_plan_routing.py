@@ -7,13 +7,15 @@ from __future__ import annotations
 import pytest
 
 import test_layout_plan_execute as base
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.layout_plan_execute import (
     LayoutPlanExecuteError,
     execute_layout_plan_document,
 )
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
+
 # Re-bind the base module's fixtures/helper so pytest collects them here.
-_isolate = base._isolate
 pdk_root = base.pdk_root
 _bjt_bus_request = base._bjt_bus_request
 
@@ -61,15 +63,16 @@ def test_execute_routing_nets_forwarded_and_not_in_compose_routing(
     pdk_root,
     monkeypatch,
 ):
-    from klayout_tools import layout_plan_execute as mod
+    from klayout_tools import layout_plan_ports as mod
 
     seen = {}
     real_compose = mod.compose
 
-    def spy(compose_request, **kwargs):
+    def spy(compose_request, *args, **kwargs):
         seen["request"] = compose_request
-        return real_compose(compose_request, **kwargs)
+        return real_compose(compose_request, *args, **kwargs)
 
+    # `compose_with_ports` is where layout_plan_execute reaches `compose` (#8617).
     monkeypatch.setattr(mod, "compose", spy)
     request = _bjt_bus_request(
         tmp_path,
@@ -194,15 +197,16 @@ def test_apply_net_routing_forwards_legs_on_two_pin_net():
 def test_execute_routes_three_pin_net_with_explicit_leg(
     tmp_path, pdk_root, monkeypatch
 ):
-    from klayout_tools import layout_plan_execute as mod
+    from klayout_tools import layout_plan_ports as mod
 
     seen = {}
     real_compose = mod.compose
 
-    def spy(compose_request, **kwargs):
+    def spy(compose_request, *args, **kwargs):
         seen["request"] = compose_request
-        return real_compose(compose_request, **kwargs)
+        return real_compose(compose_request, *args, **kwargs)
 
+    # `compose_with_ports` is where layout_plan_execute reaches `compose` (#8617).
     monkeypatch.setattr(mod, "compose", spy)
     request = base._gate_rail_request(tmp_path, pdk_root, base._GATE_RAIL_NETLIST)
     legs = [_leg(a=0, b=2)]

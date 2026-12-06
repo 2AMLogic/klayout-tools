@@ -10,6 +10,7 @@ klt pdk find        [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk list        [--pdk-root <dir>] [--format text|json]
 klt pdk env         [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk check       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
 klt pdk cells       [--pdk <variant>] [--pdk-root <dir>] [--supply <volts>] [--format text|json]
 klt pdk macros      [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk decks       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
@@ -31,6 +32,10 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   part of its device library as unresolvable symlinks (e.g. a standalone
   `ihp-sg13cmos5l` clone missing the sibling `ihp-sg13g2` checkout its own
   xschem symbols symlink into).
+- `asap7-models` — fetch the pinned ASAP7 RVT/TT Verilog cell models into the
+  klt cache, SHA-256-check every file, and print a root usable as
+  `request.pdk.root` for gate-level `klt functional-verification` (issue
+  #8772).
 - `cells` — per standard-cell digital library, its device flavor(s) and the
   nominal supply its `.lib` timing views are characterised at.
 - `macros` — per hard-macro IP library (`libs.ref` entries named
@@ -52,12 +57,14 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   does not carry and an external E&M/field solver requires.
 
 The command is fully headless and safe to run in CI. Every subcommand except
-`pcell-check` is pure filesystem probing (it does not load the KLayout
-database module at all); `pcell-check` is the one exception — it does load
-`klayout.db` and imports the resolved variant's own Python PyCell packages,
-the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do, in order
-to answer "does this actually import here" rather than merely inspecting
-paths on disk.
+`pcell-check` and `asap7-models` is pure filesystem probing (it does not load
+the KLayout database module at all); `pcell-check` is the one exception that
+loads `klayout.db` and imports the resolved variant's own Python PyCell
+packages, the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do,
+in order to answer "does this actually import here" rather than merely
+inspecting paths on disk. `asap7-models` is the one subcommand that may use
+the network, and only when a pinned model is missing from the cache or no
+longer matches its digest; a cache that verifies is returned offline.
 
 ## Scope
 
@@ -196,8 +203,15 @@ installs, tarballs without the header, other install kinds) — never guessed.
 `version` is unchanged. The fleet-bundle `.pdk-store.json` is written outside
 this repo (2AMLogic/2am) -- read, never written, here (issue #5318): when
 `SOURCES`, `.fetched-version` and git give nothing, `version` falls back to
-`store:<version>` from that file's string `version` (one level above the real
-variant dir). It carries no commit; recording one is out of scope here.
+`store:<version>` from that file's string `version`. Both placements are
+accepted (issue #5624): at the variant root (`<root>/<variant>/.pdk-store.json`,
+where the fleet's provisioner writes it) and one level above the real
+(symlink-resolved) variant dir (issue #5318's documented placement); the
+nearest one wins, and a present-but-unusable stamp is never skipped in favour
+of a farther one. It carries no commit; recording one is out of scope here.
+What else it records — the bundle digest and what synced the tree — is
+reported separately as `install` (see "Install provenance" under `klt pdk
+find`, issue #8007).
 
 ## PDK layouts: what resolves and what doesn't
 
@@ -246,7 +260,30 @@ directory itself, or a named subdirectory of it). When present it wins over
   `date`, `revision` and `comment` attributes are ignored; every other header
   field must match exactly, and a difference (units, operating conditions,
   `default_max_transition`, ...) is an error naming the conflicting field
-  and both files' values. Matching files are merged into one
+  and both files' values. Repeated top-level groups with the same name and
+  arguments must match in body and occurrence count, in any declaration
+  order. One exception (issue #6940): when each file
+  declares exactly one `operating_conditions` group selected by its own
+  `default_operating_conditions` and the group bodies agree, the group's
+  name alone may differ between files — the merged header keeps the first
+  listed file's spelling and default, so the input order picks the emitted
+  name. A condition *content* difference, a default pointing at another
+  name, more than one group per file, or retained cell text referencing the
+  discarded name still refuses the merge. Every differing field between the
+  first file and the offending one is reported in the same error (up to 10, then a count of
+  the rest), long group values are shown around their first difference, and
+  a group rename outside the exception above (`operating_conditions (typ)` vs
+  `operating_conditions (slow)`) is reported once as the same group under a
+  different name.
+  A differing `default_max_transition` is refused
+  with an explanation: an output pin without its own `max_transition` is
+  limited by its source library's default. The error names a cell and output
+  that inherit that limit when it finds one. To use the files together,
+  supply a single plain `.lib` that preserves each output's original
+  effective limit and set `liberty.<cell_library>.<corner>` to its
+  root-relative path (a prepared cell group can carry an explicit pin
+  `max_transition` wherever changing the shared header would otherwise
+  change that output's limit). Matching files are merged into one
   content-addressed `.lib` under `$KLT_CACHE_DIR` (default
   `~/.cache/klt/liberty-merged`, never inside the PDK tree), and klt hands
   that single path to Yosys/OpenROAD/OpenSTA. A containerized
@@ -255,18 +292,49 @@ directory itself, or a named subdirectory of it). When present it wins over
   `${XDG_CACHE_HOME:-$HOME/.cache}/klt`) — the wrapper
   `scripts/install-openroad-docker.sh` writes does (issue #5626); see
   [`place-and-route.md`](place-and-route.md) § "Installing OpenROAD".
-  Top-level `lu_table_template` and
-  `power_lut_template` groups are unioned by name (same name with different
-  content is an error). A duplicate cell name is an error; the merged header
-  is the first file's plus any templates it lacks; a one-element list equals
-  the string form.
+  The merged header keeps the first file's definitions and adds any
+  top-level `lu_table_template` or `power_lut_template` names it lacks.
+  Same-name templates may differ in their direct numeric `index_N` values
+  when every table using that template supplies its own values for every
+  template axis. In that case the first definition is kept, including when
+  the template is unused. Different template kinds, variables, axis names,
+  or other content prevent the merge.
+  An error such as `template 't' differs across members and a table in
+  'b.lib' inherits index_2` names the file and the missing local axis.
+  Use consistent template definitions or provide the intended grid on each
+  referencing table.
+  An optional library-level voltage group is unioned by name, not compared
+  (issue #7809): when some files declare `input_voltage (NAME) { ... }` or
+  `output_voltage (NAME) { ... }` and the others declare no group of that kind
+  at all, the merged header carries the group once with its original body
+  (appended after the first file's header when the first file lacks it) and
+  the files without it are not compared against it. This is the shape of a
+  split release where a later re-released cell group dropped the two default
+  `default_VDD_VSS_input` / `default_VDD_VSS_output` groups. The two kinds are
+  decided independently. Files that each declare the kind are still compared
+  like any other header field, so a same-named group with a different body, a
+  group under a different name, or a missing sibling group refuses and names
+  the differing field. A file without the group whose cells reference its name
+  (`input_voltage : NAME;` or `output_voltage : NAME;`) also refuses, naming
+  the file and group, because the union would make that reference resolve.
+  Every other missing header field (`nom_voltage`, `default_max_transition`,
+  ...) still refuses. A duplicate cell name is also an error.
+  A one-element list equals the string form. The place-and-route timing sweep uses these corner keys in
+  descriptor order. Each list contributes one merged deck and a single report
+  entry. Select keys with `pdk.sweep_corners`, or pass `[]` to skip the sweep.
 - `views` (optional) maps `cell_library` → `{"cell_lef": path, "tech_lef":
-  {"min"|"nom"|"max": path}, "gds": path}` (every key optional) for trees that
-  do not use the open_pdks `lef/`, `techlef/`, `gds/` naming. `klt
-  place-and-route` consults it before the convention; unmapped libraries/keys
-  keep the convention. A requested interconnect corner missing from a mapped
-  `tech_lef` is an error naming the mapped corners (no fallback to `nom`).
-  CDL/SPICE views are not covered.
+  {"min"|"nom"|"max": path}, "gds": path, "verilog": [path, ...]}` (every key
+  optional) for trees that do not use the open_pdks `lef/`, `techlef/`,
+  `gds/`, `verilog/` naming. `klt place-and-route` consults the LEF/GDS keys
+  before the convention; `klt functional-verification`'s `request.pdk`
+  consults `verilog` (issue #7695): a **non-empty list** of behavioural-model
+  files, prepended to the simulation sources **verbatim, in the declared
+  order** — list a file before the files that depend on it. Unmapped
+  libraries/keys keep the convention. A requested interconnect corner missing
+  from a mapped `tech_lef` is an error naming the mapped corners (no fallback
+  to `nom`). A `verilog` value that is not a list, is empty, or names a
+  missing, absolute or root-escaping path is an error naming the file and
+  field. CDL/SPICE views are not covered.
 - Every path must be relative and stay under the root (`..`/absolute paths are
   rejected; symlinks the checkout ships are followed). A malformed descriptor,
   an escaping path, or a mapped `.lib` that does not exist is a
@@ -276,6 +344,56 @@ directory itself, or a named subdirectory of it). When present it wins over
 ship Liberty only as `.7z`; extract it in the pinned flow (or a fetch script)
 and point the descriptor at the plain `.lib`. When the mapped file is missing but
 a sibling `.7z` exists, the error says so.
+
+#### Assembling an ASAP7 root
+
+From a klayout-tools checkout, initialize the two data submodules in an
+[ASAP7 checkout](https://github.com/The-OpenROAD-Project/asap7).
+Install 7-Zip (`7zz` or `7z` on PATH) for the upstream Liberty archives.
+
+```sh
+git -C "$ASAP7" submodule update --init asap7sc7p5t_28 asap7_pdk_r1p7
+uv run python scripts/assemble-asap7-pdk-root.py --asap7 "$ASAP7" -o "$ROOT"
+uv run klt pdk find --pdk asap7 --pdk-root "$ROOT" --format json
+```
+
+Choose a new output directory. The script publishes it after checking every
+requested Liberty group and physical view. Its default selection is RVT at TT.
+For several threshold voltages and corners, append `--vt RVT LVT --corner TT SS`.
+The other supported selections are `SLVT`, `SRAM` and the fast corner `FF`.
+For each selected flavour, use the library key `asap7sc7p5t_rvt`,
+`asap7sc7p5t_lvt`, `asap7sc7p5t_slvt` or `asap7sc7p5t_sram` and the uppercase
+corner key in requests. Pass the same root to synthesis, place-and-route and STA.
+
+For gate-level simulation alone, `klt pdk asap7-models` needs no checkout:
+it fetches the five pinned RVT/TT Verilog models, checks them against the
+SHA-256 values klt ships, and prints a root with the same
+`views.asap7sc7p5t_rvt.verilog` layout this script writes (see
+[`klt pdk asap7-models`](#klt-pdk-asap7-models)).
+
+Under `libs/<library>/`, `lef/`, `techlef/`, `gds/` and `lib/` hold regular
+files. `klayout/tech/asap7.map` is the upstream APR layer map.
+`klt-pdk-sources.json` records the superproject and two submodule commits,
+SHA-256 digests of every consumed input (including the compressed archives),
+every published view and the descriptor. It records working-tree bytes, so a
+local edit remains distinguishable at the same checkout commit.
+
+The upstream SIMPLE files have a 4000 ps default maximum transition while
+the other cell groups specify 320 ps. The assembler writes an explicit
+4000 ps limit on each SIMPLE signal pin that inherited it, then sets the
+shared library default to 320 ps. Existing pin limits and timing tables are
+preserved. The sidecar counts newly explicit limits. The shared Liberty
+merger checks the remaining headers, cell names and timing-table templates.
+
+At ASAP7 commit `d24f8b857ff74cf5b21ab18a7e1b11a3954c449b`, the
+RVT SIMPLE file labelled FF declares the TT operating conditions. Selecting
+RVT/FF there produces a header mismatch and leaves the output unpublished.
+When a checkout includes the corrected `250407` RVT SIMPLE FF file, the
+assembler aligns its operating-condition name and adds the reference
+library's unused input/output voltage declarations. The corrected file and SEQ
+reuse template names for different timing tables, so its templates and their
+references receive unique names. Table contents, pin data and operating
+conditions are preserved. The sidecar records each name change.
 
 See [`../guides/pdk-family-port-checklist.md`](../guides/pdk-family-port-checklist.md)
 for the SG13G2→CMOS5L differences (metal stack, capacitors, devices,
@@ -448,6 +566,8 @@ Resolves one install/variant.
   "variant": "sky130A",
   "version": "open_pdks 0fe599b; sky130 41c0908",
   "commit": null,
+  "install": null,
+  "store_layout": "flat",
   "resolved_via": "PDK_ROOT environment variable",
   "assets": {
     "ngspice": "/usr/share/pdk/sky130A/libs.tech/ngspice",
@@ -473,7 +593,9 @@ Resolves one install/variant.
 | `version` | string \| null | Version stamp from `SOURCES`, or `null`. |
 | `commit` | string \| null | Additive (issue #3786): 40-hex upstream commit from `.fetched-commit` (written by `scripts/fetch-*.sh`), or `null`. |
 | `resolved_via` | string | Which resolution step matched (see table above). |
-| `layout` | string | Additive (issue #3782): the tree shape that matched — `open_pdks`, `asap7`, or `descriptor` (a `klt-pdk.json` was present). |
+| `layout` | string | Additive (issue #3782): the tree shape that matched — `open_pdks`, `asap7`, or `descriptor` (a `klt-pdk.json` was present). This is the *asset* layout; where the tree was placed is `store_layout`. |
+| `install` | object \| null | Additive (issue #8007): what the nearest `.pdk-store.json` records about the install — `{sha256, version, via, synced}` — or `null` when there is no usable marker evidence. See "Install provenance" below. |
+| `store_layout` | string \| null | Additive (issue #8007): the layout the tree was found in — `manager_family`, `legacy_manager` or `flat` — or `null` when it cannot be established. See "Install provenance" below. |
 | `assets` | object | Tool area → absolute directory. |
 | `broken_symlinks` | array | Dangling symlinks found under any resolved `assets` directory (issue #1406). `[]` when the install is clean. |
 | `has_pcell_library` | boolean | The variant ships at least one Python package under `libs.tech/klayout/python/` (issue #1535) — the PDK's own KLayout PCell library. See below. |
@@ -565,6 +687,52 @@ emitted, one stderr line names both revisions, and the verb exits `6`. If
 `check` also finds dangling symlinks, the lower code `4` wins. Without the
 flag nothing changes.
 
+A third identity namespace serves object-store installs (issue #5624). An
+install provisioned from a bundle carries no `SOURCES`; its identity is the
+string `version` (an upstream commit SHA) of the nearest `.pdk-store.json` --
+accepted at the variant root or one level above the real variant dir, nearest
+wins (see "Version stamp (`version`)" above). The installed identity is
+resolved in this order: `SOURCES`, then `.fetched-version`, then the store
+stamp, so an install carrying a real `SOURCES` stamp behaves exactly as
+before. A bare hex pin against a store install names the store's commit (both
+are SHAs), so it resolves into the store namespace and matches by the same
+7+ hex prefix rule — `--expect-version <sha>` works on precisely the installs
+a fleet provisions. An explicit `open_pdks <sha>` stamp against a store
+install stays `unknown` (different namespaces, by design), and a store
+install against a lambdapdk `.fetched-version` string is compared exactly in
+the store namespace.
+
+### Asserting a bundle (`--expect-bundle-sha256`, issue #5624)
+
+`check` (not `find`) additionally accepts a content-integrity pin:
+
+```bash
+klt pdk check --pdk sky130A --expect-bundle-sha256 64-hex-digest || exit 1
+```
+
+The nearest `.pdk-store.json` records the provisioned bundle’s SHA-256 digest
+in its `sha256` field. The field must contain exactly 64 ASCII hexadecimal
+digits. Comparison with the supplied pin is case-sensitive. With the flag,
+JSON output includes a `bundle_expectation` object with the same fields as
+`version_expectation`, and text output includes a `bundle_expectation:` line.
+A match exits `0`. A mismatch or an absent, unreadable, or malformed digest
+exits `6`, with one stderr line per failed expectation. An unusable recorded
+digest yields `status: "unknown"` and `installed: null`. Both expectation
+flags may be given together. Dangling symlinks take precedence with exit `4`.
+
+**Limitation — the stamp is trusted, the tree is not rehashed.** This
+compares the install's *recorded* bundle hash, so it detects "provisioned
+from a bundle other than the one my pin names" — the mis-bundling failure
+this issue was filed over. It cannot detect in-place edits to already-
+unpacked files: an unpacked tree cannot be hashed back to its tar bytes
+reproducibly, so recorded-stamp comparison is the honest ceiling for a local
+check. It also cannot detect upstream relative symlinks that were
+*materialized* into regular files during bundling — that would need to know
+which paths upstream holds as symlinks at the declared revision, which no
+local signal provides. A faithful bundle and a symlink-materialized one are
+different bundles with different hashes, so pinning the hash of the bundle
+you verified is what makes this leg bite.
+
 ### Several installs of one variant (`ambiguous_roots`, issue #2564)
 
 A host that has followed the tooling's own migration ordinarily carries
@@ -603,9 +771,12 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 
 Callers that surface this to a human render it via
 `klayout_tools.pdk.ambiguity_warning(report)` — a pure formatter returning a
-one-line warning (naming the absolute root read, every root skipped, and the
-remedy) or `None` when unambiguous. `klt sim` prints it to stderr; see
-[`sim.md`](sim.md)'s "Model library resolution".
+one-line warning (naming the root read, every root skipped, and the remedy) or
+`None` when unambiguous. A root under the user's home directory is shown as
+`~` — the form the `resolved_via` labels already use — so the line never
+names the user who ran it; a root elsewhere stays absolute
+([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)). `klt sim`
+prints it to stderr; see [`sim.md`](sim.md)'s "Model library resolution".
 
 The trailing remedy sentence defaults to `pdk.AMBIGUITY_REMEDY` ("pin the root
 explicitly (--pdk-root, or a request's models.pdk_root)…"). A caller whose
@@ -632,6 +803,54 @@ prints a one-line warning to stderr (rendered by
 is non-empty; the exit code stays `0`. The remedy is to set `$PDK` or pass
 `--pdk`.
 
+### Install provenance (`install`, `store_layout`, issue #8007)
+
+Two additive fields on `klt pdk find` — and on `provenance.pdk`, see
+[`docs/json-contract.md`](../json-contract.md) — say what placed a resolved
+tree and where it sits. Both are read from the tree, never inferred: `~/.ciel`
+is a search root, not evidence that a version manager ran there, and a tool
+found on `PATH` says nothing about what placed a tree.
+
+- `install` is what the nearest `.pdk-store.json` records:
+  `{sha256, version, via, synced}`. The marker is looked for at the variant
+  root first and then one level above the real (symlink-resolved) variant
+  directory, and only the nearer one is read: a present-but-unusable marker is
+  not skipped in favour of a farther one. `sha256` is the recorded bundle
+  digest (exactly 64 hex digits, case preserved) and `version` the marker's
+  own version string; the top-level `version` is unchanged and a present
+  `SOURCES` file still supplies it. A fact the marker does not carry as a
+  non-empty string is `null`. `install` itself is `null` when there is no
+  usable evidence — no marker, or one that is unreadable, oversized,
+  malformed, not an object, or names none of the four — so an install without
+  a marker reports its placing tool as unknown rather than implying one.
+- `store_layout` is the layout the tree was found in. It follows an enabled
+  symlink and measures the resolved tree from the first of the conventional
+  stores (`~/.ciel`, `~/.volare`) and the searched root that holds it in a
+  version-manager shape:
+
+  | Value | Shape |
+  | ----- | ----- |
+  | `manager_family` | `<root>/<manager>/<family>/versions/<commit>/<variant>` |
+  | `legacy_manager` | `<root>/<family>/versions/<commit>/<variant>` |
+  | `flat` | no version-manager shape: the root itself, a real `root/<variant>` directory, or a link to a plain directory |
+
+  A store is asked before the searched root because that is where a manager's
+  layout is defined: `$PDK_ROOT` often holds only the enabled links, or sits
+  inside the store. If the tree sits in a `versions/<commit>/` directory and
+  neither root identifies the manager layout, the value is `null`. This can
+  happen when the search starts at a custom store's revision directory.
+
+`resolved_via` (JSON) / `source` (`provenance.pdk`) stays the search step and
+`layout` the asset layout; neither changes. Text output prints a
+`store_layout:` line and an `install:` block after `resolved_via:` —
+`install: none (no usable .pdk-store.json: placing tool unknown)` without
+evidence — with `null` facts and an unknown layout shown as `-`.
+
+For `klt sim --backend batch` the worker reports its own evidence in
+`environment.remote.worker_environment.pdk` (see
+[`sim.md`](sim.md) "Worker-observed environment"), so two hosts at one
+revision can show their respective recorded bundles.
+
 ### PCell libraries (`has_pcell_library`, issue #1535)
 
 `has_pcell_library` is `true` when the resolved variant ships at least one
@@ -645,7 +864,7 @@ gf180mcuD, which ships no `python/` at all, is `false`.
 It reports only that a *package is present on disk*, never that it can be
 imported here — a PDK's PyCell package routinely needs a third-party module
 klt has no dependency on (sky130A's `cells` needs `gdsfactory`; ihp-sg13g2's
-chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell)
+chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell)
 to find out which packages actually load and what cells/parameters they
 expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 
@@ -831,6 +1050,166 @@ $ echo $?
 `--format json` emits the exact same payload `find` does (`check` adds no new
 fields — it only changes the exit-code contract). A clean install prints
 `broken_symlinks: none` in text form and exits `0`.
+
+## `klt pdk osdi`
+
+Verify the ngspice OSDI libraries declared by the resolved install's
+`libs.tech/ngspice/.spiceinit`. The verifier reads its static `osdi` and
+`pre_osdi` lines in declaration order. It resolves `$PDK_ROOT/$PDK` against
+the variant selected by `klt pdk find`, including a flat install. It hashes
+each declared file, so a deleted model remains visible. A PDK without OSDI
+requirements returns an empty set. An SG13G2 install needs a readable setup
+with declarations.
+
+```sh
+klt pdk osdi --pdk ihp-sg13g2 --format json
+klt pdk osdi --pdk ihp-sg13g2 --expect sim/osdi-pins.json --load-probe --format json
+```
+
+The following fields describe the host running this command:
+
+| Field | Meaning |
+|---|---|
+| `identity.variant` | Resolved PDK variant. |
+| `identity.models[]` | One row per declared library with `name`, portable `path` and `scope`, `present`, and the SHA-256 hex digest of its bytes. External files have `path: null`; missing files have `present: false` and `sha256: null`. |
+| `expectation` | With `--expect`, differences in `missing_from_pins`, `extra_pins`, and `digest_mismatches`. All three arrays are empty on a match. Otherwise this field is null when no pins were requested. |
+| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256`, and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
+
+Digest-only verification works without ngspice. The optional probe starts
+ngspice with `-n -b` in a fresh directory and home. It compares each
+one-model `pre_osdi` and `devhelp` run against a no-model baseline.
+A zero simulator exit with a loader error or no newly registered device
+fails verification.
+
+**Migrate a chip preflight.** Keep `build-osdi.sh` as the explicit build
+recipe. Once the chip's pinned KLT includes this command, replace its
+`build-osdi.sh --check` invocation with the second command above and
+capture the resulting `identity` block. A prebuilt install needs no build
+manifest. To create a pin file, review a trusted installation's digests and
+export the complete basename-to-digest map:
+
+```sh
+klt pdk osdi --pdk ihp-sg13g2 --format json > approved-models.json
+jq '.identity.models | map({(.name): .sha256}) | add // {}' approved-models.json > sim/osdi-pins.json
+```
+
+Compare pins for the target platform since compiled model bytes can differ.
+A successful check exits 0. Failures exit nonzero and place a JSON error on
+stderr. `osdi_model_missing` retains the incomplete identity,
+`osdi_pin_mismatch` includes the differing names, and `osdi_load_failed`
+includes per-model probe results. `osdi_setup_unreadable`,
+`osdi_model_unreadable`, and `osdi_invalid_expectation` identify unreadable
+declarations, unreadable model bytes and malformed pins respectively.
+For evidence from the host that actually ran a simulation, see
+[simulation OSDI provenance](sim.md#local-osdi-preflight-and-runner-evidence).
+
+## `klt pdk asap7-models`
+
+Fetch the pinned ASAP7 RVT/TT behavioural Verilog cell models and print a
+descriptor root for gate-level simulation (issue #8772). The five models
+(`AO`, `INVBUF`, `OA`, `SEQ`, `SIMPLE`) are downloaded from the standard-cell
+repository revision klt pins, every file is checked against the SHA-256 klt
+ships for it, and a root is published only when all five match.
+
+```sh
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
+```
+
+The root lands under the klt cache root — `$KLT_CACHE_DIR` when set, else
+`${XDG_CACHE_HOME:-~/.cache}/klt` — at
+`pdk-models/asap7sc7p5t_rvt-tt-<standard-cell commit[:12]>`:
+
+```
+<root>/
+  klt-pdk.json             # views.asap7sc7p5t_rvt.verilog, in compile order
+  klt-pdk-sources.json     # pinned revisions, input and output digests
+  libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_{AO,INVBUF,OA,SEQ,SIMPLE}_RVT_TT_*.v
+```
+
+That is the `views.asap7sc7p5t_rvt.verilog` layout and order
+[the ASAP7 assembler](#assembling-an-asap7-root) publishes, without its
+Liberty and physical views: this root is the simulation models only. Unlike
+the assembler, which records whatever bytes an initialized checkout holds,
+this command checks the bytes against a pin. `klt functional-verification`
+consumes the root through the unchanged
+[`request.pdk` descriptor route](functional-verification.md#gate-level-cell-models-requestpdk):
+
+```json
+{"variant": "asap7", "root": "<root>", "cell_library": "asap7sc7p5t_rvt"}
+```
+
+```json
+{
+  "schema_version": 1,
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "variant": "asap7",
+  "cell_library": "asap7sc7p5t_rvt",
+  "revision": "f970bd3c3292b79ae4d022a3ec80533534614066",
+  "asap7_commit": "d24f8b857ff74cf5b21ab18a7e1b11a3954c449b",
+  "cached": 4,
+  "fetched": 1,
+  "models": [
+    {
+      "path": "libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_AO_RVT_TT_201020.v",
+      "sha256": "fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515",
+      "status": "cached"
+    },
+    "… four more rows …"
+  ],
+  "pdk": {
+    "variant": "asap7",
+    "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+    "cell_library": "asap7sc7p5t_rvt"
+  }
+}
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `root` | string | Absolute path of the published root — the `request.pdk.root` value. |
+| `variant` | string | The descriptor's `variant`: `asap7`. |
+| `cell_library` | string | The one library the descriptor maps: `asap7sc7p5t_rvt`. |
+| `revision` | string | The pinned standard-cell repository commit the models are fetched from. |
+| `asap7_commit` | string | The ASAP7 superproject commit that selects `revision` — where the pin was derived from, not something this command checks. |
+| `cached` | integer | Models taken from the existing root because their bytes still matched. |
+| `fetched` | integer | Models downloaded this run and matched. |
+| `models` | array | The five models in compile order. `path` is root-relative, exactly as `klt-pdk.json` lists it; `sha256` is the pin the bytes were checked against; `status` is `cached` or `fetched`. |
+| `pdk` | object | The `request.pdk` block to paste into a request: `{variant, root, cell_library}`. |
+
+**Bytes are checked on acquisition and on every reuse.** Each run re-hashes
+the five cached models, the descriptor (`klt-pdk.json`), and the provenance
+sidecar (`klt-pdk-sources.json`). When several processes share an empty
+cache, one process downloads and publishes the models. The others reuse that root.
+The command fetches any missing or changed model again and stages the
+complete set beside the root. It publishes the root after every file
+matches its pin. A verified root can be reused offline. If a model cannot
+be restored, the command exits `1` and names the file in `error.file`.
+
+| `error.code` | Meaning |
+| --- | --- |
+| `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
+| `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
+| `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |
+
+`--from` fetches `<url>/<model file>` from a mirror, or from a local
+`file://` directory holding the `Verilog/` files, instead of the pinned
+upstream. The expected digests never change with it: a mirror serving other
+bytes is rejected exactly as a corrupted cache is. `--cache-dir` publishes
+somewhere other than the klt cache root. Both are exposed for tests and
+air-gapped mirrors; a consumer needs neither.
+
+The pins — the five names, their digests, and the revisions they were taken
+at — live in `src/klayout_tools/pdk_asap7_models.py` and ship inside the
+installed package, so a consumer's recorded klt version identifies the pin:
+
+| File under `Verilog/`, in compile order | SHA-256 |
+| --- | --- |
+| `asap7sc7p5t_AO_RVT_TT_201020.v` | `fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515` |
+| `asap7sc7p5t_INVBUF_RVT_TT_201020.v` | `8804a647af1e2161c13fffcaef9ec50786494534872ec50adaae593967a3b459` |
+| `asap7sc7p5t_OA_RVT_TT_201020.v` | `d98d028cdc47061912c4dffe12af420b65d3ce3f89f728c5a03d9819967b77b4` |
+| `asap7sc7p5t_SEQ_RVT_TT_220101.v` | `6e63ff4b5587097a76bf395c6f2383035368d5c8d95dbf551ba324d3a9537fde` |
+| `asap7sc7p5t_SIMPLE_RVT_TT_201020.v` | `849946d9b648ef58f39a97027de5e7f24051f6ef4fded598dec861e3257ea4b6` |
 
 ## `klt pdk cells`
 
@@ -1118,9 +1497,10 @@ library's) to extract from the way `klt pdk cells` extracts from
 ## `klt pdk decks`
 
 Lists the KLayout DRC deck files a variant ships under
-`libs.tech/klayout/drc/` (or the flat-install `tech/drc/`) and the `-rd`
+`libs.tech/klayout/drc/` (or the flat-install `tech/drc/`), and the LVS
+runsets under `libs.tech/klayout/lvs/` (or `tech/lvs/`), with the `-rd`
 globals each one consumes. `klt drc --engine klayout --pdk <variant>` runs
-exactly one of them (`is_default`); the siblings (for sky130A,
+exactly one DRC deck (`is_default`); the siblings (for sky130A,
 `sky130A_mr.drc`, the "maximal rules" runset) are otherwise invisible, and a
 sibling passed via `--deck-file` without the globals it gates on silently
 runs zero rules (`coverage_unknown`, issue #1302).
@@ -1157,21 +1537,40 @@ sky130A_mr.drc   drc             beol, feol, floating_met, offgrid, seal*, sram_
 }
 ```
 
-- `kind` — `lydrc` (`*.lydrc`), `drc` (`*.drc`), or `helper` (`*.rb.drc`,
+- `kind` — `lydrc` (`*.lydrc`), `drc` (`*.drc`), `helper` (`*.rb.drc`,
   Ruby helper scripts that merely carry the `.drc` extension; listed but not
-  scanned, `globals: []`). Other files in the directory (e.g. Python drivers)
-  are not listed.
+  scanned, `globals: []`), or `lvs` (`*.lvs`, the directly-runnable LVS
+  runset). Other files in the directories (Python drivers, `*.lylvs`
+  wrappers, `rule_decks/` fragments) are not listed.
+- **LVS entries.** `decks[]` lists the DRC entries first, then one `kind:
+  "lvs"` entry per runset; `is_default` on an LVS entry marks the runset
+  `klt lvs --engine klayout-runset --pdk <variant>` runs, and is independent of
+  the DRC `is_default` (a variant can have an LVS default and no DRC one).
+  Exactly one entry carries it: it is the path the resolver returns, so an
+  alias symlink to that runset is listed but not flagged. A
+  caller that only wants DRC decks must filter on `kind`. `schema_version`
+  stays `1`: no existing field changed, and `kind` gained one member. LVS
+  globals are verdict-affecting (an unset `simplify`/`combine`/
+  `implicit_connect` yields a well-formed but wrong `mismatch`), so read the
+  defaults. The variables `klt lvs --engine klayout-runset` sets itself
+  (`input`, `schematic`, `report`, `top`, `topcell`) are not listed.
 - `globals` — name-sorted. `$input`, `$report` (supplied by `klt`) and
   `$top_cell` (read under `if $input`) are never listed, nor are Ruby's own
   globals. A global assigned under `if not defined? $x`, `... unless defined?
-  $x` or `||=` is `required_by_caller: false` with its literal `default`;
-  any other `$name` mentioned outside a comment is `required_by_caller: true`.
-  Literal `require`/`load` includes are followed.
+  $x` or `||=` is `required_by_caller: false` with its literal `default`; any
+  other `$name` mentioned outside a comment is `required_by_caller: true`.
+  **LVS entries only** also detect a global read through a deck-level
+  `<helper>?($x)` / `<helper>?($x, default: V)` call (default `false` / `V`;
+  a receiver-qualified call such as `File.exist?($f)` is not a helper) or as
+  `CONST = $x || '<literal>'`, matched on the code before any trailing `#`
+  comment. DRC entries keep reporting those globals as required. Literal
+  `require`/`load` includes are followed.
 - **This is a heuristic line scan, not a Ruby parser.** A missing entry is not
   proof a deck ignores a variable, and a defaulted global (e.g. `feol`
   defaulting to `"false"`) can still silently disable whole rule groups —
   read the defaults, not just the `required_by_caller` flag.
-- A variant with no `drc/` directory is a successful empty `decks` list.
+- A variant with neither a `drc/` nor an `lvs/` directory is a successful empty
+  `decks` list.
   Library: `klayout_tools.pdk.drc_decks(variant, root)`.
 
 ## `klt pdk corners`
@@ -1215,8 +1614,8 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
         { "family": "mos", "section": "ss", "skew": "skewed",
           "devices": [
             { "flavour": "03v3", "section": "ss", "skew": "skewed" },
-            { "flavour": "06v0", "section": "ss", "skew": "typical" },
-            { "flavour": "06v0_nvt", "section": "ss", "skew": "typical" }
+            { "flavour": "06v0", "section": "ss", "skew": "param" },
+            { "flavour": "06v0_nvt", "section": "ss", "skew": "param" }
           ] },
         { "family": "bjt", "section": "bjt_ss", "skew": "param" },
         { "family": "diode", "section": "diode_ss", "skew": "param" },
@@ -1310,22 +1709,57 @@ itself against a release (the spike's own open question) is not built here.
 
 Family-level skew is classified **per curated family**: a family reported
 `"skewed"` means *some* of its devices moved off the typical section for that
-corner — not that *every* device did. gf180mcu's own deck, for example, leaves
-its `nfet_06v0`/`pfet_06v0` MOSFET flavors bound to the same `_t`-suffixed
-(typical) model inside every corner while its `nfet_03v3`/`pfet_03v3` flavors
-do skew, both inside the single curated `mos` family.
+corner — not that *every* device did. gf180mcu's own deck, for example, keeps
+its `nfet_06v0`/`pfet_06v0` flavors' *include tokens* pointing at the same
+`_t`-suffixed (typical-named) sub-library inside every corner's section while
+its `nfet_03v3`/`pfet_03v3` flavors switch to `_s`/`_f`-suffixed sub-libraries,
+both inside the single curated `mos` family. The tokens alone, however, do not
+decide what a flavour's model actually receives: each corner section also
+overrides `.param` values those `_t` sub-libraries **consume**, so a flavour
+whose tokens are unchanged can still be process-skewed (measured on the real
+gf180mcuD deck, 2026-11-15: 20 of each section's 22 `.param` values differ
+from `typical`'s, and the `06v0`/`06v0_nvt` sub-libraries consume them —
+issue #5663).
 
 To resolve that finer question, gf180mcu's `mos` section entries carry an
 additive `devices` list (issue #3794) — one `{flavour, section, skew}` per
 device flavour (`03v3`, `06v0`, `06v0_nvt`, …, derived from the section's
-`.lib '<file>' <model>_<flavour>_<suffix>` include tokens), each classified
-against that flavour's own typical-corner include set (`"skewed"`/`"typical"`;
-`section`/`skew` are `null` for a flavour the typical corner has but the
-section does not). For gf180mcuD, `ff`/`ss`/`fs`/`sf` report `03v3` as
-`"skewed"` and `06v0`/`06v0_nvt` as `"typical"`. Family-level `skew` and
-`complete` keep their meaning; other families and sky130 carry no `devices`.
-`klt sim` surfaces the unmoved flavours as
-[`environment.corner_coverage`](sim.md#environmentcorner_coverage-issue-3794).
+`.lib '<file>' <model>_<flavour>_<suffix>` include tokens; tokens without a
+separable flavour — gf180mcuD's `fets_mm` mismatch lib, its `noise_corner`
+noise lib — are *not* device flavours and are not listed, issue #5663), each
+classified against that flavour's own typical-corner evidence:
+
+- `"skewed"` — the flavour's include tokens differ from its typical corner's
+  (token evidence always wins);
+- `"param"` — with identical tokens, a visible use of a differing parameter
+  in any referenced sub-library establishes skew. The scanner matches both
+  the include file and the named section to the deck it read. If some bodies
+  remain unresolved and none of the visible bodies consumes a differing
+  parameter, a matching parameter prefix (such as `nfet_06v0_vth0` for
+  `06v0`) also establishes skew.
+- `"typical"` — identical tokens and either no differing parameters or a
+  complete set of referenced bodies that consume none of those parameters.
+- `"unknown"` — parameters differ and the available bodies and parameter
+  prefixes leave the flavour undecided. Ambiguous parameter assignments
+  also give this result. `klt sim` lists these devices under
+  `environment.corner_coverage.unknown_devices`.
+- `null` — the typical corner ships the flavour but the section does not.
+
+For gf180mcuD, `ff`/`ss`/`fs`/`sf` report `03v3` as `"skewed"` and
+`06v0`/`06v0_nvt` as `"param"`. Family-level `skew` and `complete` keep their
+meaning; other families and sky130 carry no `devices`. `klt sim` surfaces the
+unmoved flavours as
+[`environment.corner_coverage`](sim.md#environmentcorner_coverage-issue-3794-unknown_devices-issue-5663).
+
+**Schema note (issue #5663):** `devices[].skew` grows from
+`"typical" | "skewed" | null` to also report `"param"` and `"unknown"`, and
+`"typical"` narrows: the same deck now yields `"param"` where it wrongly
+yielded `"typical"` (the old answer was factually wrong about the deck — the
+sub-libraries provably consume the differing `.param` values). Per
+`docs/json-contract.md`'s pre-1.0 caveat this is a bug fix plus an additive
+value with **no `schema_version` bump** — the field's documented purpose
+("which device flavours each corner actually skews") is unchanged — but a
+consumer pinning on `"typical"` will see different output for the same PDK.
 
 ## `klt pdk em-limits`
 
@@ -1529,7 +1963,7 @@ unavailable:
 ```
 
 This is the exact JSON shape `klt gen --list-pdk-pcells` emits (see
-[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells---pdk-pcell))
+[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell))
 — `pcell-check` is a thin `klt pdk` alias onto the same library function
 (`list_pdk_pcells`), not a second implementation. `pcell_lib_dir` is `null`
 with both `libraries`/`unavailable` empty, and exit `0`, for a PDK shipping
@@ -1929,17 +2363,72 @@ resolves at all — a variant shipping no `libs_ref` asset, or one whose
 libraries ship no `techlef/` directory at all, returns an empty
 `sources`/`layers`/`disagreements` result rather than raising.
 
+### Stream vs. tech-LEF dbu resolution (`resolve_output_dbu` vs. `resolve_pdk_dbu`, issue #5721)
+
+Two further library functions answer the database-unit question, and they are
+deliberately **two** functions, because a PDK can legitimately carry two
+different dbu answers:
+
+```python
+from klayout_tools.pdk import resolve_pdk_dbu
+from klayout_tools.pdk_output_dbu import required_stream_dbu, resolve_output_dbu
+
+info = find_pdk(variant="gf180mcuA")
+
+resolve_pdk_dbu(info)  # 0.0005 -- the tech LEF's DATABASE MICRONS 2000 truth
+resolve_output_dbu(info)  # 0.001  -- the dbu a *stream for* this PDK must be at
+required_stream_dbu(info)  # 0.001 for gf180mcu; None when the family declares none
+```
+
+- **`resolve_pdk_dbu(pdk_info)`** is the tech LEF's `DATABASE MICRONS` truth
+  — the finest value declared across the family-wide `libs.ref/*/techlef/`
+  set, or `None` (never an exception) when nothing readable declares one. It
+  is what a DEF *reader* must be configured with: a DEF's coordinates for
+  gf180mcu are in 1/2000 µm units, and re-interpreting them at another dbu
+  moves geometry. `klt place-and-route`'s DEF→GDS merge uses it, unchanged
+  by #5721.
+- **`resolve_output_dbu(pdk_info)`** is "what dbu a GDS/OASIS stream *for*
+  this PDK must be written at": the family's entry in
+  `_REQUIRED_STREAM_DBU_UM` when it declares one — **gf180mcu, the only
+  entry today: `0.001`**, because the family's native DRC runset enforces an
+  exact-equality `DBU` rule (`rule_decks/geom.rb`:
+  `extent.output('DBU', ...) if dbu != 0.001`) that rejects a 0.0005 stream
+  whole-cell — falling through to `resolve_pdk_dbu` for every family with no
+  declared requirement, and returning `None` exactly where `resolve_pdk_dbu`
+  would. `klt gen` writes at it (see
+  [`gen.md`](gen.md)'s "Output database unit (dbu)"), where the fall-through
+  reproduces the pre-#5721 stream byte-for-byte.
+- **`required_stream_dbu(pdk_info)`** is that answer's narrower half: only a
+  *declared* requirement, `None` with no fall-through. `klt gen-compose`
+  resolves its composed-dbu target with it, because compose's own fallback
+  when no requirement is declared is the *finest block's* dbu (issue #1514)
+  — falling through to the tech LEF there would silently replace that
+  refinement target for every family whose install ships a readable tech
+  LEF (see [`gen-compose.md`](gen-compose.md)'s "Reconciling mismatched
+  `dbu`s").
+
+Why the two disagree on gf180mcu and both are still kept: the tech LEF's
+`DATABASE MICRONS 2000` is LEF headroom nothing in the install uses (every
+GDS the gf180mcu install itself ships is at 0.001, and so is the runset's own
+rule), while its DEFs really are authored in 1/2000 µm units. Collapsing the
+answers into one function — e.g. reusing the curated deck's
+`get_nominal_dbu` — would make the next PDK's requirement unexpressible
+(that helper means "the dbu klt's deck transcribed thresholds against", and
+it raises for families whose packaged deck legitimately wants a finer dbu,
+e.g. asap7). Keep writing streams at `resolve_output_dbu` and reading DEFs
+at `resolve_pdk_dbu`.
+
 ## Exit codes and errors
 
 | Exit code | Meaning |
 | --------- | ------- |
 | `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0`; `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
-| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above). Actionable error on stderr; stdout empty. |
-| `2` | Usage error (bad `--format`, or `klt pdk` with no subcommand) — from argparse. |
+| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above) — **or** `asap7-models` could not publish a root whose every model matches its pin (a model could not be fetched, or the fetched bytes are not the pinned model; see "`klt pdk asap7-models`" above). Actionable error on stderr; stdout empty. |
+| `2` | Usage error (bad `--format`, `klt pdk` with no subcommand, or `asap7-models --from` with a URL base that is not `https://`, `http://` or `file://`) — from argparse, or the same code for the `--from` check. |
 | `3` | `cells --supply <volts>` ran fine, but no library is compatible with the stated supply (see "Compatibility verdict" above). |
 | `4` | `check` resolved an install, but one or more of its asset directories contain a dangling symlink (see "Dangling symlinks" above). |
 | `5` | `pcell-check` resolved an install, but one or more of its KLayout PyCell packages could not be imported here (see "`klt pdk pcell-check`" above). |
-| `6` | `find`/`check --expect-version` ran fine, but the installed PDK identity is a `mismatch` or `unknown` against the supplied value (see "Asserting a pin"). `check`'s `4` takes precedence. |
+| `6` | `find`/`check --expect-version` or `check --expect-bundle-sha256` ran fine, but the installed PDK identity (or the recorded bundle sha256) is a `mismatch` or `unknown` against the supplied value (see "Asserting a pin" / "Asserting a bundle"). `check`'s `4` takes precedence. |
 
 On a `find`/`env` failure the error names the search order tried and points at
 a concrete way to install a PDK, so a downstream tool never crashes deep in a
@@ -1979,6 +2468,17 @@ $ klt pdk find --pdk sky130A --format json | jq -r '.assets.ngspice'
 $ eval "$(klt pdk env --pdk sky130A)"
 $ echo "$PDK_ROOT $PDK"
 /usr/share/pdk sky130A
+
+# Pin the ASAP7 RVT/TT Verilog cell models for a gate-level run: fetch,
+# SHA-256-check and print the root that request.pdk.root takes
+$ klt pdk asap7-models | head -n 1
+root: /home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292
+$ klt pdk asap7-models --format json | jq -r .pdk
+{
+  "variant": "asap7",
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "cell_library": "asap7sc7p5t_rvt"
+}
 
 # Gate a block's decision record: does a 1.8V core-logic supply have a
 # matching standard-cell library on this PDK? (non-zero exit if not)

@@ -9,6 +9,7 @@ CI), not part of the `klt` CLI.
 scripts/
   README.md                    # this file
   deploy-site.sh                # build site/ (Vite + React) and deploy site/dist/ to Cloudflare Pages
+  assemble-asap7-pdk-root.py     # generate an audited ASAP7 descriptor root
   fetch-pdks.sh                  # pinned fetch of lambdapdk open PDK data into pdks/
   fetch-ihp-sg13g2.sh            # pinned fetch of IHP-Open-PDK into pdks/ so `klt pdk` resolves a real SG13G2 install (#522)
   fetch-ihp-sg13cmos5l.sh        # pinned, checksum-verified fetch of the IHP-Open-PDK ihp-sg13cmos5l/ subtree into pdks/ so `klt pdk` resolves a real sg13cmos5l install (#1929)
@@ -17,19 +18,24 @@ scripts/
   fetch-cell-netlists.sh         # pinned, checksum-verified fetch of real gallery-cell SPICE netlists/models
   fetch-sky130-liberty.sh        # pinned, checksum-verified fetch of the real sky130_fd_sc_hd liberty klt synthesize needs
   install-yosys.sh               # build + install a pinned, checksum-verified Yosys from source (CI provisioning)
+  install-xschem.sh              # install the fleet-pinned xschem from the 2AMLogic/xschem fork's public release asset, sha256-verified before unpack; self-contained for chip-CI copy (#6219)
   install-sv2v.sh                # install the pinned, checksum-verified sv2v release binary `klt synthesize`'s sv2v front end shells out to (CI provisioning, #5956)
   install-icarus-verilog.sh      # build + install a pinned, checksum-verified Icarus Verilog from source (CI provisioning)
   install-verilator.sh           # build + install a pinned, checksum-verified Verilator from source (CI provisioning)
   install-symbiyosys.sh          # install a pinned SymbiYosys (sby) + Bitwuzla backend for sequential equivalence checking (CI provisioning, #1312)
   install-magic.sh               # build + install a pinned, checksum-verified magic from source for the DRC/extract cross-validation oracle (#2014)
   fetch-magic-tech.sh            # generate the open_pdks magic decks (sky130A, gf180mcuC) that oracle runs against, from pinned open_pdks source (#2014)
+  fetch-librelane-corpora.sh     # pinned fetch of the LibreLane public test corpora into the gitignored .cache/librelane-corpora/ the suite skips without; pins in librelane-corpora-pins.env beside it (#8207)
   _install_common.sh             # shared fetch/checksum/build boilerplate sourced by the install-*.sh and fetch-*.sh scripts (#687, #5635)
   ci-apt-install.sh              # mirror-resilient `apt-get update && apt-get install` for CI's package steps
+  _ci_apt_mirror.sh              # apt-mirror selection (startup probe-and-rewrite, one mid-run switch) sourced by ci-apt-install.sh (#8869)
   bootstrap-auditor-python.sh    # pinned, checksum-verified uv + managed CPython + host-local .venv + `klt` startup smoke for a Python-less Linux audit host (#2829)
   release_prep.py                # mechanical release edits for release.yml (#4920)
   release_notes.py               # build the GitHub Release notes from a CHANGELOG section for publish.yml (#5861)
   check-release-lag.sh           # report how far main has drifted ahead of the latest tagged release (#1020)
   check_file_size_baseline.py    # per-file line-size ratchet vs the merge-base, with file-size-baseline.json (#2766)
+  check_changelog_fragments.py   # CI gate: every changelog.d/ fragment is a `- ` bullet carrying a `#<issue>` reference (#7619)
+  check_docs_fragments.py        # CI gate: every relative `[x](path.md#frag)` link under docs/ resolves to a heading slug or `<a id>`/`<a name>` anchor (#8629)
   native_source_fingerprint.py   # content fingerprint of a native crate's Rust sources; CI gates native-engine legs on it (#1889)
   install-openroad-docker.sh     # install an `openroad` Docker-wrapper onto $PATH (CI provisioning, #1328)
   place-and-route-smoke.sh       # synth -> place-and-route -> GDS -> `klt lvs` -> `klt drc` smoke pipeline (#1328)
@@ -41,7 +47,7 @@ scripts/
   mom_nec_reference.py           # standalone NEC2++ reference solve for `klt mom` S-parameter cross-validation (#895)
   design_agent_benchmark.py      # design-agent benchmark harness: task set x PDK, S4->S6->S10 slice scored with pass@k (#1719)
   design_agent_benchmark_interactive.py  # multi-turn, tool-using agent provider for the benchmark harness (imported by the above, #1739)
-  research/                      # measurement harnesses behind docs/design/ findings (FLUTE congestion #785, SDF annotate #962, klt erc runtime profile #2229)
+  research/                      # measurement harnesses behind docs/design/ findings (SDF annotate #962, klt erc runtime profile #2229)
   aws/build-remote-sim-ami.sh    # build/publish the remote-sim AMI (see docs/cli/sim.md)
 ```
 
@@ -82,6 +88,14 @@ what lands where.
 ```
 scripts/fetch-pdks.sh
 ```
+
+## `assemble-asap7-pdk-root.py`
+
+Builds an ASAP7 root from an initialized upstream checkout. It stages the
+physical views, checks and merges the selected Liberty files, and records
+source commits and file hashes. Run
+`uv run python scripts/assemble-asap7-pdk-root.py --asap7 "$ASAP7" -o "$ROOT"`.
+[Selection and output details](../docs/cli/pdk.md#assembling-an-asap7-root)
 
 ## `fetch-cell-netlists.sh`
 
@@ -145,6 +159,22 @@ upstream release's prebuilt, checksum-verified `sv2v-Linux.zip` binary
 ```
 scripts/install-sv2v.sh
 uv run pytest tests/test_synthesize_netlist_normalize.py -rs
+```
+
+## `install-xschem.sh`
+
+Credential-free install of the fleet's pinned xschem (issue #6219, fleet rule
+2am#7275): downloads the public release asset of the `2AMLogic/xschem` fork
+(`tools.xschem.release_repo` / `release_tag` / `asset` in
+`docker/eda-sim/pdk-versions.json`), checks it against `tools.xschem.sha256`
+**before** unpacking, and unpacks it as shipped at `/opt/eda/xschem` (via
+`sudo -n` when that is not writable): the build is not relocatable, so there is
+no other supported prefix. Self-contained so chip CI can copy the single file.
+See `docker/eda-sim/README.md` for the full route.
+
+```
+scripts/install-xschem.sh [--force]
+uv run pytest tests/test_xschem_release_asset.py
 ```
 
 ## `install-icarus-verilog.sh` / `install-verilator.sh`
@@ -469,16 +499,20 @@ neither are docs, binary fixtures, or generated reports (not source
 extensions). Counting is physical lines: blank and comment lines count,
 a final line without a trailing newline counts, an empty file is 0 lines.
 The hard limit is 500 lines. Files at or under it carry no baseline entry.
-An existing oversized file can carry forward its trusted entry if
-that value still covers the file, so concurrent shrinks can merge without
-ledger edits. You can also record the exact candidate size, including
-when re-seeding a lagging entry. A permitted rename must be proven by
-`git diff -M`, stay within the source's measured comparison size, and
-record the exact destination size.
+An existing oversized file records either its exact candidate size
+(including when re-seeding a lagging entry, #4748) or any inexact
+ceiling that still covers the file and is at or below the trusted
+entry. A ceiling carried forward verbatim is the upper bound of that
+range, so concurrent shrinks merge without ledger edits, and a PR that
+tightens a ceiling still lands when a sibling shrink merges underneath
+it (#8287). A permitted rename must be proven by `git diff -M`, stay
+within the source's measured comparison size, and record the exact
+destination size.
 
 **What fails** (exit 1). Oversized files fail if they lack trusted
 permission, exceed their measured comparison size, or lack a proposed
-entry. An edited entry must match the current size. Entries for deleted
+entry. An edited entry must match the current size unless it is a
+covering ceiling at or below the trusted entry. Entries for deleted
 files and files that are now at or below the hard limit must be removed.
 Vendor pins must match the candidate bytes and pass the policy below.
 Missing or malformed input, an unresolvable comparison revision, or a
@@ -520,11 +554,17 @@ python scripts/check_file_size_baseline.py --comparison-rev "$(git merge-base HE
 ```
 
 To explicitly regenerate the proposed baseline, use `--update-baseline`.
-It records exact candidate sizes and carries forward vendor pins whose
-bytes still match. Run check mode afterward to validate the result.
+It carries forward vendor pins whose bytes still match, keeps a recorded
+entry whose ceiling still covers the measured file (so a shrinking PR
+leaves the ledger byte-identical and cannot conflict with main, #7414),
+and records exact sizes only for new or grown paths. Do not edit a
+ledger entry just because a file shrank. On a ledger conflict in a
+long-lived PR, take main's version of the line, then validate:
 
 ```
 python scripts/check_file_size_baseline.py --update-baseline
+python scripts/check_file_size_baseline.py \
+  --comparison-rev "$(git merge-base HEAD origin/main)"
 ```
 
 CI (`.github/workflows/ci.yml`, `lint` job) compares PRs against the
@@ -583,3 +623,70 @@ followed; a name bound more than once in a scope is not resolved for
 `alias._x` access; internal `from x import *` is rejected outright.
 `import-linter` 2.15 was evaluated and rejected: it models module-to-module
 edges only and cannot allow `_a` but forbid `_b` from the same module.
+
+## `check_changelog_fragments.py`
+
+CI gate (issue #7619) for the format `changelog.d/README.md` documents.
+`release_prep.py prepare` copies each pending fragment into `CHANGELOG.md`
+verbatim, so a bare paragraph or a bullet with no issue number would be
+released untraceable; this checks the shape at PR time instead. Pure stdlib,
+reads only `changelog.d/`, and runs as a non-`continue-on-error` step of the
+`lint` job ("Changelog fragment shape").
+
+```
+python scripts/check_changelog_fragments.py            # check changelog.d/
+python scripts/check_changelog_fragments.py --dir DIR  # check another directory
+```
+
+A fragment passes when its first non-blank line starts with `- ` **and** its
+text contains a `#<digits>` reference (`(#1234)`, `(issue #1234)`,
+`org/repo#1234`). A date is not required -- only 6 of the 1465 released
+bullets carry one, and the release heading already dates the section. It does
+not check that the number equals the filename's, or the shape of later
+bullets. Files in scope mirror `release_prep`: `*.md`, minus `README.md`,
+non-files and empty / whitespace-only files.
+
+Exit `0` clean, `1` offending fragments (each named on stderr with the
+reason), `2` the directory is missing. Fix a failure by editing the named
+fragment; the message suggests the `(#N)` taken from its filename.
+
+## `check_docs_fragments.py`
+
+CI gate (issue #8629) for relative cross-reference links under `docs/`. GitHub
+renders `[x](cli/sim.md#whole-run-batch-summary)` as a normal link even when no
+such fragment exists -- it just does not scroll -- so a reworded heading, an
+appended `(issue #N)`, or a deleted `<a id="...">` anchor breaks every link to
+it without any CI signal. This resolves each fragment at PR time. Pure stdlib,
+offline, ~1 s over all of `docs/`, and runs as a non-`continue-on-error` step
+of the `lint` job ("Docs cross-reference fragments").
+
+```
+python scripts/check_docs_fragments.py            # check docs/
+python scripts/check_docs_fragments.py --dir DIR  # check another directory
+```
+
+For every relative inline link carrying a `#fragment` whose target is a `.md`
+file (the same file, a sibling, or a file outside `DIR` such as
+`../../pdks/README.md#...`), the target must exist and the fragment must be
+
+- a **heading slug**, computed as GitHub does: inline-code text kept literally
+  (so `<run_id>` and `_LV` inside backticks survive), tags / links / emphasis
+  stripped elsewhere, lowercased, everything but letters, digits, `_`, `-` and
+  spaces removed, spaces turned into `-`, and a repeated heading suffixed `-1`,
+  `-2`, ...; or
+- an explicit `<a id="...">` / `<a name="...">` anchor (single or double
+  quoted).
+
+Links, headings and anchors inside fenced code blocks, inline code spans and
+HTML comments are ignored, as are external URLs, non-`.md` targets
+(`code.py#L10`) and links with no fragment. Reference-style definitions,
+setext (underlined) headings and headings inside block quotes are not
+recognised; none occur under `docs/`.
+
+Exit `0` clean, `1` broken links (each printed to stderr as
+`file:line: target: reason`, sorted by file then line; the reason is
+`missing target file` or `unresolved fragment`), `2` the directory is missing.
+
+To fix a failure, update the link to the target's current slug -- or, when the
+link should survive heading edits, pin the target with an explicit anchor,
+the way `docs/cli/sim.md` does: `- <a id="my-anchor"></a>**Bold lead.** ...`.

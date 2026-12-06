@@ -21,8 +21,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from . import _option_scale
 from . import _spice_number as spice_number
-from .pdk_models import GEOMETRY_STYLE_BARE_UM
+from .pdk_models import GEOMETRY_STYLE_BARE_UM, format_um, format_um2
 
 if TYPE_CHECKING:
     from .pdk_models import DeviceLookup
@@ -38,7 +39,8 @@ def _parse_um2(
     """Parse a SPICE area literal to square micrometres, with the same
     bare-literal convention as :func:`_parse_um` (a suffixed/exponent literal
     is SI m^2; a bare one is already um^2 under a ``BARE_UM`` deck such as
-    sky130's ``.option scale=1.0u``)."""
+    sky130's ``.option scale=1.0u``). A ``.option scale=<s>`` the netlist
+    declares scales every literal by ``s^2`` (issue #9069)."""
     from .netlist_normalize import NormalizeError
 
     match = spice_number.NUMBER_RE.match(raw_value.strip())
@@ -49,7 +51,8 @@ def _parse_um2(
         )
     mantissa_text, raw_suffix = match.group(1), match.group(2)
     mantissa = float(mantissa_text)
-    if not raw_suffix and "e" not in mantissa_text.lower():
+    option_scale = _option_scale.current()
+    if not raw_suffix and "e" not in mantissa_text.lower() and option_scale is None:
         if geometry_style is None:
             raise NormalizeError(
                 f"device '{device}': parameter '{param}' value '{raw_value}' "
@@ -60,7 +63,8 @@ def _parse_um2(
             )
         if geometry_style == GEOMETRY_STYLE_BARE_UM:
             return mantissa
-    return mantissa * spice_number.suffix_scale(raw_suffix) * 1e12
+    scale = option_scale or 1.0
+    return mantissa * spice_number.suffix_scale(raw_suffix) * scale * scale * 1e12
 
 
 def convert_diode_card(
@@ -99,12 +103,9 @@ def convert_diode_card(
     """
     from .netlist_normalize import (
         NormalizeError,
-        _format_um,
-        _format_um2,
         _parse_um,
         _reject_multiplicity,
-        _require_both,
-        _resolve_geometry_dimension,
+        _resolve_call_geometry,
     )
 
     if len(nodes) != 2:
@@ -114,32 +115,16 @@ def convert_diode_card(
             f"({' '.join(nodes) or '<none>'})"
         )
     _reject_multiplicity(instance, subckt_name, params)
-    has_length_param = lookup.length_param is not None and lookup.length_param in params
-    has_width_param = lookup.width_param is not None and lookup.width_param in params
-    if has_length_param or has_width_param:
-        l_um = _resolve_geometry_dimension(
-            instance,
-            lookup.length_param,
-            params,
-            has_length_param,
-            lookup.fixed_length_um,
-            geometry_style=geometry_style,
-        )
-        w_um = _resolve_geometry_dimension(
-            instance,
-            lookup.width_param,
-            params,
-            has_width_param,
-            lookup.fixed_width_um,
-            geometry_style=geometry_style,
-        )
-        _require_both(instance, subckt_name, lookup, l_um is not None, w_um is not None)
-        assert l_um is not None and w_um is not None  # _require_both raised otherwise
+    resolved = _resolve_call_geometry(
+        instance, subckt_name, lookup, params, geometry_style=geometry_style
+    )
+    if resolved is not None:
+        l_um, w_um = resolved
         area_um2 = l_um * w_um
         perimeter_um = 2.0 * (l_um + w_um)
         return (
             f"{instance} {' '.join(nodes)} {lookup.device_class}"
-            f" A={_format_um2(area_um2)} P={_format_um(perimeter_um)}"
+            f" A={format_um2(area_um2)} P={format_um(perimeter_um)}"
         )
     extra = ""
     if "area" in params:
@@ -149,11 +134,11 @@ def convert_diode_card(
             param="area",
             geometry_style=geometry_style,
         )
-        extra += f" A={_format_um2(area_um2)}"
+        extra += f" A={format_um2(area_um2)}"
     perim = params.get("perim", params.get("pj"))
     if perim is not None:
         perim_um = _parse_um(
             perim, device=instance, param="perim", geometry_style=geometry_style
         )
-        extra += f" P={_format_um(perim_um)}"
+        extra += f" P={format_um(perim_um)}"
     return f"{instance} {' '.join(nodes)} {lookup.device_class}{extra}"

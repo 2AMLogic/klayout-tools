@@ -19,10 +19,12 @@ error cases.
 from __future__ import annotations
 
 import os
+from functools import partial
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.layout_plan_execute import (
     LayoutPlanExecuteError,
     execute_layout_plan_document,
@@ -30,19 +32,10 @@ from klayout_tools.layout_plan_execute import (
     partial_success,
 )
 
-
-def _make_install(root, variant):
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -199,10 +192,7 @@ def test_execute_reports_unmapped_netlist_net_as_partial_success(tmp_path, pdk_r
 def test_execute_reports_same_facing_pins_as_unrouted_partial_success(
     tmp_path, pdk_root
 ):
-    # All three sources tied to one common net: mos_array's `S` port faces
-    # the same direction on every unit in a row, so a same-facing multi-pin
-    # bundle is a genuine, deterministic routing failure (not a connectivity
-    # derivation bug) -- `unrouted_nets[]` reports it, not an exception.
+    # `routing.nets` pins this net's plane: no #6920 climb (#1655).
     netlist = """
 .subckt gate_rail VBIAS D1 D2 D3
 M1 D1 VBIAS VSS VSS nfet L=0.28U W=0.42U
@@ -211,6 +201,7 @@ M3 D3 VBIAS VSS VSS nfet L=0.28U W=0.42U
 .ends
 """
     request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    request["routing"]["nets"] = {"VSS": {"layer_role": "metal"}}
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
     assert "VSS" in response["unrouted_nets"]
@@ -269,14 +260,16 @@ def _same_facing_drain_request(tmp_path, pdk_root, p_orientation=None) -> dict:
     }
 
 
-def test_execute_same_facing_drain_net_is_unrouted_without_orientation(
+def test_execute_same_facing_drain_net_routes_via_plane_climb_without_orientation(
     tmp_path, pdk_root
 ):
+    # Same-facing drains now route via #6920's plane climb by default.
     request = _same_facing_drain_request(tmp_path, pdk_root)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
-    assert "VOUT" in response["unrouted_nets"]
-    assert partial_success(response) is True
+    assert response["unrouted_nets"] == []
+    nets_by_name = {net["net"]: net for net in response["nets"]}
+    assert nets_by_name["VOUT"]["routed"] is True
 
 
 def test_execute_group_orientation_reaches_compose_and_routes_same_facing_drain_net(
@@ -350,19 +343,19 @@ def _bjt_bus_request(tmp_path, pdk_root, routing: dict) -> dict:
     }
 
 
-def test_execute_self_net_crossing_leg_is_unrouted_without_cross_block_layer_role(
+def test_execute_self_net_crossing_leg_routes_via_the_automatic_climb(
     tmp_path, pdk_root
 ):
+    # #1502's fixture: the climb (#6912) lifts the #433 self-net class, so
+    # default routing succeeds (same-plane pins: self_net_climb tests).
     request = _bjt_bus_request(
         tmp_path, pdk_root, {"layer_role": "metal", "width_um": 0.17}
     )
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
-
-    assert "EBUS" in response["unrouted_nets"]
-    assert partial_success(response) is True
-    assert exit_code_for(response) == 3
+    assert response["unrouted_nets"] == []
     nets_by_name = {net["net"]: net for net in response["nets"]}
-    assert nets_by_name["EBUS"]["routed"] is False
+    assert nets_by_name["EBUS"]["routed"] is True
+    assert all(leg["routed"] for leg in nets_by_name["EBUS"]["legs"])
 
 
 def test_execute_cross_block_layer_role_routes_the_self_net_crossing_leg(
@@ -785,7 +778,7 @@ def test_diff_pair_zero_netlist_w_falls_back_to_generator_default(tmp_path, pdk_
 
     group = response["device_groups"][0]
     assert "w_um" not in group["resolved_params"]
-    assert not any("splits" in warning for warning in response["warnings"])
+    assert not any("auto-divided" in warning for warning in response["warnings"])
 
 
 # ---------------------------------------------------------------------------

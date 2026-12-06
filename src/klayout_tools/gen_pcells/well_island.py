@@ -18,10 +18,15 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_metal_label_present,
+    declare_ring_gap_contact_enclosure,
     declare_tap_and_well_layers,
+    declare_well_present,
 )
+from ._ring_frame_params import declare_ring_frame_params
+from ._ring_shapes import _draw_ring_shapes
 
 
 def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
@@ -41,14 +46,12 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
         _insert_boxes,
-        _insert_implant_ring,
-        _insert_ring,
-        _ring_layout,
         _well_box_um,
         _well_island_label_point,
     )
+    from klayout_tools.gen_ring_layout import standalone_ring_layout
 
-    class _WellIslandPCell(kdb.PCellDeclarationHelper):
+    class _WellIslandPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Named-net, isolated well/tap island (issue #1421).
 
         ``guard_ring``'s geometry -- the same tap ring + local-metal ring +
@@ -81,72 +84,27 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_well_island_isolation`.
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        metal_label_layer: kdb.LayerInfo
+        metal_label_present: bool
+        metal_layer: kdb.LayerInfo
+        net: str
+        tap_layer: kdb.LayerInfo
+        well_layer: kdb.LayerInfo
+        well_margin_resolved_um: float
+        well_present: bool
+        well_tap_implant_layer: kdb.LayerInfo
+        well_tap_implant_present: bool
 
         def __init__(self) -> None:
             super().__init__()
-            self.param(
-                "inner_width_um",
-                self.TypeDouble,
-                "Width of the enclosed inner area (um)",
-                default=3.0,
-            )
-            self.param(
-                "inner_height_um",
-                self.TypeDouble,
-                "Height of the enclosed inner area (um)",
-                default=3.0,
-            )
-            self.param(
-                "ring_width_um",
-                self.TypeDouble,
-                "Tap ring thickness (um)",
-                default=0.42,
-            )
-            self.param(
-                "contacts_per_side",
-                self.TypeInt,
-                "Tap contacts evenly spaced along each ring side -- applied "
-                "uniformly to all four sides unless overridden per-axis by "
-                "contacts_per_side_ns/contacts_per_side_ew",
-                default=4,
-            )
-            self.param(
-                "contacts_per_side_ns",
-                self.TypeInt,
-                "Tap contacts on the N/S (top/bottom) sides, spaced along "
-                "inner_width_um -- 0 (default) inherits contacts_per_side",
-                default=0,
-            )
-            self.param(
-                "contacts_per_side_ew",
-                self.TypeInt,
-                "Tap contacts on the E/W (left/right) sides, spaced along "
-                "inner_height_um -- 0 (default) inherits contacts_per_side",
-                default=0,
-            )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the tap ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_frame_params(
+                self, inner_area_adj="enclosed", ring_noun="tap ring"
             )
             self.param(
                 "net",
@@ -194,13 +152,7 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_metal_label_present(self)
-            self.param(
-                "well_present",
-                self.TypeBoolean,
-                "Whether well_layer is a real layer for the resolved PDK",
-                default=False,
-                hidden=True,
-            )
+            declare_well_present(self)
             self.param(
                 "well_tap_implant_layer",
                 self.TypeLayer,
@@ -235,6 +187,7 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=WELL_ENCLOSURE_MARGIN_UM,
                 hidden=True,
             )
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return f"well_island({self.net or 'unnamed'})"
@@ -244,62 +197,28 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_tap = self.layout.layer(self.tap_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            contacts_ns = self.contacts_per_side_ns or self.contacts_per_side
-            contacts_ew = self.contacts_per_side_ew or self.contacts_per_side
-            info = _ring_layout(
-                self.inner_width_um,
-                self.inner_height_um,
-                self.ring_width_um,
-                (contacts_ns, contacts_ew),
-                self.ring_gap_side,
-                self.ring_gap_um,
-                self.ring_gap_offset_um,
-            )
-            gap_box = info["gap"]["box_um"] if info["gap"] is not None else None
-            _insert_ring(
-                self.cell,
+            info = standalone_ring_layout(self, dbu)
+            _draw_ring_shapes(
+                self,
                 li_tap,
-                dbu,
-                info["outer_box_um"],
-                info["inner_box_um"],
-                gap_box,
-                self.mfg_grid_um,
-            )
-            _insert_ring(
-                self.cell,
                 li_metal,
+                li_contact,
                 dbu,
-                info["outer_box_um"],
-                info["inner_box_um"],
-                gap_box,
-                self.mfg_grid_um,
+                info,
+                implant_layer=self.well_tap_implant_layer
+                if self.well_tap_implant_present
+                else None,
             )
-            _insert_boxes(self.cell, li_contact, dbu, info["contact_boxes_um"])
-            if self.well_tap_implant_present:
-                # Tracks the tap ring, extended `ring_implant_margin_um` past
-                # every one of its edges (issue #2369's NP.5b/PP.5b
-                # extension-beyond-COMP fix to the originally coincident
-                # implant) -- still a ring, never a blanket over the enclosed
-                # area, which would re-dope whatever a caller later places
-                # inside the island (see the `well_tap_implant` role's own
-                # comment in `_PDK_ROLE_LAYERS`).
-                _insert_implant_ring(
-                    self.cell,
-                    self.layout.layer(self.well_tap_implant_layer),
-                    dbu,
-                    info["outer_box_um"],
-                    info["inner_box_um"],
-                    gap_box,
-                    info["gap"]["side"] if info["gap"] is not None else None,
-                    self.ring_implant_margin_um,
-                    self.mfg_grid_um,
-                )
             if self.well_present:
                 _insert_boxes(
                     self.cell,
                     self.layout.layer(self.well_layer),
                     dbu,
-                    [_well_box_um(info, self.well_margin_resolved_um)],
+                    [
+                        _well_box_um(
+                            info, self.well_margin_resolved_um, self.mfg_grid_um, dbu
+                        )
+                    ],
                 )
             if self.net and self.metal_label_present:
                 anchor = _well_island_label_point(info)

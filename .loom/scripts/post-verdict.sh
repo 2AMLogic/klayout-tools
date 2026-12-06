@@ -41,6 +41,13 @@
 # lacks its label (#10605). Companion labels a verdict ADDS (loom:ci-failure,
 # loom:merge-conflict on a changes-requested) stay with the caller.
 #
+# READ-AFTER-WRITE LAG (#15992): right after the post, a re-read of the PR's
+# comments can succeed and still not list the new comment. `verdict-reconcile`
+# re-reads with a bounded backoff for it; if it is still not listed, this
+# script exits 8 saying the verdict IS posted and naming the two verdict verbs
+# to run a little later — never a re-run of this command, whose dedupe read
+# would be just as blind and would post a duplicate verdict comment.
+#
 # What this script deliberately does NOT do: decide FRESH/STALE/
 # UNVERIFIABLE — that reasoning, and the marker FORMAT it depends on, stays
 # single-sourced in verdict-staleness-guard.sh; this script's job is only to
@@ -57,12 +64,14 @@
 # because they all post through this one script — first runs
 # `check-review-feedback.sh`, which ingests the PR's formal reviews
 # (`pulls/{n}/reviews`, fully paginated) and inline review threads
-# (`pulls/{n}/comments` + GraphQL `reviewThreads`). If anything is outstanding
-# — or if the read did not complete — the approval comment is REFUSED (exit 3)
-# unless the caller supplies `--reviews-reconciled TEXT` explaining which
-# findings were fixed, superseded, or remain blocking. That text, and the
-# gate's own counts, are appended to the posted comment, so a reconciliation is
-# always auditable on the forge rather than asserted in a transcript.
+# (`pulls/{n}/comments` + GraphQL `reviewThreads`). If anything is outstanding,
+# the approval comment is REFUSED (exit 3) unless the caller supplies
+# `--reviews-reconciled TEXT` explaining which findings were fixed, superseded,
+# or remain blocking. That text, and the gate's own counts, are appended to the
+# posted comment, so a reconciliation is always auditable on the forge rather
+# than asserted in a transcript. If the read did not complete — gate state
+# UNKNOWN, whatever the cause — the approval is refused outright and NO text
+# dispositions it (#15781; see "EVERY UNKNOWN IS NON-DISPOSITIONABLE" below).
 #
 # This is the mechanism half of #7647: reading `pulls/reviews` before approving
 # stops being something an agent must remember (kicad-tools#5369 approved a PR
@@ -76,6 +85,26 @@
 # failing closed on it would stall every approval on every host until someone
 # resynced — so it degrades to the pre-#7647 behaviour with a loud stderr
 # warning and a `state=gate-unavailable` reconciliation marker on the comment.
+#
+# WALL-CLOCK BOUND (#13927): every forge read the gate makes runs under a hard
+# budget (LOOM_FORGE_REVIEW_READ_TIMEOUT, default 60s; 0 disables) — on a
+# loaded multi-sweep host a fraction of `gh` invocations block indefinitely
+# rather than erroring, and an unbounded read inside a command substitution
+# wedged this script (and the Judge behind it) forever.
+#
+# EVERY UNKNOWN IS NON-DISPOSITIONABLE (#13927, #15781): a gate state of
+# UNKNOWN — a wall-clock timeout, a failed or truncated read, an exit code
+# that disagrees with the printed state, a missing dependency, any cause — is
+# a review state nobody read, so there are no findings to disposition.
+# `--reviews-reconciled` CANNOT clear it, however long the text: retry the
+# verdict, or park the PR.
+#
+# The direct `gh api` calls this script itself makes — the final head compare
+# (#10485) and the loom:pr-withdrawal DELETE (#10581) — run under the same
+# budget (#14169): on expiry they fall to their existing unreadable/failed
+# paths (the exit-5 approval refusal; the NOT-withdrawn announcement) after a
+# stderr line names the timed-out read. An approval that cannot confirm the
+# head is refused, never posted.
 #
 # EXACT-HEAD ALL-CI GATE (#10485)
 #
@@ -108,8 +137,12 @@
 #
 #   --reviews-reconciled TEXT   Explicit disposition of the outstanding formal
 #       reviews / inline threads that check-review-feedback.sh reported. Must
-#       cite every blocking review id it named. Ignored for
-#       `changes-requested` (the gate only guards approvals).
+#       cite every blocking review id it named, and it never clears an UNKNOWN
+#       gate state (#15781: nothing was read, so there is nothing to
+#       disposition). On `changes-requested` the
+#       gate does not run, so the text is not checked; it is appended to the
+#       posted comment as a "Review reconciliation" note (#14392) rather than
+#       silently dropped.
 #
 #   --overrules-prior TEXT   Approvals only: why each point of a changes-requested
 #       verdict at this SAME head no longer blocks (at least 40 chars). Without
@@ -146,7 +179,10 @@
 #   1 - the `gh pr comment` call failed
 #   2 - invalid arguments (bad PR number, verdict token, or SHA; missing body,
 #       or one forge verdict-body-check refuses: empty, -, @-, @path, too short)
-#   3 - approval refused by the formal-review reconciliation gate (#7647)
+#   3 - approval refused by the formal-review reconciliation gate (#7647),
+#       including ANY gate state UNKNOWN — a read that TIMED OUT (#13927) or
+#       that failed, truncated or mismatched for any other reason (#15781):
+#       retry or park; --reviews-reconciled cannot clear an UNKNOWN
 #   5 - approval refused, CI not settled or unverifiable on <sha> (#10485):
 #       pending, head moved, reader error/absent. Post nothing approving,
 #       leave loom:review-requested, retry on a later pass.
@@ -293,6 +329,27 @@ esac
 # path in judge.md posts through this script, gating here covers the fast paths
 # too, without each of them having to opt in.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+# --- Wall-clock bound for the DIRECT forge reads below (#14169) -------------
+# The #13927 budget already bounds every read check-review-feedback.sh and
+# forge-helpers.sh make, but the final head compare (#10485) and the
+# loom:pr-withdrawal DELETE (#10581) below call `gh api` directly, outside
+# that library — the unbounded read that wedged this script for 11 minutes
+# (#14169). bounded_run is therefore sourced HERE, at top level:
+# forge-helpers.sh (which would bring it in) is only sourced further down, at
+# the post, and its two earlier appearances are inside $(...) subshells.
+# Budget: the shared LOOM_FORGE_REVIEW_READ_TIMEOUT (default 60s; 0 =
+# unbounded, the documented disable), re-resolved per call.
+source "$SCRIPT_DIR/lib/bounded-run.sh"
+_bounded_gh_run() {
+  local _secs="${LOOM_FORGE_REVIEW_READ_TIMEOUT:-60}"
+  if [[ "$_secs" == "0" ]] || ! declare -F bounded_run >/dev/null 2>&1; then
+    "$@"
+    return $?
+  fi
+  bounded_run "$_secs" "$@"
+}
+
 REVIEW_GATE="$SCRIPT_DIR/check-review-feedback.sh"
 RECONCILIATION_MARKER=""
 RECONCILIATION_NOTE=""
@@ -346,6 +403,7 @@ if [[ "$VERDICT" == "approved" && "${GATE_SKIPPED:-false}" != "true" ]]; then
   GATE_BLOCKING_IDS="$(gate_field REVIEW_BLOCKING_IDS)"
   GATE_INLINE_BLOCKING_IDS="$(gate_field INLINE_BLOCKING_IDS)"
   GATE_FINDINGS_FILE="$(gate_field REVIEW_FEEDBACK_FINDINGS_FILE)"
+  GATE_TIMED_OUT="$(gate_field REVIEW_FEEDBACK_TIMED_OUT)"
   # Formal-review ids and unresolved-inline-thread ids are both "things a
   # BLOCKING/NEEDS_RECONCILIATION disposition must cite" — an inline-thread-only
   # block must not be waved through with a citation that only ever names formal
@@ -360,11 +418,48 @@ if [[ "$VERDICT" == "approved" && "${GATE_SKIPPED:-false}" != "true" ]]; then
   # the common case and worked only when the PR had problems (#7783).
   GATE_ALL_BLOCKING_IDS="${_gate_all_ids[*]+${_gate_all_ids[*]}}"
 
+  # EVERY UNKNOWN is non-dispositionable (#13927, #15781): nothing was read,
+  # so there are no findings to disposition — `--reviews-reconciled` must NOT
+  # be able to wave it through the way it can a read that completed with
+  # outstanding findings. That holds for a wall-clock timeout and for every
+  # other cause alike (a failed read, truncated pagination, an exit code that
+  # disagrees with the printed state, a missing dependency): an UNKNOWN
+  # reports no blocking ids, so the citation check below would have nothing to
+  # demand and any 40-character sentence would carry an approval over a review
+  # state nobody read. The Judge retries or parks the PR; it never asserts
+  # anything about an unread review state.
+  if [[ "$GATE_TIMED_OUT" == "1" || "$GATE_STATE" == "UNKNOWN" ]]; then
+    if [[ "$GATE_TIMED_OUT" == "1" ]]; then
+      {
+        echo "post-verdict.sh: REFUSING to post an approval — the review-feedback read TIMED OUT (#13927): the gate's forge reads did not complete within their wall-clock budget."
+        printf '%s\n' "$GATE_OUT" | sed 's/^/  /'
+        echo
+        echo "Nothing was posted. Retry the verdict once host load subsides (the wedge is transient),"
+        echo "or park the PR rather than blocking on it. --reviews-reconciled cannot disposition a read"
+        echo "that never completed. If timeouts persist, raise LOOM_FORGE_REVIEW_READ_TIMEOUT (default 60s)."
+      } >&2
+    else
+      {
+        echo "post-verdict.sh: REFUSING to post an approval — the review-feedback gate state is UNKNOWN (#7647): the read did not complete, so the review state was not established."
+        printf '%s\n' "$GATE_OUT" | sed 's/^/  /'
+        if [[ -n "$GATE_FINDINGS_FILE" && -r "$GATE_FINDINGS_FILE" ]]; then
+          sed 's/^/  /' "$GATE_FINDINGS_FILE"
+        fi
+        echo
+        echo "Nothing was posted. Retry the verdict once the read completes, or park the PR"
+        echo "rather than blocking on it. --reviews-reconciled cannot disposition a review"
+        echo "state that was not read (#15781)."
+      } >&2
+    fi
+    exit 3
+  fi
+
   if [[ "$GATE_STATE" == "CLEAR" ]]; then
     RECONCILIATION_MARKER="<!-- loom:review-reconciliation state=clear reviews=${GATE_REVIEWS:-0} blocking_current=0 blocking_older=0 inline_unresolved=0 source=${GATE_SOURCE:-none} reconciled=n/a -->"
   else
-    # Something is outstanding, or the read did not complete. Either way this
-    # is NOT evidence of "no blockers" — refuse unless the caller dispositions
+    # Something a COMPLETED read found is outstanding (BLOCKING or
+    # NEEDS_RECONCILIATION — an incomplete read was refused above). This is
+    # NOT evidence of "no blockers" — refuse unless the caller dispositions
     # it explicitly.
     if [[ -z "$RECONCILED" ]]; then
       {
@@ -419,6 +514,24 @@ if [[ "$VERDICT" == "approved" && "${GATE_SKIPPED:-false}" != "true" ]]; then
 
 $RECONCILED"
   fi
+elif [[ -n "$RECONCILED" ]]; then
+  # changes-requested (#14392): no review-feedback gate runs for this verdict, but
+  # a re-review still needs its per-finding disposition on the forge. Append the
+  # caller's text as a note instead of accepting the flag and dropping it. No
+  # loom:review-reconciliation marker: that marker records a gate result and
+  # nothing was gated here. This branch is also reached by an approval whose gate
+  # was skipped (check-review-feedback.sh missing): say so rather than claiming
+  # that no gate runs for the verdict.
+  if [[ "$VERDICT" == "approved" ]]; then
+    NOT_GATED_REASON="check-review-feedback.sh was unavailable — see the gate-unavailable marker and warning above"
+  else
+    NOT_GATED_REASON="no gate runs for a changes-requested verdict"
+  fi
+  RECONCILIATION_NOTE="---
+
+**Review reconciliation (#14392)** — disposition of earlier findings, supplied by the reviewer (not gate-checked: $NOT_GATED_REASON):
+
+$RECONCILED"
 fi
 
 # --- Exact-head all-CI gate (#10485) ---------------------------------------
@@ -454,7 +567,7 @@ if [[ "$VERDICT" == "approved" ]]; then
   PENDING_NEXT="Nothing was posted. Do NOT add loom:pr: release your claim, leave loom:review-requested, and re-evaluate once CI settles on this head."
   case "$CI_TOKEN" in
     LOOM-CHECKS-GREEN|LOOM-CHECKS-NONE) [[ -n "$CI_SHA" && "$CI_SHA" == "$SHA"* ]] || ci_refuse "checks were read for ${CI_SHA:-an unknown head}, not the reviewed head $SHA" "$PENDING_NEXT" 5 ;;
-    LOOM-CHECKS-RED) ci_refuse "a check on $SHA is failing (required or not — an all-CI policy refuses both)" "Nothing was posted. Follow judge.md \"When CI Fails\" / judge-ci-red.md (finished run, named test, flake route) before any changes-requested (loom:ci-failure); if the only failure is an external approval-required workflow, point at the operator rather than the Doctor." 6 ;;
+    LOOM-CHECKS-RED) ci_refuse "a check on $SHA is failing (required or not — an all-CI policy refuses both)" "Nothing was posted. Follow judge.md \"When CI Fails\" / judge-ci-red.md (readable job log, named test, flake route) before any changes-requested (loom:ci-failure); if the only failure is an external approval-required workflow, point at the operator rather than the Doctor." 6 ;;
     LOOM-CHECKS-TIMEOUT|LOOM-CHECKS-NO-RUN) ci_refuse "checks on $SHA are pending (or empty while contexts are required; NO-RUN = no Actions run at all, likely a skip-CI marker, #11389)" "$PENDING_NEXT" 5 ;;
     LOOM-CHECKS-HEAD-MOVED) ci_refuse "the PR head moved during inspection" "$PENDING_NEXT" 5 ;;
     LOOM-CHECKS-ERROR) ci_refuse "the checks could not be read" "$PENDING_NEXT" 5 ;;
@@ -545,7 +658,14 @@ fi
 # Final compare (#10485): the head must still be the reviewed one right before
 # the write; an unreadable head is a refusal, never a pass.
 if [[ "$VERDICT" == "approved" ]]; then
-  FINAL_HEAD="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null)" || FINAL_HEAD=""
+  HEAD_RC=0
+  FINAL_HEAD="$(_bounded_gh_run gh api "repos/$REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null)" || HEAD_RC=$?
+  if [[ "$HEAD_RC" -eq 124 ]]; then
+    echo "post-verdict.sh: the final head read (gh api repos/$REPO/pulls/$PR --jq .head.sha) timed out after ${LOOM_FORGE_REVIEW_READ_TIMEOUT:-60}s (LOOM_FORGE_REVIEW_READ_TIMEOUT, #14169) — treating the head as unreadable." >&2
+    FINAL_HEAD=""
+  elif [[ "$HEAD_RC" -ne 0 ]]; then
+    FINAL_HEAD=""
+  fi
   if [[ -z "$FINAL_HEAD" || "$FINAL_HEAD" != "$SHA"* ]]; then
     echo "post-verdict.sh: REFUSING to post an approval — PR head is ${FINAL_HEAD:-unreadable}, not the reviewed $SHA (moved or unreadable between the CI read and the post, #10485). Nothing was posted; re-review the new head." >&2
     exit 5
@@ -565,12 +685,48 @@ source "$SCRIPT_DIR/lib/forge-helpers.sh"
 # an approval on a red head.
 if [[ -n "$MISSING_VERBS" ]]; then
   if [[ "$VERDICT" == "approved" ]]; then
-    LEGACY_LABELS=(--add-label loom:pr --remove-label loom:review-requested --remove-label loom:reviewing)
+    LEGACY_ADD=(loom:pr)
+    LEGACY_REMOVE=(loom:review-requested loom:reviewing)
   else
-    LEGACY_LABELS=(--add-label loom:changes-requested --remove-label loom:pr --remove-label loom:review-requested --remove-label loom:reviewing)
+    LEGACY_ADD=(loom:changes-requested)
+    LEGACY_REMOVE=(loom:pr loom:review-requested loom:reviewing)
   fi
+  LEGACY_LABELS=()
+  for l in "${LEGACY_ADD[@]}"; do LEGACY_LABELS+=(--add-label "$l"); done
+  for l in "${LEGACY_REMOVE[@]}"; do LEGACY_LABELS+=(--remove-label "$l"); done
   forge_gh_comment_rl_safe "$REPO" "$PR" "$FULL_BODY" 1 || exit 1
-  forge_gh_perm_safe pr edit "$PR" --repo "$REPO" "${LEGACY_LABELS[@]}" >/dev/null && exit 0
+  if forge_gh_perm_safe pr edit "$PR" --repo "$REPO" "${LEGACY_LABELS[@]}" >/dev/null; then
+    # #15185: the edit's exit 0 is not evidence the transition held — a
+    # removal lost inside gh's own sequencing leaves the verdict label beside
+    # loom:review-requested, which re-dispatches Judge onto a reviewed PR.
+    # Read the labels back and check both sides; the unique verify= component
+    # keeps any URL-keyed cache layer from answering for the forge. An
+    # unreadable label set is an unverified transition, never a pass.
+    VL_RC=0
+    VL_NAMES="$(_bounded_gh_run gh api "repos/$REPO/issues/$PR/labels?per_page=100&verify=$RANDOM-$RANDOM-$$" --jq '.[].name' 2>/dev/null)" || VL_RC=$?
+    if [[ "$VL_RC" -eq 0 ]]; then
+      VL_OK=1
+      for l in "${LEGACY_ADD[@]}"; do
+        if ! grep -Fxq "$l" <<<"$VL_NAMES"; then
+          echo "post-verdict.sh: after the $VERDICT verdict on PR #$PR, label $l is missing." >&2
+          VL_OK=0
+        fi
+      done
+      for l in "${LEGACY_REMOVE[@]}"; do
+        if grep -Fxq "$l" <<<"$VL_NAMES"; then
+          echo "post-verdict.sh: after the $VERDICT verdict on PR #$PR, label $l is still present." >&2
+          VL_OK=0
+        fi
+      done
+      if [[ "$VL_OK" -eq 1 ]]; then
+        exit 0
+      fi
+    else
+      echo "post-verdict.sh: the labels of PR #$PR could not be read back to verify the $VERDICT label transition." >&2
+    fi
+    echo "post-verdict.sh: the $VERDICT verdict on PR #$PR is posted, but its label transition did not verify. Repair: gh pr edit $PR --repo $REPO ${LEGACY_LABELS[*]}" >&2
+    exit 8
+  fi
   echo "post-verdict.sh: the $VERDICT verdict on PR #$PR is posted, but its label transition did not complete. Repair: gh pr edit $PR --repo $REPO ${LEGACY_LABELS[*]}" >&2
   exit 8
 fi
@@ -612,12 +768,41 @@ superseded_approval() {
   echo "post-verdict.sh: the approval on PR #$PR was SUPERSEDED by a concurrent changes-requested verdict at the same head; it does not stand: $1" >&2
   exit 7
 }
+# #15992: the reconcile re-read SUCCEEDED and did not list this caller's own
+# verdict comment, even after the verb's bounded re-reads — the forge's
+# read-after-write lag (a listing read right after the post can still come
+# back without it). The comment IS on the forge, so re-running this command is
+# exactly wrong: inside the lag its dedupe read is just as blind, returns
+# PROCEED, and posts a second identical verdict (PR #14046 got two). The
+# remedy is the verdict verbs alone, once the lag clears: the reconcile first
+# (it withdraws a duplicate, or reports a superseding verdict), and the labels
+# only when it exits 0. $1 = the verb's answer, $2 = what became of the approval.
+own_verdict_not_visible() {
+  printf 'post-verdict.sh: the %s verdict on PR #%s IS POSTED (comment nonce %s) — do NOT post it again. A re-read of the PR'"'"'s comments succeeded but did not list it yet (#15992, read-after-write lag on the forge): %s\n' "$VERDICT" "$PR" "$NONCE" "${1:0:300}" >&2
+  echo "$2. Do NOT re-run this command now: inside the lag its dedupe read is just as blind and would post a duplicate verdict comment. Wait ~2 min, then run only these (the labels only when the reconcile exits 0):" >&2
+  printf '  loom-daemon forge verdict-reconcile %s --repo %s --verdict %s --sha %s --seen-opposite %s --seen-same-max-id %s --nonce %s &&\n  loom-daemon forge verdict-labels %s --repo %s --verdict %s%s\n' "$PR" "$REPO" "$VERDICT" "$SHA" "$SEEN_OPP" "$SEEN_SAME" "$NONCE" "$PR" "$REPO" "$VERDICT" "${VL_SHA_ARGS[*]+ --sha $SHA}" >&2
+}
+# #16004: the forge's read-after-write lag (#15992) that CLEARED inside the verb's
+# bounded re-reads — the re-read listed this caller's own verdict comment only on
+# read N ≥ 2. The verb's answer is then a plain STABLE / PREVAILS plus a
+# ` listed-after=N` suffix, so without this line the lag would leave no trace in
+# the transcript and OWN_VISIBILITY_* would stay sized from one incident.
+# $1 = the verb's answer, $2 = which reconcile gave it. Prints nothing without
+# the suffix, and never changes the outcome: the verdict proceeds as before.
+listed_after_lag() {
+  [[ "$1" =~ listed-after=([0-9]+) ]] || return 0
+  echo "post-verdict.sh: the $VERDICT verdict comment on PR #$PR was listed only on read ${BASH_REMATCH[1]} of the $2 reconcile (read-after-write lag on the forge, #16004)" >&2
+}
 SEEN_OPP=0 SEEN_SAME=0; [[ "$VG_OUT" =~ seen-opposite=([0-9]+) ]] && SEEN_OPP="${BASH_REMATCH[1]}"; [[ "$VG_OUT" =~ seen-same-max-id=([0-9]+) ]] && SEEN_SAME="${BASH_REMATCH[1]}"
 RC_RC=0; RC_OUT="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge verdict-reconcile "$PR" --repo "$REPO" --verdict "$VERDICT" --sha "$SHA" --seen-opposite "$SEEN_OPP" --seen-same-max-id "$SEEN_SAME" --nonce "$NONCE" 2>&1)" || RC_RC=$?
 case "$RC_RC:$RC_OUT" in
-  "0:LOOM-VERDICT-RECONCILE STABLE"*|"0:LOOM-VERDICT-RECONCILE PREVAILS"*) ;; # PREVAILS: our labels below win over a rival approval's
+  "0:LOOM-VERDICT-RECONCILE STABLE"*|"0:LOOM-VERDICT-RECONCILE PREVAILS"*) listed_after_lag "$RC_OUT" "post-write" ;; # PREVAILS: our labels below win over a rival approval's
   "12:LOOM-VERDICT-RECONCILE DUPLICATE"*) echo "post-verdict.sh: an identical $VERDICT verdict landed first on PR #$PR at $SHA; this duplicate comment was withdrawn and no labels were touched (#10581): $RC_OUT" >&2; exit 0 ;;
   "11:LOOM-VERDICT-RECONCILE SUPERSEDED"*) superseded_approval "$RC_OUT" ;;
+  # Same UNREAD family as a failed read below, but the comment IS posted: never advise re-running this command for it (#15992).
+  "1:LOOM-VERDICT-RECONCILE UNREAD OWN-NOT-VISIBLE"*)
+     if [[ "$VERDICT" == "approved" ]]; then own_verdict_not_visible "$RC_OUT" "The approval is NOT live (no loom:pr applied)"; exit 8; fi
+     own_verdict_not_visible "$RC_OUT" "Its changes-requested label is applied below (the safe side); the cross-host arbitration itself is still pending" ;; # changes-requested: labels below, the safe side
   *) printf 'post-verdict.sh: %s verdict on PR #%s posted, but the cross-host reconcile was unconfirmed (#10581): %s\n' "$VERDICT" "$PR" "${RC_OUT:0:300}" >&2
      [[ "$VERDICT" == "approved" ]] && { echo "The approval is NOT live (no loom:pr applied). Re-run this command; the gate dedupes the comment and retries the arbitration." >&2; exit 8; } ;; # changes-requested: labels below, the safe side
 esac
@@ -631,11 +816,24 @@ VL_OUT="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge verdict-labels "$PR" --repo "$
 if [[ "$VERDICT" == "approved" ]]; then
   RC2_RC=0; RC2_OUT="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge verdict-reconcile "$PR" --repo "$REPO" --verdict "$VERDICT" --sha "$SHA" --seen-opposite "$SEEN_OPP" --seen-same-max-id "$SEEN_SAME" --nonce "$NONCE" 2>&1)" || RC2_RC=$?
   case "$RC2_RC:$RC2_OUT" in
-    "0:LOOM-VERDICT-RECONCILE STABLE"*|"12:LOOM-VERDICT-RECONCILE DUPLICATE"*) ;;
+    "0:LOOM-VERDICT-RECONCILE STABLE"*|"12:LOOM-VERDICT-RECONCILE DUPLICATE"*) listed_after_lag "$RC2_OUT" "post-label" ;;
     "11:LOOM-VERDICT-RECONCILE SUPERSEDED"*) superseded_approval "$RC2_OUT" ;;
     *) WITHDRAWN="loom:pr was withdrawn; the approval is NOT live"
-       gh api -X DELETE "repos/$REPO/issues/$PR/labels/loom%3Apr" >/dev/null 2>&1 || WITHDRAWN="loom:pr could NOT be withdrawn (the DELETE failed), so the unconfirmed approval may still be actionable. Remove it now: gh pr edit $PR --repo $REPO --remove-label loom:pr"
-       echo "post-verdict.sh: the approval on PR #$PR was posted and labelled, but the post-label re-arbitration was unconfirmed (#10581): ${RC2_OUT:0:300}. $WITHDRAWN. Re-run this command." >&2; exit 8 ;;
+       DEL_RC=0
+       _bounded_gh_run gh api -X DELETE "repos/$REPO/issues/$PR/labels/loom%3Apr" >/dev/null 2>&1 || DEL_RC=$?
+       if [[ "$DEL_RC" -eq 124 ]]; then
+         echo "post-verdict.sh: the loom:pr label withdrawal (gh api -X DELETE repos/$REPO/issues/$PR/labels/loom%3Apr) timed out after ${LOOM_FORGE_REVIEW_READ_TIMEOUT:-60}s (LOOM_FORGE_REVIEW_READ_TIMEOUT, #14169)." >&2
+       fi
+       if [[ "$DEL_RC" -ne 0 ]]; then
+         WITHDRAWN="loom:pr could NOT be withdrawn (the DELETE failed), so the unconfirmed approval may still be actionable. Remove it now: gh pr edit $PR --repo $REPO --remove-label loom:pr"
+       fi
+       if [[ "$RC2_OUT" == "LOOM-VERDICT-RECONCILE UNREAD OWN-NOT-VISIBLE"* ]]; then
+         # #15992: the approval comment IS posted (this re-read succeeded without listing it), so the remedy is the verdict verbs later — never this command again.
+         own_verdict_not_visible "$RC2_OUT" "$WITHDRAWN"
+       else
+         echo "post-verdict.sh: the approval on PR #$PR was posted and labelled, but the post-label re-arbitration was unconfirmed (#10581): ${RC2_OUT:0:300}. $WITHDRAWN. Re-run this command." >&2
+       fi
+       exit 8 ;;
   esac
 fi
 

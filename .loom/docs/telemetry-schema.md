@@ -181,7 +181,7 @@ cycle) is added only when loom-ui's error tracking shows it is needed.
 |---|---|---|
 | [`sweep.outcome`](#sweepoutcome) | log, native + OTLP | `sweep_registry/outcome_journal.rs`, `observability/collector.rs`, `sweep_registry/prless_retry/durable.rs`, `observability/backfill.rs` |
 | [`sweep.started`](#sweepstarted) / [`sweep.phase`](#sweepphase) / [`sweep.completed`](#sweepcompleted) / [`sweep.identity`](#sweepidentity) | log, native + OTLP | `observability/collector.rs` (+ `collector/identity.rs`), `observability/queue.rs`, `observability/shutdown.rs`, `observability/backfill.rs`; `sweep.started` carries the dispatch facts (`model`, `effort`, `effort_source`, `model_source`, `runtime`, `attempt_index`, `trigger`, `previous_sweep_id`, #11280; `dispatch_origin`, #11444) from `sweep_registry/start_facts.rs` |
-| Phase spans (`trace.span`: `loom.phase`, `loom.role_attempt`) | span, OTLP only | `observability/lifecycle.rs` → `observability/otlp/traces.rs`; see [`tracing.md`](tracing.md#owned-lifecycle-instrumentation). A role tick's `loom.role_attempt` root also carries `loom.role_draw.pick`, `.attempt`, `.table_attempt`, `.layer` and optional `.model` when a `roleDraw` table decided the tick (`observability/lifecycle/role_draw.rs`, [role-draw.md](role-draw.md)); it also carries `loom.runtime`, `loom.engine` and, for a session-container run, `loom.session.container` and `loom.session.image_digest` (`observability/lifecycle/role_runtime.rs`, [observability.md](observability.md)) |
+| Phase spans (`trace.span`: `loom.phase`, `loom.role_attempt`) | span, OTLP only | `observability/lifecycle.rs` → `observability/otlp/traces.rs`; see [`tracing.md`](tracing.md#owned-lifecycle-instrumentation). A role tick's `loom.role_attempt` root also carries `loom.role_draw.pick`, `.attempt`, `.table_attempt`, `.layer` and optional `.model` when a `roleDraw` table decided the tick (`observability/lifecycle/role_draw.rs`, [role-draw.md](role-draw.md)); it also carries `loom.runtime`, `loom.engine` and, for a session-container run, `loom.session.container` and `loom.session.image_digest` (`observability/lifecycle/role_runtime.rs`, [observability.md](observability.md)). A step-dispatched attempt (`loom.timing_source=terminal_observed`) carries the step's `loom.result` and the launch's `loom.runtime` / `loom.engine` on both spans when the step's end was observed (#14407), and `exit_unobserved` with no runtime when it was not (kill, orphan recovery, host loss, roll-stopped, no observed status and no outcome line) |
 | [`pick.decision`](#pickdecision) | log, OTLP only | `observability/pick_decision.rs` (from `role_tick_telemetry.rs` and `work_finder/tick_summary.rs`) |
 | `loom.queue.issues`, `loom.queue.listing_failed_repos`, `loom.queue.listing_incomplete_repos`, `loom.queue.seen` ([`metric.points`](#metricpoints)) | metric | `observability/ops/queue.rs` |
 | `loom.queue.oldest_wait`, `loom.queue.starved[.by_reason]`, `loom.queue.dispatch_wait[.samples]` ([`metric.points`](#metricpoints)) | metric | `observability/ops/dwell.rs` |
@@ -191,13 +191,14 @@ cycle) is added only when loom-ui's error tracking shows it is needed.
 | [`host.status`](#hoststatus) | gauges, OTLP only | `host_status.rs` (sampler), `observability/collector.rs`, `observability/otlp/mapping/host_status.rs` |
 | [`checkout.freshness`](#checkoutfreshness) | log, OTLP only | `fleet_sync/checkout_ff` pass → `observability/otlp/mapping/checkout_freshness.rs` |
 | [`checkout.external_change`](#checkoutexternal_change) | log, OTLP only | `fleet_sync/checkout_ff/external_change.rs` |
+| [`checkout.fast_forward`](#checkoutfast_forward) | log, OTLP only | `fleet_sync/checkout_ff` pass → `observability/otlp/mapping/checkout_fast_forward.rs` |
 | [`roster.change`](#rosterchange) | log, OTLP only | `fleet_sync/roster_clone.rs` |
 | [`daemon.run_state_request`](#daemonrun_state_request--who-asked-the-daemon-to-pause-drain-stop-or-restart) | log, OTLP only | `ipc.rs` (`handle_client` run-state verbs), `observability/run_state_request.rs` |
-| [`completion.narrated`](#completionnarrated--a-public-feed-completion-the-narration-sink-built) | log, OTLP only | `safehouse/completion_runtime.rs` (`emit_narration_record`, from `build_and_narrate_completion`) |
+| [`completion.narrated`](#completionnarrated--a-public-feed-completion-the-narration-sink-built) | log, OTLP only | *none: no longer emitted since #13946; the kind stays defined* |
 | [`write_scope.refused`](#write_scoperefused--a-daemon-pass-write-the-9548-gate-refused) | log, OTLP only | `write_scope.rs` (`gate()` and the per-call checks, `emit_refused`) |
 | [`merge_queue.event`](#merge_queueevent--a-merge-queue-record-exported-to-otlp) | log, OTLP only | `forge_merge_queue/events.rs` (`FileEventSink::record`, after the JSONL append) |
 | [`merge.authorization.evaluated`](#mergeauthorizationevaluated--one-merge-group-authorization-evaluation) | log, OTLP only | `forge_merge_queue/group_run.rs` (`run_group_check`) |
-| [`hold.transition`](#holdtransition--a-hold-label-applied-to-or-removed-from-a-pr) | log, OTLP only | `park_record/apply.rs` (`journal_hold_add`), `cli/park_record.rs` (`released`), drained by `observability/hold_transition.rs` |
+| [`hold.transition`](#holdtransition--a-hold-label-applied-to-or-removed-from-a-pr) | log, OTLP only | `park_record/apply.rs` (`journal_hold_add`), `cli/park_record.rs` (`released`), `cli/pr_lease.rs` (`no_change_hold`, #15967), drained by `observability/hold_transition.rs` |
 | [`merge.lane_wait`](#mergelane_wait--a-merge-step-held-behind-another-prs-merge) | log, OTLP only | `step_dispatch/driver.rs` (after `shape_pool`), `observability/lane_wait.rs` |
 | [`champion.run`](#championrun--what-one-champion-merge-or-hold-reevaluate-run-decided) | log, OTLP only | `observability/step_verdict.rs` (`emit_drain`), `observability/champion_run.rs` |
 | [`merge.queue.observed`](#mergequeueobserved--the-merge-queue-as-an-existing-read-saw-it) | log, OTLP only | `forge_merge_queue/group_github.rs` (`GroupForge::groups`) |
@@ -255,6 +256,7 @@ join's owner has agreed to. No `schema_version` bump is needed for a new key.
 | base SHA | `loom.base_sha` | sweep root | Full 40-hex tip of `origin/HEAD` (else `origin/main`) at dispatch |
 | build version | `loom.daemon.version` | every span | `CARGO_PKG_VERSION` of the binary that created the span |
 | build commit | `loom.daemon.revision` | every span | Full git SHA of that binary; `loom.daemon.tree_state` says whether it was clean |
+| prompt modifier | `loom.prompt_modifier` | every provenance-stamped span, so `loom.dispatch.step`, `loom.role_attempt` and `loom.runtime.usage` | The registered modifier a single-step run was launched under (`LOOM_PROMPT_MODIFIER`, #15017). **Absent when none is set**, so an unmodified run is unchanged; also folded into `loom.hyperparams.digest`. See [runtime-adapters](runtime-adapters.md) |
 | host | `host.id` / `host.name` / `service.instance.id` | OTLP `Resource`, not a span attribute | One value per exporting host; see [Envelope](#envelope) |
 | role | `loom.role` | phase/role spans, role-tick root | |
 
@@ -314,7 +316,7 @@ A sweep began work on an issue.
 ```json
 {
   "kind": "sweep.started",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "public",
   "issue": 4703,
   "sweep_id": "sweep-issue-4703-0",
@@ -457,7 +459,7 @@ A sweep advanced to a new lifecycle phase (mirrors `sweep.issue.{N}.phase`).
 ```json
 {
   "kind": "sweep.phase",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "public",
   "issue": 4703,
   "sweep_id": "sweep-issue-4703-0",
@@ -499,7 +501,7 @@ paired `sweep.outcome`).
 ```json
 {
   "kind": "sweep.completed",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "public",
   "issue": 4703,
   "sweep_id": "sweep-issue-4703-0",
@@ -532,37 +534,44 @@ work reaching the public feed", read `loom.feed.completions` (#12152), whose
 
 #### Per-model token usage (Issue #6384)
 
-`tokens_by_model` is an **additive, optional** array — omitted entirely
-(never an empty array, never a fabricated `0`) when no attributable
-transcript was found for this sweep. Each row is a
-`(model, speed, service_tier)` bucket with raw, **not cost-weighted** input
-(`input` = `input_tokens` + `cache_read_input_tokens` +
-`cache_creation_input_tokens`; `cache_read`/`cache_write_5m`/
-`cache_write_1h` further split the cache portion) and output token counts —
-the same shape and same underlying aggregation
-(`crate::transcript_tokens::sum_sweep_tokens_by_model`) the safehouse
-`completion-v1` envelope's own `tokens_by_model` field already carries, so
-the two paths report identical per-sweep token data. This closes the gap
-where a dashboard-sourced backfill (reconstructing completions from
-`sweep.completed` + GitHub when the safehouse→egress path is down) had no
-token data to fall back on.
+Query `sweep.completed` or its paired [`sweep.outcome`](#sweepoutcome) for a
+sweep's per-model token counts. Both records carry the same optional
+`tokens_by_model` array. If the runtime's usage source yields no rows
+attributable to the sweep, both records omit the field. For example, an
+OpenCode sweep reads its session database, while a Claude sweep reads its
+transcripts.
 
-Populated on the backfill/local-journal export path
-(`observability::backfill::synthesize_completed`, copied verbatim from the
-paired `sweep.outcome` record's own `tokens_by_model` — see below) **and**, since
-Issue #9440, on the live event-bus path too: `collector::terminal_records` stays
-a pure, I/O-free mapping and a post-pass (`collector::attach_outcome_usage`)
-performs one usage read per terminal event off the reactor thread, applying it to
-both records of the `sweep.completed` / `sweep.outcome` pair so the two can never
-disagree. Before #9440 that path hard-coded both this field and
-`sweep.outcome`'s `tokens_in`/`tokens_out` absent — see
-"`tokens_status`" below for the measurement hole that produced.
+Each row groups raw token counts by `(model, speed, service_tier)`. It
+records `input`, `cache_read`, `cache_write_5m`, `cache_write_1h` and
+`output` separately.
+
+On the live event bus, `collector::attach_outcome_usage` reads usage once per
+terminal event and copies the optional breakdown to both records (#9440).
+Before #9440 the live collector omitted the breakdown and the outcome's
+`tokens_in` and `tokens_out`. On journal backfill,
+`observability::backfill::synthesize_completed` copies `tokens_by_model`
+from `sweep.outcome` into `sweep.completed`, preserving its absence as well.
+Adding the field to `sweep.completed` in #6384 let dashboards recover token
+counts from telemetry when the Safehouse egress path was down.
 
 This field is purely additive — a `schema_version` bump is unnecessary (see
 "`schema_version` semantics" above). Like `pr_number`/`tokens_in`/
 `tokens_out`, it is workload detail about a private repo and is not added to
 the public (unauthenticated, private-repo) redaction allowlist
 (`loom-ui:src/redaction.ts`) by this change.
+
+**Historical Safehouse records.** Until #13946 retired the narration sink,
+a merged PR also reached the fleet feed as a `completion-v1` envelope.
+Its metadata could include `runtime`, `provider` and `profile`. Its optional
+`tokens_by_model` field used the same row format as telemetry. Safehouse ran a
+separate lookup, so an older envelope could omit the breakdown even when
+telemetry recorded usage. This happened when the lookup was disabled with
+`LOOM_SAFEHOUSE_TRANSCRIPT_TOKENS=0` or timed out. A merge now reaches the
+room only as a `chat` line,
+`merged ✓ owner/repo#N · <title> · <url>`, which names the merged PR by
+repository, number, optional title (dropped when the PR has none) and URL
+and carries no token usage
+([`safehouse.md` → What gets reported](safehouse.md#what-gets-reported)).
 
 ### `sweep.outcome`
 
@@ -601,7 +610,7 @@ is `#[serde(default)]`); the fix is at the emitters, not the readers.
 ```json
 {
   "kind": "sweep.outcome",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "public",
   "issue": 4703,
   "sweep_id": "sweep-issue-4703-0",
@@ -609,11 +618,11 @@ is `#[serde(default)]`); the fix is at the emitters, not the readers.
   "effort": "high",
   "config": { "runtime": "claude", "arm": "B" },
   "phase_durations": [
-    { "phase": "curator", "duration_sec": 12, "attempt": 1, "tokens_in": 4200, "tokens_out": 510 },
-    { "phase": "builder", "duration_sec": 340, "attempt": 1, "tokens_in": 38000, "tokens_out": 4900 },
-    { "phase": "judge", "duration_sec": 60, "attempt": 1, "tokens_in": 3100, "tokens_out": 400 },
-    { "phase": "doctor", "duration_sec": 45, "attempt": 1, "tokens_in": 1800, "tokens_out": 200 },
-    { "phase": "judge", "duration_sec": 20, "attempt": 2 }
+    { "phase": "curator", "duration_sec": 12, "attempt": 1, "tokens_in": 4200, "tokens_out": 510, "effort": "high" },
+    { "phase": "builder", "duration_sec": 340, "attempt": 1, "tokens_in": 38000, "tokens_out": 4900, "effort": "high" },
+    { "phase": "judge", "duration_sec": 60, "attempt": 1, "tokens_in": 3100, "tokens_out": 400, "effort": "high" },
+    { "phase": "doctor", "duration_sec": 45, "attempt": 1, "tokens_in": 1800, "tokens_out": 200, "effort": "high" },
+    { "phase": "judge", "duration_sec": 20, "attempt": 2, "effort": "high" }
   ],
   "total_duration_sec": 512,
   "result": "success",
@@ -673,25 +682,21 @@ are omitted when empty/unset.
 captured without a schema bump. `disposition` (Issue #9441) is the one recent
 addition that is **never** omitted — see its own section below.
 
-`tokens_by_model` (Issue #6384) is the same per-model breakdown documented
-under `sweep.completed` above — the same aggregation
-(`crate::transcript_tokens::sum_sweep_tokens_by_model`), computed here with
-the sweep's real start/completion instant
-(`sweep_registry::outcome_journal::append_outcome_telemetry_journal`), and
-the source `sweep.completed`'s own copy is taken from.
+The outcome journal computes `tokens_by_model` from the runtime's usage
+source over the sweep's start and completion times. See
+[Per-model token usage](#per-model-token-usage-issue-6384) for the row format
+and how the paired records receive the same breakdown.
 
 #### Work-output fields (Issue #5357)
 
-Four **independently optional** fields, each omitted (never coerced to `0`)
-when unavailable — a sweep with no PR carries no LOC pair; a sweep whose
-Claude Code transcripts were pruned/rotated before capture carries no token
-pair. The two pairs are unrelated to each other, so a record can carry
-either, both, or neither.
+The four fields are **independently optional**. A sweep without a PR omits
+the line counts. A Claude sweep whose transcripts were pruned before capture
+omits the token counts. A record can carry either pair, both or neither.
 
 | Field | Source | Notes |
 |---|---|---|
-| `tokens_in` | Sum of `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` across the sweep's own Claude Code transcripts (parent session + every subagent). | **Raw**, not cost-weighted — this record already carries `model`, so a consumer applies whatever per-model pricing table it wants without a backfill when that table changes. |
-| `tokens_out` | Sum of `output_tokens` across the same transcripts. | Kept separate from `tokens_in` — input and output tokens price very differently per model, so a cost-weighted total needs both counts plus `model`, not one pre-mixed number. |
+| `tokens_in` | Sum of `input`, `cache_read`, `cache_write_5m` and `cache_write_1h` across the sweep's per-model usage rows. | **Raw**, not cost-weighted — this record already carries `model`, so a consumer applies whatever per-model pricing table it wants without a backfill when that table changes. |
+| `tokens_out` | Sum of `output` across the same rows. | Kept separate from `tokens_in` — input and output tokens price very differently per model, so a cost-weighted total needs both counts plus `model`, not one pre-mixed number. |
 | `lines_added` | `git diff --numstat` between the worktree's `HEAD` and its mainline merge base, summed. | **Local only — never a forge API call.** Sampled opportunistically while the worktree is still live (so a `--merge`-mode sweep's own synchronous post-merge worktree cleanup, which can complete before the daemon ever observes the sweep's process exit, does not erase it), with a live-probe fallback at outcome-write time for a sweep that died before any sampling tick. |
 | `lines_deleted` | Same `git diff --numstat`, deletions side. | Kept as a separate field from `lines_added` (not a net) — a large refactor that adds and deletes a similar line count is not "no work done". |
 
@@ -713,6 +718,7 @@ attempt's own cost as well as its duration:
 | `tokens_in` | integer | This attempt's input-side tokens, on exactly `tokens_in`'s axis (uncached input + cache reads + cache writes). |
 | `tokens_out` | integer | This attempt's output-side tokens, on `tokens_out`'s axis. Always present or absent together with `tokens_in`. |
 | `tokens_by_model` | array | The same attempt's usage grouped by `(model, speed, service_tier)` — the per-phase counterpart of the record-level `tokens_by_model`, which is what makes a phase priceable when the Doctor ladder ran it on a different model than the Builder. Same presence contract as `tokens_in`. |
+| `effort` | string | The reasoning effort this attempt's launch ran at (Issue #14242) — the per-phase counterpart of the record-level `effort`. A sweep session's phases all inherit the session-default effort (the in-session Task tool exposes no effort parameter, so no phase can run at anything else); a step sweep's single phase is its role's own resolved effort. Stamped from the launch, never re-derived from dispatch-time config. Omitted — never `default` — when unknown: a pre-#14242 record, or one whose entry could name no effort at all. |
 
 **Why per phase.** The record-level totals cannot separate *clean-landing cost*
 (curator + builder + the **first** judge) from *rework cost* (Doctor and
@@ -756,7 +762,8 @@ chunks straddle a phase boundary is counted once, in the phase it started in,
 which is what keeps the sum from exceeding the total.
 
 **The same numbers reach OTLP.** `loom.phase_durations`' nested entries carry
-`attempt`/`tokens_in`/`tokens_out` (same absent-not-zero discipline), and the
+`attempt`/`tokens_in`/`tokens_out` (same absent-not-zero discipline) and, since
+#14242, the phase's `effort` when it was stamped, and the
 remainder is exported beside the totals as `loom.tokens_unattributed_in` /
 `loom.tokens_unattributed_out`, so an OTLP consumer can check the same
 invariant. The per-phase `tokens_by_model` breakdown is deliberately **not**
@@ -816,7 +823,7 @@ Two deliberate non-classifications:
   very often burned tokens first. Calling that a zero would re-introduce the
   undercount in the one shape where the spend is real and interesting.
 - **A read is never unbounded.** Every reader behind
-  `usage_source::sweep_tokens_by_model` is window-filtered, because a per-issue
+  `usage_source::sweep_tokens_by_window` is window-filtered, because a per-issue
   transcript directory accumulates *every* dispatch of that issue. A sweep whose
   registry entry is already gone reconstructs its window from the measured
   `total_duration_sec` (the terminal transition is happening now, so the sweep
@@ -840,7 +847,7 @@ by `sweep_id`, or could not be answered at all.
 |---|---|---|---|
 | `failure_class` | string | The paired `sweep_outcomes::OutcomeRecord`'s own classification for the same terminal transition: `death_class` when the pre-flight classifier derived one (`preflight-token-selection-failed`, `preflight-no-cli-start`, …), otherwise `crash_classification` (`account-exhausted:model-credits-exhausted`, `no-usable-account`, …). | Copied at emit time in the same function that writes the sibling record — never a post-hoc joiner. Lets a consumer separate real build failures from sub-60s spawn deaths from this journal alone. The sibling record still carries both classifier fields separately; this is the single most canonical label, not a replacement. When nothing classified the transition it is omitted on a success, and on a reported `failure` it is `unclassified:no-class` (#11854) — a `failure` never goes out without one. |
 | `no_phase_cause` | object `{ "exit": string, "last_step": string, "reason": string }` | Issue #10642. Present **only** when `failure_class` is the synthesized `unclassified:no-phase-signal`. `exit` is the orchestrator's exit code as a decimal string, or `none_observed`; `last_step` is the last checkpoint phase (`curator`…`merge`, else `other`), or — with none — `cli_started` / `pre_cli` from this dispatch's log, or `none` when the log could not be read; `reason` is one of `killed_or_exit_unobserved`, `clean_exit_without_checkpoint`, `nonzero_exit_without_checkpoint`, `died_before_cli_start`, `log_unreadable`. | Closed vocabularies, so each field can be grouped on. Also emitted as `loom.no_phase.exit` / `loom.no_phase.last_step` / `loom.no_phase.reason` on the `loom.sweep` span and the `sweep.outcome` OTLP log record. Additive; no `schema_version` bump. The same class is counted toward the PR-less retry hold from this journal (see `daemon-reference.md`, "Phaseless deaths have a durable floor"). |
-| `models_used` | string array | The distinct `model` ids in `tokens_by_model`, sorted and deduped. | The top-level "did this sweep run more than one model?" signal. Since #9465 `model` names the **dominant** model that actually ran (the largest input+output row in `tokens_by_model`, dispatched model as fallback), so a sweep that escalated to `claude-opus-5` through the Doctor ladder reports `model: "claude-opus-5"` with `config["arm"]` still carrying the dispatch-time arm — `models_used` is what shows that the *earlier* phases ran something else. Inherits `tokens_by_model`'s contract exactly: omitted (never `[]`) when no attributable transcript was found. |
+| `models_used` | string array | The distinct `model` ids in `tokens_by_model`, sorted and deduped. | The top-level "did this sweep run more than one model?" signal. Since #9465 `model` names the **dominant** model that actually ran (the largest input+output row in `tokens_by_model`, dispatched model as fallback), so a sweep that escalated to `claude-opus-5` through the Doctor ladder reports `model: "claude-opus-5"` with `config["arm"]` still carrying the dispatch-time arm — `models_used` is what shows that the *earlier* phases ran something else. Inherits `tokens_by_model`'s contract exactly: omitted when the runtime's usage source yields no attributable rows. |
 | `doctor_cycles` | integer | **The forge label timeline** of the PR named by this record's own `pr_number` (Issue #8222 — re-sourced; the #8056 shipment counted sampled checkpoint markers instead): one cycle per `loom:changes-requested` arrival that a later `loom:review-requested` arrival closed the loop on. | A rejection nobody handed back (the sweep hit the Doctor-cycle cap, or died) is **not** a cycle. Because the label events are durable forge state rather than a ~30s sample, a cycle that opens and closes between two reaper ticks is still counted: this is a certified count, **not** the lower-bound proxy it was under #8056. `0` means "the timeline was read and no Doctor cycle completed"; an **absent** key means the timeline was not read at all. |
 | `judge_verdicts` | array of `{ "attempt": int, "verdict": string }` | The same PR's label timeline: `loom:pr` ⇒ `"pass"`, `loom:changes-requested` ⇒ `"fail"`, in lifecycle order. | What makes **first-pass judge approval rate** computable from this journal alone: `judge_verdicts[0].verdict == "pass"` over the records that carry the field. `attempt` is **1-based per PR**, counting `loom:review-requested` arrivals — attempt 1 is the PR as first opened, attempt 2 the pass after the first Doctor hand-back. A repeat of the same verdict inside one attempt (a label removed and re-applied) is one entry, not two. `[]` means "the timeline was read and carried no verdict" (a sweep that died before Judge); an **absent** key means the timeline was not read. |
 
@@ -943,6 +950,39 @@ same key and the same rules, so step duration and load can be read by size:
   `Closes #N` link or Builder branch, the issue the classifier joins it to.
   A PR that links only by `Part of`, an unsized issue, or a defective label
   (logged at `warn` once per issue, then at `debug`) carries no key.
+- **`loom.dispatch.step`** also carries `loom.role_draw.pick` (the candidate
+  key, `none` when nothing could launch) and `loom.role_draw.attempt` (#14233)
+  on a spawned step a `runtimes.roleDraw` table decided; neither key on a step
+  no table decided, or one refused before launch, never `0` or `none` as a
+  stand-in. The same span adds `loom.role_draw.first_pick` (candidate key),
+  `.layer` (config tier), `.table_attempt` (configured attempt table), `.table`
+  (compact ordered JSON pairs `[["codex","999"],["claude","1"]]`), and
+  `.passed_over` (walk-order pairs `[["codex","no-credential"]]`). Weights are
+  decimal strings so the complete unsigned 64-bit value survives decoding.
+  The skip reasons are `not-admitted`, `no-credential`, `launch-hold`,
+  `ceiling` and `runtime-unavailable` (missing executable). No diagnostic text,
+  excluded entries or seed inputs are sent. A first pick, table or skip list
+  that cannot be represented safely within the 256-byte span attribute limit
+  is omitted in full. A missing table, or a missing skip list when the first
+  and final picks differ, is unavailable for comparison. The skip list is
+  also absent when the first roll won and nothing was skipped. **Not
+  `loom.step.draw_attempt`**: that is the 1-based item redraw count within a
+  dispatch slot. Stage steps draw attempt 1 (no failure feed, #14235), so
+  `loom.role_draw.attempt` on this span stays `1` until one lands.
+  **Escalation rate**: for role ticks, count `loom.role_attempt` spans with
+  `loom.role_draw.attempt >= 2` over all `loom.role_attempt` spans, grouped by
+  `loom.role` and `loom.role_draw.pick`. The same query on `loom.dispatch.step`
+  stays flat at attempt 1 until #14235.
+- **The model that launched** (#16148), so outcomes split by model with no
+  join against `loom.runtime.usage`: a `loom.role_attempt` carries `loom.model`
+  (copied off its own `loom.runtime.run` child at the close; see
+  [`tracing.md`](tracing.md)), and a `loom.dispatch.step` carries
+  `loom.step.model_launched` for every runtime — the `--model` the dispatch
+  handed a Claude or Codex adapter, else the model the admitted native model
+  profile launches with (resolved on the launcher's own profile lookup, so it
+  is the model the child's run span names). Absent, never empty, when neither
+  names one. `loom.role_draw.model` / `loom.step.model_selected` stay the
+  draw's selection beside them.
 - **The step's `loom.sweep` close** (#12253) carries the same
   `loom.story_points` the step was spawned with, so step duration by
   `(loom.role, loom.story_points)` is one query.
@@ -1147,7 +1187,7 @@ the two journals:
 
 Full rationale, and why this is a prerequisite of every fleet-wide spend
 ceiling rather than one:
-[`ADR-0020`](https://github.com/rjwalters/loom/blob/main/docs/adr/0020-fleet-metered-spend-ceiling.md).
+[`ADR-0020`](https://github.com/2AMLogic/loom/blob/main/docs/adr/0020-fleet-metered-spend-ceiling.md).
 
 `model` / `effort` likewise survive a daemon restart: the dispatch stamps both
 into the claim lock's `owner.json` (alongside the child pid and process
@@ -1320,7 +1360,7 @@ gradeable by a model or prompt experiment.
 ```json
 {
   "kind": "role_tick.outcome",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "public",
   "role": "judge",
   "started_at": "2026-07-30T12:00:00Z",
@@ -1359,10 +1399,12 @@ gradeable by a model or prompt experiment.
 | `prompt` | object | no | The checkout the session read its `/loom:<role>` prompt from, as it stood immediately before the spawn (#11989): `commit` (HEAD, full SHA), `loom_version` (the working tree's `.loom/install-metadata.json`), `commits_behind` (HEAD's distance behind the clone's `origin/<default>`), `on_branch` (`false` for a detached HEAD) and the remote fields of [`checkout.freshness`](#checkoutfreshness) (`remote_tip`, `commits_behind_remote`, `origin_ref_stale`, `remote_repo`, `remote_foreign`); each inner key is absent when it cannot be read. Absent on a tick that never resolved a launch. OTLP: `loom.prompt.commit`, `loom.prompt.loom_version`, `loom.prompt.commits_behind`, `loom.prompt.on_branch` and the remote fields' `loom.prompt.*` keys, so a role running stale prompts is `loom.prompt.commits_behind > 0`. Here `commits_behind` is against the local `origin/<default>` ref; `commits_behind_remote` measures against GitHub's tip from the head the daemon last heard (#12509). Additive, no `schema_version` bump. |
 | `source` | string | no | `step` when a step-engine step ran, not a role-runner tick (#11906). Mapped to `loom.role_tick.source`; absent on a role tick. Additive. |
 | `sweep_id` | string | no | The step's sweep id (`step-<role>-<item>-<ts>`), with `source`. Mapped to `loom.sweep_id`. |
+| `stage` | string | no | The step-engine stage a step ran (#14048) — the wire `StepRole` name (`curator`, `champion_promote`, `builder`, `judge`, `doctor`, `champion_merge`), finer than `role`, which folds Champion's two stages to `champion`. Present only on a step-sourced record; the per-stage cross-host usage join keys on it. Mapped to `loom.stage`. Additive, no `schema_version` bump. |
+| `runtime` / `provider` / `profile` | string | no | The launch's own `# LOOM_LAUNCH` identity (Issue #8507, read for a step off its own per-item log anchored to its dispatch header, #14048): the runtime adapter, its resolved provider namespace, and the resolved model profile. Absent for a Claude/legacy-adapter spawn (no record to read) and when the log is unreadable — never a guessed `claude`. Mapped to `loom.runtime` / `loom.provider` / `loom.profile`. |
 | `found_work` | bool | no | A **launched Judge** role-runner tick won a PR claim (or its prompt named a PR) or wrote a verdict (#12362). `false` is an observation (an idle, spawned tick), never a default; absent for any other role and for a tick that never launched. Mapped to `loom.found_work`. Additive. |
 | `noop_reason` | string | no | Set exactly when `found_work` is `false`: the session's own `LOOM_STEP_OUTCOME role=judge … reason=` (advisory, read from the role log after the tick's last `# LOOM_RUNTIME_RESOLVED` marker), else the daemon-observed `no_claim_no_verdict`. Mapped to `loom.noop_reason`. |
 | `verdicts` | array | no | One `{pr_number, head_sha?, verdict}` per PR a Judge tick wrote a verdict on, from the `forge verdict-labels` write via the pick journal (`verdict` is `approved` or `changes_requested`; `head_sha` is the `--sha` `post-verdict.sh` passed). Omitted when none. Mapped to `loom.role_tick.verdicts` (JSON). |
-| `step_class` / `step_reason` | string | no | On a step-sourced record: the step's `LOOM_STEP_OUTCOME` class and reason, which `result` collapses (`verdict`/`noop`/`refused` all read `success`). Mapped to `loom.role_tick.step_class` / `loom.role_tick.step_reason`. `result` itself is unchanged. |
+| `step_class` / `step_reason` | string | no | On a step-sourced record: the step's `LOOM_STEP_OUTCOME` class and reason, which `result` collapses (`verdict`/`noop`/`refused` all read `success`). `step_class` is `"none"` when the step wrote no parseable outcome line (#14168) — countable, never absent — with no `step_reason`; the reason is truncated to 64 `char`s (#14168). Mapped to `loom.role_tick.step_class` / `loom.role_tick.step_reason`. `result` itself is unchanged. |
 
 #### `result` — seven values, and why a skip is not a failure
 
@@ -1434,6 +1476,70 @@ is not counted, and a single command chaining several such invocations counts
 once per bucket. Under-counting is preferred to over-counting: a compound
 command must never inflate the number a fleet decision is made on.
 
+#### The step's `loom.sweep` close: outcome by runtime, model and role (#14168)
+
+The question "what did each step actually achieve — PR opened, parked,
+refused — and which runtime and model is best at which role?" is answered from
+the step's own `loom.sweep` span close, without grepping host step logs (whose
+three observed line framings — bare, backticked, inside a JSON text event —
+made a first-pass grep under-count one runtime by more than a factor of ten;
+the parser accepts all three, one test each). The close carries, beside the
+`loom.role` it already had:
+
+| span attribute | value |
+|---|---|
+| `loom.step.outcome.class` | The step's `LOOM_STEP_OUTCOME` class: `verdict`, `noop`, `refused` or `failed`. **`none`** when the step wrote no parseable outcome line — a countable value, never an absence (#13521 tracks why some steps end without one). A Champion step writes a `CHAMPION-STEP` line instead, so it closes `none` here; its class is on its `pass.verdict` record. |
+| `loom.step.outcome.reason` | The line's `reason` token as written (`-` folded to `_`), truncated to 64 `char`s. Absent when the class is `none`. A later issue may close the vocabulary. |
+| `loom.step.outcome.agrees` | **`true`** / **`false`** (#14234): whether the class the forge post-state gives the step is the class its line claimed. The daemon computes it at the close with the ledger's own `outcome_ledger::classify`, never the session, so a step that claimed `verdict` while the item did not move records `false` (the ledger still classifies it `failed`; `loom.result`, `loom.step.outcome.class` and the ledger are unchanged). **Absent** when there is nothing to compare, which is *not* agreement: the step wrote no line (`class=none`, including every Champion step, whose `CHAMPION-STEP` line is not a `LOOM_STEP_OUTCOME`), or no post-state was noted by the close (the release had not run yet, the step was a `skip_label_flip` or `ChampionMerge` step, the item was held by another claimant so no release ran, or the forge read failed), or the step ended on `provider-exhausted`. Roles whose classifier has no post-state rule for a step carry no `agrees` for the same reason. Class only: reasons are not compared. |
+| `loom.step.outcome.verdict` | The Judge verdict of record (#14898): `approved` or `changes_requested` (a confirmed verdict-labels write, reason set `judge_v1`) or `reviewed` (the line-only fallback, reason set `judge_step_v1`). Judge steps only, and only when the projection is a verdict — the raw `class` above is unchanged, so a posted verdict that survived a missing line reads `class=none` with its verdict beside it. Computed at the close from the same step-scoped evidence the `pass.verdict` record projects (the step's journal, peeked not taken, and its own dispatch's log section); local reads only, no forge request under the registry lock. |
+| `loom.step.outcome.reason_set` | Which of the Judge's two reason sets supplied `verdict`: `judge_v1` (a confirmed write) or `judge_step_v1` (the line-only fallback). |
+| `loom.step.outcome.head_sha` | The head the verdict was evaluated against: the write's own `--sha`, else the latest head `forge verdict-gate --sha` journaled before that write. A line-only verdict uses the latest evaluation for that PR in the step. Absent when neither named one — never a fresh read of the PR tip, so a head that moved after the evaluation cannot misattribute the reviewed commit. |
+| `loom.runtime` | The registry's runtime for the step (`claude`, `codex`, …), the same fact `SweepInfo.runtime` records; absent for a legacy entry. |
+
+`loom.configured_model` / `loom.effort` were already on the close. The
+`role_tick.outcome` record carries the same pair additively as
+`loom.role_tick.step_class` / `loom.role_tick.step_reason`, with
+`step_class="none"` in the no-line case. Additive; no `schema_version` bump.
+`loom.step.outcome.agrees` (#14234) is on the **close span only** — the
+`role_tick.outcome` record does not carry it (backfilling it there could
+follow separately), so ask the disagreement question of the trace store, not
+the record stream. Group by it to ask how often a runtime claims a result the
+forge does not show:
+`attributes_string['loom.step.outcome.agrees'] = 'false'` over the query below.
+All three keys are on the daemon export allowlist and the collector's span
+`keep_keys` (contract-tested).
+
+**Which record supplies the verdict (#14898).** `pass.verdict`
+(`mechanism=step:judge`) is the **verdict of record**; the
+`loom.step.outcome.verdict` family on the `loom.sweep` close is a copy of it,
+stamped at the close so a trace-only reader recovers the verdict and the head
+it was evaluated against without joining the record stream. The two reason
+sets are `judge_v1` — a confirmed verdict write: `approved` /
+`changes_requested` — and `judge_step_v1` — the step's own line: `reviewed`
+(a verdict line with no confirmed write), `no_change`, `ci_red`,
+`ci_incomplete`, `declined`, `failed`. **Join:** a verdict-class Judge step's
+root joins its record by repository and sweep id — the span's `loom.repo` /
+`loom.sweep_id` equal the record's `loom.repo` / `loom.sweep_id` (`pass`
+`step.sweep_id`, the step's sweep id); the verdict word, reason set and head
+SHA agree on both (pinned by a fixture in `step_verdict_tests.rs`).
+
+One query answers "outcomes by runtime, model and role" for a day
+(SigNoz; every span attribute is exported as a string):
+
+```sql
+SELECT
+  attributes_string['loom.runtime'] AS runtime,
+  attributes_string['loom.configured_model'] AS model,
+  attributes_string['loom.role'] AS role,
+  attributes_string['loom.step.outcome.class'] AS class,
+  count() AS steps
+FROM signoz_traces.signoz_index_v3
+WHERE attributes_string['loom.step.outcome.class'] != ''
+  AND timestamp >= now() - INTERVAL 1 DAY
+GROUP BY runtime, model, role, class
+ORDER BY steps DESC
+```
+
 ### `session.summary`
 
 One transcript's session shape (Issue #8757, G3 of epic #8714) — emitted by the
@@ -1454,7 +1560,7 @@ output, a key and an email produces a record carrying none of the four.
 ```json
 {
   "kind": "session.summary",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "private",
   "session_id": "agent-1",
   "parent_session_id": "7d8119a7-250a-48ca-a0ee-b4b2c7f14d92",
@@ -1543,7 +1649,7 @@ pinned by the redaction test suite (`otlp/mapping/metadata/tests.rs` +
 ```json
 {
   "kind": "session.analysis",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "visibility": "private",
   "session_id": "uuid-a",
   "parent_session_id": "7d8119a7-250a-48ca-a0ee-b4b2c7f14d92",
@@ -1792,7 +1898,7 @@ inventing a record kind per signal. Envelopes carry `schema_version: 10`.
 Each name fixes its OTLP kind. `loom.dispatch.decisions` is a monotonic
 **delta `Sum`**, one point per non-zero work-finder outcome per tick, labelled
 `reason` ∈ `dispatched`, `labeled`, `in_flight`, `quarantined`,
-`workspace_commands_missing`, `pr_open`, `peer_claim`, `backoff`,
+`workspace_commands_missing`, `pr_open`, `backoff`,
 `pr_open_backoff`, `noop_cooldown`, `declined`, `prless_retry`,
 `already_landed` (#11429: the issue's work already landed),
 `already_closed` (#11429: the issue is closed as not planned),
@@ -1803,6 +1909,7 @@ emitted), `error`, plus the typed dispatch refusals (#8907):
 `lease_order_lost` (lost the lease-order tie-break), `token_selection_failed`
 (empty or fully bad-marked token pool), `claim_collision` (cross-host collision
 enforcement) and `claim_lock_held` (the local claim lock already existed).
+The `peer_claim` metric reason stopped emitting with #13945.
 These are the same buckets as the `work_finder: tick` log line
 (`loom-daemon health`'s last-tick summary omits `prless_retry`), except that
 the log line and `health` still fold `lease_order_lost` into `backoff` and the
@@ -1841,6 +1948,8 @@ Every other name is a **`Gauge`**:
 | `loom.host.swap.used_bytes`, `loom.host.swap.total_bytes` | bytes | `host.health` interval |
 | `loom.agent_scope.peak_memory_bytes` (`repo`) | bytes | once per finished agent scope, sweep or role agent (cgroup `memory.peak`, #11094); `repo` is `(unattributed)` for a scope outside every workspace; absent without cgroup v2 |
 | `loom.host.worktree_volume.free_bytes`, `loom.host.worktree_volume.total_bytes` | bytes | `host.health` interval |
+| `loom.host.codex_workspace_volume.used_bytes` (`account` = seat name) | bytes | when that seat is measured, one seat attempted every three minutes |
+| `loom.host.codex_workspace_volume.total_used_bytes` | bytes | after a pass with fresh readings for the complete inventory |
 | `loom.queue.issues` | count | every work-finder tick |
 | `loom.queue.listing_failed_repos` | count | every work-finder tick |
 | `loom.queue.listing_incomplete_repos` | count | every work-finder tick |
@@ -1848,9 +1957,27 @@ Every other name is a **`Gauge`**:
 | `loom.queue.already_landed` (`reason` = `forge_closed`/`forge_closed_not_planned`/`journal_landed`/`unknown`, #11858) | count | every work-finder tick, `0` included |
 | `loom.queue.host_shard` (`shard_count`, #12827) | shard index | every work-finder tick whose dispatch plan has sharding configured and this host's index known; absent otherwise (never a `0` for "unsharded") |
 | `loom.dispatch.idle_slots` | count | every work-finder tick with an occupancy reading |
-| `loom.dispatch.busy_slots` (`role`), `loom.dispatch.role_max_concurrent`, `loom.dispatch.role_idle_slots` | count | every work-finder tick |
+| `loom.dispatch.busy_slots` (`role`; step series also carry `pool="step"` and `loom.daemon.process_instance_id`), `loom.dispatch.role_max_concurrent`, `loom.dispatch.role_idle_slots` | count | every work-finder tick |
 | `loom.dispatch.running_oldest_age_sec` (`role`, `pool="step"`), `loom.dispatch.running_by_age` (`role`, `pool="step"`, `age`), #12873 | seconds, count | every work-finder tick (default 60 s) once a registry has published its steps; the oldest age only for a role with a live step |
 | `loom.dispatch.running_by_points` (`role`, `pool="step"`, `points`), #12957 | count | every work-finder tick (default 60 s) once a registry has published its steps, `0` included |
+
+The Codex workspace volume gauges (#14678) report allocated bytes on the
+worker's discovered private workspace volumes. Each three-minute tick advances
+one seat, including after a failed attempt. Reads run off the host-health loop
+with no overlapping passes. The sampler verifies volume ownership and the
+Docker-managed backing path, then mounts just that directory read-only in a
+short-lived container. It uses the local session image and never pulls an
+image during a sample. Volumes can be measured with or without a live seat.
+Each read has up to 175 seconds, covering the observed 33–147-second cold scans
+while leaving time to verify the volume identity again before reporting.
+
+An unavailable image, an unverified or replaced volume, a timeout or nonzero
+du exit yields no point and invalidates the previous reading. A successful
+empty measurement can report zero. The host total requires a successful
+reading from every volume in the latest inventory and expires readings at one
+full inventory rotation. Removed volumes are dropped and new volumes need
+their own readings. The rolling total combines readings taken at different
+times.
 
 `loom.queue.issues` (Issue #8852, phase 2) is the ready-queue depth. It has
 one point per queue disposition, labelled `state` (`running`, `ready`,
@@ -1878,7 +2005,7 @@ workspace contributes none. Do not derive it from `loom:issue` label counts:
 the step classifier excludes an issue whose joined PR is parked, so the label
 count overstates it. `loom.dispatch.excluded_items` is the complement, per
 `repo` and `reason` (a `PassReason` name, or `pool_exhausted`,
-`build_backoff`, `cooling_down`, `merge_in_flight`). Both emit non-zero pairs
+`build_backoff`, `cooling_down`, `merge_in_flight`, `review_lane_parked`). Both emit non-zero pairs
 only, so an absent series means zero. `repo` is the registered workspace
 slug; `step` and `reason` are closed sets, so cardinality is bounded.
 `loom.dispatch.candidates` is unchanged and still counts both together.
@@ -1935,7 +2062,7 @@ resource `host.id`), never labelled by issue:
 | `loom.dispatch.slot_turnaround`, `.samples` | delta `Sum` | `s`, `{slot}` | — | seconds from an issue sweep finishing (`sweep.global.completed`) to the next issue-sweep dispatch refilling the slot, FIFO; mean = ratio. Includes time with no work; the first dispatches after a restart have no freed slot to pair with and are not sampled |
 | `loom.dispatch.idle_slots` | `Gauge` | `{slot}` | — | `max_concurrent − occupancy` at the end of a tick |
 | `loom.dispatch.idle_slot_seconds` | delta `Sum` | `s` | — | `min(idle, waiting) × interval` for a tick that left ready work waiting with slots idle (for example behind the build back-off or a file-overlap deferral), held until the next tick and capped at 15 min |
-| `loom.dispatch.busy_slots` | `Gauge` | `{slot}` | `role` ∈ `sweep`, or a role-runner role (`champion`, `curator`, `judge`, `doctor`, `auditor`, `hermit`, `guide`, `architect`, or a configured role) | busy agent slots at the end of a tick (#11847). `sweep` is the tick's issue-sweep occupancy, the reading `idle_slots` comes from, so `busy_slots{role="sweep"} + idle_slots = max_concurrent` (more only while occupancy is over the cap). Each role is the role-runner agents in flight for it, all repos and lanes; every built-in role reports, `0` included |
+| `loom.dispatch.busy_slots` | `Gauge` | `{slot}` | `role`; step series also carry `pool="step"` and `loom.daemon.process_instance_id` | busy agent slots at the end of a tick (#11847). The no-pool `role="sweep"` row reports the tick’s issue-sweep occupancy used by `idle_slots`. Other no-pool roles report role-runner agents across repos and lanes, with explicit zeros for built-in roles. Step roles report occupancy from the daemon’s published registries, including zero. |
 | `loom.dispatch.role_max_concurrent` | `Gauge` | `{slot}` | — | the role-runner agent ceiling: the largest `autonomous.roleRunner.maxConcurrent` (env tier first) among the tick's repos with the role runner enabled, `0` when none is |
 | `loom.dispatch.role_idle_slots` | `Gauge` | `{slot}` | — | `role_max_concurrent − Σ busy_slots{role≠"sweep"}`, floored at `0`. The host's agent capacity is `max_concurrent + role_max_concurrent` = `Σ busy_slots + idle_slots + role_idle_slots` |
 | `loom.dispatch.running_oldest_age_sec` | `Gauge` | `s` | `role` (a step role name), `pool="step"` | seconds since the oldest live step of that role started (its registry entry's `started_at`), at the tick (#12873). **No point** for a role with no live step (never `0`). A roll-resumed step's age restarts at the resume. Issue sweeps (`role="sweep"`) and role-runner agents have no age series |
@@ -1943,6 +2070,28 @@ resource `host.id`), never labelled by issue:
 | `loom.dispatch.running_by_points` | `Gauge` | `{slot}` | `role` (a step role name), `pool="step"`, `points` ∈ `1`, `2`, `3`, `5`, `8`, `13`, `unsized` | live steps per story-point class (#12957), from the points each step was spawned with (`loom.story_points`, above). A **count by class, never a sum of points**: points are ordinal (#11669). Every step role × class reports, `0` included, once any registry has published, so `Σ_points running_by_points{role}` = `busy_slots{role, pool="step"}`. `unsized` is an unsized item, a defective label, or a step adopted after a restart. Facts only: nothing reads it to pick or place work. At most 5 roles × 7 series per host |
 | `loom.forge.hold_items` | `Gauge` | `{item}` | `repo`, `artifact` (`issue` \| `pr`), `hold`, `basis` (`labels_at` \| `unknown`) | open items carrying a hold or park label (#12038), counted under each hold label they carry (an item with two is counted twice). `basis=labels_at` items have a known hold start; `basis=unknown` items do not and are left out of `loom.forge.hold_age_seconds` |
 | `loom.forge.hold_age_seconds` | `Gauge` | `s` | `repo`, `artifact`, `hold`, `stat` (`oldest` \| `p50` \| `p90`) | seconds since the hold label was last applied (#12038), nearest-rank over the `basis=labels_at` items of that `(repo, artifact, hold)`; absent when none has a known start |
+
+**Step occupancy process identity (#14183).** Each native
+`loom.dispatch.busy_slots{pool="step"}` observation carries
+`loom.daemon.process_instance_id`, a canonical lowercase hyphenated UUIDv4
+generated once per reporting daemon process. The emitter attaches it at capture.
+The durable queue preserves it with the point's value, role and timestamp across
+retry and restart. Export keeps the gauge start timestamp at zero and the
+resource `service.instance.id` as the host ID. Export-time resource metadata can
+change on replay, so one reporting process can appear in several stored series.
+
+The native emitter is the trust boundary. The harness relay strips
+sender-supplied `loom.*` attributes. The token carries no host, user, repository,
+PID, sweep, or session data. It identifies the daemon observing its published
+registries and supplies no liveness or coverage claim. The 36-byte value is
+admitted only on step busy slots, after the ordinary point labels fit the
+existing 12-label and 128-byte limits. The dimension adds one identity per
+reporting process times its emitted step role names (five here because both
+Champion steps share a role name), plus any splits from existing resource
+attributes. A legacy point,
+invalid token, full label budget, or older exporter or collector can leave the
+identity absent and provenance unverified. Aggregate sweep, no-pool role-runner,
+step age and step points-class dimensions retain their existing behavior.
 
 Forge label-stage dwell (`loom.forge.stage_dwell`, `loom.forge.stage_items`)
 is no longer exported (#12316): dwell is a consumer's computation over the
@@ -1985,32 +2134,35 @@ ceiling is re-read from the repos' configs at most every 5 minutes; it is the
 largest enabled repo's, while `loom-daemon status` shows the primary
 workspace's, so on a host whose repos disagree the two can differ.
 
-Merge-chain re-date pressure (Issue #10163, `observability/ops/redate_chain.rs`). The re-date remedy itself is retired (#12063); these gauges remain to measure it reaching zero (#10888).
-These are `Gauge`s over a trailing 24 h window, sampled on the `host.health`
-cadence from local `git log` only, with no forge call. They are never labelled
-by PR or repo. Read them with `max` across hosts:
-
-| Metric | Unit | Labels | Meaning |
-|---|---|---|---|
-| `loom.merge.redate_prs` | `{pull_request}` | `state` ∈ `landed`, `pending`, `stuck` | PRs with at least one #8508 re-date commit. `stuck` is the subset of `pending` that has spent at least the default re-date budget (3). |
-| `loom.merge.redates_max` | `{redate}` | `state` ∈ `landed`, `pending` | the most re-dates any one PR took |
-| `loom.merge.time_to_land_max` | `s` | none | longest time from a PR's first re-date to its landing merge. Omitted when nothing landed. |
-
-`redate_prs` and `redates_max` are emitted every sample, zeros included. The
-per-PR rows are in `loom-daemon merge-pr redate-report --json` (`chains`); see
-[`daemon-reference.md`](daemon-reference.md) §"Re-dates per PR and time to
-land".
+Merge-chain re-date pressure (`loom.merge.redate_prs`, `loom.merge.redates_max`
+and `loom.merge.time_to_land_max`, Issue #10163) is retired: the #8508 re-date
+remedy went in #12063 slice 1 and the gauges that stayed to show it reaching
+zero (#10888) were removed in #15776. No daemon emits these names; they are
+retired, not reused.
 
 Long-running task liveness (Issue #10414, `observability/ops/liveness.rs`).
 `task_alive` is sampled every 60 s on its own ticker, not on the collector's
 pass. `task_faults` is emitted when a fault happens. The `task` label is a
-fixed daemon loop name: `auto_update`, `ci_telemetry` or
-`role_runner.<role>`. It is never a repo, issue or path.
+fixed daemon loop name: `auto_update`, `ci_telemetry`,
+`github_app_refresh` (#15327) or `role_runner.<role>`. It is never a repo, issue or path.
 
 | Metric | Unit | Labels | Meaning |
 |---|---|---|---|
 | `loom.daemon.task_alive` | `1` | `task` | `1` while the loop has beaten within its staleness window (two intervals plus 60 s, plus the loop's own iteration bound where it has one), `0` once it has gone silent past the window or marked itself dead |
 | `loom.daemon.task_faults` | `{fault}` | `task`, `reason` ∈ `panic`, `overrun`, `exit` | a delta counter: an iteration panicked and was caught, an iteration ran past the loop's bound, or the loop stopped for good |
+
+Primary writer-token freshness (Issue #15327, `credential_preflight/primary_token.rs`).
+Sampled every 60 s on its own ticker, so a wedged refresh tick cannot silence
+it. The `owner` label is the installation owner of the token. The series are
+absent until the daemon has published a primary token. While the token is
+within 60 s of (or past) its `expires_at`, `forge_credential_stale()` is true
+for the stale-grace window and loom-ui carries `forge.credential-expired`.
+
+| Metric | Unit | Labels | Meaning |
+|---|---|---|---|
+| `loom.daemon.forge_token_age` | `s` | `owner` | seconds since the primary writer token was last published; healthy values stay under ~600 s, a value that keeps growing means rotation stopped |
+| `loom.daemon.forge_token_remaining` | `s` | `owner` | seconds until the published token's `expires_at`, negative once past; absent when the minter gave no parseable expiry |
+| `loom.daemon.forge_token_last_rotation` | `s` | `owner` | unix time of the last publication |
 
 CI telemetry poller cycles (Issue #12793, `ci_telemetry/metrics.rs`). Both
 daemon loops (periodic and feed-driven) call one helper after every
@@ -2066,6 +2218,13 @@ a label.
 | `loom.codex_session.state` | `1` | `account`, `state` ∈ `running`, `stopped`, `restarting`, `missing`, `stale_mounts`, `container` | per session-managed Codex account, `1` for the container's current state and `0` for the other four (#10455). `restarting`: Docker is backing off a crash loop (`State.Restarting`; counts as down). `stale_mounts`: the container's workspace mounts differ from what its workspace label would mount today: a registered root under the label is not mounted, a mount is no longer registered, or a mount is one `session start` now refuses although still registered (home, `firewall: true`) (#10364; the reconciler's own definition since #10600). No drift verdict, so never `stale_mounts`, while the workspace registry cannot be read. Only emitted when an enabled account is session-managed, and omitted for a pass where docker could not be queried (never reported as `missing`) |
 | `loom.codex_session.record` | `1` | `account`, `kind` ∈ `hold`, `drift_removal`, `container` | per session-managed Codex account, `1` while that on-disk record stands, else `0` (#10600): `hold` is an operator `accounts session stop` (`.session-hold.json`); `drift_removal` is the reconciler's fail-closed removal for a denied mount (`.session-drift-removed.json`), which keeps the seat down. Emitted with `loom.codex_session.state`, and omitted the same way |
 | `loom.codex_session.mount_drift` | `{path}` | `account`, `kind` ∈ `missing`, `extra`, `denied`, `container` | per session-managed Codex account whose container has a drift verdict (#10600): how many workspace paths drift that way. `missing`: registered roots it does not mount; `extra`: mounts no longer registered; `denied`: mounts `session start` refuses today (not counted in `extra`). Omitted for a missing, private-clone or unlabelled container, and while the registry cannot be read |
+| `loom.codex_session.login` | `1` | `account`, `container` | per session-managed Codex account whose login was read this pass (#15292): `1` signed in, `0` signed out. Read by the bounded in-container `codex app-server` probe (never host-direct), only for a running seat; **absent** while unknown (container not running, docker down, no reply, timeout) rather than `0` |
+| `loom.codex_session.hold_age` | `s` | `account`, `container`, `reason` ∈ `operator_stop`, `other` | age of the operator hold (`.session-hold.json`, newest decodable one across the seat's profiles), never negative (#15292). `reason` is the record's reason bounded to a closed set; the free text is never exported. Absent when the seat is not held or the record cannot be decoded (`record{kind=hold}` still reads `1` for a malformed sidecar). Local files only, so it survives a docker outage |
+| `loom.codex_session.hook_trust` | `1` | `account`, `container`, `state` ∈ `recorded`, `sealed`, `missing` | the profile's hook trust as `accounts session status` shows it (#14105, #15292): `1` for the current verdict, `0` for the others. Emitted only when every profile of the seat could be read and they agree; an unreadable profile or a disagreement between roots emits nothing rather than `missing` |
+| `loom.codex_session.quota_used` | `1` | `account`, `container`, `kind` ∈ `5h`, `7d` | latest rate-limit utilisation as a 0–1 fraction (#15292): the live in-container reading when the probe measured one, else the newest local rollout snapshot across the seat's profiles. Windows are filed by duration, a window whose reset has passed is dropped, and a measured `0` is emitted as `0` |
+| `loom.codex_session.quota_resets_at` | `s` | `account`, `container`, `kind` ∈ `5h`, `7d` | Unix time at which that window resets; absent when the window reports none (an unused window has not started) |
+| `loom.codex_session.quota_observed_at` | `s` | `account`, `container` | Unix time of the reading behind the `quota_*` points: the probe time for a live reading, the rollout line's time for a local snapshot |
+| `loom.codex_session.reset_credits` | `{reset}` | `account`, `container` | unused limit resets (`rateLimitResetCredits.availableCount`) from the live reading; absent for an older Codex CLI or when no live reading was possible. Credit details are never read into a label |
 
 The dwell names (#8856) are `loom.queue.oldest_wait`, `loom.queue.starved`,
 `loom.queue.starved.by_reason` and `loom.queue.dispatch_wait[.samples]`. They
@@ -2224,20 +2383,23 @@ traces.
 Every ready-queue row the work finder ranked on its most recent tick
 (`WorkFinderTickSummary::queue`, #8852) gets its own `loom.dispatch.disposition`
 span whenever its disposition changes (including first sight), on a periodic
-refresh (`LOOM_DISPATCH_DISPOSITION_REFRESH_SECS`, default 600s), or once as a
-terminal record when it leaves a successfully-listed repo's queue. Unlike
+refresh (`LOOM_DISPATCH_DISPOSITION_REFRESH_SECS`, default 150 seconds of
+source time), or once as a terminal record when it leaves a successfully-listed
+repo's queue. Unlike
 `loom.dispatch.admission`, this covers every candidate the tick evaluated —
 including one filtered out before `dispatch()` was ever attempted
 (`workspace_halted`, `parked`, `host_constraint`,
 …) — so a per-issue "why" is answerable for the entire `QueueDisposition`
 vocabulary, not just the subset that reached an admission attempt.
 
-Sampled from the collector's periodic pass (the same cadence as
-`queue.snapshot`), never from the tick loop
-itself, so a disposition that lasts less than one collector interval can be
-missed — only the last-tick state per interval is exported. Parented to the
-tick's own `loom.dispatch.tick` span when the sampled summary is that exact
-tick; otherwise a root of its own. Attributes:
+The collector checks for a newer completed tick every 30 seconds using
+cached identities. The five-minute host snapshot pass resolves repo identities
+and counts unresolved rows. Only the latest eligible summary at a poll can
+enter the tracker, so short-lived dispositions can be missed. The span start
+and end equal the source tick completion time. The envelope records the
+separate collector emission time. A span is parented to the exact source
+`loom.dispatch.tick` span when its context is available. Otherwise it has
+its own root. Attributes:
 
 | Attribute | Value |
 |---|---|
@@ -2327,7 +2489,8 @@ Tokens, providers and pools (Issues #8908, #8931):
 | `loom.pool.hold` span | own root trace (derived from `loom.pool.hold.pool` + hold start) | `loom.pool.hold.pool` (16-hex SHA-256 prefix of the pool directory — the pool's identity, never its path), `loom.pool.hold.post_mortem` (`true` when a real token-selection death armed it), `loom.pool.hold.accounts` | one work-finder pool dispatch hold, from arming to clearing. A hold still armed when the daemon stops emits no span |
 | `loom.egress.requests` / `.tokens` / `.latency` / `.ttft` | delta `Sum` | `{request}` / `{token}` / `s` / `s`; labels `provider`, `account` (the seat), `model`, `role`, `outcome` (`ok`/`error`), `reason` (classified code on an error), plus `kind` (`input`/`output`/`cache_read`/`cache_write`) on `.tokens` | egress-proxy observe mode (#11300), default off: one set per proxied provider request. Counts and classified codes only, never a body or credential |
 | `loom.egress.request` span | own root trace (derived from launch id, start, sequence) | `loom.egress.{seat,tap,profile,launch_id,status,latency_ms,ttft_ms,error_code,stream}`, `loom.runtime`, `loom.role`, `loom.issue`, `loom.pr_number`, `loom.sweep_id`, `loom.model`, `loom.tokens.*` | the per-request record behind the metrics above, carrying the ids too high-cardinality for a label |
-| `loom.runtime.usage` span | one per **model**, child of the unit it measures (see below) | `loom.usage.scope` (`execution` \| `attempt`), `loom.model`, `loom.tokens.input`, `.output`, `.cache_read`, `.cache_write` (= `.cache_write_5m` + `.cache_write_1h`), `.total`; aliases `gen_ai.usage.input_tokens` (**uncached input only, NOT total input** — decision #9315: kept, following Anthropic's vocabulary and so that `input + cache_read + cache_write` never double-counts; a generic OTel GenAI consumer must add `.cache_read_input_tokens` and `.cache_creation_input_tokens` to get total input, as the downstream telemetry consumer must), `.output_tokens`, `.cache_read_input_tokens`, `.cache_creation_input_tokens`; `llm.billing`, `llm.credential.kind`, `llm.provider.profile` (see [LLM billing class](#llm-billing-class-10749)); `loom.cost.usd_estimate` = `gen_ai.cost.usd_estimate` with `loom.pricing.verified_on` and `loom.pricing.source` (`asset` \| `compiled`); optional `loom.runtime` (a role tick whose usage came from Claude Code transcripts reports `claude`), `loom.role`, `loom.attempt`, `loom.sweep_id`, `loom.issue`, `loom.pr_number` | one unit's exact token usage for one model (#8908, #9204, #9303). Absent when usage is unknown or has no model rows; a model row's measured-zero counter is `"0"`. No cost attributes for a model the rate card does not know (never a Sonnet fallback) |
+| `loom.runtime.usage` span | one per **model**, child of the unit it measures (see below) | `loom.usage.scope` (`execution` \| `attempt`), `loom.model`, `loom.tokens.input`, `.output`, `.cache_read`, `.cache_write` (= `.cache_write_5m` + `.cache_write_1h`), `.total`; aliases `gen_ai.usage.input_tokens` (**uncached input only, NOT total input** — decision #9315: kept, following Anthropic's vocabulary and so that `input + cache_read + cache_write` never double-counts; a generic OTel GenAI consumer must add `.cache_read_input_tokens` and `.cache_creation_input_tokens` to get total input, as the downstream telemetry consumer must), `.output_tokens`, `.cache_read_input_tokens`, `.cache_creation_input_tokens`; `llm.billing`, `llm.credential.kind`, `llm.provider.profile` (see [LLM billing class](#llm-billing-class-10749)); `llm.account` (the seat every run it covers agrees on, see [Pool seat](#pool-seat-15291-15418)); `loom.cost.usd_estimate` = `gen_ai.cost.usd_estimate` with `loom.pricing.verified_on` and `loom.pricing.source` (`asset` \| `compiled`); optional `loom.runtime` (a role tick whose usage came from Claude Code transcripts reports `claude`; a sweep or step reports the runtime its usage was read from, so a Codex run with no `# LOOM_LAUNCH` record still reports `codex` — #14166), `loom.role`, `loom.attempt`, `loom.sweep_id`, `loom.issue`, `loom.pr_number` | one unit's exact token usage for one model (#8908, #9204, #9303). Absent when usage is unknown or has no model rows; a model row's measured-zero counter is `"0"`. No cost attributes for a model the rate card does not know (never a Sonnet fallback). Covered runtimes: Claude, Codex, OpenCode, Kimi and Pi — including step-dispatched runs for Claude, Codex, OpenCode and Kimi (the runtime marker is read from the step's own log, #14166); Pi covers sweep-dispatched runs only (its usage is the launch log's `--mode json` stream, which a step's own log does not carry, so a step-dispatched Pi run resolves its runtime but yields no usage span yet); the cache-write attributes (`loom.tokens.cache_write`, `.cache_write_5m`, `.cache_write_1h`, `gen_ai.usage.cache_creation_input_tokens`) are **absent** on a Codex span whose rollout reported no cache-write tokens (its reader cannot tell "not reported" from `0`, #14166), and a measured `"0"` for every other runtime |
+| `loom.runtime.usage_missing` span | one per unit whose usage could not be read, child of the unit (like the usage span) | `loom.usage.missing_reason` — a fixed set: `no_step_log` (the step's own log or dispatch header was unreadable, so session ids are unknown), `no_session_id` (a native-store run's own log names no session id — a step's dispatch region, or a role tick's invocation-owned output (#14664) — and the directory + window read found nothing; a session may have run, and only `no_model_session` rules one out; Codex ids that WERE captured are searched by id + window and report the store/session reasons instead, #14664), `no_model_session` (no model session started (#16148): the run's own output was read, its event stream was legible, and no event named a session — the harness ran and started nothing, so there is no usage to read), `store_unreadable` (candidate usage data absent, unreadable or interrupted), `session_not_found` (all candidate stores read, none holds a session the log names), `no_usage_tokens` (the named session — or, for a Claude tick, the attributable transcript — recorded no tokens in the window), `no_attributable_usage` (usage could not be attributed to this run and the reader can say nothing more specific — a Claude tick whose scan found no attributable transcript, #15911; Codex and OpenCode by-id misses report a concrete reason above instead, #14664), `no_sweep_window` (an exact-ID lookup without a bounded usage window, or a sweep with no start instant); `loom.usage.scope`, `loom.runtime` (from launch metadata when the log is unavailable), `loom.role`, `loom.sweep_id` | Why a run has no `loom.runtime.usage` span (#14566): never counters, never an estimate. Emitted for each completed run whose usage was unreadable and whose trace context is known; a run with no persisted trace has nowhere to hang a span and is a daemon `warn` instead. Count the gap with `count()` of `loom.runtime.usage_missing` grouped by `loom.usage.missing_reason`. |
 
 Guard denies (Issue #11582):
 
@@ -2335,9 +2498,10 @@ Guard denies (Issue #11582):
 |---|---|---|---|
 | `guard.cargo_target_dir.denied` span | instant; a child of the agent's execution span, delivered through its trace journal (`LOOM_TRACE_CONTEXT_FILE`), so only a session inside a traced execution exports one | `loom.guard.root` (`/tmp`, `$TMPDIR`, `~/.cache`, `~`, `.loom/target-*`), `loom.guard.source` (`inherited`, `inline`, `env`, `export`, `target-dir-flag`, `make-arg`), `loom.role` | one `loom:cargo-target-dir` deny: a cargo build whose target dir was under a root nothing owns ([`guard-hooks.md`](guard-hooks.md#cargo-target-dir-guard-guardscargotargetdir--loom_guard_cargo_target_dir)). Never the path or the command |
 | `build_gate.run` span | one per host-side run of `buildGate.command`; pre-flight's is a child of the sweep's execution span, delivered through its trace journal (`LOOM_TRACE_CONTEXT_FILE`; an attended session with no `LOOM_TRACEPARENT` emits none), the main-health gate's is its own root through the ops sink | `loom.build_gate.stage` (`preflight` / `main_health`), `loom.build_gate.tier` (`fast` / `full`), `loom.build_gate.outcome` (`pass` / `pass_flaky` / `fail` / `unresolved` / `timeout` / `unevaluated`), `loom.build_gate.duration_ms`, `loom.build_gate.attempt` (1-based within the pre-flight episode; `1` for main-health) | what host-side gating costs and how often it fails, per stage and tier (#11690: CI is the test gate, pre-flight is the fast tier). Status `error` unless `pass` / `pass_flaky`. Never the command, a path or the output |
-| `reaper.pass` span | one per worktree-reaper pass over one repo and worktree class, through the ops sink: an instant span, its own root (#12461) | `loom.repo` (workspace directory name, never a path), `loom.reaper.class` (`issue` / `pr`), `loom.reaper.phase` (`reap` removes worktrees; `reclaim` removes build-artifact directories from kept ones), `loom.reaper.scanned` / `removed` / `failed` / `preserved` (worktrees for `reap`; artifact directories removed and worktrees left whole for `reclaim`), `loom.reaper.bytes` (bytes freed; `reap` measures only while an ops sink is registered), `loom.reaper.preserved.<reason>` with `<reason>` one of `in_use` / `unmanaged` / `editable_install` / `issue_open` / `pr_open` / `pr_unknown` / `not_merged` / `grace` / `uncommitted` / `private_workspace` / `backup_failed` / `other` (the gate's fixed category, never its wording; absent when 0), `loom.reaper.backed_up` (open-item worktrees whose whole state was pushed to a remote backup ref before removal, #12458; always `0` for `reclaim`), `loom.reaper.backup_refs` (those refs, space-separated — `refs/loom/backup/<issue-N or pr-N>/<branch or detached>/<UTC stamp>` on `origin`, the restore handle; absent when none) | what the reaper scanned, removed, kept and freed per pass, where #12453 had only host logs and `du`. Status `error` when a removal failed. Carries the daemon version and full SHA like every span |
+| `reaper.pass` span | one per worktree-reaper pass over one repo and worktree class, through the ops sink: an instant span, its own root (#12461) | `loom.repo` (workspace directory name, never a path), `loom.reaper.class` (`issue` / `pr` / `seat` — the last the private-workspace seat pass, whose `loom.repo` is the seat's account name, #14678), `loom.reaper.phase` (`reap` removes worktrees; `reclaim` removes build-artifact directories from kept ones), `loom.reaper.scanned` / `removed` / `failed` / `preserved` (worktrees for `reap`; artifact directories removed and worktrees left whole for `reclaim`), `loom.reaper.bytes` (bytes freed; `reap` measures only while an ops sink is registered), `loom.reaper.preserved.<reason>` with `<reason>` one of `in_use` / `unmanaged` / `editable_install` / `issue_open` / `pr_open` / `pr_unknown` / `not_merged` / `grace` / `uncommitted` / `private_workspace` / `backup_failed` / `other` (the gate's fixed category, never its wording; absent when 0), `loom.reaper.backed_up` (open-item worktrees whose whole state was pushed to a remote backup ref before removal, #12458; always `0` for `reclaim`), `loom.reaper.backup_refs` (those refs, space-separated — `refs/loom/backup/<issue-N or pr-N>/<branch or detached>/<UTC stamp>` on `origin`, the restore handle; absent when none) | what the reaper scanned, removed, kept and freed per pass, where #12453 had only host logs and `du`. Status `error` when a removal failed. Carries the daemon version and full SHA like every span |
 | `main_red.autofile` span | instant, its own root, through the ops sink; one per change the daemon makes to a red `main`'s auto-filed fix issue (Issue #11766) | `loom.repo`, `loom.issue`, `loom.main_red.sha` (the failing or green SHA, `unknown` when not known), `loom.main_red.action` (`created` / `reused` / `closed` / `closed_duplicate`; `reused` once per issue per daemon process), `loom.main_red.source` (`gate` / `ci`) | when a red `main` got its fix issue, and when it was closed again. Status `ok` |
-| `loom.fleet_dispatch.call` span | its own root, through the ops sink; one per call on each side, `loom.fleet_dispatch.side` says which: `captain`, one per request the fleet-dispatch captain (`loom-daemon fleet-dispatch serve`, #12449) answered; `worker`, one per call a worker makes to it (#12450). Spec `docs/design/fleet-captain-dispatch.md` | `loom.fleet_dispatch.side` (`captain` / `worker`), `loom.fleet_dispatch.host` (on the captain the caller's roster host id, `-` before it is identified; on a worker its own), `loom.fleet_dispatch.endpoint` (`/v1/heartbeat` / `/v1/claim` / `/v1/refuse` / `/v1/release`, `other` for a path the captain does not serve), `loom.fleet_dispatch.latency_ms`, `loom.fleet_dispatch.status` (HTTP status; on a worker `0` with no answer), `loom.fleet_dispatch.result` (`granted` / `refused` / `ok` / `error`, the same set on both sides), `loom.fleet_dispatch.reason` (the refusal reason, `refuse` token, release outcome, or the error class: on a worker `transport` / `status_5xx` / `status_4xx` / `malformed`), `loom.fleet_dispatch.server_epoch`, `loom.assignment.id`, `loom.fleet_dispatch.step` (the step's wire name, when the call names an item), and on a refused claim (#12707) `loom.fleet_dispatch.retry_after_s` (integer seconds), `loom.fleet_dispatch.held_by` (the holding host, only when the captain names one: absent on a no-progress hold), `loom.fleet_dispatch.holder_assignment_id` (#12740: the holder's assignment id, on the captain's span only, only on a `held` refusal from a live row, so absent on a no-progress hold; the wire response does not carry it) and, when the refusal is a no-progress hold (`reason` `no_progress_cooldown` on the captain, `cooldown` on a worker), `loom.fleet_dispatch.hold_until` (RFC 3339 UTC wall clock: the span's time plus `retry_after_s`; no monotonic value is exported). The captain's span also carries that hold's `loom.fleet_dispatch.hold_rung` (consecutive no-progress releases), `loom.fleet_dispatch.hold_set_by_outcome` and `loom.fleet_dispatch.hold_set_by_assignment_id` (the release that set it). On a `champion_merge` claim, release or expiry (#13009) the captain's span also carries `loom.fleet_dispatch.merge_slot_holder`: the repo's `champion_merge` holder (an assignment id) after the call, or `none`, so a holder that outlives its release is visible without joining refusals. Key ETA queries on `reason`, not on `held_by`. Each key is emitted only when known. And `loom.repo` with `loom.issue` or `loom.pr_number` (by whether the step acts on a PR) when the call names an item; a worker's span also carries `loom.role` (the step's role name, as on `loom.dispatch.step`) | which host asked for what and what the captain answered, and when a worker could not reach it (design §12). Both sides use the same keys and values, so one query joins them. Status `error` on a captain's non-200 answer and on a worker's call with no usable answer. `loom.dispatch.step` carries the same `loom.assignment.id` on a granted step, and on a step a captain refused `loom.dispatch.held_by`, `loom.dispatch.retry_after_s` and (for `captain_cooldown`) `loom.dispatch.hold_until` (#12707), and (#12875) on a step the captain granted after an earlier assignment of the same repo, item and step ended: `loom.dispatch.attempt` (how many earlier assignments ended), `loom.dispatch.prev_assignment_id` (join it to the earlier step's `loom.assignment.id`) and `loom.dispatch.prev_end` (`released` / `expired` / `host_lost`, the last when the worker released it because its host was lost to a spot interruption, #12876). A first grant, and a renewed one, carries none of the three. The captain's lineage record is bounded (4096 steps, 24 h) and in memory only: a captain restart resets `attempt`. Each assignment that expires also gets a captain span with `loom.fleet_dispatch.endpoint` `expire`, `loom.fleet_dispatch.result` `expired` and `loom.fleet_dispatch.reason` `lease_expired`, carrying the host, `loom.repo`, `loom.issue` or `loom.pr_number`, `loom.fleet_dispatch.step` and `loom.assignment.id` of the row (a held row's expiry emits none) |
+| `review_lane.park` span | instant, its own root, through the ops sink; one per change to a repo's parked review lane (Issue #15971: once K of a red repo's PRs are held for one cause, its Judge and Doctor steps leave the draw) | `loom.repo`, `loom.review_lane_park.ci` (the cause's `ci=` token: `p0:<16 hex>`, a digest of the held heads' failing checks), `loom.review_lane_park.holds` (the PRs held on it, on a `parked` action), `loom.review_lane_park.action` (`parked` / `unparked` / `filed` / `closed` / `closed_duplicate`), `loom.issue` (the repo-level item, on the item actions) | when a repo's review lane parked and unparked, and the one `loom:operator` item that names the cause. Status `ok` |
+| `loom.fleet_dispatch.call` span | its own root, through the ops sink; one per call on each side, `loom.fleet_dispatch.side` says which: `captain`, one per request the fleet-dispatch captain (`loom-daemon fleet-dispatch serve`, #12449) answered; `worker`, one per call a worker makes to it (#12450). Spec `docs/design/fleet-captain-dispatch.md` | `loom.fleet_dispatch.side` (`captain` / `worker`), `loom.fleet_dispatch.host` (on the captain the caller's roster host id, `-` before it is identified; on a worker its own), `loom.fleet_dispatch.endpoint` (`/v1/heartbeat` / `/v1/claim` / `/v1/refuse` / `/v1/release`, `other` for a path the captain does not serve), `loom.fleet_dispatch.latency_ms`, `loom.fleet_dispatch.status` (HTTP status; on a worker `0` with no answer), `loom.fleet_dispatch.result` (`granted` / `refused` / `ok` / `error`, the same set on both sides), `loom.fleet_dispatch.reason` (the refusal reason, `refuse` token, release outcome, or the error class: on a worker `transport` / `status_5xx` / `status_4xx` / `malformed`), `loom.fleet_dispatch.server_epoch`, `loom.assignment.id`, `loom.fleet_dispatch.step` (the step's wire name, when the call names an item), and on a refused claim (#12707) `loom.fleet_dispatch.retry_after_s` (integer seconds), `loom.fleet_dispatch.held_by` (the holding host, only when the captain names one: absent on a no-progress hold), `loom.fleet_dispatch.holder_assignment_id` (#12740: the holder's assignment id, on the captain's span only, only on a `held` refusal from a live row, so absent on a no-progress hold; the wire response does not carry it) and, when the refusal is a no-progress hold (`reason` `no_progress_cooldown` on the captain, `cooldown` on a worker), `loom.fleet_dispatch.hold_until` (RFC 3339 UTC wall clock: the span's time plus `retry_after_s`; no monotonic value is exported). The captain's span also carries that hold's `loom.fleet_dispatch.hold_rung` (consecutive no-progress releases), `loom.fleet_dispatch.hold_set_by_outcome` and `loom.fleet_dispatch.hold_set_by_assignment_id` (the release that set it). On a `champion_merge` claim, release or expiry (#13009) the captain's span also carries `loom.fleet_dispatch.merge_slot_holder`: the repo's `champion_merge` holder (an assignment id) after the call, or `none`, so a holder that outlives its release is visible without joining refusals. Key ETA queries on `reason`, not on `held_by`. Each key is emitted only when known. And `loom.repo` with `loom.issue` or `loom.pr_number` (by whether the step acts on a PR) when the call names an item; a worker's span also carries `loom.role` (the step's role name, as on `loom.dispatch.step`) | which host asked for what and what the captain answered, and when a worker could not reach it (design §12). Both sides use the same keys and values, so one query joins them. Status `error` on a captain's non-200 answer and on a worker's call with no usable answer. `loom.dispatch.step` carries the same `loom.assignment.id` on a granted step, and on a step a captain refused `loom.dispatch.held_by`, `loom.dispatch.retry_after_s` and (for `captain_cooldown`) `loom.dispatch.hold_until` (#12707), and (#12875) on a step the captain granted after an earlier assignment of the same repo, item and step ended: `loom.dispatch.attempt` (how many earlier assignments ended), `loom.dispatch.prev_assignment_id` (join it to the earlier step's `loom.assignment.id`) and `loom.dispatch.prev_end` (`released` / `expired` / `host_lost`, the last when the worker released it because its host was lost to a spot interruption, #12876). A first grant, and a renewed one, carries none of the three. The captain's lineage record is bounded (4096 steps, 24 h) and in memory only: a captain restart resets `attempt`. Each assignment that expires also gets a captain span with `loom.fleet_dispatch.endpoint` `expire`, `loom.fleet_dispatch.result` `expired` and `loom.fleet_dispatch.reason` `lease_expired`, carrying the host, `loom.repo`, `loom.issue` or `loom.pr_number`, `loom.fleet_dispatch.step` and `loom.assignment.id` of the row (a held row's expiry emits none). The captain also hosts the fleet issue-filing lock (#13918): `/v1/filing-lock` (`result` `granted` / `refused`; `reason` `granted`, `refreshed` or `held`, with `held_by` and `retry_after_s` on a refusal) and `/v1/filing-unlock` (`reason` `released`, `not_holder` or `empty`, and `loom.fleet_dispatch.hold_ms`: how long the slot was held, on `released` only), and a hold whose holder never unlocked ends in a captain span with `loom.fleet_dispatch.endpoint` `filing-expire`, `result` `expired`, `reason` `lease_expired` and `hold_ms`. A worker's filing span is one per acquire, whose `latency_ms` is the whole wait: `result` `granted`, `refused` with `reason` `deferred` (the slot stayed held past the bounded wait; the burst did not file), or `error` with `reason` `fallback` or the failed call's token (the burst filed under the host lock alone: the fallback count). The worker side runs in the one-shot `fleet-dispatch filing-lock` subcommand, which registers the standalone ops sink at startup and flushes its queue once at exit (#14129); what a flush could not export within its bound stays queued, retried by the next filing's flush |
 
 GitHub rate limit (Issue #10022):
 
@@ -2359,7 +2523,7 @@ GitHub rate limit (Issue #10022):
 | `loom.discovery.recheck` | delta `Sum` | `{request}`; labels `reason`, `outcome` | rechecks the daemon asked the state mirror for (`POST /v1/mirror/recheck`) after a claim refusal showed a stale draw (#12318); `reason` is the refusal token (`claimed`, `label_flip_failed`), `outcome` ∈ `sent`, `error` (a failed POST, `429` or `403`; never retried), `skipped` (over the local 60/h bucket) |
 | `loom.forge.mirror.wake_latency` | delta `Sum` | `s`; label `repo` | summed seconds from a change at the mirror (its `at`) to the pull that saw it; divided by `loom.forge.mirror.changes` it is the mean wake latency |
 | `loom.stage_entry.lookups` | delta `Sum` | `{lookup}`; labels `repo`, `kind` | stage-entry times the step engine's provider (`step_dispatch::stage_entry`, #11897) looked up since the previous point, flushed on the same tick, by the source that answered in `kind`: `mirror` (the state mirror's per-item `labels_at`), `events` (the issue's `labeled` events, from the provider's persisted cache or one budgeted read), `created` (the item's creation time) or `none` (not even that). The `mirror` + `events` share is the stage-age coverage the step-dispatch design gates on (#11894). Nothing consumes the provider yet, so the series is empty until the item draw lands. Past 1024 series a new one is counted under `repo` = `overflow`. Accumulated only while an ops sink is registered |
-| `loom.feed.completions` | delta `Sum` | `{completion}`; labels `kind`, `outcome` | public-feed `completion` envelopes the safehouse narration sink built since the previous point (#12152), flushed on the same tick, by the trigger that found the merge in `kind`: `sweep_exit` (an issue sweep's `SweepExited`), `step` (a Champion merge step's `step.item.{N}.ended`) or `reconcile` (the periodic merge-reconciliation pass); `outcome` is `narrated`, or `seeded` for a fresh host's first pass, which records merges without posting them (#4649). The direct measure of merged work reaching the feed: a step emits no `sweep.completed`, so since step dispatch (#12009) that record no longer tracks it. Accumulated only while an ops sink is registered |
+| `loom.feed.completions` | delta `Sum` | `{completion}`; labels `kind`, `outcome` | Merged-PR reports acknowledged since the previous point. The `kind` is `sweep_exit` (the historical label for a sweep, now recorded at its numbered merge phase), `step` (a Champion merge verdict) or `reconcile` (captain catch-up). The reporter records `outcome=narrated`. The direct measure of merged work reaching the feed: a step emits no `sweep.completed`, so since step dispatch (#12009) that record no longer tracks it. Accumulated only while an ops sink is registered |
 | `loom.feed.reconcile_passes` | delta `Sum` | `{pass}`; label `outcome` | merge-reconciliation ticks of the narration sink that had a workspace to visit (#12152), by `outcome`: `ran` (the forge answered; the workspace's watermark advanced), `deferred` (the rate-limit breaker was cooling; the tick is not spent and the workspace catches up from its watermark later) or `failed` (the forge read failed; the watermark holds). Accumulated only while an ops sink is registered |
 | `loom.ci.queue_depth` | `Gauge` | `{run}`; label `repo` | workflow runs with `status == "queued"` in the page the CI telemetry poll fetched for the repo (#11993), one point per repo per cycle (`0` when none), counted from the run listing `poll_repo` already reads, so it adds no GitHub request. A run older than the rescan floor that is still queued is not counted. Fleet CI contention at that instant, beside the per-run `loom.ci.queued_ms` on `ci.run` / `ci.job` |
 | `loom.fleet_dispatch.fallback_ticks` | `DeltaCounter` | `{tick}`; label `reason` | step ticks a fleet-dispatch worker ran in fallback (Issue #12450), `reason` the failed call's token that entered it (`transport`, `status_5xx`, `status_4xx`, `malformed`). Fallback ticks draw one round with no free `claim_lost`. Host-level: the resource names the host |
@@ -2448,8 +2612,9 @@ when that launch is established — otherwise they say `unknown`:
   never borrowed.
 
 Count `unknown` separately — never as `api` nor as `subscription`. Only this
-closed vocabulary and the profile name are emitted: no key value, account
-name or token path. Sum metered spend per day with
+closed vocabulary and the profile name are emitted by these three attributes:
+no key value or token path. (The account name rides its own key,
+[`llm.account`](#pool-seat-15291-15418).) Sum metered spend per day with
 `llm.billing = api` grouped by `llm.provider.profile`.
 
 A trace can hold both scopes for one `loom.sweep_id`. **Total per `loom.sweep_id` from its
@@ -2465,11 +2630,61 @@ counters come from one reader that dedupes streamed chunks on `message.id`
 (per-counter max) — before #9303 it summed every chunk and ran ~2x high
 (#8186). The USD estimate uses the per-model rate card (5-minute and 1-hour
 cache writes at their own rates), ignores `speed`/`service_tier`, and is an API
-list-price estimate, not a bill.
+list-price estimate, not a bill. For `llm.billing=subscription` it is therefore
+a **list-price equivalent** — what the same token buckets would have cost at
+the vendor's published per-token rate — never money that changed hands. The
+card applies at read time (#14842): a consumer may recompute any span's
+estimate from its own `loom.model` and token buckets with a newer
+`defaults/pricing.json`, so a rate correction is retroactive for analysis,
+while an already-exported `loom.cost.usd_estimate` keeps the value it was
+recorded with (it names its own `loom.pricing.verified_on`).
 
 `reason` is a closed enum and `provider` is a fixed literal or a pool
 namespace that must be a short `[a-z0-9_-]` token (anything else is
 `other`), so no account name, key or log text reaches a label.
+
+#### Pool seat (#15291, #15418)
+
+`loom.runtime.run`, the accepted `loom.runtime.preflight` and every
+`loom.runtime.usage` span name the pool seat the launch ran on, so runs,
+failures and usage can be counted per seat instead of per provider:
+
+| Attribute | Values | Notes |
+|---|---|---|
+| `llm.account` | a validated account name (`agent-2`, `zai-seat-7`, …) | Present whenever the launch resolved a pool seat. |
+| `loom.codex.account` | the identical value | Codex only: #15291's original key, kept as a transition alias. |
+
+The value is the seat **resolved for the child**, never a name the launcher
+merely inherited — a Claude token seat, a Codex seat and an API-key pool seat
+(the `zai-*` profiles) all ride the one key. It is emitted only when the name
+passes the conservative account charset the egress proxy accepts; otherwise the
+key is absent, never redacted or rewritten. No key, token or path is emitted
+under either key.
+
+Where each runtime's seat is resolved:
+
+- **Codex** and an **API-key pool profile** (any profile with a
+  `credentialPool`) resolve in the launcher before the spans open, so all
+  three span types carry the seat.
+- **Claude** draws its token inside `spawn-claude.sh`, after the launcher has
+  accepted the preflight and opened the run span. The draw itself carries the
+  seat back to the open run span (`loom-daemon tokens select`, marked
+  `LOOM_TOKENS_SELECT_FOR_LAUNCH=1` by the adapter) and usage inherits it from
+  there; the preflight closed before the draw and carries none, unless the
+  caller pinned the launch to an account (`LOOM_SPAWN_NO_EXPORT`, or an
+  explicit `CLAUDE_CODE_OAUTH_TOKEN`).
+- A launch that resolved no seat — a harness on its own auth store, an LLM
+  gateway route, an unresolved runtime — carries no key on any span.
+
+A `loom.runtime.usage` span totals several launches and cannot split them, so
+it carries a seat only when every run it covers names the same one; mixed or
+none is absent, never one launch's seat. A seat swapped mid-run (the egress
+proxy's and `claude-wrapper.sh`'s rotation) is not reflected: the run span
+names the seat the launch resolved, and the rotation shows on the
+`loom.egress.request` span's `loom.egress.seat` and the
+`# LOOM_EGRESS_PROXY_ROTATION` log line. A pool-exhausted refusal draws no
+seat and carries none; a seat-refused Codex tick (`session-down`,
+`session-mount-stale`) names its seat under the Codex key only.
 
 ### `queue.snapshot`
 
@@ -2489,8 +2704,13 @@ every `autonomous.autoUpdate.intervalSecs` (default 900 s). Envelopes carry
 `schema_version: 12`. **OTLP-only** (native: `false`). The body is the
 record's JSON. The scalars ride as `loom.auto_update.*` attributes
 (`AUTO_UPDATE_LOG_ATTRIBUTE_KEYS`, which the collector's `transform/privacy`
-allowlists). The record time is the tick's start. Provenance is required:
-`loom` exports as `loom.auto_update.version` / `revision` / `tree_state` /
+allowlists). Three floor-diagnostic fields — `floor_not_rolling`,
+`floor_stall` and `roll_held` — are deliberately not in that list: they ride
+in the record body only, never as `loom.auto_update.*` attributes, so a
+dashboard that needs them must extract them from the body. `host_state` is
+body-only too: it has no `loom.auto_update.*` attribute key. The record time
+is the tick's start. Provenance is required: `loom` exports as
+`loom.auto_update.version` / `revision` / `tree_state` /
 `provenance_complete`, and a record whose provenance does not validate is
 never emitted. Severity is `ERROR` for `panic`, for a record carrying
 `floor_stall`, and for a `roll_held` with a `floor` (#10880). It is `WARN`
@@ -2502,7 +2722,7 @@ roll it reported; no record carries it any more.)
 |---|---|---|
 | `tick_id` | string | derived, never random: `derived_hex(["loom.auto_update.tick", host_id, tick start], 32)` |
 | `started_at` | RFC3339 | the tick's start |
-| `decision` | string | `skip` (nothing to roll onto; since #10885 this includes a fleet host at or above its floor, or whose floor is not known, whatever newer release exists), `defer` (a target is tracked, but a gate held it: settle window, backoff, terminal failure, in-flight sweeps, or the failed-roll guard holding a target whose last roll did not take, #10880), `stale_repo` (#8513), `fetch`, `rebuild`, `drain_wait` (a roll or drain is already armed), `panic` (the tick panicked; the loop keeps running) |
+| `decision` | string | `skip` (nothing to roll onto; since #10885 this includes a fleet host at or above its floor, or whose floor is not known, whatever newer release exists), `defer` (a target is tracked, but a gate held it: settle window, backoff, terminal failure, in-flight sweeps, or the failed-roll guard holding a target whose last roll did not take, #10880), `stale_repo` (a WARN-level "nothing to roll onto": the artifact resolved from a repo other than the one this binary was built from, #8513, or a below-floor host with no release resolved, #11029/#14224 — tell the two apart with `floor_not_rolling` = `no_release`, set only for the below-floor cause, or the `reason` text), `fetch`, `rebuild`, `drain_wait` (a roll or drain is already armed), `config_restart` (restart-required config changed since boot; the tick armed a same-binary restart for it, #12425), `panic` (the tick panicked; the loop keeps running) |
 | `reason` | string | the tick's note, the same text as `last tick:` in `loom-daemon status` |
 | `outcome` | string? | `success` / `retryable` / `terminal`, for `fetch` and `rebuild` |
 | `roll_armed` | bool | the fetch or rebuild succeeded and its pause-and-roll started (#10831) |
@@ -2512,7 +2732,11 @@ roll it reported; no record carries it any more.)
 | `in_flight` | integer? | in-flight sweeps, when the tick read them |
 | `drain` | object | `{armed, pending, target?}`: the roll or drain armed at tick start. Since #10831 `pending` means it can no longer be superseded (its pause has stopped an agent, or it is an operator drain) (#13492 dropped the always-zero `refusals`; stored records that carry it still parse) |
 | `floor_stall` | string? | the unsatisfiable-floor alert text (#10712), or an unsatisfiable repo-ahead demand (#10719); absent otherwise |
+| `floor_not_rolling` | string? | #11042: why a host below its fleet floor did not roll this tick; absent while the host is at or above the floor, has no fleet store, or is rolling to the floor. One of `unsatisfiable` (no published release meets the floor — the #10712 stall), `no_release` (no release resolved this tick, or its version cannot be compared), `unsupervised` (no launchd/systemd supervisor would relaunch the daemon, so the roll cannot start; the release is fetched once per target, then not again), `backoff` (the last fetch for this target failed; the loop is backing off), `terminal` (the last fetch for this target failed terminally) or `roll_refused` (the release is installed but the pause-and-roll refused to start for another reason — a live pause manifest, a roll-attempt backoff, no state directory; the daemon log names it) |
 | `roll_held` | object? | #10880: a release roll this tick left held, raised on every such tick: `{floor?, running, target, cause, attempts, last_failure?, next_retry?}`. `cause` is `failed_roll` (an armed roll did not take; the failed-roll guard holds it), `fetch_backoff` (three or more consecutive fetch failures) or `fetch_terminal`. `floor` is set when the host is below its fleet floor. `next_retry` is absent only for a terminal failure on a target that is not the floor's |
+| `host_state` | string? | #12420: the host's update state at the end of the tick — `H0` current, `H1` settling, `H2` fetching, `H3` staged, `H4` pausing, `H5` verifying, `H7` stalled or `unknown` (there is no `H6`; the states are the ones `status`'s `Host update:` line reports, defined in [`daemon-reference.md`](daemon-reference.md)). Absent from a record written before the projection. Body-only |
+| `target_source` | string? | #12420: who would choose the roll target — `floor`, `repo-ahead`, `autoUpdate` or `none`; `config_restart` (#12425) on a tick that armed a same-binary restart for restart-required config. Exported as `loom.auto_update.target_source` |
+| `config_restart_paths` | integer? | #12425: how many restart-required paths asked for the restart. A count, never the paths. Exported as `loom.auto_update.config_restart_paths` |
 | `consecutive_failures` | integer | retryable failures for the tracked target |
 | `duration_ms` | integer | wall time of the tick |
 | `loom` | object | the deciding (running) daemon's provenance (required) |
@@ -2592,7 +2816,9 @@ dispatcher already computed each row's `QueueDisposition`; this only records it.
 A fact is emitted for a row whose coarse state is `ready` or `blocked`, when its
 **eligibility class flips** (`transition: changed`, including first sight) or the
 refresh window elapses (`transition: refresh`, default 10 min,
-`LOOM_DISPATCH_ELIGIBILITY_REFRESH_SECS`). A `running` (dispatched / in-flight)
+`LOOM_DISPATCH_ELIGIBILITY_REFRESH_SECS`). One sample enqueues at most 250 facts
+(`MAX_EMISSIONS_PER_SAMPLE`, #13538): a fact left out stays due and a later
+sample emits it, changed rows first. A `running` (dispatched / in-flight)
 row gets no fact — it has left `ready_wait` — but it still counts toward the
 work-ahead of the rows behind it, because it occupies the pool. Envelopes carry
 `schema_version: 12`. The body is the record's JSON; `loom.repo`, `loom.issue`
@@ -2620,7 +2846,7 @@ Body fields (`observability/otlp/mapping/dispatch_eligibility.rs`,
 | Field | Meaning |
 |---|---|
 | `eligibility` | `eligible` (schedulable, held only by a capacity-style limit) or `blocked` (held by something specific to the item/repo/history). |
-| `reason` | the dispatcher's `QueueDisposition` token — `deferred_capacity`, `deferred_build_backoff`, `deferred_file_overlap`, `open_pr`, `parked`, `workspace_halted`, `quarantined`, `peer_claim`, `host_constraint`, … |
+| `reason` | the dispatcher's `QueueDisposition` token — `deferred_capacity`, `deferred_build_backoff`, `deferred_file_overlap`, `open_pr`, `parked`, `workspace_halted`, `quarantined`, `lease_held`, `host_constraint`, … |
 | `state` | the coarse `ready` / `blocked` state the eligibility is derived from. |
 | `block_start` | when the item entered its current eligibility class on this host, as first observed (the tick of the first same-class sample). An observation floor — a class shorter than one collector interval can be missed, and a daemon restart re-anchors it (same tradeoff as `ops::disposition`). This is the dwell split point. |
 | `transition` | `changed` (class flip / first sight; `block_start` re-anchored) or `refresh` (same class, window elapsed; `block_start` preserved). |
@@ -2650,7 +2876,11 @@ discovery snapshot carries). It makes **no forge call** (`loom.forge.calls` is
 unchanged): repo identity resolves only through the synchronous
 `cached_repo_ref`, and a workspace not yet cached is skipped until it is.
 
-There is **no row cap** (#12920 removes the sibling kinds' 256-row caps). A row
+No row is dropped for volume (#12920 removed the sibling kinds' 256-row caps),
+but a tick enqueues at most 250 rows (`MAX_EMISSIONS_PER_TICK`, #13538): one
+tick used to re-state a whole classified set at once and overflow the shared
+export queue. A row left out stays due and a later tick emits it, changed rows
+first. A row
 is emitted when the item is first seen, or when any of (`in_pool`, `exclusion`,
 `gate_until`, `reeval_rung`) changes since its last emission
 (`transition: changed`), and every item is re-stated by a periodic full
@@ -2661,11 +2891,13 @@ emitted nor forgotten. Weight drift (`iw`, `weight`) alone is not a change.
 An absent `gate_until`, `reeval_rung` or `reeval_next` means *no such gate is
 known* — never "now" or `0`. `exclusion` is `Exclusion::as_str()`: a classifier
 pass reason (`frozen`, `operator`, `claimed`, `shared_pr`, …), `pool_exhausted`,
-`build_backoff`, `cooling_down` or `merge_in_flight`. The Champion
+`build_backoff`, `cooling_down`, `merge_in_flight` or `review_lane_parked`. The
+Champion
 re-evaluation ladder's due time enters the draw through the cooldowns, so a
 not-yet-due merge/promote item surfaces as `cooling_down` with `gate_until`
-from `StepCooldowns::until`. `pool_exhausted`, `build_backoff` and
-`merge_in_flight` have no per-item end and carry no `gate_until`.
+from `StepCooldowns::until`. `pool_exhausted`, `build_backoff`,
+`merge_in_flight` and `review_lane_parked` (a parked review lane, #15971) have
+no per-item end and carry no `gate_until`.
 
 Envelopes carry `schema_version: 12`. The body is the record's JSON;
 `loom.repo`, `loom.repo.visibility` and `loom.issue` (or `loom.pr_number` for a
@@ -2817,7 +3049,18 @@ journal (the body's first-line `<!-- ns:kind[:…] -->`), the agent gh front's
 `Act` entries (merge PUT, `loom:issue` added), `park-record apply --by
 champion` and `operator-decision apply` journal appends, and the step's last
 `CHAMPION-STEP` / `LOOM_STEP_OUTCOME` line. They are projected at step end
-(`step_verdict::records_for`). The outcome ledger's `classify` /
+(`step_verdict::records_for`). For a Champion merge step whose log has no
+`CHAMPION-STEP` line, the typed outcome of its own successful PR lease
+release (`lease pr release --outcome … --reason …`, journaled by the
+release itself after its PATCH landed, #14639) supplies the outcome and
+optional reason. The lease and caller must both name the merge step, and
+the journal must belong to that repository workspace, sweep and PR. Workspaces
+use separate step journal names even when they generate the same sweep ID.
+Steps launched before the upgrade can still use their own log lines. The old
+shared journal names cannot establish workspace ownership, so new drains
+leave those files for normal cleanup. A release marker read off the forge is
+untrusted (#9548). A matching step line supplies the outcome
+and its optional reason together. The outcome ledger's `classify` /
 `champion_outcome` run **record-only** for `ledger_class` / `ledger_reason`;
 `effect_of` and `OutcomeLedger::record` are never called, so nothing changes in
 routing, cooldowns, labels or claims. Runs with no daemon (attended sessions,
@@ -2877,8 +3120,12 @@ PR a verdict was written on, from a step or a role-runner tick. The evidence is 
 transition held (`post-verdict.sh` passes `--sha "$SHA"`, on the main and the
 superseded path; a refused approval, a duplicate loser and a failed transition
 journal nothing). `verdict` carries `approved` or `changes_requested`, with
-`head_sha` from the write. It wins over the step projection below unless a
-CI refusal was journaled after it. A role-runner tick that wrote no verdict
+`head_sha` from the write — or, when the write named none (a script roll
+against an older daemon), the head `forge verdict-gate --sha` journaled at the
+evaluation (`Reviewed`, #14898). It wins over the step projection below unless a
+CI refusal was journaled after it. The same verdict, reason set and head are
+copied onto the step root's close (`loom.step.outcome.verdict` family, #14898).
+A role-runner tick that wrote no verdict
 projects nothing; spawned-but-idle ticks are counted by
 `role_tick.outcome.found_work=false`. Telemetry only: no label, claim, retry,
 exit code or ledger effect changes.
@@ -2886,8 +3133,18 @@ exit code or ledger effect changes.
 **Doctor step (`doctor_step_v1`, `step=doctor`, `artifact=pr`, #12921).**
 One record per Doctor step end, no-op included, read from the journal and the
 step's `LOOM_STEP_OUTCOME role=doctor` line (no forge call). `head_sha` is the
-last journaled comment marker's head, absent when none named one; `doctor_cycles`
-has no journaled signal and is not emitted.
+head `forge doctor-handback` confirmed the PR is at after the push (#16102:
+one `Applied` line, `by=doctor-handback action=handed_back`, written when the
+hand-back ended `HandedBack`, `HeldReview`, `AlreadyAdvanced` or `Raced`, and
+carrying the 40-char `pulls/{pr}` head, so it string-equals the next
+`judge_v1` row's); else the last journaled comment marker's head, absent when
+neither named one. A same-SHA hand-back (#13936, no commit pushed) and the
+staleness guard's `--recover-held` journal no head. Never a forge read at
+drain time: a later push cannot stand in for the repaired commit. The
+hand-back line is a write on the PR, so the record's `ledger_class` reads
+`verdict` for a journaled hand-back — the same record-only effect a Judge's
+`verdict-labels` write has; nothing is applied. `doctor_cycles` has no
+journaled signal and is not emitted.
 
 | `class` | `reason` |
 |---|---|
@@ -2901,7 +3158,12 @@ One record per Judge step end that wrote no verdict (a written verdict is the `j
 the exact-head CI gate (#10486; it posts nothing), it journals the refusal
 through `loom-daemon forge journal-ci-refusal` (best-effort; an older daemon
 changes nothing) and the step's record carries it, with `head_sha` set. Without
-a refusal the step's `LOOM_STEP_OUTCOME role=judge` line projects.
+a refusal the step's `LOOM_STEP_OUTCOME role=judge` line projects. The
+`reviewed` row carries the head the evaluation named (`Reviewed`, journaled by
+`forge verdict-gate --sha` before any write, #14898): a PR that advanced after
+the evaluation cannot misattribute the reviewed commit — absent when the run
+named no head, never a fresh read of the PR tip. A `reviewed` step root also
+carries the copy (`loom.step.outcome.verdict`, #14898).
 
 | `class` | `reason` |
 |---|---|
@@ -3393,7 +3655,7 @@ negative delta): only a removed or reset ledger file produces one now, but
 the defensive read stays correct for either shape. `dropped_by_reason` is
 additive (serde-defaulted), so records from before #11527 still parse and no
 `schema_version` bump is needed. The committed query is
-[`defaults/observability/signoz/host-export-queries.sql`](https://github.com/rjwalters/loom/blob/main/defaults/observability/signoz/host-export-queries.sql):
+[`defaults/observability/signoz/host-export-queries.sql`](https://github.com/2AMLogic/loom/blob/main/defaults/observability/signoz/host-export-queries.sql):
 hosts with drops, or with no `host.export` at all, in the last 2 h. Query 3 compares a rendered `hosts.yml` roster against `host.export` to find silent hosts by absence (#11198). Query 5 combines `daemon.start`, `daemon.exit` and `host.export` into one `running` / `stopped` / `silent` row per roster host (#10023); `stopped` needs a `daemon.exit`, so a crash, kill or power loss reads as `silent`.
 
 ### `checkout.freshness`
@@ -3425,6 +3687,7 @@ scope by operator ruling: no hook and no CLI command emits this.
 | `checkout_role` | string? | `daemon-root` (`loom.checkout.role`) on the sample of the daemon's own root checkout (#12727); absent on a registered workspace |
 | `dirty_tracked_files` | int? | `loom.checkout.dirty_tracked_files`: tracked files with a staged or unstaged change; daemon-root samples only |
 | `dirty_identical_to_remote` | bool? | `loom.checkout.dirty_identical_to_remote`: every dirty tracked file is byte-identical to `remote_tip`, so a fast-forward could pass through it; absent when nothing is dirty or the tip is not in the object store |
+| `checkout_state` | string? | `loom.checkout.state` (#15301): the state the fast-forward pass left the checkout in (`current`, `fast-forwarded`, `behind`, `dirty`, `diverged`, `fetch-failed`, `low-disk`, `wrong-branch`, `would-overwrite`, …), so a declined checkout is queryable the pass it stalls. Absent on a `budget`-deferred checkout and on the daemon-root sample |
 
 The remote fields (all optional, additive, no `schema_version` bump) also ride
 on `role_tick.outcome`'s `prompt`:
@@ -3508,6 +3771,98 @@ invoked by a person *through Loom's own tagged environment* (a shell inheriting
 `GIT_REFLOG_ACTION=loom:...`) is indistinguishable from Loom. The `rebase`
 entries other than start/finish/abort are ignored, so one rebase is one or two
 records, not one per picked commit.
+
+### `checkout.fast_forward`
+
+One fast-forward that the daemon's own checkout pass performed on a managed
+checkout (Issue #15729). `checkout.external_change` reports every reflog entry
+that moved a checkout and was **not** Loom's; this is its counterpart for the
+one Loom write that moves a checkout forward, which was indistinguishable
+from a plain `git pull` by anything else. One record per fast-forward,
+emitted by the `checkout_ff` pass right after the merge. Envelopes carry
+`schema_version: 12`. **OTLP-only** (native: `false`), severity `INFO`,
+stamped at the **reflog entry's own time** (`at`), not when the daemon read
+it. The body is the record's JSON; the scalars ride as `loom.checkout.*`
+attributes, the same keys `checkout.external_change` exports
+(`CHECKOUT_FAST_FORWARD_LOG_ATTRIBUTE_KEYS`, which the collector's
+`transform/privacy` allowlists), plus `loom.repo` / `loom.repo.visibility`.
+Finding the entry takes a few local `git` calls around a merge the pass
+performs; it adds no network call and writes nothing.
+
+**Made before the exporter starts.** The startup pass moves a checkout right
+after a roll (the fast-forward runs inside it for that, #10869), and it runs
+before the OTLP exporter does, when nothing can be exported. A record made
+there is held in memory (at most 64, newest kept) and emitted by the first
+pass that exports, with `at` and `observed_at` still the move's own times. A
+daemon that restarts again before any pass exports loses them, as does a host
+that holds more than 64.
+
+**Which entry is the pass's.** The pass's `merge --ff-only` runs under
+`GIT_REFLOG_ACTION=loom:ff`, so git writes `loom:ff: Fast-forward`. Right
+before the merge the pass reads the checkout's `HEAD` reflog and the commit
+HEAD is at; right after a merge that succeeds it takes the one `loom:ff` entry
+**added since** that starts at that commit. So each of these produces no
+record: a stale tagged entry from an earlier pass; an entry something else
+wrote (a pull, a reset); a merge git had nothing to do, because the checkout
+was already at the tip (git writes no entry for it); two tagged entries from
+the same commit (another Loom pass moved the checkout meanwhile); and a
+reflog that cannot be read or was rewritten in between. Unknown is not a fact.
+The lookup is a local read and best-effort: it adds no network call, writes
+nothing, and a merge whose entry is not found moves the checkout just the
+same.
+
+| Field | Type | Notes |
+|---|---|---|
+| `change_id` | string | stable id: a hash of root, from, to and the reflog time, as on `checkout.external_change`; the same entry read twice is the same id |
+| `repo` | string? | `owner/repo` from `origin`, when it parses (`loom.repo`) |
+| `visibility` | `public` \| `private` | `private` until resolved (a missing tag never decodes to public) |
+| `root` | string | the registered root; body only |
+| `host` | string | the host whose pass moved it; also `host.name` on the Resource |
+| `ref` | string | the branch the pass moved, `refs/heads/<default>` (`loom.checkout.ref`). The entry is read from the checkout's `HEAD` reflog, which carries the same line |
+| `from_sha`, `to_sha` | string | the full commit before and after the move (`loom.checkout.from_sha`, `.to_sha`) |
+| `at` | RFC3339 | when git wrote the entry, to the second; the record time |
+| `observed_at` | RFC3339 | when the daemon read it; the log record's observed time |
+| `loom` | object | the observing build's provenance (required; a record without valid provenance is not emitted) |
+
+Attributes: `loom.checkout.change_id`, `.kind` (always `fast-forward`), `.ref`,
+`.from_sha`, `.to_sha`, and the build as `.version`, `.revision`,
+`.tree_state`, `.provenance_complete`.
+
+**Lookup by checkout.** "Who moved this checkout, and when" is one query over
+both kinds: they share `loom.repo`, `loom.checkout.ref`, `loom.checkout.from_sha`
+and `loom.checkout.to_sha`, and a `checkout.fast_forward` row names the host
+whose pass did it while a `checkout.external_change` row says only that the
+move was not Loom's.
+
+```sql
+SELECT timestamp,
+       attributes_string['loom.kind'] AS kind,
+       attributes_string['loom.checkout.kind'] AS move,
+       attributes_string['loom.checkout.from_sha'] AS from_sha,
+       attributes_string['loom.checkout.to_sha'] AS to_sha
+FROM signoz_logs.logs_v2
+WHERE attributes_string['loom.kind'] IN ('checkout.fast_forward', 'checkout.external_change')
+  AND resources_string['host.name'] = 'loom-crew-7'
+  AND JSONExtractString(body, 'root') = '/home/ubuntu/GitHub/loom'
+  AND timestamp >= now() - INTERVAL 1 DAY
+ORDER BY timestamp
+```
+
+To compare a row with the checkout itself: `from_sha` and `to_sha` are the two
+SHAs and `at` the time of one `loom:ff: Fast-forward` line of that checkout's
+`git reflog show HEAD --date=iso`. A checkout that
+`checkout.freshness` reports as `fast-forwarded` (`loom.checkout.state`) with
+no `checkout.fast_forward` row for the same pass moved without a record: it
+was already at the tip when the merge ran (git wrote no entry), or the entry
+could not be read or identified. Read its reflog for what brought it there.
+
+**Limits.** The record covers only a merge this pass performed in this daemon
+build. A checkout moved by the update script (`loom:update`), by a resync
+(`loom:resync`) or by an earlier build has none; the reflog entry is the
+evidence. Git invoked by a person *through Loom's own tagged environment* (a
+shell inheriting `GIT_REFLOG_ACTION=loom:ff`) is indistinguishable from the
+pass. **Zero rows on a host whose repositories did not advance is expected**,
+so the kind is exempt from the export-silence watch (`kind_silence.rs`).
 
 
 ### `roster.change`
@@ -3629,7 +3984,7 @@ splits into **queue wait** (`entered_at` → `started_at`) and **work time**
 ```json
 {
   "kind": "stage.work_started",
-  "repo": "rjwalters/loom",
+  "repo": "2AMLogic/loom",
   "issue": 11641,
   "pr_number": 11700,
   "stage": "doctor",
@@ -3924,10 +4279,14 @@ and observed time are both `at`.
 
 One OTLP log (INFO) per Champion hold-label write (Issue #12665, #12653 F2):
 `add` from `park-record apply --by champion` (the merge-risk and critical-file
-holds) and `remove` from `park-record released` (Champion's reversal pass).
-The writers append to the role tick's pick journal and the daemon drains it at
-the end of the tick, so no forge read or polling is added. **OTLP-only**
-(OTLP-only).
+holds) and `remove` from `park-record released` (Champion's reversal pass),
+and per write of the per-head bound's hold (Issue #15967): an `add` of reason
+`no-change-hold` from `lease pr release` / `reap` when a PR's no-change review
+passes at one head reach the limit and it applies `loom:operator`, and a
+`remove` when the daemon lifts that hold (a new head, or a change in the
+head's CI state). The writers append to the role tick's pick journal and the
+daemon drains it at the end of the tick, so no forge read or polling is
+added. **OTLP-only** (OTLP-only).
 
 One record per (PR, transition): an `add` is journaled only when `loom:blocked`
 was not already on the PR, so the every-tick idempotent re-apply emits nothing.
@@ -3942,11 +4301,16 @@ so it emits nothing.
 
 Attributes: `loom.repo`, `loom.pr_number` and `loom.hold.transition` /
 `reason_code` (`merge-risk-hold`, `critical-file-hold`, `champion-park`,
-`hold-released`) / `trigger` (`champion_role`, `release_precheck`) /
+`hold-released`, `no-change-hold`) / `trigger` (`champion_role`,
+`release_precheck`, `lease_pr_release`, `new-head`, `ci-changed`) /
 `confirmed` / `episode_id` and `entered_at` (when known) /
 `entered_at_lower_bound` / `version` / `revision` / `provenance_complete`
 (`HOLD_TRANSITION_LOG_ATTRIBUTE_KEYS`, kept by the collector's
-`transform/privacy` `keep_keys`, contract-tested). Log time is the write
+`transform/privacy` `keep_keys`, contract-tested). A `no-change-hold` record
+also carries `loom.hold.role` (`judge` or `doctor`: the pass that tripped the
+bound) and `loom.hold.count` (the passes counted at the head), so a fleet
+check counts trips per repo, PR and role; both are absent on every other
+hold. Log time is the write
 (`event_at`); `observed_at` is when the daemon drained the journal. A record
 whose provenance does not validate is not exported.
 
@@ -4092,6 +4456,10 @@ then did: `champion.run` on `loom.champion.sweep_id` = the span's
 
 
 ### `completion.narrated` — a public-feed completion the narration sink built
+
+**No longer emitted (#13946).** The narration sink and its `completion` envelope were
+retired, so nothing builds this record any more; the kind and its OTLP mapping stay
+defined until a follow-up removes them, and historical records stay queryable.
 
 One OTLP log (INFO) per `completion` envelope the safehouse narration sink builds
 (Issue #13287), from `build_and_narrate_completion`, the core all three trigger

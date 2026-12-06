@@ -15,9 +15,15 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
+from .render_fit import geometry_dbox
+
+if TYPE_CHECKING:
+    import klayout.lay as lay
+
+_LayerNodes = dict[tuple[int, int], list["lay.LayerPropertiesNodeRef"]]
 
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
@@ -30,6 +36,15 @@ _OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
+
+#: ``fit`` modes (issue #8729): ``layout`` is KLayout's own ``zoom_fit()``
+#: (today's default, unchanged), whose extent includes every text anchor;
+#: ``geometry`` fits the viewport to the bounding box of the non-text
+#: shapes only, so a label anchored far from the drawn geometry cannot
+#: shrink the layout in the frame.
+FIT_LAYOUT = "layout"
+FIT_GEOMETRY = "geometry"
+FIT_MODES = (FIT_LAYOUT, FIT_GEOMETRY)
 
 #: Hex ``#rrggbb`` (or ``#rgb``) color accepted by ``--background``.
 _BACKGROUND_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -57,6 +72,8 @@ def render_report(
     top: str | None = None,
     layers: list[tuple[int, int]] | None = None,
     bbox: tuple[float, float, float, float] | None = None,
+    labels: bool = True,
+    fit: str = FIT_LAYOUT,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -90,6 +107,19 @@ def render_report(
             output image's pixel aspect ratio rather than stretching it (see
             ``actual_extent`` below), so no manual aspect-ratio math is
             needed here.
+        labels: draw text labels (issue #8729). ``True`` (the default) is
+            unchanged from before this option existed; ``False`` sets
+            KLayout's ``text-visible`` display option off, so label glyphs
+            neither overprint each other nor spill past the die outline.
+            Display only -- the stream, the layer table and ``layers[]``
+            shape counts are unaffected.
+        fit: how the viewport is chosen when ``bbox`` is omitted (issue
+            #8729): ``"layout"`` (the default, unchanged) uses
+            ``zoom_fit()``; ``"geometry"`` zooms to the bounding box of the
+            non-text shapes reachable from the rendered cell, padded to the
+            image aspect ratio exactly as ``bbox`` is. A layout with no
+            non-text shapes falls back to ``zoom_fit()``. Ignored when
+            ``bbox`` is given -- an explicit crop always wins.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -115,6 +145,8 @@ def render_report(
                                 "right": float, "top": float} | None,
             "actual_extent": {"left": float, "bottom": float,
                                "right": float, "top": float},
+            "labels": bool,
+            "fit": "layout" | "geometry",
             "layers": [
                 {
                     "layer": int,
@@ -132,7 +164,9 @@ def render_report(
     ``schema_version`` is versioned independently per command (see
     ``docs/json-contract.md``); it starts at ``1``. ``requested_layers``,
     ``requested_bbox``, and ``actual_extent`` are additive fields (issue
-    #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``.
+    #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
+    so are ``labels`` and ``fit`` (issue #8729), which echo the display
+    options the images were drawn with.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), or excluded by a caller-supplied ``layers`` set,
@@ -162,21 +196,7 @@ def render_report(
     (but non-``None``) list, or ``bbox`` does not satisfy
     ``right > left and top > bottom``.
     """
-    if width <= 0 or height <= 0:
-        raise RenderError(f"invalid image size: {width}x{height}")
-    if not _BACKGROUND_RE.match(background):
-        raise RenderError(
-            f"invalid background color '{background}' (expected #rrggbb or #rgb)"
-        )
-    if layers is not None and not layers:
-        raise RenderError("--layers must contain at least one layer")
-    if bbox is not None:
-        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
-        if bbox_right <= bbox_left or bbox_top <= bbox_bottom:
-            raise RenderError(
-                "invalid --bbox: right/top must exceed left/bottom, got "
-                f"({bbox_left}, {bbox_bottom}, {bbox_right}, {bbox_top})"
-            )
+    _validate_render_args(width, height, background, fit, layers, bbox)
 
     try:
         report = layers_report(path, top=top)
@@ -191,7 +211,6 @@ def render_report(
 
     # Imported lazily, mirroring layers.py's lazy `klayout.db` import, so
     # `klt --version` and argument parsing don't pay the module's load cost.
-    import klayout.db as kdb
     import klayout.lay as lay
 
     selected_pairs = set(layers) if layers is not None else None
@@ -199,107 +218,27 @@ def render_report(
     view = lay.LayoutView()
     try:
         view.set_config("background-color", background)
-        view.load_layout(path, 0)
+        view.set_config("text-visible", "true" if labels else "false")
+        view.load_layout(path, False)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         view.destroy()
         raise RenderError(f"could not read layout '{path}': {exc}") from exc
 
     try:
-        if top is not None:
-            # `layers_report(path, top=top)` above already validated `top`
-            # exists in this same stream, so this is not expected to fail --
-            # checked anyway (`cellview.cell is None` on an unknown name)
-            # rather than trusting that invariant silently, since a render
-            # against every cell in the stream instead of a nonexistent
-            # `--top` would be a silent wrong-answer, not a loud failure.
-            cellview = view.cellview(0)
-            cellview.set_cell_name(top)
-            if cellview.cell is None:
-                raise RenderError(f"top cell not found in stream: {top}")
-
-        view.add_missing_layers()
-        view.max_hier()
-        view.resize(width, height)
-        if bbox is not None:
-            bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
-            # `zoom_box()` already expands the requested box to the canvas's
-            # pixel aspect ratio (padding the shorter axis, centered on the
-            # request) rather than stretching the image to fit -- verified
-            # against the installed klayout package, 2026-08-11 -- so no
-            # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
-            # existing whole-layout behaviour.
-            view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
-        else:
-            view.zoom_fit()
-
-        actual_box = view.box()
-        actual_extent = {
-            "left": actual_box.left,
-            "bottom": actual_box.bottom,
-            "right": actual_box.right,
-            "top": actual_box.top,
-        }
-
-        nodes = []
-        it = view.begin_layers()
-        while not it.at_end():
-            nodes.append(it.current())
-            it.next()
-
-        if selected_pairs is not None:
-            # Restrict visibility to the requested layer set before the
-            # overview capture below, so the composite reflects the
-            # selection instead of leaking unrequested geometry (issue
-            # #673). With no selection, visibility is left exactly as
-            # `add_missing_layers()` set it up -- today's unchanged default
-            # (every layer visible).
-            for node in nodes:
-                node.visible = (
-                    node.source_layer,
-                    node.source_datatype,
-                ) in selected_pairs
-
-        # Capture the composite overview before switching to per-layer
-        # isolation below.
-        overview_path = os.path.join(resolved_output_dir, OVERVIEW_FILENAME)
-        try:
-            view.save_image(overview_path, width, height)
-        except Exception as exc:
-            raise RenderError(f"could not render overview: {exc}") from exc
-
-        for node in nodes:
-            node.visible = False
-
-        rendered: list[dict[str, Any]] = []
-        for entry in report["layers"]:
-            layer, datatype = entry["layer"], entry["datatype"]
-            is_selected = selected_pairs is None or (layer, datatype) in selected_pairs
-            if entry["shapes"] == 0 or not is_selected:
-                rendered.append({**entry, "path": None, "rendered": False})
-                continue
-
-            matches = [
-                node
-                for node in nodes
-                if node.source_layer == layer and node.source_datatype == datatype
-            ]
-            for node in matches:
-                node.visible = True
-
-            out_path = os.path.join(
-                resolved_output_dir, _layer_image_filename(layer, datatype)
-            )
-            try:
-                view.save_image(out_path, width, height)
-            except Exception as exc:
-                raise RenderError(
-                    f"could not render layer {layer}/{datatype}: {exc}"
-                ) from exc
-
-            for node in matches:
-                node.visible = False
-
-            rendered.append({**entry, "path": out_path, "rendered": True})
+        actual_extent = _prepare_view(view, top, width, height, bbox, fit)
+        nodes = _index_layer_nodes(view, selected_pairs)
+        overview_path = _render_overview(
+            view, nodes, resolved_output_dir, width, height
+        )
+        rendered = _render_per_layer(
+            view,
+            nodes,
+            report["layers"],
+            selected_pairs,
+            resolved_output_dir,
+            width,
+            height,
+        )
     finally:
         view.destroy()
 
@@ -329,8 +268,163 @@ def render_report(
             else None
         ),
         "actual_extent": actual_extent,
+        "labels": labels,
+        "fit": fit,
         "layers": rendered,
     }
+
+
+def _validate_render_args(
+    width: int,
+    height: int,
+    background: str,
+    fit: str,
+    layers: list[tuple[int, int]] | None,
+    bbox: tuple[float, float, float, float] | None,
+) -> None:
+    if width <= 0 or height <= 0:
+        raise RenderError(f"invalid image size: {width}x{height}")
+    if not _BACKGROUND_RE.match(background):
+        raise RenderError(
+            f"invalid background color '{background}' (expected #rrggbb or #rgb)"
+        )
+    if fit not in FIT_MODES:
+        raise RenderError(
+            f"invalid fit mode '{fit}' (expected one of: {', '.join(FIT_MODES)})"
+        )
+    if layers is not None and not layers:
+        raise RenderError("--layers must contain at least one layer")
+    if bbox is not None:
+        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
+        if bbox_right <= bbox_left or bbox_top <= bbox_bottom:
+            raise RenderError(
+                "invalid --bbox: right/top must exceed left/bottom, got "
+                f"({bbox_left}, {bbox_bottom}, {bbox_right}, {bbox_top})"
+            )
+
+
+def _prepare_view(
+    view: lay.LayoutView,
+    top: str | None,
+    width: int,
+    height: int,
+    bbox: tuple[float, float, float, float] | None,
+    fit: str,
+) -> dict[str, float]:
+    """Select the hierarchy and return the extent KLayout actually displays."""
+    if top is not None:
+        # `layers_report(path, top=top)` above already validated `top`
+        # exists in this same stream, so this is not expected to fail --
+        # checked anyway (`cellview.cell is None` on an unknown name)
+        # rather than trusting that invariant silently, since a render
+        # against every cell in the stream instead of a nonexistent
+        # `--top` would be a silent wrong-answer, not a loud failure.
+        cellview = view.cellview(0)
+        cellview.set_cell_name(top)
+        if cellview.cell is None:
+            raise RenderError(f"top cell not found in stream: {top}")
+
+    view.add_missing_layers()
+    view.max_hier()
+    view.resize(width, height)
+    _set_viewport(view, bbox, fit)
+
+    actual_box = view.box()
+    return {
+        "left": actual_box.left,
+        "bottom": actual_box.bottom,
+        "right": actual_box.right,
+        "top": actual_box.top,
+    }
+
+
+def _index_layer_nodes(
+    view: lay.LayoutView, selected: set[tuple[int, int]] | None
+) -> _LayerNodes:
+    """Group display nodes and apply the requested visibility for the overview."""
+    nodes: _LayerNodes = {}
+    it = view.begin_layers()
+    while not it.at_end():
+        node = it.current()
+        pair = (node.source_layer, node.source_datatype)
+        nodes.setdefault(pair, []).append(node)
+        if selected is not None:
+            node.visible = pair in selected
+        it.next()
+    return nodes
+
+
+def _save_image(
+    view: lay.LayoutView, path: str, width: int, height: int, subject: str
+) -> None:
+    try:
+        view.save_image(path, width, height)
+    except Exception as exc:
+        raise RenderError(f"could not render {subject}: {exc}") from exc
+
+
+def _render_overview(
+    view: lay.LayoutView, nodes: _LayerNodes, output_dir: str, width: int, height: int
+) -> str:
+    path = os.path.join(output_dir, OVERVIEW_FILENAME)
+    _save_image(view, path, width, height, "overview")
+    # Start each per-layer capture with only its own display nodes visible.
+    for matches in nodes.values():
+        for node in matches:
+            node.visible = False
+    return path
+
+
+def _render_per_layer(
+    view: lay.LayoutView,
+    nodes: _LayerNodes,
+    entries: list[dict[str, Any]],
+    selected: set[tuple[int, int]] | None,
+    output_dir: str,
+    width: int,
+    height: int,
+) -> list[dict[str, Any]]:
+    rendered = []
+    for entry in entries:
+        pair = (entry["layer"], entry["datatype"])
+        if entry["shapes"] == 0 or (selected is not None and pair not in selected):
+            rendered.append({**entry, "path": None, "rendered": False})
+            continue
+        matches = nodes.get(pair, [])
+        for node in matches:
+            node.visible = True
+
+        layer, datatype = pair
+        path = os.path.join(output_dir, _layer_image_filename(layer, datatype))
+        _save_image(view, path, width, height, f"layer {layer}/{datatype}")
+        for node in matches:
+            node.visible = False
+        rendered.append({**entry, "path": path, "rendered": True})
+    return rendered
+
+
+def _set_viewport(
+    view: Any, bbox: tuple[float, float, float, float] | None, fit: str
+) -> None:
+    """Zoom ``view`` to an explicit ``bbox``, else to the ``fit`` mode's
+    extent (issue #8729), else to KLayout's whole-layout fit."""
+    import klayout.db as kdb
+
+    if bbox is not None:
+        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
+        # `zoom_box()` already expands the requested box to the canvas's
+        # pixel aspect ratio (padding the shorter axis, centered on the
+        # request) rather than stretching the image to fit -- verified
+        # against the installed klayout package, 2026-08-11 -- so no
+        # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
+        # existing whole-layout behaviour.
+        view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
+    else:
+        geometry = geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
+        if geometry is not None:
+            view.zoom_box(geometry)
+        else:
+            view.zoom_fit()
 
 
 def _clear_owned_files(output_dir: str) -> None:

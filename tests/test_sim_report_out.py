@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 
 import pytest
 
-from klayout_tools.cli import main
+from klayout_tools.cli import main, output
+from klayout_tools.sim_batch import BatchJobInterrupted
 from klayout_tools.yield_analysis import _read_samples
+from test_sim_decks import (
+    _FakeFleet,
+    batch_deck_request,
+    install_fake_batch,
+    write_request,
+    write_stub_engine,
+)
 
 
 def _report(n=4):
@@ -69,6 +78,57 @@ def test_unwritable_path_is_an_error_envelope(tmp_path, capsys, fake_sim):
     assert code == 1
     assert out.out == ""
     assert json.loads(out.err)["error"]["command"] == "sim"
+
+
+@pytest.mark.parametrize("suffix", [".json", ".json.gz"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_report_serialization_failure_preserves_destination(
+    tmp_path, monkeypatch, suffix, existing
+):
+    path = tmp_path / ("report" + suffix)
+    previous = b"previous report"
+    if existing:
+        path.write_bytes(previous)
+
+    def fail_partway(payload, stream, **kwargs):
+        stream.write('{"partial":')
+        stream.flush()
+        assert (path.read_bytes() if path.exists() else None) == (
+            previous if existing else None
+        )
+        raise OSError("interrupted write")
+
+    monkeypatch.setattr(output.json, "dump", fail_partway)
+    with pytest.raises(OSError, match="interrupted write"):
+        output.write_json_file(_report(), str(path))
+    assert (path.read_bytes() if path.exists() else None) == (
+        previous if existing else None
+    )
+    assert not list(tmp_path.glob(".klt-*.tmp"))
+
+
+def test_atomic_write_follows_report_symlink_and_preserves_permissions(tmp_path):
+    target, link = tmp_path / "actual", tmp_path / "linked.json.gz"
+    target.touch(mode=0o600)
+    link.symlink_to(target.name)
+    output.write_json_file(_report(), str(link))
+    assert link.is_symlink()
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert json.loads(gzip.decompress(target.read_bytes())) == _report()
+
+
+def test_atomic_write_respects_read_only_report(tmp_path):
+    path = tmp_path / "protected.json"
+    path.write_bytes(b"protected")
+    path.chmod(0o444)
+    try:
+        if os.access(path, os.W_OK):
+            pytest.skip("this account can write a read-only file")
+        with pytest.raises(PermissionError):
+            output.write_json_file(_report(), str(path))
+        assert path.read_bytes() == b"protected"
+    finally:
+        path.chmod(0o600)
 
 
 def test_yield_reads_gz_report_identically(tmp_path):
@@ -219,3 +279,119 @@ def test_attach_collect_partial_writes_implicit_report(tmp_path, capsys, fake_si
     )
     assert code == 0
     assert (outdir / "report.json").read_text() == out.out
+
+
+# --- Issue #8908: an explicit `--report-out` directly inside a new `-o`
+# directory gets the same directory creation the implicit `<dir>/report.json`
+# does, so a completed (failed) run's envelope is saved where the caller asked
+# instead of being lost behind a write error.
+
+
+def _interrupted_cli_run(tmp_path, monkeypatch, capsys, report_out):
+    """The issue #8908 command against a fake fleet: one unsharded four-deck
+    job whose worker stays interrupted, with both output options given."""
+    write_stub_engine(tmp_path)
+    write_request(
+        tmp_path,
+        batch_deck_request(
+            tmp_path,
+            decks=[
+                {"id": f"u{i}", "deck": "deck.spice", "timeout_s": 30} for i in range(4)
+            ],
+        ),
+    )
+    fleet = install_fake_batch(monkeypatch, _FakeFleet({}))
+
+    def interrupted(config, job_id, **kwargs):
+        raise BatchJobInterrupted("job stayed interrupted", interrupted_s=1.0)
+
+    monkeypatch.setattr("klayout_tools.sim_batch.poll_status", interrupted)
+    monkeypatch.chdir(tmp_path)
+    code = main(
+        [
+            "sim",
+            "request.json",
+            "--backend",
+            "batch",
+            "--wait-for-capacity",
+            "600",
+            "--max-units-per-job",
+            "4",
+            "--format",
+            "json",
+            "-o",
+            "run",
+            "--report-out",
+            report_out,
+        ]
+    )
+    return code, capsys.readouterr(), fleet
+
+
+def test_interrupted_job_report_is_saved_into_a_new_outdir(
+    tmp_path, monkeypatch, capsys
+):
+    outdir = tmp_path / "run"
+    code, out, fleet = _interrupted_cli_run(
+        tmp_path, monkeypatch, capsys, "run/report.json"
+    )
+    assert code == 4
+    (job_id,) = fleet.specs
+    worker = next(
+        json.loads(item.content) for item in fleet.spec.inputs if item.content
+    )
+    assert [deck["id"] for deck in worker["decks"]] == [f"u{i}" for i in range(4)]
+    saved = (outdir / "report.json").read_text()
+    assert saved == out.out
+    report = json.loads(saved)
+    assert report["status"] == "error"
+    remote = report["environment"]["remote"]
+    assert remote["job_id"] == job_id
+    assert remote["state"] == "interrupted"
+    assert [(u["id"], u["diagnostics"][0]["code"]) for u in report["units"]] == [
+        (f"u{i}", "batch_job_interrupted") for i in range(4)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("outdir_form", "report_form"),
+    [
+        ("./run", "run/summary.json"),
+        ("run", "{abs}/summary.json"),
+        ("{abs}", "{abs}/summary.json"),
+    ],
+    ids=["relative", "mixed", "absolute"],
+)
+def test_explicit_report_in_new_outdir_wins_no_implicit_copy(
+    tmp_path, capsys, fake_sim, monkeypatch, outdir_form, report_form
+):
+    """``-o`` and ``--report-out`` may spell the same directory differently."""
+    monkeypatch.chdir(tmp_path)
+    outdir = tmp_path / "run"
+    code, out = _run(
+        tmp_path,
+        capsys,
+        "-o",
+        outdir_form.format(abs=outdir),
+        "--report-out",
+        report_form.format(abs=outdir),
+    )
+    assert code == 0
+    assert (outdir / "summary.json").read_text() == out.out
+    assert not (outdir / "report.json").exists()
+
+
+@pytest.mark.parametrize(
+    "report_out", ["elsewhere/r.json", "run-other/r.json", "run/sub/r.json"]
+)
+def test_explicit_report_with_unrelated_missing_parent_is_still_an_error(
+    tmp_path, capsys, fake_sim, monkeypatch, report_out
+):
+    monkeypatch.chdir(tmp_path)
+    outdir = tmp_path / "run"
+    code, out = _run(tmp_path, capsys, "-o", "run", "--report-out", report_out)
+    assert code == 1
+    assert out.out == ""
+    assert "could not write report" in json.loads(out.err)["error"]["message"]
+    assert not (tmp_path / report_out).parent.exists()
+    assert not outdir.exists()

@@ -25,11 +25,11 @@ ring), and ``diff_pair`` (differential pair / current mirror cell, composing
 ``mos_array``'s unit-device drawing and ``guard_ring``'s ring drawing). Unlike
 ``resistor_strip``, these four generators are PDK-*aware*: they draw on each
 resolved PDK family's own curated-DRC-deck layers (see
-:data:`_PDK_ROLE_LAYERS`, sourced from ``klayout_tools.decks.sky130``/
+:data:`PDK_ROLE_LAYERS`, sourced from ``klayout_tools.decks.sky130``/
 ``gf180mcu``, never a private layer map) and are sized to pass ``klt drc
 --deck sky130``/``--deck gf180mcu`` clean on their documented default
 ``params``. Only the ``sky130``/``gf180mcu`` PDK families are supported by
-these four generators (see :func:`_pdk_family`); ``resistor_strip`` remains
+these four generators (see :func:`pdk_family`); ``resistor_strip`` remains
 PDK-agnostic as it always was.
 
 PDK resolution goes through the one resolver every other verb uses
@@ -53,12 +53,29 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int, is_number
 from ._layout import new_canonical_layout, write_layout
 from ._provenance import build_provenance
 from .gen_asap7_tap import ASAP7_SPECS
+from .gen_base import (
+    CONTACT_SIZE_UM,
+    ENCLOSURE_MARGIN_UM,
+    MIN_SAME_LAYER_SPACING_UM,
+    RING_SIDE_DIRECTIONS,  # noqa: F401 -- re-exported
+    WELL_ENCLOSURE_MARGIN_UM,
+    GenError,
+)
+from .gen_cap_bank import (
+    cap_array_cells,
+    cap_bank_layout,
+    cap_bank_spacing,
+)
+from .gen_cap_describe import cap_sites_default_num
+from .gen_cap_parallel import _cap_parallel_layout
 from .gen_cap_vpp import (
     _cap_vpp_array_describe,
     _cap_vpp_array_layer_params,
@@ -72,6 +89,8 @@ from .gen_describe import (
     _cap_array_validate,
     _diff_pair_describe,
     _diff_pair_validate,
+    # `_diff_pair_layout` moved to `gen_diff_pair.py` (file-size ratchet);
+    # re-exported below so `from .gen import _diff_pair_layout` keeps working.
     _diode_describe,
     _diode_validate,
     _esd_device_describe,
@@ -91,6 +110,9 @@ from .gen_describe import (
     _well_island_layer_params,
     _well_island_validate,
 )
+from .gen_diff_pair import (  # noqa: F401 -- re-exported (gen_snap.py pattern)
+    _diff_pair_layout,
+)
 from .gen_diode import resolve_diode_voltage_class
 
 # Issue #2347 moved every family's `validate`/`describe` pair (plus the
@@ -98,18 +120,12 @@ from .gen_diode import resolve_diode_voltage_class
 # to leave behind because it calls `_well_island_isolation`) into
 # `gen_describe.py` -- the third and last slice of this module's per-family
 # split, after `gen_layer_params.py` (#1875) and the `gen_pcells/` package
-# (#1698/#1713). `_GENERATOR_SPECS` below wires them up from there; nothing in
+# (#1698/#1713). `GENERATOR_SPECS` below wires them up from there; nothing in
 # `gen_describe.py` imports this module at load time, so the direction stays
 # one-way.
 from .gen_hbt import bjt_array_describe, bjt_array_layer_params, produce_hbt_array
 from .gen_layer_params import (
-    _CAP_GEOMETRY_MIN_KEYS as _CAP_GEOMETRY_MIN_KEYS,
-)
-from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR as _DEFAULT_RES_FLAVOR,
-)
-from .gen_layer_params import (
-    _GENERATOR_FAMILY_DEFERRED as _GENERATOR_FAMILY_DEFERRED,
 )
 
 # Issue #1875 moved the PDK layer-parameter/design-rule lookup subsystem (the
@@ -128,18 +144,8 @@ from .gen_layer_params import (
 # above): `gen_pcells/res_array.py`/`cap_array.py` import them through
 # `klayout_tools.gen` for their generated `res_flavor_<i>_*`/
 # `cap_top_requires_<i>_*` slot loops.
-from .gen_layer_params import (
-    _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES,
-)
-from .gen_layer_params import (
-    _MAX_METAL_RES_LEVEL as _MAX_METAL_RES_LEVEL,
-)
-from .gen_layer_params import (
-    _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS,
-)
-from .gen_layer_params import (
-    _METAL_RES_GEOMETRY_MIN_KEYS as _METAL_RES_GEOMETRY_MIN_KEYS,
-)
+from .gen_layer_params import _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES
+from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS
 from .gen_layer_params import (
     _MOS_ARRAY_WELL_TAP_FAMILIES as _MOS_ARRAY_WELL_TAP_FAMILIES,
 )
@@ -150,53 +156,22 @@ from .gen_layer_params import (
     _PDK_CAP_GEOMETRY_MIN_UM as _PDK_CAP_GEOMETRY_MIN_UM,
 )
 from .gen_layer_params import (
-    _PDK_CAP_TOP_PLATE_REQUIRES as _PDK_CAP_TOP_PLATE_REQUIRES,
-)
-from .gen_layer_params import (
-    _PDK_CONTACT_GATE_EXTRA_OFFSET_UM as _PDK_CONTACT_GATE_EXTRA_OFFSET_UM,
-)
-from .gen_layer_params import (
     _PDK_CUT_FIXED_SIZE_UM as _PDK_CUT_FIXED_SIZE_UM,
-)
-from .gen_layer_params import (
-    _PDK_GATE_BOTTOM_ENDCAP_UM as _PDK_GATE_BOTTOM_ENDCAP_UM,
 )
 from .gen_layer_params import (
     _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM as _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM,
 )
 from .gen_layer_params import (
-    _PDK_METAL_RES_DEVICE_CLASS as _PDK_METAL_RES_DEVICE_CLASS,
-)
-from .gen_layer_params import (
-    _PDK_METAL_RES_LEVEL_MIN_UM as _PDK_METAL_RES_LEVEL_MIN_UM,
-)
-from .gen_layer_params import (
     _PDK_METAL_RES_LEVELS as _PDK_METAL_RES_LEVELS,
-)
-from .gen_layer_params import (
-    _PDK_RES_FLAVOR_DEVICE_CLASS as _PDK_RES_FLAVOR_DEVICE_CLASS,
 )
 from .gen_layer_params import (
     _PDK_RES_FLAVOR_LAYERS as _PDK_RES_FLAVOR_LAYERS,
 )
 from .gen_layer_params import (
-    _PDK_RES_FLAVOR_MIN_W_UM as _PDK_RES_FLAVOR_MIN_W_UM,
-)
-from .gen_layer_params import (
-    _PDK_ROLE_LAYERS as _PDK_ROLE_LAYERS,
-)
-from .gen_layer_params import (
-    _PDK_SD_IMPLANT_MARGIN_UM as _PDK_SD_IMPLANT_MARGIN_UM,
-)
-from .gen_layer_params import (
     _PDK_VOLTAGE_FLAVOR_LAYERS as _PDK_VOLTAGE_FLAVOR_LAYERS,
 )
 from .gen_layer_params import (
-    _PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM as _PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM,
-)
-from .gen_layer_params import (
     CAP_BOTTOM_PLATE_MARGIN_UM,
-    CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
     GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
     GUARD_RING_DEFAULT_PADDING_UM,
@@ -208,7 +183,6 @@ from .gen_layer_params import (
     _diode_layer_params,
     _esd_device_layer_params,
     _mos_array_layer_params,
-    _resistor_layer_params,
     _resistor_strip_layer_params,
 )
 from .gen_layer_params import (
@@ -233,31 +207,19 @@ from .gen_layer_params import (
     PAD_TOP_METAL_ENCLOSURE_MIN_UM as PAD_TOP_METAL_ENCLOSURE_MIN_UM,
 )
 from .gen_layer_params import (
+    PDK_ROLE_LAYERS as PDK_ROLE_LAYERS,
+)
+from .gen_layer_params import (
     TAP_PAD_REACH_UM as TAP_PAD_REACH_UM,
 )
 from .gen_layer_params import (
     UNIT_MIN_W_UM as UNIT_MIN_W_UM,
 )
 from .gen_layer_params import (
-    _bjt_unit_implant_margin_um as _bjt_unit_implant_margin_um,
-)
-from .gen_layer_params import (
-    _cap_family_layers as _cap_family_layers,
-)
-from .gen_layer_params import (
     _cap_geometry_min_um as _cap_geometry_min_um,
 )
 from .gen_layer_params import (
-    _cap_top_plate_requires as _cap_top_plate_requires,
-)
-from .gen_layer_params import (
     _contact_gate_extra_offset_um as _contact_gate_extra_offset_um,
-)
-from .gen_layer_params import (
-    _cut_fixed_size_um as _cut_fixed_size_um,
-)
-from .gen_layer_params import (
-    _device_layer_params as _device_layer_params,
 )
 from .gen_layer_params import (
     _gate_bottom_endcap_um as _gate_bottom_endcap_um,
@@ -269,58 +231,28 @@ from .gen_layer_params import (
     _gate_top_endcap_um as _gate_top_endcap_um,
 )
 from .gen_layer_params import (
-    _metal_res_geometry_min_um as _metal_res_geometry_min_um,
-)
-from .gen_layer_params import (
-    _metal_res_layers as _metal_res_layers,
-)
-from .gen_layer_params import (
-    _mos_array_well_tap_role_layer as _mos_array_well_tap_role_layer,
-)
-from .gen_layer_params import (
-    _pdk_family as _pdk_family,
-)
-from .gen_layer_params import (
-    _reject_deferred_family as _reject_deferred_family,
-)
-from .gen_layer_params import (
-    _res_flavor_layers as _res_flavor_layers,
-)
-from .gen_layer_params import (
-    _res_flavor_min_width_um as _res_flavor_min_width_um,
-)
-from .gen_layer_params import (
-    _res_flavor_min_width_um_floor as _res_flavor_min_width_um_floor,
-)
-from .gen_layer_params import (
-    _resolve_expected_device_class as _resolve_expected_device_class,
-)
-from .gen_layer_params import (
     _ring_implant_margin_um as _ring_implant_margin_um,
-)
-from .gen_layer_params import (
-    _ring_tap_implant_layer as _ring_tap_implant_layer,
-)
-from .gen_layer_params import (
-    _role_layer_info as _role_layer_info,
 )
 from .gen_layer_params import (
     _sd_implant_margin_um as _sd_implant_margin_um,
 )
 from .gen_layer_params import (
-    _sd_implant_min_space_um as _sd_implant_min_space_um,
-)
-from .gen_layer_params import (
     _tap_pad_ring_implant_margins_um as _tap_pad_ring_implant_margins_um,
-)
-from .gen_layer_params import (
-    _voltage_flavor_mark_layer as _voltage_flavor_mark_layer,
 )
 from .gen_layer_params import (
     _voltage_flavor_mark_margin_um as _voltage_flavor_mark_margin_um,
 )
 from .gen_layer_params import (
+    cut_fixed_size_um as cut_fixed_size_um,
+)
+from .gen_layer_params import (
     mfg_grid_um as mfg_grid_um,
+)
+from .gen_layer_params import (
+    pdk_family as pdk_family,
+)
+from .gen_layer_params import (
+    resolve_expected_device_class as resolve_expected_device_class,
 )
 from .gen_pcells import (
     _build_asap7_pcells,
@@ -339,14 +271,16 @@ from .gen_pcells import (
     _build_well_island_pcell,
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
+from .gen_pitch import _clamp_pitch_override
+from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
-    _validate_guard_ring_implant_gap,
-    _validate_mos_array_implant_gap,
+    _validate_device_ring_implant_gap,
+    _validate_standalone_ring_implant_gap,
 )
 from .gen_spec import _GeneratorSpec
-from .pdk import PdkNotFoundError, find_pdk, resolve_pdk_dbu
+from .pdk import PdkNotFoundError, find_pdk
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -360,27 +294,8 @@ SCHEMA_VERSION = 1
 #: Reference PCell library name; registered lazily once (:func:`_pcell_library`).
 _PCELL_LIBRARY_NAME = "klt_gen_reference"
 
-#: PDK-generic contact/via cut **budget** (um) used by every phase-2
-#: generator: the side every contact region, landing pad, ring band and port
-#: width is laid out around (``CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM``),
-#: and the drawn cut size on any layer whose cut rule is only a *minimum* --
-#: it meets or exceeds sky130's ``licon1`` (no curated size rule) and
-#: gf180mcu's ``contact.width.1`` (0.22um), and is widened per family where a
-#: coarser minimum binds (``via_min_w_um``/``cap_top_via_min_w_um``).
-#:
-#: It is **not** the drawn size on a *fixed*-size cut layer (issue #2585),
-#: where the foundry rule is a minimum and a maximum: sky130's ``via``
-#: (0.15um) and sg13g2's ``Cont`` (0.16um)/``Via1``-``Via4`` (0.19um) would
-#: all be over their maximum at 0.22um. There the drawn cut is clamped down
-#: to the layer's fixed size (:func:`_cut_fixed_size_um`,
-#: :func:`_clamp_cut_boxes`, :func:`_fixed_cut_side_um`) *inside* the
-#: unchanged 0.22um-derived contact region -- so every pad, ring, port and
-#: ``klt gen describe`` coordinate stays exactly where it was and each cut's
-#: enclosure only grows.
-CONTACT_SIZE_UM = 0.22
-
 #: The coarsest grid (um) any generator's geometry is placed on -- the
-#: ``dbu=0.001`` fallback every ``_GENERATOR_SPECS`` entry below declares.
+#: ``dbu=0.001`` fallback every ``GENERATOR_SPECS`` entry below declares.
 #: Used by :func:`_snap_square_box_um` to pre-round a contact's centre to
 #: the manufacturing grid *before* building its box, so the later,
 #: independent per-edge ``int(round(x / dbu))`` conversion in
@@ -391,44 +306,30 @@ CONTACT_SIZE_UM = 0.22
 #: threshold, so a single dbu of rounding slop is enough to trip it).
 #:
 #: This stays a *fixed* 0.001 even though :func:`_produce` now resolves the
-#: output layout's own dbu from the resolved PDK's tech LEF (issue #1496,
-#: e.g. 0.0005 for gf180mcu's ``DATABASE MICRONS 2000``), and it is exactly
-#: as safe there: a coordinate pre-snapped to a 0.001 grid is *exactly*
-#: representable on any finer dbu that divides 0.001, so ``int(round())``
+#: output dbu from the PDK (#5721/#1496) -- a 0.001-pre-snapped coordinate
+#: is exactly representable on any dbu dividing 0.001, so ``int(round())``
 #: introduces no error at all rather than the sub-dbu slop #685 fixed. It is
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
+from .gen_res_metal_floors import (  # noqa: E402
+    _landing_pad_um,
+    _res_column_pitch_um,
+    _res_dummy_cells,
+)
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
+    _grid_snapped,  # noqa: F401 -- re-exported
+    _mfg_grid_neighbours,  # noqa: F401 -- re-exported
     _snap_cut_box_dbu,
     _snap_offset_um,
     _snap_rect_box_um,
     _snap_square_box_um,
 )
 
-#: Margin (um) an active/poly/tap region must keep around a contact it
-#: encloses -- exceeds both curated decks' enclosure rules (sky130
-#: ``diff.enclosing.licon.1``/``poly.enclosing.licon.1``: 0.04um/0.05um;
-#: gf180mcu ``comp.enclosing.contact.1``/``poly2.enclosing.contact.1``:
-#: 0.07um each).
-ENCLOSURE_MARGIN_UM = 0.1
 #: Gap (um) between a ``dogbone_terminals`` S/D head and the neighbouring gate
 #: stripe (issue #4851); clears sg13g2's 0.07um GatPoly-to-Activ spacing.
 DOGBONE_GATE_GAP_UM = 0.1
-
-#: Generic minimum spacing (um) between same-layer shapes of different unit
-#: instances (array cells, ring segments). Clears the rules on the body layers
-#: (poly/diffusion/contact/li1/lower metals), but NOT every curated rule, e.g.
-#: nwell 0.6-1.27; sky130 met5 1.6, capm 0.84; sg13g2 TopMetal1/2 1.64/2.0,
-#: TopVia1/2 0.42/1.06 (sg13cmos5l: level 1 only). Use the deck rule instead.
-MIN_SAME_LAYER_SPACING_UM = 0.4
-
-#: Margin (um) a well ring/tie keeps around the tap/comp region it encloses
-#: -- exceeds gf180mcu's ``nwell.enclosing.comp.1`` (0.12um). sky130's
-#: curated deck has no well-layer rule, so this only ever matters on
-#: gf180mcu (see :data:`_PDK_ROLE_LAYERS`'s ``"well"`` entries).
-WELL_ENCLOSURE_MARGIN_UM = 0.15
 
 #: Margin (um) the well keeps around a ``mos_array`` well-tie tap pad
 #: (:func:`_mos_array_well_tap_layout`) -- exceeds sg13cmos5l's
@@ -481,44 +382,6 @@ _PDK_WELL_ISOLATION_UM: dict[str, float] = {
 # these instead of independently re-deriving the same layout math, so the
 # drawn GDS and the reported `ports[]` never drift apart.
 # --------------------------------------------------------------------------- #
-
-
-def _grid_snapped(dbu: float, *values_um: float) -> bool:
-    """Whether any of ``values_um`` is not an exact multiple of ``dbu``."""
-
-    def _snapped(value_um: float) -> bool:
-        count = value_um / dbu
-        return abs(count - round(count)) > 1e-9
-
-    return any(_snapped(v) for v in values_um)
-
-
-def _mfg_grid_neighbours(
-    grid_um: float, value_um: float, multiple: int = 1
-) -> tuple[float, float] | None:
-    """The nearest values below and above ``value_um`` that are exact
-    multiples of ``multiple * grid_um`` (issue #2933), or ``None`` when
-    ``value_um`` already is one -- or when ``grid_um`` is ``0.0`` (the
-    family's curated deck declares no ``"ongrid"`` rule, see
-    :func:`~klayout_tools.gen_layer_params.mfg_grid_um`), so there is
-    nothing to check against.
-
-    ``multiple`` is for a quantity built from ``multiple`` equal on-grid
-    parts (e.g. a ``diff_pair`` device's total width, ``splits`` unit
-    widths): the representable set is then the multiples of
-    ``multiple * grid_um``, not of ``grid_um``. Unlike :func:`_grid_snapped`
-    this checks against the PDK *manufacturing* grid, never the dbu."""
-    if grid_um <= 0 or multiple < 1:
-        return None
-    step = grid_um * multiple
-    count = value_um / step
-    nearest = round(count)
-    if abs(count - nearest) <= 1e-6:
-        return None
-    below = math.floor(count)
-    # Round away float noise so the reported values read as the grid
-    # multiples they are (e.g. 4.635, not 4.635000000000001).
-    return (round(below * step, 9), round((below + 1) * step, 9))
 
 
 def _sd_pad_gate_offset_um(l_um: float, extra_offset_um: float = 0.0) -> float:
@@ -684,6 +547,7 @@ def _mos_unit_layout(
     mos_cap: bool = False,
     top_endcap_um: float = 0.0,
     dogbone_terminals: bool = False,
+    gate_pad_growth_um: float = 0.0,
 ) -> dict[str, Any]:
     """One MOS-like unit device: a diffusion strip crossed by ``fingers``
     poly gates, with a contact + local-metal pad in each source/drain
@@ -907,8 +771,15 @@ def _mos_unit_layout(
         pad_half = contact_region_um / 2.0
         clearance_um = max(gate_pad_clearance_um, 0.0)
         stem_um = MIN_SAME_LAYER_SPACING_UM if gate_contact else 0.0
+        # `gate_pad_growth_um` (issue #5557, `diff_pair` strap_splits only)
+        # grows the *metal* landing pad symmetrically around its centre by
+        # this much total, so the pad can host the strap's two gate-track
+        # mcons; the poly comb already covers the grown extent through
+        # `gate_ext_um` below, and the contact stays centred. 0.0 (every
+        # caller but the strapped diff_pair) is byte-for-byte unchanged.
+        pad_half_metal = pad_half + gate_pad_growth_um / 2.0
         pad_y0 = w_um + clearance_um
-        gate_ext_um = clearance_um + stem_um + contact_region_um
+        gate_ext_um = clearance_um + stem_um + contact_region_um + gate_pad_growth_um
         g_cy = pad_y0 + stem_um + contact_region_um / 2.0
         for px0, px1 in poly_positions:
             g_cx = (px0 + px1) / 2.0
@@ -928,7 +799,12 @@ def _mos_unit_layout(
                     )
                 )
                 boxes["metal"].append(
-                    (g_cx - pad_half, g_cy - pad_half, g_cx + pad_half, g_cy + pad_half)
+                    (
+                        g_cx - pad_half,
+                        g_cy - pad_half_metal,
+                        g_cx + pad_half,
+                        g_cy + pad_half_metal,
+                    )
                 )
             gate_xy.append((g_cx, g_cy))
         g_xy = gate_xy[0]
@@ -1018,7 +894,7 @@ def _mos_unit_strapped_layout(
     drawn bottom to top on the single role pair the phase-2 generators have.
     There is no second routing metal to cross on, so the two S/D rails go on
     *opposite* sides of the diffusion and the gate stripes cross **under**
-    the drain rail on ``poly`` to reach their comb -- legal on both curated
+    the drain rail on ``poly`` to reach their comb -- legal on all curated
     decks, and no contact there means no connection::
 
         y = 0                    source rail  (metal, full width)
@@ -1252,13 +1128,11 @@ def _tap_pad_layout(
     }
 
 
-def _mos_array_well_tap_layout(
-    min_x0_um: float, min_y0_um: float, max_x1_um: float, max_y1_um: float
-) -> dict[str, Any]:
+def _mos_array_well_tap_layout(min_y0_um: float, max_x1_um: float) -> dict[str, Any]:
     """Well-tie tap pad for ``mos_array``'s ``flavor='pfet'`` well, on a PDK
     family whose curated deck derives a well tie from an implant-covered
     ``"active"`` shape inside the well rather than a distinct tap mask (issue
-    #1473 -- see the ``"well_tap_implant"`` role in :data:`_PDK_ROLE_LAYERS`,
+    #1473 -- see the ``"well_tap_implant"`` role in :data:`PDK_ROLE_LAYERS`,
     e.g. ``sg13cmos5l``'s ``nSD``/``EXTRACTION_DECK.tap_nplus``).
 
     One pad ties the *entire* shared well: :func:`_mos_array_layout`'s own
@@ -1270,9 +1144,10 @@ def _mos_array_well_tap_layout(
     array, never once per unit device, mirroring the "one net biases the
     whole tub" fact the derivation itself relies on.
 
-    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the array's own active
-    bounding box (``(min_x0_um, min_y0_um, max_x1_um, max_y1_um)``, the same
-    box :func:`_mos_array_layout` margins into ``well_box_um``), on the
+    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the right edge
+    (``max_x1_um``) of the array's own active bounding box, bottom-aligned
+    with it (``min_y0_um``) -- the same box :func:`_mos_array_layout` margins
+    into ``well_box_um`` -- on the
     *same* shared ``"active"`` role every unit device's own source/drain
     diffusion uses -- comfortably inside a curated deck's own same-layer
     spacing floor (e.g. sg13cmos5l's ``activ.space.1``, 0.21um), so the
@@ -1298,17 +1173,6 @@ def _mos_array_well_tap_layout(
         "width_um": contact_region_um,
         "xy": (cx, cy),
     }
-
-
-def _clamp_pitch_override(override_um: float, minimum_um: float) -> tuple[float, bool]:
-    """Resolve a pitch override against its legal minimum (issue #3299).
-
-    Returns ``(effective_pitch_um, clamped)``: ``0.0`` means "no override"
-    (the minimum, not clamped); a positive value below ``minimum_um`` is
-    clamped up to it and reported as clamped."""
-    if override_um <= 0.0:
-        return minimum_um, False
-    return max(override_um, minimum_um), override_um < minimum_um
 
 
 def _shared_sd_col_pitch(
@@ -1369,6 +1233,7 @@ def _mos_array_layout(
     dogbone_terminals: bool = False,
     mirror: bool = False,
     tap_reach_um: float = 0.0,
+    well_enclosure_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side.
@@ -1381,8 +1246,7 @@ def _mos_array_layout(
     follow it without any further arithmetic here (exactly as ``gate_contact``
     already does).
 
-    Also computes ``well_box_um`` -- a single well shape (per
-    :data:`WELL_ENCLOSURE_MARGIN_UM`) enclosing every cell's (real and dummy)
+    Also computes ``well_box_um`` with ``well_enclosure_um`` around every real and dummy
     active region, the same "one shared tub for the whole matched group"
     shape :func:`_bjt_array_layout` draws for its own shared base well --
     used only when the caller requests ``flavor="pfet"``.
@@ -1418,8 +1282,8 @@ def _mos_array_layout(
     that function's own docstring.
 
     ``mos_cap`` (issue #3283) is forwarded to :func:`_mos_unit_layout`; the
-    capacitor marker (:data:`_PDK_MOS_CAP_MARK_LAYERS`) is drawn over the
-    same ``voltage_flavor_mark_box_um`` box that encloses every unit device.
+    capacitor marker (:data:`_PDK_MOS_CAP_MARK_LAYERS`) covers all units with no margin,
+    excluding the guard ring (``_mos_array_shapes._mos_cap_mark_box_um``, #6170).
 
     ``interior_channel_um`` (issue #1531, Phase 1) reserves a navigable
     routing channel *inside* the array's own grid: when greater than zero it
@@ -1586,7 +1450,7 @@ def _mos_array_layout(
                     )
                 )
 
-    margin = WELL_ENCLOSURE_MARGIN_UM
+    margin = well_enclosure_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
     # `voltage_flavor` marker box (issue #1054, margin widened by #1577):
     # independent of `well_box` -- see `_voltage_flavor_mark_margin_um`'s own
@@ -1602,7 +1466,7 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_x0, min_y0, max_x1, max_y1)
+        well_tap = _mos_array_well_tap_layout(min_y0, max_x1)
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (
@@ -1668,6 +1532,8 @@ def _res_unit_layout(
     marker_contact_space_um: float = 0.0,
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
+    landing_min_um: float = 0.0,
+    landing_grid_um: float = 0.0,
 ) -> dict[str, Any]:
     """One unit resistor (or unit MoM/MiM cap cell footprint): a poly body
     of ``length_um`` between two contact+local-metal end pads.
@@ -1682,17 +1548,13 @@ def _res_unit_layout(
     ``klayout_tools.extract._resolve_resistors``, which subtracts the
     recognised body from the conductor region to derive the terminal poly.
 
-    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, ``0.0`` by
-    default) are ``res_array``'s ``metal_level`` per-level geometry floors --
-    see :data:`_PDK_METAL_RES_LEVEL_MIN_UM` -- applied as ``max(generic,
-    floor)`` exactly like :func:`_cap_unit_layout`'s own ``*_min_*``
-    arguments, so the default ``0.0`` leaves every existing (poly-body) caller
-    byte-for-byte unchanged. Despite the ``poly``/``contact``/``metal`` box
-    keys' names (kept as-is so ``_ResArrayPCell.produce_impl`` needs no
-    change), this same geometry is what a ``metal_level`` request draws its
-    ``metN`` body / end via / landing pad on -- see
-    :func:`_resistor_layer_params`'s own docstring for how those roles are
-    resolved to different physical layers depending on ``params.metal_level``.
+    ``via_min_w_um``/``via_enclosure_min_um``/``landing_min_um`` (issues
+    #1639, #8363; ``0.0`` by default) are ``res_array``'s ``metal_level``
+    geometry floors, applied as ``max(generic, floor)`` so ``0.0`` leaves
+    poly-body callers unchanged. ``landing_min_um`` floors the landing pad in
+    *both* dimensions (end head like ``head_len_um``; never the body), its edges
+    on ``landing_grid_um``. For a ``metal_level`` request ``poly``/``contact``/
+    ``metal`` are its ``metN`` body / via / landing (:func:`_landing_pad_um`).
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449, both ``0.0`` by
     default) draw a *rectangular* end contact instead of the square one:
@@ -1735,15 +1597,17 @@ def _res_unit_layout(
     enclosure_um = max(ENCLOSURE_MARGIN_UM, via_enclosure_min_um)
     contact_w_um = end_contact_w_um if rect_contact else contact_side_um
     contact_h_um = end_contact_h_um if rect_contact else contact_side_um
+    # Pad across the body axis: landing-floored on the grid (#8363), dogbone-grown.
+    landing_min_um, pad_y0, pad_h_um, cy_um = _landing_pad_um(
+        width_um, landing_min_um, landing_grid_um
+    )
+    head_len_um = max(head_len_um, landing_min_um)  # landing floor, along x
     contact_region_um = max(
         contact_w_um + 2 * max(enclosure_um, marker_contact_space_um), head_len_um
     )
-    # Pad extent across the body axis: the body width, grown to enclose a
-    # taller-than-body rectangular contact (dogbone head).
-    pad_h_um = (
-        max(width_um, contact_h_um + 2 * enclosure_um) if rect_contact else width_um
-    )
-    pad_y0 = (width_um - pad_h_um) / 2.0
+    if rect_contact:
+        pad_h_um = max(pad_h_um, contact_h_um + 2 * enclosure_um)
+        pad_y0 = (width_um - pad_h_um) / 2.0
     pad_y1 = pad_y0 + pad_h_um
     total_len_um = 2 * contact_region_um + length_um
     seg_positions = [
@@ -1767,7 +1631,7 @@ def _res_unit_layout(
             boxes["poly"].append((sx0, pad_y0, sx1, pad_y1))
         boxes["metal"].append((sx0, pad_y0, sx1, pad_y1))
         cx = (sx0 + sx1) / 2.0
-        cy = width_um / 2.0
+        cy = cy_um
         if rect_contact:
             boxes["contact"].append(
                 _snap_rect_box_um(
@@ -1783,8 +1647,8 @@ def _res_unit_layout(
         # failure mode `_snap_square_box_um` was introduced for in #685).
         boxes["contact"].append(_snap_square_box_um(cx, cy, contact_half, _GRID_DBU_UM))
 
-    a_xy = ((seg_positions[0][0] + seg_positions[0][1]) / 2.0, width_um / 2.0)
-    b_xy = ((seg_positions[-1][0] + seg_positions[-1][1]) / 2.0, width_um / 2.0)
+    a_xy = ((seg_positions[0][0] + seg_positions[0][1]) / 2.0, cy_um)
+    b_xy = ((seg_positions[-1][0] + seg_positions[-1][1]) / 2.0, cy_um)
     return {
         "total_len_um": total_len_um,
         "height_um": width_um,
@@ -1811,6 +1675,9 @@ def _res_array_layout(
     marker_contact_space_um: float = 0.0,
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
+    landing_min_um: float = 0.0,
+    landing_grid_um: float = 0.0,
+    dbu_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1842,24 +1709,23 @@ def _res_array_layout(
     stays physically next to ``R<i + 1>_A`` in every row, not just even
     ones.
 
-    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, forwarded
-    unchanged to :func:`_res_unit_layout`) and ``min_spacing_um`` are
-    ``metal_level``'s own per-level geometry floors (see
-    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`) -- ``min_spacing_um`` is this level's
-    own minimum spacing between adjacent unit resistors' end vias, applied to
-    ``spacing_um`` as ``max(spacing_um, min_spacing_um)`` exactly like
-    :func:`_cap_array_layout`'s own ``min_spacing_um`` floor, and reported
-    back as this function's own ``spacing_um`` so the caller (
-    :func:`_res_array_describe`) can note when it widened the request. All
-    three default to ``0.0``, leaving every existing (poly-body) caller
-    byte-for-byte unchanged.
+    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, forwarded to
+    :func:`_res_unit_layout`) and ``min_spacing_um`` are ``metal_level``'s own
+    per-level geometry floors (:data:`_PDK_METAL_RES_LEVEL_MIN_UM`);
+    ``min_spacing_um`` (end vias and, issue #8363, landing pads) is applied as
+    ``max(spacing_um, min_spacing_um)`` and reported back as ``spacing_um`` for
+    :func:`_res_array_describe`'s widening note. All default ``0.0`` (no change).
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449) forward to
     :func:`_res_unit_layout`'s rectangular precision-poly end contact; a
     dogbone head taller than the body also widens the row-to-row pitch.
-    ``marker_contact_space_um`` (issue #3000) forwards likewise.
-    ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
+    ``marker_contact_space_um`` (#3000) and ``landing_*`` (#8363) forward
+    likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
+
+    ``dbu_um`` (issue #9076), the layout's database unit, is the grid the column
+    pitch rounds *up* onto when no landing grid governs it (``0.0`` = unsnapped;
+    see :func:`_res_column_pitch_um`). The grid used is reported as ``pitch_grid_um``.
     """
     unit = _res_unit_layout(
         length_um,
@@ -1871,17 +1737,16 @@ def _res_array_layout(
         marker_contact_space_um,
         head_len_um,
         poly_heads_only,
+        landing_min_um,
+        landing_grid_um,
     )
-    effective_spacing_um = max(spacing_um, min_spacing_um)
-    pitch = unit["total_len_um"] + effective_spacing_um
-    # Row-to-row pitch (issue #1639): the same `min_spacing_um` floor applies
-    # here too -- it is the *same* same-layer same-metal spacing rule
-    # (sky130's `met5.space.1`) that binds between two body shapes whether
-    # they are adjacent within one row or across a row transition, so using
-    # the generic `MIN_SAME_LAYER_SPACING_UM` unconditionally here (while
-    # `pitch` above already floors under `min_spacing_um`) would leave a
-    # folded (`rows > 1`) met5 request DRC-dirty even though the unfolded
-    # case is clean.
+    pitch_grid_um = landing_grid_um if landing_min_um else dbu_um
+    pitch, effective_spacing_um = _res_column_pitch_um(
+        unit["total_len_um"],
+        max(spacing_um, min_spacing_um),
+        pitch_grid_um,
+    )
+    # The same-layer clearance also applies between pads in folded rows.
     row_pitch = unit["pad_height_um"] + max(MIN_SAME_LAYER_SPACING_UM, min_spacing_um)
     cols_per_row = -(-num // rows) if rows > 0 else num  # ceil(num / rows)
 
@@ -1907,22 +1772,9 @@ def _res_array_layout(
             }
         )
 
-    dummy_cells = []
-    first_row, first_column, first_direction = _row_and_column(0)
-    last_row, last_column, last_direction = _row_and_column(num - 1)
-    for dc in range(1, dummy + 1):
-        dummy_cells.append(
-            {
-                "x0_um": (first_column - first_direction * dc) * pitch,
-                "y0_um": first_row * row_pitch,
-            }
-        )
-        dummy_cells.append(
-            {
-                "x0_um": (last_column + last_direction * dc) * pitch,
-                "y0_um": last_row * row_pitch,
-            }
-        )
+    dummy_cells = _res_dummy_cells(
+        _row_and_column(0), _row_and_column(num - 1), dummy, pitch, row_pitch
+    )
     # Issue #2997: the `series=true` joint jumpers -- one box (absolute um)
     # per `R<i>_B` -> `R<i + 1>_A` pair, bridging the gap between the two
     # physically-adjacent end pads. Computed unconditionally (cheap, pure
@@ -1951,14 +1803,13 @@ def _res_array_layout(
             # Fold: the boustrophedon puts the last unit of one row and the
             # first of the next in the same column, with the exit and entry
             # pads on the same physical side.
-            # The bridge is grown inward to at least the body width so a
-            # narrow end pad does not leave a sub-minimum-width strip on a
-            # metal-body (`metal_level`) layer.
-            grow = max(
-                0.0,
-                min(unit["height_um"], unit["total_len_um"])
-                - (left_pad[2] - left_pad[0]),
+            # A floored metal landing already spans a legal bridge. Growing
+            # into the marked body's sidewall shorts part of the resistor.
+            # Other levels retain their existing bridge width.
+            min_bridge_um = landing_min_um or min(
+                unit["height_um"], unit["total_len_um"]
             )
+            grow = max(0.0, min_bridge_um - (left_pad[2] - left_pad[0]))
             if cur["direction"] > 0:
                 jx0, jx1 = (
                     cur["x0_um"] + right_pad[0] - grow,
@@ -1977,6 +1828,7 @@ def _res_array_layout(
     return {
         "unit": unit,
         "pitch_um": pitch,
+        "pitch_grid_um": pitch_grid_um,
         "row_pitch_um": row_pitch,
         "cols_per_row": cols_per_row,
         "cells": cells,
@@ -1992,49 +1844,21 @@ def _cap_unit_layout(
     top_via_metal_min_w_um: float = 0.0,
     top_via_min_w_um: float = 0.0,
     bottom_plate_margin_min_um: float = 0.0,
+    top_escape_clearance_min_um: float = 0.0,
 ) -> dict[str, Any]:
-    """One unit MiM capacitor cell: a ``plate_w_um`` x ``plate_h_um``
-    top-plate mark (sky130's ``capm``) centred over a larger bottom-plate
-    conductor (``met3``), with a top-plate via + local-metal landing pad
-    (``via3``/``met4``) centred on the top plate -- the capacitor sibling of
-    :func:`_res_unit_layout`, with a single centred via/pad standing in for
-    that function's two end contacts (a MiM cap has no resistive body to
-    keep a via clear of, so the via lands in the middle of the plate rather
-    than at either end).
+    """Draw one MiM capacitor with a top-plate mark over a larger bottom
+    conductor and a centred top-plate via and metal landing pad.
 
-    The three ``*_min_*`` arguments are per-PDK-family geometry *floors*
-    (issues #1455/#1555, resolved by :func:`_cap_geometry_min_um` from
-    :data:`_PDK_CAP_GEOMETRY_MIN_UM`), each applied as ``max(generic,
-    floor)`` so the default ``0.0`` leaves a family that overrides nothing --
-    sky130 -- byte-for-byte unchanged:
+    Each geometry dimension uses the greater of its generic value and the
+    family floor from :func:`_cap_geometry_min_um`. The bottom-plate margin
+    encloses the mark (including gf180mcu's virtual bottom plate). The via
+    metal encloses the actual via cut, even when the family widens that cut.
 
-    - ``top_via_metal_min_w_um`` widens the drawn landing pad (and the escape
-      stub/pad drawn on the same layer) past the generic
-      ``CONTACT_SIZE_UM + 2*ENCLOSURE_MARGIN_UM`` when a family's own
-      top-plate-via-metal layer carries a coarser minimum-width rule
-      (sg13g2's ``TopMetal1``, 1.64um vs. sky130's ``met4``, 0.3um).
-    - ``top_via_min_w_um`` widens the drawn via past ``CONTACT_SIZE_UM`` when
-      the family's top-plate via has a coarser minimum size than the
-      *contact* rule that constant was sized against (gf180mcu's ``Via4``,
-      0.26um).
-    - ``bottom_plate_margin_min_um`` widens the bottom plate past
-      ``CAP_BOTTOM_PLATE_MARGIN_UM`` for a family whose bottom plate is the
-      DRM's oversized "virtual bottom plate" rather than an ordinary
-      conductor (gf180mcu's ``Metal4``, drawn at
-      ``CapacitorDevice.bottom_plate_oversize_um`` = 1.06um so the drawn
-      shape *is* the derived virtual plate).
-
-    On top of the via-enclosing landing pad centred on the plate (which sits
-    directly over the bottom plate -- unroutable in isolation, issue #1494),
-    this also draws a same-layer escape: a stub running north from that
-    centred pad, clear past the bottom plate's own top edge by
-    :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`, ending in a second landing pad
-    (``top_escape_xy``) whose own bounding box no longer touches -- let alone
-    overlaps -- the bottom plate. A via stack landed at ``top_escape_xy``
-    using the family's own metal/via stack can step straight down without
-    ever crossing the bottom plate's footprint, unlike the centred
-    ``top_xy`` (kept for reference/backward compatibility) that a further
-    via step would silently short to the bottom plate."""
+    A stub on the via metal runs north to a second pad. Its near edge clears
+    the bottom conductor by at least :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`.
+    A ladder at ``top_escape_xy`` can descend past the plate. The centred
+    ``top_xy`` is retained for reference only (issues #1494 and #8914).
+    """
     margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
     bottom_w = plate_w_um + 2 * margin
     bottom_h = plate_h_um + 2 * margin
@@ -2058,7 +1882,8 @@ def _cap_unit_layout(
     # north from the centred pad's top edge to a landing pad entirely beyond
     # `bottom_h` -- i.e. entirely outside the bottom plate's own bounding
     # box, not merely touching it.
-    escape_pad_cy = bottom_h + CAP_TOP_ESCAPE_CLEARANCE_UM + pad_half
+    escape_clearance = max(CAP_TOP_ESCAPE_CLEARANCE_UM, top_escape_clearance_min_um)
+    escape_pad_cy = bottom_h + escape_clearance + pad_half
     escape_pad_box = _snap_square_box_um(cx, escape_pad_cy, pad_half, _GRID_DBU_UM)
     escape_stub_box = (
         cx - pad_half,
@@ -2083,14 +1908,14 @@ def _cap_unit_layout(
         # never drift from the drawn pad as more per-family floors land
         # (issue #1555; the value is unchanged for sky130/sg13g2).
         "top_pad_w_um": pad_side,
-        # Bottom-plate port: the conductor's own local-left edge, mirroring
-        # `_res_unit_layout`'s `a_xy`. Legacy top-plate centre: the
-        # via/landing-pad centre -- the same point `top_via`/the original
-        # `top_via_metal` pad are drawn at (issue #1494: unroutable, kept
-        # only for internal reference). Escape top-plate port: the landing
-        # pad past the bottom plate's own bbox -- the point
-        # `_cap_array_describe` reports as `C{idx}_TOP` today.
-        "bot_xy": (0.0, cy),
+        # Bottom-plate port: inset into the conductor's own left margin by
+        # half of it (issue #8616: centred on the edge, a via-drop landing
+        # pad half hangs outside the plate, which the PDK's wide-metal
+        # spacing rule flags). Legacy top-plate centre: the via/landing-pad
+        # centre -- the same point `top_via`/the original `top_via_metal`
+        # pad are drawn at (issue #1494: unroutable, kept only for internal
+        # reference). Escape top-plate port: past the bottom plate's bbox.
+        "bot_xy": (margin / 2.0, cy),
         "top_xy": (cx, cy),
         "top_escape_xy": (cx, escape_pad_cy),
     }
@@ -2109,6 +1934,9 @@ def _cap_array_layout(
     top_via_pitch_um: float = 0.0,
     stack: int = 1,
     stack_geometry: dict[str, float] | None = None,
+    top_escape_clearance_min_um: float = 0.0,
+    sites: list[Any] | None = None,
+    bank_geometry: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """``num`` matched unit MiM capacitors (see :func:`_cap_unit_layout`) in
     a single row, spaced ``spacing_um`` apart -- the capacitor sibling of
@@ -2118,9 +1946,8 @@ def _cap_array_layout(
     natural `res_array`-parity follow-ups, not correctness gaps -- a MiM
     cap array with only a handful of matched units rarely needs either).
 
-    ``top_via_metal_min_w_um``/``top_via_min_w_um``/
-    ``bottom_plate_margin_min_um`` are forwarded to :func:`_cap_unit_layout`
-    unchanged (issues #1455/#1555).
+    The unit and parallel layouts use the same via, bottom-plate and escape
+    clearance floors. The stacked bank uses the parallel escape for C_MID.
 
     ``min_spacing_um`` (issue #1555) is this PDK family's own floor under the
     requested ``spacing_um``: gf180mcu's ``mim.space.1`` (MIMTM.1) requires
@@ -2138,24 +1965,43 @@ def _cap_array_layout(
     returns exactly the dict it always did. ``stack=2`` (issue #3332, needs
     ``connect="parallel"`` and the family's ``stack_geometry``) additionally
     returns a ``"stack"`` entry: the second MiM level over the same footprint
-    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`)."""
+    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`).
+
+    ``bank_geometry`` (issue #8882, gf180mcuD) replaces both with a
+    ``"bank"`` entry: one bottom plate per unit on the ``sites`` grid, tied
+    on the landing metal (:func:`~klayout_tools.gen_cap_bank.cap_bank_layout`)."""
     unit = _cap_unit_layout(
         plate_w_um,
         plate_h_um,
         top_via_metal_min_w_um,
         top_via_min_w_um,
         bottom_plate_margin_min_um,
+        top_escape_clearance_min_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
+    if bank_geometry is not None:
+        effective_spacing_um = cap_bank_spacing(effective_spacing_um, bank_geometry)
     pitch = unit["total_w_um"] + effective_spacing_um
-    cells = [{"idx": i, "x0_um": i * pitch, "y0_um": 0.0} for i in range(num)]
+    row_pitch = unit["total_h_um"] + effective_spacing_um
+    cells = cap_array_cells(
+        num, pitch, row_pitch, sites or [], bank_geometry is not None
+    )
     result: dict[str, Any] = {
         "unit": unit,
         "pitch_um": pitch,
         "cells": cells,
         "spacing_um": effective_spacing_um,
     }
-    if connect == "parallel":
+    if bank_geometry is not None:
+        result["bank"] = cap_bank_layout(
+            unit,
+            cells,
+            effective_spacing_um,
+            top_via_pitch_um,
+            max(CONTACT_SIZE_UM, top_via_min_w_um),
+            bank_geometry,
+        )
+    elif connect == "parallel":
         result["parallel"] = _cap_parallel_layout(
             plate_w_um,
             plate_h_um,
@@ -2165,6 +2011,7 @@ def _cap_array_layout(
             top_via_min_w_um,
             bottom_plate_margin_min_um,
             top_via_pitch_um,
+            top_escape_clearance_min_um,
         )
         if stack == 2 and stack_geometry is not None:
             from .gen_cap_stack import _cap_stack_layout
@@ -2179,97 +2026,6 @@ def _cap_array_layout(
                 stack_geometry,
             )
     return result
-
-
-def _cap_parallel_layout(
-    plate_w_um: float,
-    plate_h_um: float,
-    unit: dict[str, Any],
-    cells: list[dict[str, Any]],
-    top_via_metal_min_w_um: float,
-    top_via_min_w_um: float,
-    bottom_plate_margin_min_um: float,
-    top_via_pitch_um: float,
-) -> dict[str, Any]:
-    """Boxes (absolute ``cap_array`` coordinates, um) wiring ``cells`` into one
-    two-terminal capacitor (issue #3022): a single bottom plate under every
-    unit, each unit's own top plate carrying a grid of top-plate vias, and one
-    top-plate-metal strap over all the via grids that also runs a stub north
-    to a landing pad clear of the bottom plate -- the bank's one routable top
-    terminal, the parallel analogue of :func:`_cap_unit_layout`'s escape pad.
-
-    The via grid is ``top_via_pitch_um`` apart (``0.0`` = twice the drawn via
-    side), inset :data:`CAP_PARALLEL_VIA_EDGE_INSET_UM` from the plate edge and
-    centred on the plate, so every unit has the same grid and the strap is one
-    rectangle at the plate's mid-height."""
-    margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
-    via_side = max(CONTACT_SIZE_UM, top_via_min_w_um)
-    pad_side = max(via_side + 2 * ENCLOSURE_MARGIN_UM, top_via_metal_min_w_um)
-    enc = (pad_side - via_side) / 2.0
-    pitch = top_via_pitch_um if top_via_pitch_um > 0.0 else 2.0 * via_side
-    room_x = plate_w_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    room_y = plate_h_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    nx = max(1, int(room_x / pitch + 1e-9) + 1)
-    ny = max(1, int(room_y / pitch + 1e-9) + 1)
-
-    bank_w = cells[-1]["x0_um"] + unit["total_w_um"]
-    bottom_h = unit["total_h_um"]
-    cy = bottom_h / 2.0
-    half = via_side / 2.0
-    vias: list[tuple[float, float, float, float]] = []
-    top_plates: list[tuple[float, float, float, float]] = []
-    for c in cells:
-        ucx = c["x0_um"] + unit["total_w_um"] / 2.0
-        top_plates.append(
-            (
-                c["x0_um"] + margin,
-                margin,
-                c["x0_um"] + margin + plate_w_um,
-                margin + plate_h_um,
-            )
-        )
-        for ix in range(nx):
-            for iy in range(ny):
-                vx = ucx + (ix - (nx - 1) / 2.0) * pitch
-                vy = cy + (iy - (ny - 1) / 2.0) * pitch
-                vias.append(_snap_square_box_um(vx, vy, half, _GRID_DBU_UM))
-    first_cx = cells[0]["x0_um"] + unit["total_w_um"] / 2.0
-    last_cx = cells[-1]["x0_um"] + unit["total_w_um"] / 2.0
-    grid_half_w = ((nx - 1) * pitch) / 2.0 + half + enc
-    grid_half_h = ((ny - 1) * pitch) / 2.0 + half + enc
-    strap = (
-        first_cx - grid_half_w,
-        cy - grid_half_h,
-        last_cx + grid_half_w,
-        cy + grid_half_h,
-    )
-
-    cxb = bank_w / 2.0
-    pad_half = pad_side / 2.0
-    escape_pad_cy = bottom_h + CAP_TOP_ESCAPE_CLEARANCE_UM + pad_half
-    escape_pad_box = _snap_square_box_um(cxb, escape_pad_cy, pad_half, _GRID_DBU_UM)
-    escape_stub_box = (cxb - pad_half, strap[3], cxb + pad_half, escape_pad_box[1])
-
-    return {
-        "boxes_um": {
-            "bottom_plate": [(0.0, 0.0, bank_w, bottom_h)],
-            "top_plate": top_plates,
-            "top_via": vias,
-            "top_via_metal": [strap, escape_stub_box, escape_pad_box],
-        },
-        "total_w_um": bank_w,
-        "total_h_um": bottom_h,
-        "vias_per_unit": nx * ny,
-        "top_via_pitch_um": pitch,
-        "top_pad_w_um": pad_side,
-        "bot_xy": (0.0, cy),
-        "top_escape_xy": (cxb, escape_pad_cy),
-    }
-
-
-#: The four sides a ring gap (``ring_gap_side``) can be cut on, and the
-#: outward normal (``direction_deg``) each one's reported port faces.
-RING_SIDE_DIRECTIONS: dict[str, int] = {"N": 90, "S": 270, "E": 0, "W": 180}
 
 
 def _auto_ring_inner_size_um(info: dict[str, Any]) -> tuple[float, float]:
@@ -2312,18 +2068,16 @@ def _well_island_label_point(ring: dict[str, Any]) -> tuple[float, float] | None
 
 
 def _well_box_um(
-    ring: dict[str, Any], margin_um: float
+    ring: dict[str, Any], margin_um: float, grid_um: float, dbu: float
 ) -> tuple[float, float, float, float]:
-    """The well rectangle enclosing ``ring``'s outer box by ``margin_um`` on
-    every side -- the same shape ``guard_ring``'s ``add_well`` already draws,
-    factored out so ``well_island``'s isolation math and its ``produce_impl``
-    can never derive it differently."""
-    return (
+    """Enclose the tap ring and snap its well outward onto the drawing grid."""
+    box = (
         -margin_um,
         -margin_um,
         ring["outer_w_um"] + margin_um,
         ring["outer_h_um"] + margin_um,
     )
+    return _snap_ring_box_um(box, grid_um, dbu)
 
 
 def _box_separation_um(
@@ -2406,130 +2160,6 @@ def _parse_well_regions(
             net = entry[4] or None
         regions.append({"box_um": box, "net": net})
     return regions
-
-
-def _diff_pair_layout(
-    w_um: float,
-    l_um: float,
-    splits: int,
-    add_guard_ring: bool,
-    ring_gap_side: str = "",
-    ring_gap_um: float = 0.0,
-    ring_gap_offset_um: float = 0.0,
-    ring_padding_um: float = GUARD_RING_DEFAULT_PADDING_UM,
-    row_spacing_um: float = MIN_SAME_LAYER_SPACING_UM,
-    gate_contact: bool = False,
-    gate_pad_clearance_um: float = 0.0,
-    contact_gate_offset_um: float = 0.0,
-    bottom_endcap_um: float = 0.0,
-    sd_implant_margin_um: float = 0.0,
-    top_endcap_um: float = 0.0,
-    tap_reach_um: float = 0.0,
-) -> dict[str, Any]:
-    """Two matched devices (``"A"``/``"B"``), each split into ``splits``
-    unit sub-instances, interleaved in a true common-centroid cross-quad
-    checkerboard over a 2-row x ``splits``-col grid: ``label(row, col) = "A"
-    if (row + col) is even else "B"`` -- for ``splits=2`` this is exactly the
-    classic differential-pair "A B / B A" layout; it generalises the same
-    way for any ``splits``, each column always holding one A and one B.
-
-    Both rows place their unit device at the same ``x0_um = col *
-    col_pitch``, so the two legs **share one x column per terminal** -- A's
-    and B's ports in a given column differ only in ``y_um`` (issue #1495).
-    That is a property of the interleave, not an oversight: separating the
-    legs in x by a constant per-leg offset would shift one leg's x centroid
-    relative to the other's, destroying exactly the gradient cancellation
-    this layout exists to provide. (Nor is there a cleverer uniform-pitch
-    ordering for odd ``splits``: placing ``2 * splits`` units at distinct
-    multiples of one pitch and partitioning them into two equal-x-centroid
-    halves needs the position sum ``splits * (2 * splits - 1)`` to be even,
-    which fails for every odd ``splits``.) The caveat is documented for
-    callers in ``docs/cli/gen.md`` and surfaced in ``klt gen --list``.
-
-    ``ring_padding_um``/``row_spacing_um`` (issue #484) are the ring-to-core
-    padding and the device-row-to-device-row gap, both fixed at their
-    present-day values by default so omitting them reproduces prior geometry
-    byte-for-byte; a caller that needs more room to route both matched
-    devices' gate nets out of the block can grow either and pay the area.
-    ``col_pitch`` (the within-row gap between interleaved splits) stays
-    fixed to ``MIN_SAME_LAYER_SPACING_UM`` -- out of scope for #484.
-
-    ``gate_contact`` (issue #492) is forwarded to :func:`_mos_unit_layout`;
-    it grows each unit's ``bbox_height_um``, so both the row pitch and the
-    automatically-sized guard ring follow it without any further arithmetic
-    here. ``gate_pad_clearance_um`` (issue #1450) is forwarded the same way,
-    with the same knock-on effect. ``contact_gate_offset_um``/
-    ``bottom_endcap_um``/``sd_implant_margin_um`` (issue #1577) are likewise
-    forwarded unchanged -- see :func:`_mos_unit_layout`'s own docstring.
-
-    ``tap_reach_um`` (issue #3648) behaves as in :func:`_mos_array_layout`:
-    positive with ``add_guard_ring`` off adds ``tap_pads`` around the core.
-    """
-    unit = _mos_unit_layout(
-        w_um,
-        l_um,
-        1,
-        gate_contact,
-        gate_pad_clearance_um=gate_pad_clearance_um,
-        contact_gate_offset_um=contact_gate_offset_um,
-        bottom_endcap_um=bottom_endcap_um,
-        sd_implant_margin_um=sd_implant_margin_um,
-        top_endcap_um=top_endcap_um,
-    )
-    col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
-    row_pitch = unit["bbox_height_um"] + row_spacing_um
-
-    counts = {"A": 0, "B": 0}
-    cells = []
-    for row in range(2):
-        for col in range(splits):
-            label = "A" if (row + col) % 2 == 0 else "B"
-            counts[label] += 1
-            cells.append(
-                {
-                    "row": row,
-                    "col": col,
-                    "label": label,
-                    "n": counts[label],
-                    "x0_um": col * col_pitch,
-                    "y0_um": row * row_pitch,
-                }
-            )
-
-    core_w = splits * col_pitch - MIN_SAME_LAYER_SPACING_UM
-    core_h = 2 * row_pitch - row_spacing_um
-
-    ring = None
-    ring_offset = (0.0, 0.0)
-    if add_guard_ring:
-        padding = ring_padding_um
-        ring_w = GUARD_RING_DEFAULT_WIDTH_UM
-        ring = _ring_layout(
-            core_w + 2 * padding,
-            core_h + 2 * padding,
-            ring_w,
-            GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
-            ring_gap_side,
-            ring_gap_um,
-            ring_gap_offset_um,
-        )
-        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
-
-    tap_pads = _optional_tap_pads(
-        add_guard_ring, tap_reach_um, (0.0, 0.0, core_w, core_h), ring_padding_um
-    )
-
-    return {
-        "unit": unit,
-        "cells": cells,
-        "col_pitch_um": col_pitch,
-        "row_pitch_um": row_pitch,
-        "core_w_um": core_w,
-        "core_h_um": core_h,
-        "ring": ring,
-        "ring_offset_um": ring_offset,
-        "tap_pads": tap_pads,
-    }
 
 
 #: Gap (um) kept between the shared base well and the collector guard ring
@@ -2689,6 +2319,7 @@ def _bjt_array_layout(
     ring_gap_um: float = 0.0,
     ring_gap_offset_um: float = 0.0,
     unit_implant_margin_um: float = 0.0,
+    well_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` common-centroid (or plain-array) grid of
     :func:`_bjt_unit_layout` unit devices, with ``dummy`` flanking columns
@@ -2708,6 +2339,9 @@ def _bjt_array_layout(
     emitter/base-tie implant beyond its pad (``0.0`` = no unit implants, the
     layout is unchanged). When set, the ring is pushed out further so its own
     implant keeps the same-type implant spacing (NP.2/PP.2) from the units'.
+    ``well_margin_um`` (#9050) is the well's margin around the units: their base-tie
+    pads are flush ``tap`` shapes, so it is Nwell's whole enclosure of them. With
+    unit implants drawn, a wider well narrows the ring's gap rather than moving it.
     """
     unit = _bjt_unit_layout(emitter_um)
     col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
@@ -2717,12 +2351,8 @@ def _bjt_array_layout(
         overhang = _bjt_unit_implant_overhang_um(
             unit_implant_margin_um, row_pitch, unit["height_um"]
         )
-        needed = (
-            MIN_SAME_LAYER_SPACING_UM
-            + unit_implant_margin_um
-            + overhang
-            - WELL_ENCLOSURE_MARGIN_UM
-        )
+        needed = MIN_SAME_LAYER_SPACING_UM + unit_implant_margin_um + overhang
+        needed -= well_margin_um
         collector_gap = max(collector_gap, math.ceil(needed * 100) / 100)
 
     order = (
@@ -2756,7 +2386,7 @@ def _bjt_array_layout(
     min_y0 = min(c["y0_um"] for c in all_cells)
     max_y1 = max(c["y0_um"] + unit["height_um"] for c in all_cells)
 
-    margin = WELL_ENCLOSURE_MARGIN_UM
+    margin = well_margin_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
 
     ring = None
@@ -3032,10 +2662,10 @@ def _optional_tap_pads(
     )
 
 
-def _fixed_cut_side_um(side_um: float, fixed_size_um: float) -> float:
+def fixed_cut_side_um(side_um: float, fixed_size_um: float) -> float:
     """The cut side (um) actually drawn for a generator-sized ``side_um`` cut
     on a layer whose fixed size is ``fixed_size_um`` (issue #2585, see
-    :func:`_cut_fixed_size_um`): ``min(side_um, fixed_size_um)`` when a fixed
+    :func:`cut_fixed_size_um`): ``min(side_um, fixed_size_um)`` when a fixed
     size is declared, else ``side_um`` unchanged.
 
     Clamp *down* only. A fixed size above what the generator already draws is
@@ -3353,16 +2983,6 @@ def _insert_implant_ring(
     )
 
 
-class GenError(Exception):
-    """Raised when a generation request cannot be fulfilled.
-
-    Covers an unknown generator name, an unresolvable PDK, and invalid/
-    out-of-range ``params`` -- the CLI turns this into a clean stderr
-    message + exit code 1, never a traceback (see docs/cli/gen.md's exit
-    code table).
-    """
-
-
 def list_generators() -> dict[str, Any]:
     """Enumerate the available generators (``klt gen --list``).
 
@@ -3397,13 +3017,13 @@ def list_generators() -> dict[str, Any]:
     pcell_classes = _build_pcell_classes()
 
     generators: list[dict[str, Any]] = []
-    for name in sorted(_GENERATOR_SPECS):
-        spec = _GENERATOR_SPECS[name]
+    for name in sorted(GENERATOR_SPECS):
+        spec = GENERATOR_SPECS[name]
         decl = pcell_classes[name]()
         params = [
             {
                 "name": p.name,
-                "type": _PARAM_TYPE_NAMES.get(p.type, "unknown"),
+                "type": PARAM_TYPE_NAMES.get(p.type, "unknown"),
                 "default": p.default,
                 "description": p.description,
             }
@@ -3504,12 +3124,11 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
     ``schema_version`` bump.
 
     ``dbu_um`` (issue #1496) reports the database unit the output stream was
-    actually written at -- resolved from the *resolved PDK's own tech LEF*
-    (``DATABASE MICRONS``) by :func:`~klayout_tools.pdk.resolve_pdk_dbu`, not
-    a fixed ``0.001`` -- so a caller can confirm two blocks agree before
-    handing them to ``klt gen-compose`` (which requires one shared dbu across
-    every block) without a separate ``klt stats`` round-trip. Additive field,
-    no ``schema_version`` bump (see ``docs/json-contract.md``).
+    actually written at -- the PDK's required **stream** dbu
+    (:func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu`, #5721: 0.001
+    for gf180mcu, else its tech LEF ``DATABASE MICRONS``, else ``0.001``) --
+    so a caller can confirm two blocks agree for ``klt gen-compose`` without
+    a ``klt stats`` round-trip. Additive, no ``schema_version`` bump.
 
     ``navigable_regions`` (issue #1531, Phase 1) reports metal-free
     rectangles ``{"x0_um", "y0_um", "x1_um", "y1_um"}`` inside the emitted
@@ -3532,11 +3151,11 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(generator_name, str) or not generator_name:
         raise GenError("request.generator is required")
 
-    spec = _GENERATOR_SPECS.get(generator_name)
+    spec = GENERATOR_SPECS.get(generator_name)
     if spec is None:
         raise GenError(
             f"unknown generator '{generator_name}' -- available: "
-            f"{', '.join(sorted(_GENERATOR_SPECS))} (see `klt gen --list`)"
+            f"{', '.join(sorted(GENERATOR_SPECS))} (see `klt gen --list`)"
         )
 
     pdk_request = request.get("pdk") or {}
@@ -3643,45 +3262,38 @@ def _resolve_params(
     resolved: dict[str, Any] = {}
     for name, pdecl in declared.items():
         if name in raw_params:
-            resolved[name] = _coerce_param(
-                spec.name, name, raw_params[name], pdecl.type
-            )
+            resolved[name] = coerce_param(spec.name, name, raw_params[name], pdecl.type)
         else:
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
-    if spec.name == "guard_ring":
-        _validate_guard_ring_implant_gap(resolved, pdk_info, spec.dbu)
+    if spec.name == "res_array":
+        _res_runs_defaults(raw_params, resolved)  # issue #8605
+    if spec.name == "cap_array":
+        cap_sites_default_num(raw_params, resolved)  # issue #8882
+    if spec.name in ("guard_ring", "well_island"):
+        _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
         # Before spec.validate: report the family's flavours, not the union (#6630).
         resolve_diode_voltage_class(raw_params, resolved, pdk_info["variant"])
     spec.validate(resolved)
-    if spec.name == "mos_array":
-        _validate_mos_array_implant_gap(resolved, pdk_info, spec.dbu)
+    if spec.name in ("mos_array", "diff_pair"):
+        _validate_device_ring_implant_gap(spec, resolved, pdk_info)
     return resolved
 
 
-def _coerce_param(generator: str, name: str, value: Any, ptype: int) -> Any:
+@cache
+def _param_coercions() -> dict[
+    int, tuple[str, Callable[[Any], bool], Callable[[Any], Any]]
+]:
     import klayout.db as kdb
 
     Decl = kdb.PCellParameterDeclaration
-    if ptype == Decl.TypeDouble:
-        if not is_number(value):
-            raise GenError(f"generator '{generator}': params.{name} must be a number")
-        return float(value)
-    if ptype == Decl.TypeInt:
-        if not is_int(value):
-            raise GenError(f"generator '{generator}': params.{name} must be an integer")
-        return int(value)
-    if ptype == Decl.TypeString:
-        if not isinstance(value, str):
-            raise GenError(f"generator '{generator}': params.{name} must be a string")
-        return value
-    if ptype == Decl.TypeBoolean:
-        if not isinstance(value, bool):
-            raise GenError(f"generator '{generator}': params.{name} must be a boolean")
-        return value
-    if ptype == Decl.TypeList:
+    return {
+        Decl.TypeDouble: ("a number", is_finite_number, float),
+        Decl.TypeInt: ("an integer", is_int, int),
+        Decl.TypeString: ("a string", lambda v: isinstance(v, str), lambda v: v),
+        Decl.TypeBoolean: ("a boolean", lambda v: isinstance(v, bool), lambda v: v),
         # A JSON array passes through as a plain Python list -- KLayout's
         # PCell variant machinery round-trips nested lists unchanged (see
         # `_WellIslandPCell.isolate_from`). Element *shape* is the individual
@@ -3689,13 +3301,22 @@ def _coerce_param(generator: str, name: str, value: Any, ptype: int) -> Any:
         # :func:`_parse_well_regions`), the same division of labour every
         # other param type here follows: this function only enforces the
         # declared JSON type.
-        if not isinstance(value, list):
-            raise GenError(f"generator '{generator}': params.{name} must be an array")
-        return list(value)
-    raise GenError(
-        f"generator '{generator}': params.{name} has an unsupported PCell "
-        "parameter type"
-    )
+        Decl.TypeList: ("an array", lambda v: isinstance(v, list), list),
+    }
+
+
+def coerce_param(generator: str, name: str, value: Any, ptype: int) -> Any:
+    """Coerce request ``value`` to PCell parameter type ``ptype`` or raise GenError."""
+    rule = _param_coercions().get(ptype)
+    if rule is None:
+        raise GenError(
+            f"generator '{generator}': params.{name} has an unsupported PCell "
+            "parameter type"
+        )
+    kind, accept, convert = rule
+    if not accept(value):
+        raise GenError(f"generator '{generator}': params.{name} must be {kind}")
+    return convert(value)
 
 
 def _produce(
@@ -3718,18 +3339,19 @@ def _produce(
     the *resolved* PDK family rather than a fixed default -- see
     :func:`_device_layer_params` and friends.
 
-    The output dbu comes from ``pdk_info``'s tech LEF via
-    :func:`~klayout_tools.pdk.resolve_pdk_dbu` (issue #1496, e.g. 0.0005 for
-    gf180mcu), agreeing by construction with ``klt place_and_route`` (#1032);
-    it falls back to ``spec.dbu`` when the LEF is missing or unparsable.
+    The output dbu comes from ``pdk_info`` via
+    :func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu` (#5721: the
+    family's required stream dbu, else the LEF dbu per #1496, else spec.dbu).
 
     The third element is the sub-cell naming-scheme id (#5808) -- change it
     with the naming (and CHANGELOG.md); ``None`` once flattened.
     """
     import klayout.db as kdb
 
-    if spec.name == "bjt_array" and _pdk_family(pdk_info["variant"]) == "sg13g2":
-        dbu = resolve_pdk_dbu(pdk_info) or spec.dbu  # #4850: PDK-authored HBT
+    from .pdk_output_dbu import resolve_output_dbu
+
+    if spec.name == "bjt_array" and pdk_family(pdk_info["variant"]) == "sg13g2":
+        dbu = resolve_output_dbu(pdk_info) or spec.dbu  # #4850: PDK-authored HBT
         layout, top = produce_hbt_array(cell_name, resolved_params, pdk_info, dbu)
         return layout, top, "pdk-cell-v1"
 
@@ -3739,7 +3361,9 @@ def _produce(
     pcell_values = dict(resolved_params)
     pcell_values.update(spec.layer_params(pdk_info, resolved_params))
 
-    layout = new_canonical_layout(resolve_pdk_dbu(pdk_info) or spec.dbu, pcell_values)
+    layout = new_canonical_layout(
+        resolve_output_dbu(pdk_info) or spec.dbu, pcell_values
+    )
     pcell_var = layout.add_pcell_variant(lib, decl.id(), pcell_values)
     top = layout.create_cell(cell_name)
     top.insert(kdb.CellInstArray(pcell_var, kdb.Trans()))
@@ -3818,7 +3442,7 @@ def _build_pcell_classes() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
 #: Maps ``PCellParameterDeclaration`` type constants to the JSON type names
 #: reported by ``klt gen --list``.
-_PARAM_TYPE_NAMES = {
+PARAM_TYPE_NAMES = {
     0: "int",
     1: "double",
     2: "string",
@@ -3826,7 +3450,7 @@ _PARAM_TYPE_NAMES = {
     6: "list",  # PCellParameterDeclaration.TypeList -- a JSON array
 }
 
-_GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
+GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
     "resistor_strip": _GeneratorSpec(
         name="resistor_strip",
         summary=(
@@ -3865,19 +3489,19 @@ _GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
             "(poly body + contact + local-metal pads at both ends) with "
             "dummy elements at each end, per the sky130-bandgap-reference KB "
             "entry's resistor-array layout idiom -- family 2. "
-            "params.metal_level (1..5 on sky130, 1..2 on sg13g2, 1..3 on "
+            "params.metal_level (1..5 on sky130, 1..2 on sg13g2, 1..4 on "
             "gf180mcu) instead draws that level's drawn metal-layer "
             "resistor (sky130's met1..met5 res_generic_mN, issue #1639; "
             "sg13g2's Metal1/Metal2 res_metal1/res_metal2, issue #1758; "
-            "gf180mcu's Metal1/Metal2/Metal3 rm1/rm2/rm3, issue #1731) -- "
-            "body + resistor-ID marker + an end via/landing-pad stack to "
-            "an adjacent metal level (down on sky130, up on sg13g2/"
-            "gf180mcu -- see _PDK_METAL_RES_LEVELS's own docstring)."
+            "gf180mcu's Metal1..Metal4 rm1..rm4, issues #1731/#8363 -- rm4 "
+            "on the 5LM variants gf180mcuC/D only) -- body + resistor-ID "
+            "marker + an end via/landing-pad stack to an adjacent metal "
+            "level (down on sky130, up on sg13g2/gf180mcu)."
         ),
         dbu=0.001,
         validate=_res_array_validate,
         describe=_res_array_describe,
-        layer_params=_resistor_layer_params,
+        layer_params=_res_array_layer_params,
     ),
     "cap_array": _GeneratorSpec(
         name="cap_array",

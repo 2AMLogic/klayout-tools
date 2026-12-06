@@ -32,8 +32,12 @@ def _lex(line: str) -> list[str]:
     current: list[str] = []
     quote = ""
     depth = 0
-    for ch in line:
+    chars = iter(line)
+    for ch in chars:
         if quote:
+            if ch == "\\":
+                current.extend((ch, next(chars, "")))
+                continue
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
@@ -74,6 +78,16 @@ def split_spice_tokens(line: str) -> list[str]:
             merged.append(token)
             index += 1
     return merged
+
+
+def spice_nodes(tokens: list[str]) -> list[str]:
+    """Read positional nodes, including comma-separated and parenthesized lists."""
+    nodes: list[str] = []
+    for token in tokens:
+        if token.startswith("(") and token.endswith(")"):
+            token = token[1:-1]
+        nodes.extend(split_spice_tokens(token.replace(",", " ")))
+    return nodes
 
 
 def split_card_assignments(

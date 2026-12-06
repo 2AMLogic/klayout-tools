@@ -3,175 +3,155 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
+_Generated: 2026-12-04T21:00:43Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#5427**: refactor(spice): one shared ngspice inline-comment rule, in a _spice_text module
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log *(held: champion merge-risk hold)*
+- **#8913**: chore(loom): resync installed Loom to v0.20.87 *(held: champion merge-risk hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-_None._
+- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(held)*
+- **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#4891**: batch fleet runner's ngspice cannot evaluate sky130A model-library expr() parameters (runner image gap), engine_version still null
-- **#5334**: klt erc: evaluate erc.supply_short through the substrate (model substrate continuity) instead of disclosing it as inapplicable
-- **#5336**: klt erc: evaluate erc.supply_short through the substrate (phase 2 of #5334, per design note)
-- **#5346**: signoff: item 11 reads substrate supply_short + live ERC/LVS agreement, phase 2 E of #5336
+- **#5322**: lvs: no working GDS-to-verdict route for hierarchical compare of a large regular array (stub flattened, abstract-cell pin labels promoted) *(held)*
+- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#8727**: klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run' *(held)*
+- **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
 
 ## Ready
 
-Human-approved issues ready for implementation (`loom:issue`).
+Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#2340**: signoff: input_verified is always null for drc/extract envelopes that recorded an absolute host path
-- **#2912**: Friction: sky130 native-Vt NMOS (nfet_05v0_nvt) cannot be drawn by klt gen or compared by klt lvs
-- **#3462**: klt sim batch: no way to require the worker PDK revision match a pin
-- **#4372**: test flake: CI wall-clock budget breach on ASAP7 DRC deck fixtures (PR #4331, 405s vs 252s)
-- **#4495**: place-and-route (asap7): router V1 landing pads fail the deck's M1 tip rules; not reported
-- **#4827**: Live-verify #4820 floating_gate_allowed against ASAP7 DFFASRHQNx1
+_None._
+
+## Issues with Open PRs (Not Dispatchable)
+
+`loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
+
+_None._
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
-- **#2835**: sky130 DRC: enforce licon1/mcon maximum size without rejecting compound-layer exceptions
-- **#3420**: Re-pin open_pdks to f6eeac7 (ciel) — fleet retires volare c6d73a3
-- **#4312**: gf180mcu deck: no eFuse (EF.*) DRC rules and no eFuse device class in the extraction deck
-- **#4771**: Friction: klt sim --batch-set --dry-run submits real batch jobs; --wait-for-capacity is refused with --batch-set
-- **#5346**: signoff: item 11 reads substrate supply_short + live ERC/LVS agreement, phase 2 E of #5336
-- **#5417**: Consolidate six divergent SPICE inline-comment strippers onto one shared helper
-- **#5420**: klt mcp serve: expose the request and response schemas in docs/schemas as MCP resources
-- **#5452**: klt signoff cannot read a gzip-compressed klt sim report (--report-out *.json.gz) as manifest evidence
-- **#5457**: klt sim batch: a request using per-section corner libraries (no models.lib) can never attest the models the runner executed
-- **#5460**: signoff --attest --check: drift diff names a check by list index, not by the file path that drifted
-- **#5461**: Consolidate three SPICE card tokenizers onto spice_flatten's: pex and sim_mismatch_gate copies misparse spaced and parenthesised parameters
-- **#5463**: signoff --attest 9: record a validation-only cold start and its documented full invocation (documented_argv)
-- **#5481**: extract: add a klayout-runset engine so a device class only the PDK runset recognises can reach an extracted netlist
-- **#5486**: klt sim monte_carlo: mismatch_scale and instances are curated to two PDK families, so a third family can neither scale nor gate per-instance mismatch
-- **#5487**: klt sim monte_carlo.instances: sg13g2 gates per-instance mismatch by the mm_ok instance parameter, which the switch-shadowing wrapper cannot reach
-- **#5490**: klt signoff --manifest item 6: a klt yield citation with no target_yield (status "reported") contributes no row coverage, so an honestly-unratified row reads as uncovered
-- **#5491**: extract/pex: sg13g2 antenna diodes are written as D cards naming a model the PDK defines only as a .subckt
-- **#5492**: sim: runner-resolved options.osdi_preload entries are dropped when a host-default off-host backend yields to local after the OSDI list is settled
-- **#5494**: klt pex: multi-top mode so one graded run can extract every drawn cell a link testbench instantiates
-- **#5512**: tests: _stub_subprocess_run in test_sim.py assumes every subprocess.run is an ngspice call
-- **#5518**: klt sim: no measurement form for a local-slope-band contiguous run over a swept waveform
-- **#5519**: klt characterize: --help, docs and module docstring still say 'combinational arcs only' after clock-to-output and setup/hold shipped
-- **#5520**: klt characterize: async set/reset arcs (preset/clear propagation, recovery/removal) for sequential cells
-- **#5521**: klt characterize: level-sensitive latch arcs (transparent D->Q, enable->Q, setup/hold on the closing edge)
-- **#5522**: klt sim: a split batch request reports its jobs under remote.fleet as a list, so a single-job reader silently loses job identity and runner_compatibility
-- **#5527**: No way to re-pin a block manifest's attestation content_hash after an inventory change; stale_evidence does not say what is stale
+- **#1962**: gen-compose: no help assigning layers/tracks across many mutually-crossing nets in one composition
+- **#5005**: Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main
+- **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
+- **#5730**: klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift
+- **#5829**: signoff attest envelopes: provenance.input shape changed incompatibly under an unchanged schema_version; no migration path or version-tolerant --check
+- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
+- **#6389**: sim_validate._validate_noise_measurement:155 still hand-lists 7 of 14 measurement forms
+- **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared'
+- **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it
+- **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence)
+- **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check
+- **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
+- **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
+- **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
+- **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
+- **#8947**: Reuse the staged netlist across batch simulation shards
+- **#8949**: klt sim: a from-scratch --resume under KLT_SIM_BACKEND=batch still steps back to local
+- **#8952**: Share optional guard-ring port and gap-note reporting across three generators
+- **#8953**: Share the default-plane routing attempt in route_bundle
+- **#8956**: Shorten the run_sim docstring and correct its request forms and deck-list job ceiling
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#4334**: feat: extract gf180mcu eFuse as a two-terminal device via ResistorDevice.anode_marker
-- **#4602**: docs: re-qualify c6d73a3 reference records under f6eeac7 and mark superseded
-- **#4737**: feat(drc): enforce sky130 licon1/mcon max size with exemptions
-- **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set
-- **#5465**: feat: attest runner-side corner-section libraries in batch sim reports
-- **#5469**: feat: name the drifted check in signoff --attest --check drift entries
-- **#5470**: feat(signoff): record a validation-only item-9 cold start as documented_argv
-- **#5496**: feat: add a klayout-runset engine to klt extract
-- **#5498**: feat(sim): gate sg13g2 per-instance mismatch by the mm_ok instance parameter
-- **#5504**: feat(sim): scale sg13g2 MOS mismatch sigmas read from the model libraries
-- **#5506**: feat(extract): bind sg13g2 antenna diodes to their PDK subcircuits
-- **#5507**: refactor(spice): one shared card tokenizer, understanding spaced and parenthesised params
-- **#5523**: feat(pex): extract every --top into one combined netlist for a both-ends-extracted leg
-- **#5526**: docs: record the live sg13g2-ldo ERC/LVS substrate agreement run
-- **#5528**: feat: add measurements[].slope_band, a dc local-slope-band run reduction
-- **#5529**: feat: roll job_ids and a worst-of runner_compatibility up to a sharded batch remote block
-- **#5532**: feat: characterize level-sensitive latch arcs from cell.enable_pin
+- **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
+- **#5987**: test(signoff): preserve drift reporting for legacy item-1 attestations *(held)*
+- **#6159**: feat(signoff): name a cross-release provenance.input shape mismatch in --attest --check *(held)*
+- **#6405**: fix(sim): drop hand-listed forms from the noise exclusivity refusal *(held)*
+- **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
+- **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
+- **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
+- **#8958**: docs: condense run_sim docstring, fix request forms and deck ceiling
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#5427**: refactor(spice): one shared ngspice inline-comment rule, in a _spice_text module
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held: champion merge-risk hold)*
+- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633
+- **#8913**: chore(loom): resync installed Loom to v0.20.87 *(held: champion merge-risk hold)*
+- **#8951**: fix(sim): build batch fleet shards from one staged netlist snapshot — closes #8947
+- **#8955**: refactor(gen): share optional guard-ring port and gap-note reporting — closes #8952
+- **#8957**: refactor: dedupe route_bundle's default-plane leg attempt and retry — closes #8953
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#2340**: signoff: input_verified is always null for drc/extract envelopes that recorded an absolute host path *(curated)*
-- **#2835**: sky130 DRC: enforce licon1/mcon maximum size without rejecting compound-layer exceptions *(curated)*
-- **#2912**: Friction: sky130 native-Vt NMOS (nfet_05v0_nvt) cannot be drawn by klt gen or compared by klt lvs *(curated)*
-- **#3147**: ASAP7 DRC deck: BEOL rules needing track, net, corner or grid predicates *(curated)*
-- **#3420**: Re-pin open_pdks to f6eeac7 (ciel) — fleet retires volare c6d73a3 *(curated)*
-- **#3462**: klt sim batch: no way to require the worker PDK revision match a pin *(curated)*
-- **#3522**: Verify OMP_NUM_THREADS pinning on the batch fleet (follow-up to #3502) *(curated)*
+- **#1962**: gen-compose: no help assigning layers/tracks across many mutually-crossing nets in one composition *(curated)*
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks) *(curated)*
-- **#4075**: test flake: Install the klayout binary fails on ASAP7 DRC deck fixtures (PR #4074, recurrence of #4059) *(curated)*
-- **#4277**: Live-verify klt synthesize sv_frontend=sv2v against a real sv2v (follow-up to #4228) *(curated)*
-- **#4312**: gf180mcu deck: no eFuse (EF.*) DRC rules and no eFuse device class in the extraction deck *(curated)*
-- **#4371**: Live-verify klt synthesize sv_frontend=sv2v against a real sv2v binary *(curated)*
-- **#4372**: test flake: CI wall-clock budget breach on ASAP7 DRC deck fixtures (PR #4331, 405s vs 252s) *(curated)*
-- **#4397**: Live-verify SG13G2 runset recognises npn13G2 (needs KLayout >= 0.29) *(curated)*
-- **#4410**: lvs gate-level-verilog + abstract-cell netlist: dangling-output instances still error after #4323 *(curated)*
-- **#4424**: klt lvs: custom-class cap_cmomi/resistor LVS regresses from match to mismatch between daf06a51afaf and 0.8.0 (sg13cmos5l) *(curated)*
-- **#4495**: place-and-route (asap7): router V1 landing pads fail the deck's M1 tip rules; not reported *(curated)*
-- **#4508**: ASAP7: trim protruding VIA_* M1 pad tips to clear M1.S.2-5 (follow-up to #4495) *(curated)*
-- **#4771**: Friction: klt sim --batch-set --dry-run submits real batch jobs; --wait-for-capacity is refused with --batch-set *(curated)*
-- **#4827**: Live-verify #4820 floating_gate_allowed against ASAP7 DFFASRHQNx1 *(curated)*
-- **#4845**: ring-check --pdk sg13g2: cross-check re-implemented Seal.* rules against the real Ruby deck *(curated)*
-- **#4902**: klt sim batch backend: derived measurements referencing other measurements (m_<name>) produce no value *(curated)*
-- **#5153**: Live-verify klt sim request.adapt on real ASAP7 extract-then-sim (needs lambdapdk + bsimcmg.osdi) *(curated)*
-- **#5160**: Extract compare-setup and klayout-engine branch from run_lvs (stage 4/6, after #4126) *(curated)*
-- **#5311**: klt extract/lvs: stepped-width shared pFET diffusion matches on 0.9.1 but splits nets on 0.9.2.dev661 *(curated)*
-- **#5313**: place-and-route: macro-edge congestion control (keep-out independent of the PDN halo, per-channel overflow report) *(curated)*
-- **#5346**: signoff: item 11 reads substrate supply_short + live ERC/LVS agreement, phase 2 E of #5336 *(curated)*
-- **#5405**: Live-verify klayout-runset DEVICE_LIST pass-through against IHP sg13g2.lvs (follow-up to #5402) *(curated)*
-- **#5406**: bug(lvs): klayout-runset subckt-call pass-through ignores IHP sg13g2 (no DEVICE_LIST); X inductor/svaricap still refused *(curated)*
-- **#5420**: klt mcp serve: expose the request and response schemas in docs/schemas as MCP resources *(curated)*
-- **#5452**: klt signoff cannot read a gzip-compressed klt sim report (--report-out *.json.gz) as manifest evidence *(curated)*
-- **#5457**: klt sim batch: a request using per-section corner libraries (no models.lib) can never attest the models the runner executed *(curated)*
-- **#5460**: signoff --attest --check: drift diff names a check by list index, not by the file path that drifted *(curated)*
-- **#5463**: signoff --attest 9: record a validation-only cold start and its documented full invocation (documented_argv) *(curated)*
-- **#5481**: extract: add a klayout-runset engine so a device class only the PDK runset recognises can reach an extracted netlist *(curated)*
-- **#5486**: klt sim monte_carlo: mismatch_scale and instances are curated to two PDK families, so a third family can neither scale nor gate per-instance mismatch *(curated)*
-- **#5487**: klt sim monte_carlo.instances: sg13g2 gates per-instance mismatch by the mm_ok instance parameter, which the switch-shadowing wrapper cannot reach *(curated)*
-- **#5490**: klt signoff --manifest item 6: a klt yield citation with no target_yield (status "reported") contributes no row coverage, so an honestly-unratified row reads as uncovered *(curated)*
-- **#5491**: extract/pex: sg13g2 antenna diodes are written as D cards naming a model the PDK defines only as a .subckt *(curated)*
-- **#5492**: sim: runner-resolved options.osdi_preload entries are dropped when a host-default off-host backend yields to local after the OSDI list is settled *(curated)*
-- **#5494**: klt pex: multi-top mode so one graded run can extract every drawn cell a link testbench instantiates *(curated)*
-- **#5512**: tests: _stub_subprocess_run in test_sim.py assumes every subprocess.run is an ngspice call *(curated)*
-- **#5518**: klt sim: no measurement form for a local-slope-band contiguous run over a swept waveform *(curated)*
-- **#5519**: klt characterize: --help, docs and module docstring still say 'combinational arcs only' after clock-to-output and setup/hold shipped *(curated)*
-- **#5520**: klt characterize: async set/reset arcs (preset/clear propagation, recovery/removal) for sequential cells *(curated)*
-- **#5521**: klt characterize: level-sensitive latch arcs (transparent D->Q, enable->Q, setup/hold on the closing edge) *(curated)*
-- **#5522**: klt sim: a split batch request reports its jobs under remote.fleet as a list, so a single-job reader silently loses job identity and runner_compatibility *(curated)*
-- **#5527**: No way to re-pin a block manifest's attestation content_hash after an inventory change; stale_evidence does not say what is stale *(curated)*
+- **#4075**: test flake: Install the klayout binary fails on ASAP7 DRC deck fixtures (PR #4074, recurrence of #4059) *(curated)* *(held)*
+- **#4351**: klt sim --backend batch: add --cancel JOB_ID (needs fleet-side cancel primitive) *(curated)* *(held)*
+- **#4771**: Friction: klt sim --batch-set --dry-run submits real batch jobs; --wait-for-capacity is refused with --batch-set *(curated)* *(held)*
+- **#5005**: Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main *(curated)*
+- **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes *(curated)*
+- **#5730**: klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift *(curated)*
+- **#5829**: signoff attest envelopes: provenance.input shape changed incompatibly under an unchanged schema_version; no migration path or version-tolerant --check *(curated)*
+- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting *(curated)*
+- **#6389**: sim_validate._validate_noise_measurement:155 still hand-lists 7 of 14 measurement forms *(curated)*
+- **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared' *(curated)*
+- **#6543**: gen-compose: a no-waypoint 2-pin leg between blocks[].cell ports reports routed but draws its via-drop pads at un-translated cell coordinates *(curated)* *(held)*
+- **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it *(curated)*
+- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(curated)* *(held)*
+- **#6898**: place-and-route: no thread-count control, so OpenROAD's detailed route runs on one core whatever the host has and a large block cannot finish inside any executor cap *(curated)* *(held)*
+- **#6902**: signoff: a matching sky130 klayout-runset LVS report can never grade item 4 or 11 met (zero-instance declared classes, case-different census, sky130.lvs not pinned) *(curated)* *(held)*
+- **#7831**: Preserve SDF preflight instance checks when a gate-level assignment writes a part-select *(curated)* *(held)*
+- **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence) *(curated)*
+- **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)*
+- **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path *(curated)*
+- **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost *(curated)*
+- **#8330**: gen-compose: release notes contradict themselves on off-stack pins with no via path *(curated)* *(held)*
+- **#8416**: Automated release blocked: "Push the release branch and open the PR" failed *(curated)*
+- **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480) *(curated)*
+- **#8483**: ci.yml on push to main repeats the merge-queue run of the same commit *(curated)* *(held)*
+- **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
+- **#8633**: layout-plan execute: route the mixed sky130 block at its netlist 9 x 9 um MIM plate (VDD33 loses to already-routed net RC on met1) *(curated)* *(held)*
+- **#8727**: klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run' *(curated)* *(held)*
+- **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
+- **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
+- **#8894**: Measure routed macro-packing target attainment on a held-out design corpus *(curated)* *(held)*
+- **#8949**: klt sim: a from-scratch --resume under KLT_SIM_BACKEND=batch still steps back to local *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)*
-- **#520**: Epic: the Tiny Tapeout corpus as a regression and optimization benchmark *(architect)*
-- **#708**: Epic: finite-element full-field solver for klt (Rust) — volumetric fields, electrothermal, MoM cross-validation *(architect)*
-- **#5514**: Remove 83 dead re-exports from post-split compat shims (sim_batch, lvs, functional_verification, extract, +6) *(hermit)*
+- **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
+- **#8810**: Remove the stale eecircuit-engine version constant from the playground *(hermit)* *(held)*
+- **#8864**: Keep MOS width selection and its reported threshold together in sim_bin_range *(hermit)* *(held)*
 
 ## Epics
 
-- **#520**: Epic: the Tiny Tapeout corpus as a regression and optimization benchmark
-- **#708**: Epic: finite-element full-field solver for klt (Rust) — volumetric fields, electrothermal, MoM cross-validation
 - **#2570**: Friction: no ihp-sg13g2 remote-sim AMI, so klt sim's batch backend cannot run a PDK klt fully supports locally
+- **#8890**: Hierarchical analog floorplanning with shape alternatives and route-aware refinement *(held)*
 
 ## Backlog Balance
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
-| Very important | 0 |
+| Operator merge-risk holds | 3 |
+| Very important | 2 |
 | Important | 4 |
-| Ready (`loom:issue`) | 6 |
-| In Progress (`loom:building`) | 26 |
-| PRs awaiting review | 17 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 48 |
-| Architect / Hermit proposals | 4 |
-| Active epics | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 20 |
+| Held, no other bucket | 30 |
+| PRs awaiting review | 8 |
+| Approved PRs awaiting merge | 7 |
+| Curated | 33 |
+| Architect / Hermit proposals | 3 |
+| Active epics | 2 |
 <!-- guide:plan-body:end -->

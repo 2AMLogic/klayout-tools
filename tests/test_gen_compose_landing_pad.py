@@ -26,8 +26,8 @@ from klayout_tools import gen_compose_layer_rules as layer_rules
 from klayout_tools.gen_compose import (
     _VIA_LANDING_SIZE_UM,
     GenComposeError,
-    _resolve_landing_pad_sizes,
     compose,
+    resolve_landing_pad_sizes,
 )
 from klayout_tools.gen_compose_via_cuts import via_drop_cut_side_um
 from test_gen_compose import _gen_block
@@ -61,7 +61,7 @@ def _routed_drops(*pairs):
 
 def test_default_resolution_matches_the_pre_5803_baseline(pdk_root):
     geometry = _routed_drops((_LI1, _CONTACT), (_MET1, _VIA1), (_MET2, _VIA1))
-    sizes = _resolve_landing_pad_sizes(
+    sizes = resolve_landing_pad_sizes(
         geometry,
         "sky130A",
         {},
@@ -101,7 +101,7 @@ def test_override_parser_rejects_non_positive_or_non_numbers(raw):
 
 def test_override_replaces_the_baseline_where_floors_allow(pdk_root):
     geometry = _routed_drops((_LI1, _CONTACT), (_MET1, _VIA1))
-    sizes = _resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=0.45)
+    sizes = resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=0.45)
     for side in sizes.values():
         assert side == pytest.approx(0.45)
 
@@ -115,10 +115,11 @@ def test_override_below_the_deck_floor_names_the_binding_rule(pdk_root):
     )
     rule_id = max(floors, key=lambda f: f[1])[0]
     with pytest.raises(GenComposeError) as excinfo:
-        _resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=floor / 2)
+        resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=floor / 2)
     message = str(excinfo.value)
     assert "routing.landing_pad_size_um" in message
     assert rule_id in message
+    assert "resolved PDK deck" in message
     assert f">= {floor:.4g}um" in message
 
 
@@ -127,7 +128,7 @@ def test_override_resolver_answers_the_drawn_side(pdk_root):
     # >= every sky130 floor for these pairs: drawn exactly at the override.
     assert side(_LI1, _CONTACT) == pytest.approx(0.45)
     # Below a pair's floor: grown to it (the request is rejected before
-    # drawing by _resolve_landing_pad_sizes; the checks mirror the grown
+    # drawing by resolve_landing_pad_sizes; the checks mirror the grown
     # size in the meantime).
     floor, _rules = layer_rules._landing_pad_floor_um(
         "sky130A", _MET1, _VIA1, via_drop_cut_side_um("sky130A", _VIA1)
@@ -300,6 +301,33 @@ def test_verdict_helper_falls_back_to_the_generic_messages():
     )
 
 
+@pytest.mark.parametrize(
+    ("other_box", "conflicts"),
+    [
+        (kdb.Box(400, 100, 600, 200), True),
+        (kdb.Box(401, 100, 600, 200), False),
+        (kdb.Box(400, 400, 600, 600), True),
+    ],
+    ids=["shared-edge", "one-dbu-gap", "corner-only"],
+)
+def test_intermediate_pad_conflicts_on_conductive_contact(other_box, conflicts):
+    # #7024/#7221: a shared edge and a corner-only touch both conduct; the
+    # full verdict matrix lives in test_gen_compose_shared_edge.py.
+    reason = pads._leg_conflict_message(
+        "sky130A",
+        [],
+        _MET1,
+        "other",
+        kdb.Region(kdb.Box(0, 0, 400, 400)),
+        kdb.Region(other_box),
+        0.001,
+        pads._make_landing_pad_side_um("sky130A"),
+        lambda _layer: None,
+        check_spacing=False,
+    )
+    assert (reason is not None) is conflicts
+
+
 def test_pad_boxes_use_the_pair_sized_override():
     drops = [
         {
@@ -310,7 +338,9 @@ def test_pad_boxes_use_the_pair_sized_override():
             "block_id": "a",
         }
     ]
-    baseline = pads._landing_and_widen_pad_boxes(drops, [], _MET1, None)
+    baseline = pads._landing_and_widen_pad_boxes(
+        drops, [], _MET1, pads._make_landing_pad_side_um("sky130A"), 0.001
+    )
     assert baseline[0][2] == pytest.approx(
         (
             1.0 - _VIA_LANDING_SIZE_UM / 2,
@@ -320,7 +350,7 @@ def test_pad_boxes_use_the_pair_sized_override():
         )
     )
     overridden = pads._landing_and_widen_pad_boxes(
-        drops, [], _MET1, pads._make_landing_pad_side_um("sky130A", 0.6)
+        drops, [], _MET1, pads._make_landing_pad_side_um("sky130A", 0.6), 0.001
     )
     assert overridden[0][2] == pytest.approx((0.7, 0.7, 1.3, 1.3))
 

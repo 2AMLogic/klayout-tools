@@ -16,13 +16,14 @@ import json
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools.post_route_sta import run_sta
 from klayout_tools.post_route_sta_stages import (
     _PATH_STAGES_BEGIN,
     _PATH_STAGES_END,
     _PATH_STAGES_ROW,
+    _SLACK_CONSISTENCY_TOL_NS,
     _attach_worst_path_stages,
     _worst_path_stage_lines,
 )
@@ -152,7 +153,7 @@ def _stub_openroad_stage_stdout(monkeypatch, stdout: str) -> None:
             json.dump(metrics, handle)
         return fake_completed(returncode=0, stdout=stdout)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def _ok_record(side: str, **overrides) -> dict:
@@ -350,6 +351,16 @@ def test_setup_side_slack_disagreement_is_unavailable():
     )
     _assert_unavailable(setup["stages"])
     assert "disagrees with the worst path slack 0.9 ns" in setup["stages"]["reason"]
+
+
+def test_stage_slack_tolerance_stays_tight_absolute():
+    """#8324 widened only the aggregate check: a 0.0002 ns stage gap fails."""
+    assert _SLACK_CONSISTENCY_TOL_NS == 1e-4
+    stdout = _stage_stdout(_region("max", _BOUNDARY_MAX_REGION))
+    rec = _ok_record("max", slack_ns=0.698951)  # arrival - required = -0.698751
+    setup, _ = _attach_worst_path_stages(stdout, rec, _ok_record("min"))
+    _assert_unavailable(setup["stages"])
+    assert "worst path slack 0.698951 ns" in setup["stages"]["reason"]
 
 
 def test_hold_side_uses_the_hold_sign_convention():

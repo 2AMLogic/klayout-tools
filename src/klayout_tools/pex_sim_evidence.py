@@ -10,8 +10,11 @@ Also home to the ``delta[]`` row-label fields (:func:`delta_labels`, issue
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
+
+from . import sim_cause
+from .pex_errors import PexError
 
 # Only keys `klt sim` actually emits in its `environment` (see sim.py's
 # `run_sim`): which engine/build ran, and -- for an off-host backend that
@@ -143,3 +146,135 @@ def delta_labels(
         "testbench": testbench,
         "measurement": name,
     }
+
+
+def _selected_probes(group: dict[str, Any], prefix: str, *, omit: bool) -> list[str]:
+    specs = group.get("measurements")
+    if not isinstance(specs, list):
+        return []  # sim validates the container itself
+    selected = []
+    portable = []
+    for index, spec in enumerate(specs):
+        if not isinstance(spec, dict) or "sides" not in spec:
+            portable.append(spec)
+            continue
+        name = spec.get("name")
+        if spec["sides"] != "schematic" or not isinstance(name, str) or not name:
+            raise PexError(
+                f"measurement {name!r} (measurements[{index}].sides) needs a "
+                "name and the side selection 'schematic'"
+            )
+        if spec.get("intermediate"):
+            raise PexError(
+                f"measurement {name!r} (measurements[{index}]) is 'intermediate' "
+                "(never reported or graded), so it cannot declare 'sides'"
+            )
+        selected.append(prefix + name)
+    if omit and len(portable) != len(specs):
+        group["measurements"] = portable
+    return selected
+
+
+def schematic_probes(request: dict[str, Any], *, omit: bool = False) -> tuple[str, ...]:
+    """List schematic probes and optionally remove them from a leg request copy."""
+    selected = []
+    steps = request.get("analysis_steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict):
+                selected.extend(
+                    _selected_probes(step, f"{step.get('name')}.", omit=omit)
+                )
+    selected.extend(_selected_probes(request, "", omit=omit))
+    return tuple(selected)
+
+
+def schematic_probe_rows(
+    names: tuple[str, ...],
+    schematic: dict[str, Any],
+    extracted: dict[str, Any] | None,
+    *,
+    testbench: str,
+    prefix: str | None,
+    device_only_leg: bool,
+) -> list[dict[str, Any]]:
+    """Record the requested schematic observation without grading an extracted value."""
+    from .pex import _device_only_fields, _index_corner_measurements, _side_error
+
+    if not names:
+        return []
+    by_corner = _index_corner_measurements(schematic)
+    corners = dict.fromkeys(
+        [*by_corner, *(c["corner_id"] for c in (extracted or {}).get("corners", []))]
+    )
+    rows = []
+    for corner_id in corners:
+        for name in names:
+            measurement = by_corner.get(corner_id, {}).get(name)
+            status = measurement["status"] if measurement else "error"
+            value = measurement["value"] if measurement else None
+            row = {
+                **delta_labels(testbench, prefix, name),
+                "corner_id": corner_id,
+                "schematic_value": value,
+                "schematic_status": status,
+                "extracted_value": None,
+                "extracted_status": "skipped",
+                "delta_pct": None,
+                "status": "error" if status == "error" else "skipped",
+            }
+            if status == "error":
+                row["error"] = _side_error(
+                    "schematic", schematic, corner_id, measurement=measurement
+                )
+            if device_only_leg:
+                row.update(
+                    _device_only_fields(value, None, None), device_only_status="skipped"
+                )
+            rows.append(row)
+    return rows
+
+
+def explaining_diagnostic(
+    diagnostics: Sequence[Mapping[str, Any]],
+    measurement: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    """Choose this row’s diagnostic, preserving the first error on a solver abort."""
+    errors = [d for d in diagnostics if d.get("severity") == "error"]
+    if any(
+        d.get("code") not in ("measurement", "singular_matrix", "nonconvergence")
+        for d in errors
+    ):
+        return errors[0]
+
+    # An optional value missing on just one side is a PEX error. Its own
+    # klt sim diagnostic is informational, even beside a required window miss.
+    if measurement is not None and measurement.get("status") == "absent":
+        prefix = f"optional measurement '{measurement['name']}' "
+        for diagnostic in diagnostics:
+            if diagnostic.get("code") == "measurement_absent" and str(
+                diagnostic.get("message") or ""
+            ).startswith(prefix):
+                return diagnostic
+    if not errors:
+        return diagnostics[0] if diagnostics else None
+
+    # An engine-confirmed window miss can explain a missing value beside
+    # recovered stepping narration. Each .meas card has its own diagnostic.
+    measurements = [d for d in errors if d.get("code") == "measurement"]
+    window_miss = next(
+        (
+            d
+            for d in measurements
+            if sim_cause.reports_window_miss(str(d.get("message") or ""))
+        ),
+        None,
+    )
+    if window_miss is None:
+        return errors[0]
+    if measurement is not None and measurement.get("name"):
+        prefix = f"measurement '{measurement['name']}' "
+        for diagnostic in measurements:
+            if str(diagnostic.get("message") or "").startswith(prefix):
+                return diagnostic
+    return window_miss

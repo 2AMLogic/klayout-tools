@@ -200,7 +200,7 @@ def test_json_contract(tmp_path, capsys):
     assert exit_code == 0
     data = json.loads(capsys.readouterr().out)
 
-    assert set(data.keys()) == {
+    assert set(data.keys()) - {"labels", "fit"} == {  # those two: #8729 tests
         "schema_version",
         "file",
         "output_dir",

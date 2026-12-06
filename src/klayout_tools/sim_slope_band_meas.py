@@ -33,15 +33,15 @@ token from :data:`ERROR_CODES` -- never a silent pass or a substituted value.
 
 from __future__ import annotations
 
-import math
-import os
-import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_measurement_kind, sim_raw, sim_slope_band
+from . import sim_measurement_kind, sim_slope_band
+from ._jsonnum import is_finite_number
 from .sim_errors import SimError
+from .sim_forms import normalize_selector as normalize_selector
 from .sim_forms import other_forms, validate_exclusive_form
+from .sim_measurement_grading import _vector_measurement_result
 
 #: Reason tokens a failed ``slope_band`` entry's diagnostic message leads with.
 ERROR_CODES = (
@@ -61,10 +61,6 @@ _NUMBER_KEYS = ("anchor", "min_slope", "max_slope")
 _KEYS = (*_SELECTOR_KEYS, *_NUMBER_KEYS, "report")
 _ALLOWED_KEYS = frozenset(_KEYS)
 
-#: Single-ended ``v(node)``: one non-empty token without whitespace, control
-#: characters, commas or parentheses -- the same rule as ``snm``.
-_SELECTOR_RE = re.compile(r"^[vV]\(([^\s\x00-\x1f\x7f,()]+)\)$")
-
 _VECTOR_PREFIX = "__klt_sband_"
 
 #: Every other measurement form an entry must not also declare, derived from
@@ -75,30 +71,13 @@ _FORMS = other_forms("slope_band")
 
 def is_slope_band(spec: dict[str, Any]) -> bool:
     """Whether a ``measurements[]`` entry is declared with ``slope_band``."""
-    return spec.get("slope_band") is not None
+    return sim_measurement_kind.declares(spec, "slope_band")
 
 
 def slope_band_measurements(
     measurements_spec: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     return [spec for spec in measurements_spec if is_slope_band(spec)]
-
-
-def normalize_selector(selector: Any) -> str | None:
-    """``"v(node)"`` lower-cased, or ``None`` when not an accepted selector."""
-    if not isinstance(selector, str):
-        return None
-    match = _SELECTOR_RE.match(selector)
-    return None if match is None else f"v({match.group(1).lower()})"
-
-
-def _is_number(value: Any) -> bool:
-    """A finite real number. ``bool`` is excluded: ``True`` is not a slope."""
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
 
 
 def _pair(spec: dict[str, Any]) -> tuple[str, str]:
@@ -128,12 +107,9 @@ def _params(spec: dict[str, Any]) -> tuple[str, str, float, float, float]:
 def unique_pairs(measurements_spec: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """Distinct normalized ``(x, y)`` pairs, in first-declared order -- also
     the order their deck lines and rawfiles are numbered in."""
-    pairs: list[tuple[str, str]] = []
-    for spec in slope_band_measurements(measurements_spec):
-        pair = _pair(spec)
-        if pair not in pairs:
-            pairs.append(pair)
-    return pairs
+    return sim_measurement_kind.unique_keys(
+        slope_band_measurements(measurements_spec), _pair
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -154,18 +130,16 @@ def validate_form_exclusive(spec: dict[str, Any]) -> bool:
 
 
 def _validate_keys(name: Any, body: Any) -> None:
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'slope_band' must be an object, e.g. "
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="slope_band",
+        allowed_keys=_ALLOWED_KEYS,
+        example=(
             '{"y": "v(out)", "x": "v(in)", "anchor": 0.5, "min_slope": 1.0, '
             '"max_slope": 2.5, "report": "y_span"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown slope_band key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+        ),
+    )
     missing = [key for key in _KEYS if key not in body]
     if missing:
         raise SimError(
@@ -177,15 +151,11 @@ def _validate_keys(name: Any, body: Any) -> None:
 
 def validate_slope_band_spec(name: Any, body: Any) -> None:
     _validate_keys(name, body)
-    for key in _SELECTOR_KEYS:
-        if normalize_selector(body.get(key)) is None:
-            raise SimError(
-                f"measurement '{name}': slope_band.{key} must be a "
-                f'single-ended "v(node)" selector with one node token (no '
-                f"whitespace, comma or parenthesis); got {body.get(key)!r}"
-            )
+    sim_measurement_kind.require_voltage_selectors(
+        name, body, _SELECTOR_KEYS, form="slope_band"
+    )
     for key in _NUMBER_KEYS:
-        if not _is_number(body.get(key)):
+        if not is_finite_number(body.get(key)):
             raise SimError(
                 f"measurement '{name}': slope_band.{key} must be a finite "
                 f"number; got {body.get(key)!r}"
@@ -230,7 +200,7 @@ def validate_slope_band_context(
 
 
 def rawfile_path(corner_dir: str, index: int) -> str:
-    return os.path.join(corner_dir, f"slope_band_{index}.raw")
+    return sim_measurement_kind.rawfile_path(corner_dir, "slope_band", index)
 
 
 def control_lines(
@@ -278,26 +248,17 @@ class SlopeBandOutcome:
 def _read_pair(raw_path: str) -> _Pair | SlopeBandOutcome:
     """One pair's ``(xs, ys)`` from its rawfile, or a pair-level failure
     outcome (the caller prefixes the measurement name)."""
-    if not os.path.isfile(raw_path):
-        return SlopeBandOutcome(
-            code="slope_band_vector_missing",
-            error=(
-                "its x or y vector did not resolve against this DC analysis's "
-                "saved vectors (no rawfile was written) -- check the node "
-                "names, and that options.save_mode does not omit them"
-            ),
-        )
-    try:
-        raw = sim_raw.read_complex_ascii_rawfile(raw_path)
-    except sim_raw.RawFileError as exc:
-        return SlopeBandOutcome(
-            code="slope_band_raw_invalid", error=f"could not read its rawfile: {exc}"
-        )
-    if len(raw.names) != 3 or not raw.points:
-        return SlopeBandOutcome(
-            code="slope_band_raw_invalid",
-            error="its rawfile must hold a sweep axis, x and y with samples",
-        )
+    raw, error = sim_measurement_kind.read_complex_rawfile(
+        raw_path,
+        form="slope_band",
+        columns=3,
+        vector_desc="x or y",
+        analysis_label="DC",
+        expected_columns="a sweep axis, x and y",
+    )
+    if error is not None:
+        return SlopeBandOutcome(code=error[0], error=error[1])
+    assert raw is not None
     return [z.real for z in raw.column(1)], [z.real for z in raw.column(2)]
 
 
@@ -375,43 +336,6 @@ def slope_band_measurement_result(
     failure is ``status: "error"``, ``value: null`` (so it can never pass a
     limit) with a ``code: "measurement"`` diagnostic whose message starts with
     a ``[<reason>]`` token from :data:`ERROR_CODES`."""
-    from . import sim as _sim
-
-    name = spec["name"]
-    unit = spec.get("unit")
-    if outcome is None or outcome.value is None:
-        message = (
-            outcome.error
-            if outcome is not None and outcome.error is not None
-            else f"measurement '{name}' produced no slope_band value"
-        )
-        reason = (
-            outcome.code
-            if outcome is not None and outcome.code is not None
-            else "slope_band_vector_missing"
-        )
-        if save_mode == "netlist" and reason == "slope_band_vector_missing":
-            message += _sim.SAVE_MODE_NETLIST_NO_VALUE_HINT
-        result = {
-            "name": name,
-            "value": None,
-            "unit": unit,
-            "status": "error",
-            "margin": None,
-        }
-        diagnostic = {
-            "severity": "error",
-            "code": "measurement",
-            "message": f"[{reason}] {message}",
-        }
-        return result, [diagnostic]
-    m_status, margin, grading = _sim._grade_measurement_value(spec, outcome.value)
-    result = {
-        "name": name,
-        "value": outcome.value,
-        "unit": unit,
-        "status": m_status,
-        "margin": margin,
-        "slope_band": outcome.report(spec),
-    }
-    return result, grading
+    return _vector_measurement_result(
+        spec, outcome, save_mode=save_mode, key="slope_band", report_with_spec=True
+    )

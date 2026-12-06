@@ -50,7 +50,9 @@ from typing import Any
 
 from . import sim_measurement_kind, sim_raw, sim_steps
 from ._jsonnum import is_finite_number
+from .sim_alter_scan import AlterNetlistScan
 from .sim_errors import SimError
+from .sim_expr_log import expr_control_lines
 
 #: What an ``alter`` entry changes.
 FIELDS = ("ac", "dc")
@@ -203,16 +205,11 @@ def validate_alter_targets(
     names), applied to every pass."""
     if not is_passes_analysis(analysis):
         return
-    from .sim import _param_only_targets, _top_level_waveform_sources
-
     supply_targets = {
         key.strip().lower() for point in corner_points for key in point.supply_v
     }
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            waveforms = _top_level_waveform_sources(handle.read())
-    except (OSError, UnicodeDecodeError):
-        waveforms = {}
+    scan = AlterNetlistScan(netlist_path)
+    waveforms = scan.waveforms
     for passed in analysis["passes"]:
         for target, _value, field in passed["alter"]:
             # A waveform source ignores `alter ... = v` (DC) but its AC
@@ -226,7 +223,14 @@ def validate_alter_targets(
     dc_targets = sorted(
         {t for p in analysis["passes"] for t, _v, f in p["alter"] if f == "dc"}
     )
-    params = _param_only_targets(netlist_path, dc_targets) if dc_targets else {}
+    ac_targets = [
+        (target, f"pass {passed['name']!r}: alter target {target!r}")
+        for passed in analysis["passes"]
+        for target, _value, field in passed["alter"]
+        if field == "ac"
+    ]
+    scan.check_ac_targets_exist(ac_targets)
+    params = scan.param_only_targets(dc_targets) if dc_targets else {}
     for passed in analysis["passes"]:
         for target, _value, field in passed["alter"]:
             if field == "dc" and target in params:
@@ -314,8 +318,7 @@ def control_lines(
     if exprs:
         lines.append("op")
         for spec in exprs:
-            lines.append(f"let {spec['name']} = {spec['expr']}")
-            lines.append(f"print {spec['name']}")
+            lines.extend(expr_control_lines(spec))
     for index, passed in enumerate(analysis["passes"]):
         for target, value, field in passed["alter"]:
             suffix = " ac" if field == "ac" else ""

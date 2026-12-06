@@ -59,6 +59,51 @@ def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     return layout
 
 
+def validate_cells(
+    cells: list[str] | None, error_cls: type[Exception]
+) -> list[str] | None:
+    """Validate an explicit ``cells`` scope; return it de-duplicated (order
+    preserved) or ``None`` when no scope was requested.
+
+    Call it before :func:`load_layout`, so a malformed name wins over a layout
+    read error, then :func:`require_known_cells` once the layout is loaded.
+    Shared by ``ring_check.py`` and ``keepout_check.py`` (issue #8065); the
+    messages are the verbs' documented error text, kept verbatim.
+    """
+    if cells is None:
+        return None
+    if isinstance(cells, str) or not isinstance(cells, (list, tuple)):
+        raise error_cls("--cells must be a list of cell names")
+    if not cells:
+        raise error_cls("--cells is empty: at least one cell name required")
+    seen: list[str] = []
+    for name in cells:
+        if not isinstance(name, str) or not name.strip():
+            raise error_cls(
+                f"malformed cell name in --cells: {name!r} (must be a non-empty string)"
+            )
+        if name not in seen:
+            seen.append(name)
+    return seen
+
+
+def require_known_cells(
+    layout: kdb.Layout, selected: list[str] | None, error_cls: type[Exception]
+) -> None:
+    """Raise unless every name in ``selected`` is a cell of ``layout``.
+
+    The post-load half of :func:`validate_cells`: ``None`` (no scope) passes,
+    and every unknown name is listed, in input order.
+    """
+    if selected is None:
+        return
+    unknown = [name for name in selected if layout.cell(name) is None]
+    if unknown:
+        raise error_cls(
+            "unknown cell(s) in --cells: " + ", ".join(repr(n) for n in unknown)
+        )
+
+
 def select_top_cells(
     layout: kdb.Layout, top: str | None, error_cls: type[Exception]
 ) -> list[kdb.Cell]:
@@ -165,6 +210,26 @@ def cells_in_hierarchy(layout: kdb.Layout, top_cell: kdb.Cell) -> list[kdb.Cell]
     return [top_cell] + [layout.cell(idx) for idx in top_cell.called_cells()]
 
 
+def cell_placement_weights(
+    layout: kdb.Layout, scope_cell_indices: set[int] | None = None
+) -> dict[int, int]:
+    """How many times each cell definition is placed: each ``Instance.size()`` (``na
+    * nb`` for an array) compounds the parent's weight down a chain and adds across
+    diamond paths, in ``each_cell_top_down()`` order (every parent first); a cell
+    still unweighted when visited is a root (1). ``scope_cell_indices`` limits the walk.
+    """
+    weights: dict[int, int] = {}
+    for cell_index in layout.each_cell_top_down():
+        if scope_cell_indices is not None and cell_index not in scope_cell_indices:
+            continue
+        weight = weights.setdefault(cell_index, 1)
+        for inst in layout.cell(cell_index).each_inst():
+            child = inst.cell_index
+            if scope_cell_indices is None or child in scope_cell_indices:
+                weights[child] = weights.get(child, 0) + weight * inst.size()
+    return weights
+
+
 def bbox_um_dict(box: kdb.Box, dbu: float) -> dict[str, float]:
     """Convert a ``kdb.Box`` to a JSON-serialisable ``left``/``bottom``/
     ``right``/``top``/``width``/``height`` dict, scaled from database units
@@ -215,6 +280,40 @@ def region(
     if layer_index is None:
         return kdb.Region()
     return kdb.Region(cell.begin_shapes_rec(layer_index))
+
+
+class ActiveIndex:
+    """Bbox-indexed copy of a whole-layout region (issue #2751).
+
+    ``(net_poly & whole_active).merged()`` visits every active polygon in the
+    chip once per candidate net -- candidates x active polygons, quadratic in
+    design size. Here the active polygons are loaded once into a scratch
+    cell, and :meth:`intersect` pulls only those whose bounding box touches
+    the net's own poly bbox through the shape tree's spatial query before
+    intersecting. Active polygons outside that window cannot intersect the
+    net's poly, so the result is geometrically identical to the whole-layout
+    boolean (same merged polygons, same area, same ``gates[]``).
+
+    Lives here, not in ``erc.py``, so ``erc_antenna_gf180mcu`` can share it
+    without importing back into ``erc`` (issue #6975).
+    """
+
+    def __init__(self, active_region: kdb.Region) -> None:
+        import klayout.db as kdb
+
+        self._kdb = kdb
+        self._layout = kdb.Layout()
+        self._cell = self._layout.create_cell("ACTIVE")
+        self._layer = self._layout.layer(0, 0)
+        self._cell.shapes(self._layer).insert(active_region)
+
+    def intersect(self, poly_region: kdb.Region) -> kdb.Region:
+        if poly_region.is_empty():
+            return poly_region
+        local = self._kdb.Region(
+            self._cell.begin_shapes_rec_touching(self._layer, poly_region.bbox())
+        )
+        return (poly_region & local).merged()
 
 
 def region_expr(

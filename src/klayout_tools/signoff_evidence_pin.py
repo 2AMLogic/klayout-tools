@@ -9,6 +9,8 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import sha256_file
+from .signoff_git_source import git_scoped
+from .signoff_unmet_reasons import _REASON_UNANCHORED_EVIDENCE, _REASON_WRONG_ITEM
 
 #: ``citation.content_hash_basis`` when the live hash is the grader's own
 #: re-hash of the cited evidence file (``functional-verification``).
@@ -18,6 +20,19 @@ CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
 PIN_VERIFIED = "verified"
 PIN_STALE = "stale"
 PIN_UNVERIFIABLE = "unverifiable"
+
+
+def common_input_hash(value: Any) -> str | None:
+    """The digest shared by every shard of a merged sim report.
+
+    Only a *list* reduces to ``None`` (empty or non-uniform). A scalar comes
+    back untouched, ``""`` included: a declared empty-string ``content_hash``
+    is echoed verbatim (#6403)."""
+    if isinstance(value, list):
+        if not value or not all(member == value[0] for member in value):
+            return None
+        return value[0]
+    return value
 
 
 def content_hash_pin_state(
@@ -40,6 +55,13 @@ def content_hash_pin_state(
 def unverifiable_pin_note(check_kind: str, resolution: Mapping[str, Any]) -> str:
     """Why a pinned ``content_hash`` cannot be compared (issues #3747, #4893,
     #5550)."""
+    if check_kind == "sim":
+        provenance = (resolution.get("envelope") or {}).get("provenance") or {}
+        if isinstance((provenance.get("input") or {}).get("content_hash"), list):
+            return (
+                "The merged sim report has mixed or missing per-shard input hashes. "
+                "A single netlist digest is required to compare this pin."
+            )
     if check_kind == "functional-verification":
         provenance = (resolution.get("envelope") or {}).get("provenance") or {}
         if provenance.get("input") is not None:
@@ -268,7 +290,7 @@ def generic_binding_check(
     ``MISSING_PROVENANCE_PATHS`` for the narrow-binding refusal."""
     declared = envelope.get("t1_item")
     if is_int(declared) and declared != item_id:
-        return "wrong_item", []
+        return _REASON_WRONG_ITEM, []
     missing: list[str] = []
     if (declared is None and anchored) or (
         declared is not None and not is_int(declared)
@@ -280,7 +302,7 @@ def generic_binding_check(
         missing.append(MISSING_CONTENT_HASH)
     if not missing and item_id == 1 and provenance_narrowing(envelope) is not None:
         return REASON_PROVENANCE_NARROWER, [MISSING_PROVENANCE_PATHS]
-    return ("unanchored_evidence" if missing else None), missing
+    return (_REASON_UNANCHORED_EVIDENCE if missing else None), missing
 
 
 def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -298,7 +320,7 @@ def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, A
         for check in checks
         if isinstance(check, Mapping)
         and check.get("check") == "present"
-        and isinstance(check.get("path"), str)
+        and (isinstance(check.get("path"), str) or git_scoped(check.get("path")))
         and check["path"]
     ]
 

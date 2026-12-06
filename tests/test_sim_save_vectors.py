@@ -371,7 +371,28 @@ def test_oversize_waveform_skips_conversion_with_warning(tmp_path, monkeypatch):
     assert "waveform_max_bytes" in diag["message"]
     assert corner["status"] == "pass"
     assert corner["measurements"][0]["value"] == 1.0
-    assert "waveform_too_large" in sim.DIAGNOSTIC_CODES
+    # Issue #8552: attached after the corner is graded, so it is a grading
+    # marker -- emitted, but outside the `options.fail_on_diagnostic` vocabulary.
+    assert sim.WAVEFORM_TOO_LARGE_CODE in sim._GRADING_MARKER_CODES
+    assert sim.WAVEFORM_TOO_LARGE_CODE not in sim.DIAGNOSTIC_CODES
+
+
+def test_fail_on_diagnostic_naming_waveform_too_large_is_rejected(
+    tmp_path, monkeypatch
+):
+    """Issue #8552: the warning is appended after `_grade_corner`, so naming
+    it used to be accepted and then inert (a `pass` corner, no waveform, exit
+    0). It is now an application error from request validation."""
+    with pytest.raises(sim.SimError, match="emitted, never selectable") as excinfo:
+        _run_with_fake_raw(
+            tmp_path,
+            monkeypatch,
+            {
+                "waveform_max_bytes": len(_RAW) - 1,
+                "fail_on_diagnostic": ["waveform_too_large"],
+            },
+        )
+    assert "waveform_too_large" in str(excinfo.value)
 
 
 def test_waveform_exactly_at_cap_is_converted(tmp_path, monkeypatch):

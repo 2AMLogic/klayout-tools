@@ -12,7 +12,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from .lvs_mismatch import _make_compare_logger, _mismatch
+from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED
+from .lvs_mismatch import _mismatch
 from .lvs_timeout import CompareTimeout
 
 #: Issue #2692: how many anchored pin names the
@@ -156,39 +157,27 @@ def _retry_with_neutral_family_names(
     """
     if first_pass[0] or first_pass_timeout:
         return first_pass
-    import klayout.db as kdb
-
-    from .lvs import (
-        _apply_constant_nets,
-        _apply_hints,
-        _constant_binding_pairs,
-        _guarded_compare,
-    )
+    from .lvs import _guarded_compare
+    from .lvs_klayout_compare import _setup_comparer
 
     layout_family = _repeated_label_pin_nets(layout_circuit)
     reference_family = _repeated_label_pin_nets(reference_circuit)
     if not (layout_family or reference_family):
         return first_pass
-    hints = request.get("hints") or {}
-    retry_logger = _make_compare_logger(layout_circuit, reference_circuit)
-    retry_comparer = kdb.NetlistComparer(retry_logger)
-    retry_comparer.same_circuits(layout_circuit, reference_circuit)
-    retry_hints, retry_equivalent = _apply_hints(
-        retry_comparer, hints, layout_circuit, reference_circuit
-    )
-    retry_constants, retry_constant_warnings = _apply_constant_nets(
+    (
         retry_comparer,
-        hints,
+        retry_logger,
+        retry_hints,
+        retry_equivalent,
+        retry_constants,
+        retry_constant_warnings,
+        retry_anchored,
+        retry_anchor_warnings,
+    ) = _setup_comparer(
+        request.get("hints") or {},
         layout_circuit,
         reference_circuit,
-        declared=retry_hints,
-    )
-    retry_anchored, retry_anchor_warnings = _apply_top_level_pin_anchors(
-        retry_comparer,
-        layout_circuit,
-        reference_circuit,
-        enabled=anchor_top_level_pins,
-        declared=[*retry_hints, *_constant_binding_pairs(retry_constants)],
+        anchor_top_level_pins=anchor_top_level_pins,
     )
     # Hints/anchors above resolved names to net objects already, so renaming
     # now cannot disturb them.
@@ -242,7 +231,6 @@ def _with_repeated_label_retry_disclosure(
         entry["details"]["repeated_label_pin_families"] = list(families)
         entry["description"] += "; " + note
         return anchor_warnings
-    from .lvs import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED
 
     return [
         _mismatch(
@@ -402,7 +390,6 @@ def _top_level_pin_anchor_warnings(
             + " (BASE, BASE$1, ...) were NOT anchored because the $k pairing "
             "is extractor-order dependent and topology decides those nets"
         )
-    from .lvs import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED
 
     return [
         _mismatch(

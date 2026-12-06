@@ -20,12 +20,48 @@ def run(args: argparse.Namespace) -> int:
             top=args.top,
             layers=layers,
             bbox=bbox,
+            labels=getattr(args, "labels", True),
+            fit=getattr(args, "fit", "layout"),
         )
     except RenderError as exc:
         return emit_error("render", str(exc), args.format)
 
     emit_success(report, args.format, _print_text)
     return 0
+
+
+def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
+    """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729)."""
+    # Two plain flags rather than argparse.BooleanOptionalAction, whose help
+    # rendering differs across Python versions (the CLI help snapshots).
+    render_parser.add_argument(
+        "--labels",
+        dest="labels",
+        action="store_true",
+        default=True,
+        help="draw text labels (the default, unchanged)",
+    )
+    render_parser.add_argument(
+        "--no-labels",
+        dest="labels",
+        action="store_false",
+        help=(
+            "hide text labels so pad and cell names cannot overprint each "
+            "other or spill past the die outline; display only, layer "
+            "counts are unaffected"
+        ),
+    )
+    render_parser.add_argument(
+        "--fit",
+        choices=("layout", "geometry"),
+        default="layout",
+        help=(
+            "viewport when --bbox is omitted: 'layout' (default, unchanged) "
+            "fits KLayout's whole-layout extent, which includes every text "
+            "anchor; 'geometry' fits only the shapes that are not text, "
+            "padded to --width/--height's aspect ratio. Ignored with --bbox"
+        ),
+    )
 
 
 def _load_layers(value: str | None) -> list[tuple[int, int]] | None:
@@ -102,6 +138,9 @@ def _print_text(report: dict) -> None:
     if report["requested_bbox"] is not None:
         b = report["requested_bbox"]
         print(f"requested_bbox: ({b['left']},{b['bottom']})-({b['right']},{b['top']})")
+    if not report["labels"] or report["fit"] != "layout":
+        print(f"labels: {'on' if report['labels'] else 'off'}")
+        print(f"fit: {report['fit']}")
     extent = report["actual_extent"]
     print(
         f"actual_extent: ({extent['left']},{extent['bottom']})-"

@@ -10,20 +10,70 @@ was the one input that changes numbers and was absent from the report.
 ``environment.ngspice_init``: ``{source, lines, sha256}``. ``source`` is a
 path-free label on purpose -- the block is committed evidence and an absolute
 ``$HOME`` path names the resolving machine's home directory (the same rule
-``provenance.pdk.ambiguous_sources`` follows). The path is named only in the
-stderr warnings from :func:`warn`.
+``provenance.pdk.ambiguous_sources`` follows). The path is named only in
+the stderr warnings from :func:`warn`, and there as ``~/.spiceinit`` (issue
+#8975) -- never as the expanded ``$HOME``, which would put the same user name
+on a channel consumers commit beside the report.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import sys
+from collections.abc import Iterable
 from typing import Any
+
+from . import _warn
+from ._home_path import home_relative
+from .sim_batch_hints import is_model_selection_abort
+from .sim_errors import SimError
 
 #: ``source`` values. ``runner`` is for off-host backends: the init file is
 #: resolved by the worker, which this client cannot observe.
 SOURCES = ("request", "thread_pin", "home", "none", "runner")
+
+
+BATCH_INIT_UNVERIFIED = "batch_ngspice_init_unverified"
+MODEL_SELECTION_INIT_HINT = "ngspice_model_selection_init_hint"
+
+
+def validate_ngspice_init(value: Any) -> tuple[str, ...]:
+    """Preserve the order, whitespace and duplicates in requested init lines."""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise SimError(
+            "options.ngspice_init must be an array of ngspice .spiceinit "
+            'line strings (e.g. ["set ngbehavior=hsa"])'
+        )
+    lines: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise SimError(
+                "options.ngspice_init entries must be non-empty ngspice "
+                "init-line strings"
+            )
+        lines.append(entry)
+    return tuple(lines)
+
+
+def _serialize_lines(lines: Iterable[str]) -> bytes:
+    return "".join(line + "\n" for line in lines).encode("utf-8")
+
+
+def write_spiceinit(run_dir: str, ngspice_init: tuple[str, ...]) -> None:
+    """Write the init file ngspice reads from its working directory.
+
+    An empty request removes a stale file left by a previous run that kept
+    artifacts in the same directory, restoring ngspice's home-file lookup.
+    """
+    spiceinit_path = os.path.join(run_dir, ".spiceinit")
+    if not ngspice_init:
+        if os.path.isfile(spiceinit_path):
+            os.remove(spiceinit_path)
+        return
+    with open(spiceinit_path, "wb") as handle:
+        handle.write(_serialize_lines(ngspice_init))
 
 
 def home_spiceinit_path() -> str:
@@ -42,6 +92,10 @@ def _read_home() -> bytes | None:
 
 def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _lines_digest(lines: tuple[str, ...] | list[str]) -> str:
+    return _digest(_serialize_lines(lines))
 
 
 def with_thread_pin(
@@ -79,11 +133,10 @@ def effective_init(
     if offhost:
         return {"source": "runner", "lines": None, "sha256": None}
     if written:
-        data = "".join(line + "\n" for line in written).encode("utf-8")
         return {
             "source": "request" if declared else "thread_pin",
             "lines": list(written),
-            "sha256": _digest(data),
+            "sha256": _lines_digest(written),
         }
     home = _read_home()
     if home is None:
@@ -91,12 +144,13 @@ def effective_init(
     return {"source": "home", "lines": None, "sha256": _digest(home)}
 
 
-def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
+def warning_for(block: dict[str, Any] | None) -> str | None:
     """The stderr warning for ``block``, or ``None`` when no
-    ``$HOME/.spiceinit`` is in play (the ordinary case)."""
+    ``$HOME/.spiceinit`` is in play (the ordinary case). The ambient file is
+    named as ``~/.spiceinit`` (issue #8975), never by its expanded path."""
     if not block or block["source"] in ("runner", "none"):
         return None
-    path = home_spiceinit_path()
+    path = home_relative(home_spiceinit_path())
     if block["source"] == "home":
         return (
             f"klt: warning: this run reads the ambient init file {path} "
@@ -114,10 +168,10 @@ def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
     )
 
 
-def warn(block: dict[str, Any] | None, *, declared: bool) -> None:
-    message = warning_for(block, declared=declared)
+def warn(block: dict[str, Any] | None) -> None:
+    message = warning_for(block)
     if message is not None:
-        print(message, file=sys.stderr)
+        _warn.warn(message)
 
 
 def record(
@@ -133,5 +187,117 @@ def record(
         engine=engine,
         offhost=offhost,
     )
-    warn(block, declared=bool(declared))
+    warn(block)
     return block
+
+
+def _batch_job_init_identity(member: dict[str, Any], declared: tuple[str, ...]) -> str:
+    """Compare the worker's recorded request file with these effective init lines."""
+    worker = member.get("worker_environment")
+    if not isinstance(worker, dict):
+        return "unverified"
+    observed = worker.get("ngspice_init")
+    if not isinstance(observed, dict) or observed.get("source") != "request":
+        return "unverified"
+    lines = observed.get("lines")
+    pinned = with_thread_pin(declared, worker.get("threads_per_worker"), "ngspice")
+    if lines in (list(declared), list(pinned)) and observed.get(
+        "sha256"
+    ) == _lines_digest(lines):
+        return "digest_reported"
+    return "unverified"
+
+
+def batch_init_diagnostic(
+    backend: str, engine: str, declared: tuple[str, ...], remote: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Qualify init evidence on corner-mode batch collection (issue #7368)."""
+    if backend != "batch" or engine != "ngspice" or not declared:
+        return None
+    remote = remote or {}
+    fleet = remote.get("fleet")
+    members: list[tuple[int | None, Any]] = (
+        list(enumerate(fleet))
+        if isinstance(fleet, list) and fleet
+        else [(None, remote)]
+    )
+    jobs = []
+    for index, entry in members:
+        member = entry if isinstance(entry, dict) else {}
+        jobs.append(
+            {
+                "job_id": member.get("job_id"),
+                "fleet_index": index,
+                "request_identity": _batch_job_init_identity(member, declared),
+            }
+        )
+    return {
+        "code": BATCH_INIT_UNVERIFIED,
+        "severity": "warning",
+        "feature": "options.ngspice_init",
+        "simulator_application": "unverified",
+        "jobs": jobs,
+        "message": (
+            "Worker reports do not confirm that ngspice applied options.ngspice_init. "
+            "Jobs marked digest_reported reported the requested init contents. "
+            "For jobs marked unverified, the request identity is also unknown."
+        ),
+    }
+
+
+def report_init_diagnostic(
+    backend: str,
+    engine: str,
+    declared: tuple[str, ...],
+    remote: dict[str, Any] | None,
+    corners: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Explain a declared batch init or suggest one on a model-selection abort."""
+    if declared:
+        return batch_init_diagnostic(backend, engine, declared, remote)
+    if engine != "ngspice" or backend not in (
+        "local",
+        "local-parallel",
+        "remote",
+        "batch",
+    ):
+        return None
+    return _model_selection_hint(
+        diagnostic
+        for corner in corners
+        if corner.get("status") == "error"
+        for diagnostic in corner.get("diagnostics", [])
+    )
+
+
+def _model_selection_hint(
+    diagnostics: Iterable[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not any(is_model_selection_abort(diagnostic) for diagnostic in diagnostics):
+        return None
+    return {
+        "code": MODEL_SELECTION_INIT_HINT,
+        "severity": "warning",
+        "feature": "options.ngspice_init",
+        "message": (
+            "ngspice could not select a model. If this library needs a "
+            "compatibility mode, declare the required lines in options.ngspice_init "
+            "(for example, set ngbehavior=hsa for an HSPICE-style library). "
+            "See docs/cli/sim.md under ngspice's working directory and .spiceinit."
+        ),
+    }
+
+
+def add_deck_init_hints(report: dict, declared: tuple[str, ...]) -> dict:
+    """Qualify failed deck units, including units collected from older workers."""
+    if declared:
+        return report
+    for unit in report.get("units", []):
+        if unit.get("status") != "error":
+            continue
+        diagnostics = unit.get("diagnostics", [])
+        if any(d.get("code") == MODEL_SELECTION_INIT_HINT for d in diagnostics):
+            continue
+        if hint := _model_selection_hint(diagnostics):
+            diagnostics.append(hint)
+    return report

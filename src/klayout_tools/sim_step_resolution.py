@@ -27,6 +27,9 @@ writes after the analysis::
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers and only
 the reduced values leave the corner.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Every (linearly interpolated) crossing of ``level`` is located with
 :func:`klayout_tools.sim_crossings.find_crossings`. For each crossing at time
@@ -50,7 +53,6 @@ from __future__ import annotations
 
 import bisect
 import math
-import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -115,17 +117,13 @@ def _seconds(name: Any, body: dict[str, Any], key: str) -> float | None:
 def validate_step_resolution_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].step_resolution`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'step_resolution' must be an object, e.g. "
-            '{"signal": "v(sw)", "level": 2.5, "window": "10n"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown step_resolution key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="step_resolution",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"signal": "v(sw)", "level": 2.5, "window": "10n"}',
+    )
     sim_crossings._validate_signal(name, body.get("signal"))
     sim_crossings._validate_level(name, body.get("level"))
     edge = body.get("edge", "either")
@@ -298,46 +296,37 @@ def extract_corner_step_resolutions(
 ) -> dict[int, StepResolutionOutcome]:
     """``{position in measurements_spec: outcome}`` for every entry of one
     finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_step_resolution,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 
 def _extract_one(spec: dict[str, Any], raw_path: str) -> StepResolutionOutcome:
-    from .sim import parse_ascii_rawfile
-
     body = spec["step_resolution"]
     name = spec["name"]
-    if not os.path.isfile(raw_path):
-        return StepResolutionOutcome(
-            code="step_resolution_vector_missing",
-            error=(
-                f"measurement '{name}': its signal ({body['signal']!r}) did "
-                "not resolve against this transient's saved vectors (no "
-                "rawfile was written) -- check the node/branch name"
-            ),
-        )
-    try:
-        waveform = parse_ascii_rawfile(raw_path)
-    except (SimError, ValueError) as exc:
-        return StepResolutionOutcome(
-            code="step_resolution_vector_missing",
-            error=f"measurement '{name}': could not read its rawfile: {exc}",
-        )
-    points = waveform["points"]
-    if len(waveform["variables"]) < 2 or not points:
-        return StepResolutionOutcome(
-            code="step_resolution_vector_missing",
-            error=f"measurement '{name}': its signal yielded no samples",
-        )
+    columns, error = sim_measurement_kind.read_real_columns(
+        raw_path,
+        name=name,
+        columns=2,
+        missing_error=(
+            f"measurement '{name}': its signal ({body['signal']!r}) did "
+            "not resolve against this transient's saved vectors (no "
+            "rawfile was written) -- check the node/branch name"
+        ),
+        empty_error=(f"measurement '{name}': its signal yielded no samples"),
+    )
+    if columns is None:
+        return StepResolutionOutcome(code="step_resolution_vector_missing", error=error)
+    scale, values = columns
     outcome = compute_step_resolution(
-        [point[0] for point in points],
-        [point[1] for point in points],
+        scale,
+        values,
         float(body["level"]),
         float(_seconds(name, body, "window") or 0.0),
         edge=body.get("edge", "either"),

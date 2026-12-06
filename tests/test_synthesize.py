@@ -47,6 +47,7 @@ import subprocess
 import uuid
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -1488,9 +1489,9 @@ def test_run_synthesize_leakage_power_nw_partial_coverage(tmp_path, monkeypatch)
 
 
 # --------------------------------------------------------------------------- #
-# Liberty leakage parsing -- direct unit tests for `_compute_leakage`'s own
-# helpers (issue #1626), mirroring `tests/test_restructure.py`'s own
-# `_parse_liberty_pins` unit-test tier.
+# Liberty cell facts -- the one walk behind `_compute_leakage` (issue #1626)
+# and `_cells_without_area` (issue #2635), one read since issue #8679: a
+# unit-test tier mirroring `tests/test_restructure.py`'s `_parse_liberty_pins`.
 # --------------------------------------------------------------------------- #
 
 
@@ -1514,7 +1515,7 @@ def test_leakage_unit_scale_to_nw_defaults_to_one_when_unrecognised():
     assert synthesize._leakage_unit_scale_to_nw("1Zw") == 1.0
 
 
-def test_parse_liberty_leakage_nw_multiple_cells():
+def test_parse_liberty_cell_facts_leakage_multiple_cells():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1524,14 +1525,14 @@ def test_parse_liberty_leakage_nw_multiple_cells():
         "        cell_leakage_power : 0.002;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {
         "buf_1": pytest.approx(0.001),
         "buf_2": pytest.approx(0.002),
     }
 
 
-def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
+def test_parse_liberty_cell_facts_leakage_cell_without_scalar_is_absent():
     """A cell with only conditional `leakage_power () { when: ...; }` groups
     (gf180mcu's own shape) has no `cell_leakage_power` scalar -- it must be
     absent from the result, never assigned a guessed/averaged value."""
@@ -1547,12 +1548,12 @@ def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
         "        }\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.001)}
-    assert "buf_2" not in leakage_by_cell
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.001)}
+    assert "buf_2" not in cell_facts.leakage_by_cell
 
 
-def test_parse_liberty_leakage_nw_last_definition_wins():
+def test_parse_liberty_cell_facts_leakage_last_definition_wins():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1562,11 +1563,11 @@ def test_parse_liberty_leakage_nw_last_definition_wins():
         "        cell_leakage_power : 0.005;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.005)}
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.005)}
 
 
-def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
+def test_parse_liberty_cell_facts_leakage_reads_unit_from_library_attribute():
     """The unit comes from the library's own `leakage_power_unit` (quoted or
     bare), converted to nW -- not from some later nested occurrence."""
     liberty_text = _in_library(
@@ -1575,12 +1576,12 @@ def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
         "        cell_leakage_power : 0.5;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(500.0)
     }
 
 
-def test_parse_liberty_leakage_nw_quoted_cell_names():
+def test_parse_liberty_cell_facts_leakage_quoted_cell_names():
     """A real volare sky130 liberty quotes cell names."""
     liberty_text = _in_library(
         '    leakage_power_unit : "1nW";\n'
@@ -1588,17 +1589,17 @@ def test_parse_liberty_leakage_nw_quoted_cell_names():
         "        cell_leakage_power : 0.001;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "sky130_fd_sc_hd__buf_1": pytest.approx(0.001)
     }
 
 
-def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value():
+def test_parse_liberty_cell_facts_leakage_later_cell_without_scalar_keeps_value():
     liberty_text = _in_library(
         "    cell (buf_1) {\n        cell_leakage_power : 0.001;\n    }\n"
         "    cell (buf_1) {\n        area : 1.0;\n    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(0.001)
     }
 
@@ -1611,10 +1612,9 @@ def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value(
         "library (t) {\n cell (buf_1) {\n cell_leakage_power : 0.001;\n }\n",
     ],
 )
-def test_parse_liberty_leakage_nw_malformed_is_empty_not_zero(malformed):
-    """Unparseable liberty yields no entries (so `_compute_leakage` reports
-    `None`), never a fabricated zero."""
-    assert synthesize._parse_liberty_leakage_nw(malformed) == {}
+def test_parse_liberty_cell_facts_malformed_is_none_not_empty(malformed):
+    """Unparseable liberty establishes nothing, so both callers report `None`."""
+    assert synthesize._parse_liberty_cell_facts(malformed) is None
 
 
 def test_liberty_cell_names_quoted_and_malformed(tmp_path):
@@ -1639,10 +1639,9 @@ def test_liberty_cell_names_survives_missing_semicolon_before_group(tmp_path):
 
 
 def test_compute_leakage_unreadable_liberty_degrades_to_none(tmp_path):
-    total, by_type = synthesize._compute_leakage(
-        str(tmp_path / "nope.lib"), {"buf_1": 1}
-    )
-    assert (total, by_type) == (None, None)
+    counts = {"buf_1": 1}
+    cell_facts = synthesize._read_liberty_cell_facts(str(tmp_path / "nope.lib"), counts)
+    assert synthesize._compute_leakage(cell_facts, counts) == (None, None)
 
 
 def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
@@ -1650,8 +1649,8 @@ def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
     liberty_path.write_text(
         _in_library('    leakage_power_unit : "1nW";\n'), encoding="utf-8"
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {"buf_1": 3})
-    assert (total, by_type) == (None, None)
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {"buf_1": 3})
+    assert synthesize._compute_leakage(cell_facts, {"buf_1": 3}) == (None, None)
 
 
 def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
@@ -1669,8 +1668,8 @@ def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
         ),
         encoding="utf-8",
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {})
-    assert (total, by_type) == (0.0, {})
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {})
+    assert synthesize._compute_leakage(cell_facts, {}) == (0.0, {})
 
 
 def test_run_synthesize_stubbed_success_default_corner(tmp_path, monkeypatch):
@@ -1943,8 +1942,8 @@ def test_wasi_hint_consistent_between_synthesize_and_equiv(tmp_path, monkeypatch
         f"ERROR: Can't open script file `{script}' for reading: "
         "No such file or directory"
     )
-    equiv_msg = equiv_module._yosys_error_message("", error + "\n", 1)
-    synth_msg = synthesize._synthesis_error_message(
+    equiv_msg = equiv_module.yosys_error_message("", error + "\n", 1)
+    synth_msg = synthesize.synthesis_error_message(
         fake_completed(returncode=1, stderr=error + "\n")
     )
     assert equiv_msg.removeprefix("yosys equivalence check failed: ") == (
@@ -5067,7 +5066,7 @@ def _setup_success_env_real(tmp_path: Path) -> str:
 
 
 #: `klt_statime_native` (issue #925, Epic #704 Phase 3) is an optional Rust
-#: extension -- same posture as `klt_mom_native`/`klt_congestion_native`/
+#: extension -- same posture as `klt_mom_native` and
 #: `klt_yield_native` (see `tests/test_mom.py`'s identical `importorskip`).
 #: Its absence must never fail this integration test; it means `sta` is
 #: `None` (asserted in the always-run tier above) and the extra checks below
@@ -5807,7 +5806,7 @@ def test_check_synthesize_report_clean_pass(tmp_path, monkeypatch):
     assert result["mode"] == "check"
     assert result["report"] == report_path
     assert result["status"] == "match"
-    assert len(result["checks"]) == 5
+    assert len(result["checks"]) == 6
     assert all(check["match"] for check in result["checks"])
     defines = [c for c in result["checks"] if c["field"] == "defines"]
     assert len(defines) == 1 and defines[0]["match"] is True
@@ -5909,21 +5908,19 @@ def _no_pdk(monkeypatch):
 
 
 def test_check_synthesize_report_skip_deck_matches_without_a_pdk(tmp_path, monkeypatch):
-    """Issue #4315: `skip_deck` runs with no resolvable PDK; the deck entry is
-    absent from `checks[]` and named in `skipped[]`."""
-    request_path, _report, report_path = _committed_netlist_report(
-        tmp_path, monkeypatch
-    )
+    """Check one request snapshot on a PDK-free host and report the skipped deck."""
+    request_path, _, report_path = _committed_netlist_report(tmp_path, monkeypatch)
     _no_pdk(monkeypatch)
+    with patch.object(synthesize, "load_request", wraps=load_request) as request_loader:
+        result = synthesize.check_synthesize_report(
+            report_path, request_path, skip_deck=True
+        )
 
-    result = synthesize.check_synthesize_report(
-        report_path, request_path, skip_deck=True
-    )
-
+    request_loader.assert_called_once_with(request_path)
     assert result["status"] == "match"
     fields = [c["field"] for c in result["checks"]]
     assert "provenance.deck.content_hash" not in fields
-    assert len(fields) == 4 and all(c["match"] for c in result["checks"])
+    assert len(fields) == 5 and all(c["match"] for c in result["checks"])
     assert result["skipped"] == [
         {
             "field": "provenance.deck.content_hash",
@@ -5940,7 +5937,7 @@ def test_check_synthesize_report_without_skip_deck_has_no_skipped_key(
     )
     result = synthesize.check_synthesize_report(report_path, request_path)
     assert "skipped" not in result
-    assert len(result["checks"]) == 5
+    assert len(result["checks"]) == 6
 
 
 def test_check_synthesize_report_skip_deck_detects_rtl_edit(tmp_path, monkeypatch):
@@ -6583,7 +6580,8 @@ def test_cells_without_area_reports_types_when_every_parsed_cell_lacks_area(
         "library(test) { cell(BUF) { pin(A) { direction : input; } } }\n",
         encoding="utf-8",
     )
-    missing = synthesize._cells_without_area(str(liberty), {"BUF": 1, "sram": 1})
+    facts = synthesize._read_liberty_cell_facts(str(liberty), {"BUF": 1, "sram": 1})
+    missing = synthesize._cells_without_area(facts, {"BUF": 1, "sram": 1})
 
     assert missing == ["BUF", "sram"]
     warning = synthesize._macro_area_warning(missing, frozenset({"sram"}))
@@ -7225,7 +7223,7 @@ _SV_PORT_ERROR = (
 
 
 def test_synthesis_error_sv_unpacked_array_port_gets_hint():
-    msg = synthesize._synthesis_error_message(
+    msg = synthesize.synthesis_error_message(
         fake_completed(stdout=_SV_PORT_ERROR, returncode=1)
     )
     assert _SV_PORT_ERROR in msg
@@ -7235,19 +7233,19 @@ def test_synthesis_error_sv_unpacked_array_port_gets_hint():
 
 def test_synthesis_error_plain_v_gets_no_sv_hint():
     line = _SV_PORT_ERROR.replace("t.sv", "t.v")
-    msg = synthesize._synthesis_error_message(fake_completed(stdout=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stdout=line, returncode=1))
     assert msg == f"yosys synthesis failed: {line}"
 
 
 def test_synthesis_error_unrelated_sv_error_unchanged():
     line = "t.sv:3: ERROR: Module `foo' referenced but not defined"
-    msg = synthesize._synthesis_error_message(fake_completed(stderr=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stderr=line, returncode=1))
     assert msg == f"yosys synthesis failed: {line}"
 
 
 def test_synthesis_error_svh_mixed_sources_path_gets_hint():
     line = "/tmp/a b/inc.svh:7: ERROR: syntax error, unexpected '[', expecting ')'"
-    msg = synthesize._synthesis_error_message(fake_completed(stderr=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stderr=line, returncode=1))
     assert "unpacked-array port" in msg
 
 

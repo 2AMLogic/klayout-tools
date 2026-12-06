@@ -5,10 +5,16 @@ repo-relative paths only, a stable pseudonymous host id, and no login/author
 field (issue #1254).
 
 ```
-klt env-provenance emit [--path LABEL=PATH ...] [--format text|json]
+klt env-provenance emit [--path LABEL=PATH ...] [--repo-root PATH] [--format text|json]
 klt env-provenance scan FILE [FILE ...] [--format text|json]
 klt env-provenance lint-envelope FILE [FILE ...] [--allow-prefix PREFIX ...] [--json-stream] [--format text|json]
+klt env-provenance check-engine FILE [FILE ...] [--klayout-binary PATH] [--format text|json]
 ```
+
+`scan`, `lint-envelope` (including `--json-stream`) and `check-engine` read
+gzip-compressed files such as `report.json.gz`. Detection uses the gzip
+header, so renamed files work too. A damaged gzip stream produces a read
+error.
 
 The rule this implements is stated in
 [`../design-evidence-tiers.md`](../design-evidence-tiers.md) →
@@ -89,6 +95,44 @@ on.
   root at all, every path is `external`: the failure mode is losing detail,
   never leaking it.
 
+**Selecting the repo root: `--repo-root PATH`.** Without it the root is
+discovered automatically, and the result depends on the current directory:
+
+- **The current directory is inside a checkout.** That checkout is the root
+  for every `--path`. A caller that cannot `cd` into the checkout a record
+  belongs to — a long-running driver, a library embedded in another tool, a
+  record built for a different checkout — therefore gets that checkout's
+  paths back as `external`: safe, but a path that *is* in the repo silently
+  loses the detail it should have had.
+- **The current directory is inside no checkout.** Each `--path` is scoped
+  to the checkout that holds it (the nearest `.git` ancestor of the path's
+  own directory). Paths from two checkouts both come back `repo`-scoped,
+  each relative to *its own* root, so nothing in the report says which
+  checkout a path belongs to. Only a path inside no checkout at all is
+  `external`.
+
+`--repo-root` names one checkout explicitly, for both cases, and changes
+nothing else: relative `--path` values still resolve from the current
+directory (nothing is rebased onto the selected root), and only resolved
+paths inside it are `repo`-scoped. From checkout A, recording an input that
+lives in sibling checkout B:
+
+```
+klt env-provenance emit --repo-root "$B" --path input="$B/design/input" \
+    --path other="$A/file" --format json
+```
+
+```json
+"paths": {
+  "input": { "path": "design/input", "scope": "repo" },
+  "other": { "path": null, "scope": "external" }
+}
+```
+
+Neither absolute checkout path appears in the report, and omitting the
+option keeps the current discovery unchanged. From Python, pass
+`environment_provenance(paths=..., repo_root=...)` — the same switch.
+
 **An external input is pinned by identity, not by location.** The audited
 line's real content — *which* PDK, at which version — is already carried by
 the shared [`provenance`](../json-contract.md#shared-provenance-block) block's
@@ -162,7 +206,7 @@ $ klt env-provenance lint-envelope build/gcd.pnr.json
 build/gcd.pnr.json: def_path: /Users/someone/work/.klt/place-and-route/gcd.def
 build/gcd.pnr.json: gds_path: /Users/someone/work/.klt/place-and-route/gcd.gds
 violations: 2 absolute path(s) in 1 file(s)
-for a klt-produced envelope, re-run with request.portable_paths: true (…); otherwise replace each absolute host path with a repo-relative reference (…)
+for a klt lvs, klt drc or klt place-and-route envelope, re-run with request.portable_paths: true so the writer rewrites absolute host paths to a committable form; otherwise replace each with a repo-relative reference or a content hash (…)
 ```
 
 ```json
@@ -170,7 +214,7 @@ for a klt-produced envelope, re-run with request.portable_paths: true (…); oth
   "schema_version": 1,
   "status": "violations",
   "finding_count": 2,
-  "recommendation": "for a klt-produced envelope, re-run with request.portable_paths: true …",
+  "recommendation": "for a klt lvs, klt drc or klt place-and-route envelope, re-run with request.portable_paths: true …",
   "files": [
     {
       "file": "build/gcd.pnr.json",
@@ -266,15 +310,15 @@ one-document-per-line requirement).
   the document side of the `#` is still a finding.
 - **Mapping keys are scanned too.** A dict *keyed* by an absolute path leaks
   exactly as thoroughly as one valued by it.
-- **Remote worker observations are not flagged** (issue #5133). Everything
-  under `environment.remote.worker_environment` (and, for a sharded run,
-  `environment.remote.fleet.<i>.worker_environment`) — the worker's PDK root,
-  `simulator.selected_path`, version banner, diagnostics — describes the
-  remote host, not the author's checkout, so a batch-sim report lints clean
-  without `--allow-prefix`. The exemption is path-scoped: a
-  `worker_environment` key anywhere other than directly under
-  `environment.remote`, and every other field in the same envelope, is still
-  linted.
+- **Remote worker observations** (issues #5133 and #7484). The worker's
+  PDK root, simulator path, version banner and diagnostics describe the
+  execution host. The linter skips `worker_environment` and
+  `fleet.<j>.worker_environment` under the simulation report's
+  `environment.remote`. In a PEX report, it recognizes the same fields
+  under `testbenches.<i>.sides.schematic.environment.remote` and
+  `testbenches.<i>.sides.extracted.environment.remote`. Other fields,
+  including the client simulator path and the remote work directory, still
+  receive the usual absolute-path checks.
 - **`--allow-prefix` is explicit, never inferred from the environment.** Pass
   `--allow-prefix /usr/share/pdk` for a genuinely machine-wide install root.
   Reading `$PDK_ROOT` instead would make the verdict depend on the linting
@@ -282,14 +326,19 @@ one-document-per-line requirement).
   match on a path-component boundary, so `/opt/pdk` admits `/opt/pdk/sky130A/…`
   but not `/opt/pdk-scratch/…`.
 - **For a `klt`-produced envelope, the first-choice remedy is
-  `request.portable_paths: true`** (issue #5795). `klt lvs` and
-  `klt place-and-route` accept it (issues #3798/#3820): the *writer* rewrites
+  `request.portable_paths: true`** (issue #5795). `klt lvs`, `klt drc` and
+  `klt place-and-route` accept it (issues #3798/#8986/#3820): the *writer* rewrites
   every absolute host path in the returned report to a committable form
   (repo-relative `{path, scope}`, `$PDK_ROOT/…`, or a basename), so the record
   lints clean with no declarations and the lint stays decoupled from every
   verb's schema. For `klt lvs`'s runset engine, repo-relative inputs — including
   a relative `--deck-file` — now keep even the default-mode report clean
-  (#5795). `--allow-prefix` remains the fallback for a genuinely machine-wide
+  (#5795). For `klt drc --engine klayout`, whose default report records a
+  packaged deck's install path and the KLayout binary as host paths,
+  `--portable-paths` (the flag, or the request field) is the remedy, and the
+  rewritten report still passes `klt drc --check` and `--check --rerun`
+  (#8986; see [`drc.md`](drc.md) → "Pinning the KLayout application").
+  `--allow-prefix` remains the fallback for a genuinely machine-wide
   install root a committer cannot rewrite.
 
 Exit codes: `0` clean, `3` findings, `1` a file could not be read or is not
@@ -335,6 +384,158 @@ way this repo did should gate its *newly-added* records instead:
 git diff --name-only --diff-filter=A origin/main...HEAD -- '*.json' \
   | xargs -r klt env-provenance lint-envelope --allow-prefix "$PDK_ROOT"
 ```
+
+## `check-engine` (issue #8511)
+
+Compares each committed report's recorded KLayout engine version with the
+engine **this environment would use**, so drift under an unchanged
+`klayout-tools` pin is detectable from the report itself.
+`klayout-tools` declares `klayout>=0.30` — a floor, not a pin
+([`design/klayout-engine-version-pin.md`](../design/klayout-engine-version-pin.md))
+— so `klayout-tools==X` resolves whichever `klayout` wheel is newest on the
+day, and a report's `provenance.klayout_version` is not re-derivable from the
+klt pin alone. `provenance.klayout_version_mismatch` does not answer this: it
+compares the running engine with the version klt was *tested against*, not
+with the version a *report* recorded, and `--rerun` excludes the field as
+volatile.
+
+```
+$ klt env-provenance check-engine reports/drc.json
+reports/drc.json: mismatch (standalone klayout 0.30.14 recorded, 0.30.12 running; pip wheel 0.30.13 recorded, 0.30.14 running (mismatch))
+  to reproduce the engine that ran this deck: point --klayout-binary/$KLT_KLAYOUT_BINARY at (or install) a KLayout 0.30.14 application (https://www.klayout.de/build.html); --with klayout== pins the pip wheel, which does not select this engine -- see docs/cli/drc.md, 'Pinning the KLayout application'; the pip wheel differs too: to run klt itself under the recorded wheel: uvx --from "klayout-tools==0.9.1" --with "klayout==0.30.13" klt ...
+mismatch: 1 file(s), 1 not matching (running: klayout wheel 0.30.14; standalone klayout 0.30.12 at /usr/bin/klayout)
+wheel comparison: mismatch
+```
+
+```json
+{
+  "schema_version": 1,
+  "status": "mismatch",
+  "wheel_status": "mismatch",
+  "environment": {
+    "klayout_wheel_version": "0.30.14",
+    "klayout_binary": "/usr/bin/klayout",
+    "klayout_binary_version": "0.30.12"
+  },
+  "file_count": 1,
+  "files": [
+    {
+      "file": "reports/drc.json",
+      "engine": "binary",
+      "recorded": "0.30.14",
+      "actual": "0.30.12",
+      "status": "mismatch",
+      "wheel": { "recorded": "0.30.13", "actual": "0.30.14", "status": "mismatch" },
+      "remedy": "to reproduce the engine that ran this deck: point --klayout-binary/…"
+    }
+  ]
+}
+```
+
+### Which recorded version is the engine
+
+It depends on the report, and `check-engine` reads the provenance contract
+rather than assuming one axis ([`drc.md`](drc.md) → "Engine" → `klayout`,
+issue #5660):
+
+| Report | `provenance.klayout_version` | `provenance.klayout_module_version` | Engine comparison | Wheel comparison |
+|---|---|---|---|---|
+| **Binary-backed** — carries `klayout_module_version` (`klt drc --engine klayout`) | the standalone application's own `-v` | the pip wheel | recorded `klayout_version` vs the **selected application's** own `-v` | recorded `klayout_module_version` vs the running wheel |
+| **Legacy standalone DRC** (including v0.9.2) | the pip wheel | absent | `unrecorded` (exit 3) | recorded `klayout_version` vs the running wheel |
+| **Wheel-backed**, including LVS with `engine: "klayout"` | the pip wheel | absent | recorded `klayout_version` vs the **running wheel** | not applicable (`wheel` is `null`: the wheel already *is* the engine comparison) |
+| Neither field | — | — | `unrecorded` | — |
+
+For LVS reports from `klayout-runset`, this command compares the Python wheel.
+The runset records its separate application version in `provenance.runset.klayout_application_version`.
+
+The application is selected exactly as `--engine klayout` selects it —
+`--klayout-binary PATH`, then `$KLT_KLAYOUT_BINARY`, then `klayout` on `PATH`
+— and probed once per invocation, and only when a binary-backed report is in
+the batch: a wheel-backed check never needs a `klayout` application installed.
+The `-v` probe is the one `--engine klayout` runs, so it honors the same
+`$KLT_KLAYOUT_PROBE_TIMEOUT_S` budget (default `15` s, see
+[`klt drc`](drc.md); an invalid value falls back to the default with a
+warning).
+
+Comparing `klayout_version` with the running wheel on a binary-backed report
+gets the wrong answer at both ends. With one report recorded under application
+`0.30.14` and wheel `0.30.13`:
+
+| Current application | Current wheel | `status` (exit) | `wheel.status` | What moved |
+| --- | --- | --- | --- | --- |
+| 0.30.14 | 0.30.13 | `match` (0) | `match` | Nothing — the environment that wrote the report. A wheel comparison would have called it a mismatch. |
+| 0.30.14 | 0.30.14 | `match` (0) | `mismatch` | The wheel only; the application matches. |
+| 0.30.12 | 0.30.14 | `mismatch` (3) | `mismatch` | Both components. A wheel comparison would have called it a match. |
+| 0.30.12 | 0.30.13 | `mismatch` (3) | `match` | The application only — the wheel matches, the engine that ran the deck does not. |
+
+**The exit code follows the engine comparison**; `wheel` is a labelled
+compatibility observation (klt's own Python-side processing — reading the
+layout, parsing the deck's RDB — runs on the wheel) and never fails the gate on
+its own. `--with klayout==Y` pins the wheel axis only; it cannot select the
+application a foundry deck runs on.
+
+### Fields
+
+Per file (`files[]`):
+
+- `engine` identifies the comparison target as `"binary"` or `"wheel"`.
+  Legacy standalone DRC violation reports and rule-category listings
+  identify the binary and record only the Python wheel version. A document with no engine identity or version yields `null`.
+- `recorded` / `actual` — the engine versions compared. `actual` is `null`
+  when the current engine could not be determined.
+- `status` — the engine comparison, and what the exit code follows:
+  `match`, `mismatch`, `unrecorded` (the report lacks a usable version for
+  the comparison target, including standalone DRC reports that recorded only
+  the Python wheel) or `unresolved` (the report records
+  a version but the current engine reported none — no `klayout` application
+  resolves, or the probe failed).
+- `wheel` — `{recorded, actual, status}` for a binary-backed report, `null`
+  otherwise. Same four statuses; informational.
+- `remedy` — `null` when everything matched. Otherwise it names the axis to
+  fix: a wheel mismatch prints the recorded-engine recipe
+  `uvx --from "<reinstall_spec>" --with "klayout==<recorded>" klt ...` (the
+  build's `reinstall_spec`, or the bare `--with` constraint when the running
+  build is not reinstallable — never a fabricated command); an application
+  mismatch says to point `--klayout-binary`/`$KLT_KLAYOUT_BINARY` at a
+  KLayout `<recorded>` application.
+
+Top level:
+
+- `status` — the worst per-file engine status, ranked `mismatch` >
+  `unrecorded` > `unresolved` > `match`.
+- `wheel_status` — the same over the binary-backed files' `wheel.status`;
+  `null` when the batch has none.
+- `environment` — what was compared against: `klayout_wheel_version` (the
+  running pip wheel), and `klayout_binary` / `klayout_binary_version` (the
+  selected application and its own `-v`; both `null` when nothing was probed).
+
+Exit codes: `0` every file `match`, `3` the check ran and a file was not
+(`mismatch`, `unrecorded` or `unresolved` — a gate that passes when nothing
+could be compared is not a gate), `1` a file could not be read or is not valid
+JSON, or a `--klayout-binary` / `$KLT_KLAYOUT_BINARY` that is not runnable
+(the same error `--engine klayout` raises; it never falls back to `PATH`),
+`2` argparse usage error.
+
+### Wiring it into a repo's CI
+
+```bash
+git ls-files 'reports/**/*.json' | xargs -r klt env-provenance check-engine
+```
+
+Run it in the environment that regenerates the reports, after pinning the
+engine axis per [`version.md`](version.md#pinning-the-klayout-engine-version):
+a binary-backed report also needs the application (`KLT_KLAYOUT_BINARY=…`)
+that produced it, or the check reports `unresolved` rather than a match.
+
+**Not covered.** `klt lvs` / `klt extract --engine klayout-runset` reports
+record the pip wheel in `provenance.klayout_version` and the application's
+version separately in `provenance.runset.klayout_application_version`; for
+those `check-engine` is a wheel comparison only. Nothing here compares
+`klt_version`, `provenance.pdk`, or a deck hash — that is
+[`klt drc --check`](drc.md) and [`klt extract --check`](extract.md).
+
+`check_engine_files()` in `klayout_tools.env_provenance_check_engine` is the
+importable form (same payload, no subprocess).
 
 ## Using it from a harness
 
@@ -394,7 +595,13 @@ assert not find_absolute_path_fields(clean)  # same check as `lint-envelope`
 
 A tool-binary field is the everyday case: `klt drc --engine klayout` records
 the resolved binary in `environment.klayout_binary` on every run
-([`drc.md`](drc.md) → "Pinning the KLayout application"), and
+([`drc.md`](drc.md) → "Pinning the KLayout application"). For a report you
+are about to produce, re-run that verb with `--portable-paths` (issue #8986):
+the binary is then recorded by basename, with `klayout_binary_sha256` beside
+it, and a packaged deck as `klayout_tools/decks/<name>` — clean under an
+empty allow-list with nothing to scrub. For a payload that was not written
+that way — an older report, a foreign tool's envelope, a
+`--list-rule-categories` listing — `scrub_payload` is the fallback, and
 `scrub_payload(resp, [("/usr/bin", "<KLAYOUT_BIN_DIR>")])` rewrites
 `/usr/bin/klayout` to `<KLAYOUT_BIN_DIR>/klayout` — clean under an empty
 allow-list.
@@ -408,6 +615,17 @@ internally, exported so a `--format text` renderer for a *different* command
 `request`/`schematic_netlist`/`checkpoint_path` fields, issue #1261 — can
 reuse it instead of re-deriving the same three-way rendering) — a harness
 that formats its own records can use just the pieces it needs.
+
+For a field a record may not carry at all, the sibling module
+`env_provenance_render` adds the optional-field policy on top:
+`render_optional_path_field(value)` (issue #8935) hands a `{path, scope}`
+object or a non-empty string to `render_path_field()` and returns `None` for
+anything else — `None`, an empty string, a wrongly typed value — so the caller
+omits the line instead of printing `<unresolved>`, `None`, or a traceback. An
+*empty* mapping still renders `<unresolved>`: a field the record carries but
+could not resolve is announced, where a missing field is not. `klt report`'s
+DRC, LVS and measurements sections render their
+`file`/`layout`/`reference`/`netlist` through it.
 
 ## Non-goals
 

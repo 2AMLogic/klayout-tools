@@ -117,6 +117,16 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/worktree-forge-pr-chec
 # the call site's own `|| true` swallows the resulting 127.
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/locate-daemon-bin.sh" 2>/dev/null || true
+# Atomic mkdir for the no-daemon lock fallback (#15287): plain `mkdir` is not
+# mutual exclusion on uutils coreutils (Ubuntu 26.04 CI runners).
+# Defensive like the daemon-bin source above: a partially-resynced .loom/ with no
+# lib/atomic-mkdir.sh degrades to plain mkdir (today's behaviour), never breaks
+# worktree creation.
+# shellcheck source=lib/atomic-mkdir.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/atomic-mkdir.sh" 2>/dev/null || true
+if ! declare -F loom_atomic_mkdir >/dev/null; then
+    loom_atomic_mkdir() { mkdir "$1" 2>/dev/null; }
+fi
 
 # Colors for output
 RED='\033[0;31m'
@@ -235,6 +245,26 @@ EOF
 # cleared the lock, and a different process legitimately re-acquired it)
 # is a safe no-op instead of deleting a live holder's lock out from under it.
 #
+# **Breaking a stale lock (issue #15838):** the dead-owner verdict in
+# acquire_worktree_lock is reached on one read of owner.json and used a
+# moment later to remove the lock directory — and two waiters can read the
+# same dead record. The first breaks the lock and takes it; the second,
+# acting on the record IT read, used to remove the first's live lock. So a
+# waiter acts on its verdict only while holding the break guard, a sibling
+# `<lock>.break` directory taken with the same atomic mkdir, and only after
+# re-reading the record under it: the lock goes only if it still records the
+# same pid AND token the waiter judged stale. Only a guard holder breaks a
+# lock, so it cannot be broken and re-taken between that re-read and the
+# removal.
+#
+# **Unreadable locks (issue #15836):** that record is written through a temp
+# file and renamed into place, and a write that FAILS gives the lock back
+# rather than leave a directory no release can prove it owns. Such a lock is
+# still possible — a claimant killed between its mkdir and its rename — so
+# acquire_worktree_lock also reclaims one by AGE, never before it is older
+# than LOOM_WORKTREE_LOCK_TIMEOUT, while a readable record naming a live
+# owner is never broken.
+#
 # Tunables (env vars, documented in show_help):
 #   LOOM_WORKTREE_LOCK_TIMEOUT       — seconds to wait (default 600 = 10min)
 #   LOOM_WORKTREE_LOCK_POLL_INTERVAL — seconds between poll attempts (default 2)
@@ -260,6 +290,56 @@ _worktree_lock_path() {
     echo "$(_worktree_locks_dir)/worktree-add"
 }
 
+# Age of a path in whole seconds, or -1 when its mtime cannot be read — the
+# conservative answer, so a guard or lock that cannot be aged is never
+# reclaimed (acquire_worktree_lock's age leg; the break guard). Mirrors _loom_filing_lock_age_secs
+# (lib/filing-lock.sh): GNU `stat -c` first (an illegal option on BSD/macOS,
+# so it fails cleanly there), then BSD `stat -f`. The reverse order MISFIRES
+# on GNU, where `stat -f` means --file-system.
+_worktree_lock_age_secs() {
+    local path="$1" mtime now
+    mtime="$(stat -c %Y "$path" 2>/dev/null || true)"
+    if [[ ! "$mtime" =~ ^[0-9]+$ ]]; then
+        mtime="$(stat -f %m "$path" 2>/dev/null || true)"
+    fi
+    [[ "$mtime" =~ ^[0-9]+$ ]] || { echo -1; return 0; }
+    now="$(date +%s)"
+    if (( now > mtime )); then echo $(( now - mtime )); else echo 0; fi
+}
+
+# The pid, and the token, that a lock's owner.json names — read from stdin.
+# A record without the field yields "" (every lock taken before #6014
+# carries no token).
+_worktree_lock_record_pid() {
+    awk -F'[ ,]+' '/owner_pid/ {gsub(/[^0-9]/,"",$3); print $3; exit}'
+}
+
+_worktree_lock_record_token() {
+    awk -F'"' '/"token"[[:space:]]*:/ {print $4; exit}'
+}
+
+# _worktree_lock_take_break_guard <guard>
+#
+# Returns 0 when the caller holds the break guard (issue #15838 — see the
+# design note above). It is held for microseconds: one re-read of owner.json
+# and the removal. One that already exists is therefore either a breaker
+# inside that hold or a breaker that was killed there, and age is the only
+# evidence between the two, so a guard older than a few seconds is removed
+# and retaken. That reclaim is itself a read-then-remove, left open on
+# purpose: two waiters that find the same abandoned guard can each remove
+# and re-create it, and both then believe they hold it — which needs a
+# breaker killed inside a microsecond hold, this many seconds, and a second
+# collision inside another one. A guard that cannot be aged (-1) is never
+# reclaimed.
+_worktree_lock_take_break_guard() {
+    local guard="$1" age
+    loom_atomic_mkdir "$guard" && return 0
+    age="$(_worktree_lock_age_secs "$guard")"
+    [[ "$age" -ge 5 ]] || return 1
+    rm -rf "$guard" 2>/dev/null || true
+    loom_atomic_mkdir "$guard"
+}
+
 # Returns 0 if lock acquired, non-zero otherwise. Sets WORKTREE_LOCK_HOLDER_PID
 # on timeout failure so the caller can include it in error output. On success,
 # sets WORKTREE_LOCK_TOKEN to the one-shot acquisition token the caller MUST
@@ -271,7 +351,8 @@ WORKTREE_LOCK_HOLDER_PID=""; WORKTREE_LOCK_TOKEN=""; _WT_LOCK_DELEGATED=false
 # DELEGATION (#8195 slice 7, epic #7810): `loom-daemon worktree-lock
 # acquire`/`release` (loom-daemon/src/worktree_cli/lock.rs, ported in slice 1 /
 # #8226) is the canonical implementation of everything below, and is tried
-# FIRST. The mkdir body kept underneath it is the fallback, unchanged.
+# FIRST. The mkdir body kept underneath it is the fallback; #15836 gave both
+# the same atomic owner write and age leg.
 #
 # Why a fallback and not the hard `exec` delegation remove/wip/cleanup/reset
 # use: this lock sits on the ALWAYS-TAKEN create path. Slice 1 tried a hard
@@ -287,10 +368,12 @@ WORKTREE_LOCK_HOLDER_PID=""; WORKTREE_LOCK_TOKEN=""; _WT_LOCK_DELEGATED=false
 # non-empty `TOKEN=` (acquired) or exit 1 with `HOLDER_PID=` (refused/timed
 # out), which `worktree-lock acquire` always prints on those two paths and
 # nothing else does. A missing binary, a daemon too old to know this subcommand
-# family, its own rc-2 "locks dir unusable", or a differently-shaped
-# `loom-daemon` on PATH that reuses exit 1 for "unrecognized subcommand" all
-# read as "not an answer" and fall straight through to the shell body, getting
-# exactly today's behaviour. Nothing here can make a no-daemon host worse.
+# family, its own rc-2 "unusable" (locks dir uncreatable, or owner record
+# unwritable — answered only after the daemon has given the lock back, #15836),
+# or a differently-shaped `loom-daemon` on PATH that reuses exit 1 for
+# "unrecognized subcommand" all read as "not an answer" and fall straight
+# through to the shell body, getting exactly today's behaviour. Nothing here
+# can make a no-daemon host worse.
 # requires-daemon: worktree-lock optional   #8195 slice 7 — the add-lock delegation; without it the mkdir fallback below runs unchanged
 acquire_worktree_lock() {
     local issue="$1" out; _WT_LOCK_DELEGATED=false
@@ -312,13 +395,19 @@ acquire_worktree_lock() {
     local stale_retry_done=0
 
     while true; do
-        if mkdir "$lock" 2>/dev/null; then
+        if loom_atomic_mkdir "$lock"; then
             # Lock acquired; record owner metadata for debugging plus a
             # one-shot token so release can verify it still owns this lock
             # (issue #6014 — see "Ownership verification" above).
-            local token
+            #
+            # Staged in a temp file and renamed into place, and the lock is
+            # given BACK if either step fails (#15836): a reader never sees a
+            # half-written record, and a write that fails (ENOSPC) must not
+            # leave a directory that release_worktree_lock cannot remove and
+            # the age leg below would clear only after a whole timeout.
+            local token owner_tmp="$lock/owner.json.tmp.$$" recorded=1
             token="$$-$(date -u +%s%N 2>/dev/null || date -u +%s)-$RANDOM"
-            cat > "$lock/owner.json" <<EOF
+            cat > "$owner_tmp" <<EOF || recorded=0
 {
   "issue": $issue,
   "owner_pid": $$,
@@ -327,24 +416,88 @@ acquire_worktree_lock() {
   "acquired_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
-            WORKTREE_LOCK_TOKEN="$token"
-            return 0
+            if [[ "$recorded" -eq 1 ]] && mv -f "$owner_tmp" "$lock/owner.json" 2>/dev/null; then
+                WORKTREE_LOCK_TOKEN="$token"
+                return 0
+            fi
+            if [[ "$JSON_OUTPUT" != "true" ]]; then
+                print_warning "Could not record the worktree lock's owner — releasing it"
+            fi
+            rm -rf "$lock" 2>/dev/null || true
+            return 1
         fi
 
         # Lock exists. Check whether the owner is still alive; if not, clear
         # it once and retry (stale-lock recovery).
-        local owner_pid=""
+        #
+        # The record is read ONCE (#15838): the pid probed here and the token
+        # compared under the break guard below must describe the same
+        # acquisition, not two records that happened to be on disk either
+        # side of another waiter's break.
+        local owner_pid="" owner_token="" owner_record=""
         if [[ -f "$lock/owner.json" ]]; then
-            owner_pid=$(awk -F'[ ,]+' '/owner_pid/ {gsub(/[^0-9]/,"",$3); print $3; exit}' "$lock/owner.json" 2>/dev/null)
+            owner_record="$(cat "$lock/owner.json" 2>/dev/null || true)"
+            owner_pid="$(_worktree_lock_record_pid <<< "$owner_record")"
+            owner_token="$(_worktree_lock_record_token <<< "$owner_record")"
+        fi
+        # Only a positive integer is a pid anyone can probe. Anything else —
+        # no owner.json, an empty or truncated one, a recorded 0 — leaves
+        # has_pid at 0: a lock that names nobody whose death could clear it.
+        local has_pid=0
+        if [[ "$owner_pid" =~ ^[1-9][0-9]*$ ]]; then
+            has_pid=1
         fi
 
-        if [[ -n "$owner_pid" ]] && [[ "$stale_retry_done" -eq 0 ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
-            if [[ "$JSON_OUTPUT" != "true" ]]; then
-                print_warning "Stale worktree lock from dead PID $owner_pid — cleaning up"
+        if [[ "$has_pid" -eq 1 ]] && [[ "$stale_retry_done" -eq 0 ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+            # That verdict describes the record read just above. Another
+            # waiter may have read the same dead record since, broken the
+            # lock and taken it (#15838), so act on it only under the break
+            # guard, and only if the lock still records that same acquisition.
+            local guard="$lock.break" now_record="" now_pid="" now_token=""
+            if _worktree_lock_take_break_guard "$guard"; then
+                now_record="$(cat "$lock/owner.json" 2>/dev/null || true)"
+                now_pid="$(_worktree_lock_record_pid <<< "$now_record")"
+                now_token="$(_worktree_lock_record_token <<< "$now_record")"
+                if [[ "$now_pid" == "$owner_pid" && "$now_token" == "$owner_token" ]]; then
+                    if [[ "$JSON_OUTPUT" != "true" ]]; then
+                        print_warning "Stale worktree lock from dead PID $owner_pid — cleaning up"
+                    fi
+                    rm -rf "$lock" 2>/dev/null || true
+                    stale_retry_done=1
+                else
+                    # The lock is somebody else's now: name them, not the
+                    # dead pid, should this be the iteration that runs out
+                    # of time.
+                    owner_pid="$now_pid"
+                fi
+                rm -rf "$guard" 2>/dev/null || true
+                if [[ "$stale_retry_done" -eq 1 ]]; then
+                    continue
+                fi
             fi
-            rm -rf "$lock" 2>/dev/null || true
-            stale_retry_done=1
-            continue
+            # Another breaker holds the guard, or the lock changed hands:
+            # wait like any other waiter.
+        fi
+
+        # No pid to probe (#15836): on a full disk the record above used to
+        # come out 0 bytes, and a lock nobody could prove dead or owned then
+        # blocked every worktree.sh on the host until it was deleted by hand.
+        # Judge it by age instead, and only once it is older than this
+        # caller's WHOLE wait — a younger one may be a claimant between its
+        # mkdir and its rename. A readable record with a live owner is never
+        # touched here, and a timeout of 0 would age every lock at once.
+        if [[ "$has_pid" -eq 0 ]] && [[ "$stale_retry_done" -eq 0 ]] \
+            && [[ "$LOOM_WORKTREE_LOCK_TIMEOUT" -gt 0 ]]; then
+            local age
+            age="$(_worktree_lock_age_secs "$lock")"
+            if [[ "$age" -ge 0 ]] && [[ "$age" -ge "$LOOM_WORKTREE_LOCK_TIMEOUT" ]]; then
+                if [[ "$JSON_OUTPUT" != "true" ]]; then
+                    print_warning "Worktree lock with no readable owner, ${age}s old — cleaning up"
+                fi
+                rm -rf "$lock" 2>/dev/null || true
+                stale_retry_done=1
+                continue
+            fi
         fi
 
         if [[ $(date +%s) -ge $deadline ]]; then
@@ -673,7 +826,7 @@ _worktree_source_script_helper() {
 # `set -e`: a failed `source` under `set -e` aborts with 1, which is the
 # REFUSAL code, so a partially-resynced `.loom/` would present as "I considered
 # your worktree and declined" rather than "this install is broken".
-# requires-daemon: worktree-remove >= 0.19.340  #8471 (#8195 slice 3) — the removal-verb port; without it the stub exits 2 and the verb refuses
+# requires-daemon: worktree-remove >= 0.19.340  #8471 (#8195 slice 3) — the removal-verb port; without it, and without a loom-tools serving the family (#14476), the stub exits 2 and the verb refuses
 _worktree_remove_verb() {
     _worktree_source_script_helper remove
     LOOM_SCRIPT_HELPER_MISSING_RC=2 \
@@ -856,7 +1009,7 @@ _worktree_base() {
 # verb's two ANSWERS, and a caller branches on them, so an unresolvable binary
 # must not be readable as either. 2 is the code every other epic-#7810 stub
 # reserves for "could not run at all".
-# requires-daemon: worktree-check >= 0.19.492  #8195 slice 11 — the `--check` verb execs it and refuses with exit 2 without it. The create path's auto-navigation below probes with `--help` and falls back to its own one-line physical check, so a plain `worktree.sh <N>` still needs no daemon.
+# requires-daemon: worktree-check >= 0.19.492  #8195 slice 11 — the `--check` verb execs it and refuses with exit 2 without it (or without a loom-tools serving it, #14476). The create path's auto-navigation below probes with `--help` and falls back to its own one-line physical check, so a plain `worktree.sh <N>` still needs no daemon.
 _worktree_check_verb() {
     _worktree_source_script_helper --check
     LOOM_SCRIPT_HELPER_MISSING_RC=2 \
@@ -1111,8 +1264,18 @@ Project-Specific Hooks:
 
   The hook receives three arguments:
     \$1 - Absolute path to the new worktree
-    \$2 - Branch name (e.g., feature/issue-42)
-    \$3 - Issue number
+    \$2 - Branch name (e.g., feature/issue-42); may be HEAD for a detached
+          PR checkout, and may be a custom name for a Builder checkout
+    \$3 - Issue number (worktree.sh) or PR number (pr-worktree.sh)
+
+  Both worktree.sh (issue checkouts, \$1 ends in issue-<N>) and pr-worktree.sh
+  (Judge/Doctor PR checkouts, \$1 ends in pr-<N>) run this hook. Issues and PRs
+  share one number space, so \$3 alone cannot tell them apart; neither can \$2
+  (both may use the same branch). Use the last component of \$1 instead:
+    case "\$(basename "\$1")" in
+      issue-*) ;;  # \$3 is an issue number
+      pr-*)    ;;  # \$3 is a PR number
+    esac
 
   Example hook (.loom/hooks/post-worktree.sh):
     #!/bin/bash
@@ -1326,6 +1489,17 @@ fi
 # terms, documented at each one. Script-relative, so the `cd` below cannot
 # change its answer.
 _WT_DAEMON_BIN="$(loom_resolve_self_daemon_bin 2>/dev/null || true)"
+# ...and when that is empty, a `loom-tools` that serves the family (#14476, part
+# of #14397). A tools-only install has no daemon in any locator, and an empty
+# $_WT_DAEMON_BIN means "skip" at every call site below: there, a plain
+# `worktree.sh <N>` reported success with its claim probe, crash cleanup,
+# branch reuse and lease all silently skipped. loom-tools serves each of them
+# through the same handler (design §13.10, §15), so the guards stay in force.
+# Daemon first, as above: a host that has a loom-daemon resolves exactly what
+# it always did, and preferring the tools binary is the wrapper switch-over
+# (#14398). The `--help` probe skips a loom-tools predating the family. Same
+# script-relative root, for the same reason.
+[[ -n "$_WT_DAEMON_BIN" ]] || _WT_DAEMON_BIN="$(loom_tools_backstop_bin worktree-lock "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" 2>/dev/null || true)"
 
 # --sparse/--full need `loom-daemon worktree-sparse` (#8195 slice 10): refuse
 # HERE, before the cleanup, lock, lease or fetch below, so a host without one is

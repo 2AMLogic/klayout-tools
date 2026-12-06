@@ -25,7 +25,7 @@ installed, no deck involved) are ``null`` -- never fabricated.
 
 This module also owns the single ``sha256_file`` implementation the verbs
 share (previously copy-pasted in ``sim.py``, ``extract.py``, and ``lvs.py``),
-plus ``_yosys_version``/``_combined_content_hash`` (issue #1112) and
+plus ``yosys_version``/``combined_content_hash`` (issue #1112) and
 ``wasi_sandbox_hint_if_applicable`` (issues #1755/#1368; #2453 narrowed
 it to scripts under the host temp dir).
 
@@ -42,7 +42,8 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from types import EllipsisType
 from typing import Any
 
 from . import build_identity
@@ -136,8 +137,8 @@ def wasi_sandbox_hint_if_applicable(error_line: str) -> str:
     failure and must not get the hint. Shared by ``synthesize.py`` and
     ``equiv.py`` (issue #1755) so the #1368 WASI-sandboxed-yosys (e.g.
     ``yowasp-yosys``) detection can't silently diverge between verbs again,
-    the same failure mode issue #1112 fixed for ``_yosys_version``/
-    ``_combined_content_hash`` above.
+    the same failure mode issue #1112 fixed for ``yosys_version``/
+    ``combined_content_hash`` above.
 
     When ``<path>`` is inside ``tempfile.gettempdir()`` (normalized
     containment, symlinks resolved) the hint is
@@ -235,6 +236,40 @@ def _canonical_instance_token(inst: Any) -> str:
     return token
 
 
+def _hash_layout_cells(layout: Any, cells: Iterable[Any], header: str) -> str:
+    """Hash the selected cells using the canonical geometry stream format."""
+    digest = hashlib.sha256()
+
+    def feed(line: str) -> None:
+        digest.update(line.encode("utf-8", errors="backslashreplace"))
+        digest.update(b"\n")
+
+    feed(header)
+    feed(f"dbu {layout.dbu:.12g}")
+
+    layer_keys = [
+        (index, _canonical_layer_key(layout.get_info(index)))
+        for index in layout.layer_indexes()
+    ]
+    for cell in sorted(cells, key=lambda c: c.name):
+        tokens: list[str] = []
+        for index, layer_key in layer_keys:
+            for shape in cell.shapes(index).each():
+                tokens.append(
+                    f"shape {layer_key} {_canonical_shape_token(shape)}"
+                    f"{_canonical_properties(layout, shape.prop_id)}"
+                )
+        for inst in cell.each_inst():
+            tokens.append(
+                f"{_canonical_instance_token(inst)}"
+                f"{_canonical_properties(layout, inst.prop_id)}"
+            )
+        feed(f"cell {cell.name}")
+        for token in sorted(tokens):
+            feed(f"  {token}")
+    return f"sha256:{digest.hexdigest()}"
+
+
 def cell_geometry_digest(path: str | None, cell_name: str) -> str | None:
     """A ``sha256:``-prefixed digest of one cell's decoded geometry, or
     ``None`` when it cannot be computed (issue #4530).
@@ -256,39 +291,13 @@ def cell_geometry_digest(path: str | None, cell_name: str) -> str | None:
         if top is None:
             return None
         subtree = {top.cell_index(), *top.called_cells()}
-
-        digest = hashlib.sha256()
-
-        def feed(line: str) -> None:
-            digest.update(line.encode("utf-8", errors="backslashreplace"))
-            digest.update(b"\n")
-
-        feed(_LAYOUT_GEOMETRY_DIGEST_VERSION + " cell")
-        feed(f"dbu {layout.dbu:.12g}")
-        layer_keys = [
-            (index, _canonical_layer_key(layout.get_info(index)))
-            for index in layout.layer_indexes()
-        ]
-        cells = [layout.cell(i) for i in subtree]
-        for cell in sorted(cells, key=lambda c: c.name):
-            tokens: list[str] = []
-            for index, layer_key in layer_keys:
-                for shape in cell.shapes(index).each():
-                    tokens.append(
-                        f"shape {layer_key} {_canonical_shape_token(shape)}"
-                        f"{_canonical_properties(layout, shape.prop_id)}"
-                    )
-            for inst in cell.each_inst():
-                tokens.append(
-                    f"{_canonical_instance_token(inst)}"
-                    f"{_canonical_properties(layout, inst.prop_id)}"
-                )
-            feed(f"cell {cell.name}")
-            for token in sorted(tokens):
-                feed(f"  {token}")
+        return _hash_layout_cells(
+            layout,
+            (layout.cell(i) for i in subtree),
+            _LAYOUT_GEOMETRY_DIGEST_VERSION + " cell",
+        )
     except Exception:
         return None
-    return f"sha256:{digest.hexdigest()}"
 
 
 def layout_geometry_digest(path: str | None) -> str | None:
@@ -332,42 +341,14 @@ def layout_geometry_digest(path: str | None) -> str | None:
 
         layout = kdb.Layout()
         layout.read(path)
-
-        digest = hashlib.sha256()
-
-        def feed(line: str) -> None:
-            digest.update(line.encode("utf-8", errors="backslashreplace"))
-            digest.update(b"\n")
-
-        feed(_LAYOUT_GEOMETRY_DIGEST_VERSION)
-        feed(f"dbu {layout.dbu:.12g}")
-
-        layer_keys = [
-            (index, _canonical_layer_key(layout.get_info(index)))
-            for index in layout.layer_indexes()
-        ]
-        for cell in sorted(layout.each_cell(), key=lambda c: c.name):
-            tokens: list[str] = []
-            for index, layer_key in layer_keys:
-                for shape in cell.shapes(index).each():
-                    tokens.append(
-                        f"shape {layer_key} {_canonical_shape_token(shape)}"
-                        f"{_canonical_properties(layout, shape.prop_id)}"
-                    )
-            for inst in cell.each_inst():
-                tokens.append(
-                    f"{_canonical_instance_token(inst)}"
-                    f"{_canonical_properties(layout, inst.prop_id)}"
-                )
-            feed(f"cell {cell.name}")
-            for token in sorted(tokens):
-                feed(f"  {token}")
+        return _hash_layout_cells(
+            layout, layout.each_cell(), _LAYOUT_GEOMETRY_DIGEST_VERSION
+        )
     except Exception:
         return None
-    return f"sha256:{digest.hexdigest()}"
 
 
-def _yosys_version(binary: str = "yosys") -> str | None:
+def yosys_version(binary: str = "yosys") -> str | None:
     """Yosys's own reported version token (``<binary> -V``'s output), or
     ``None`` if unresolvable -- never raises. Shared by ``equiv.py`` (SAT
     equivalence checking) and ``synthesize.py`` (RTL synthesis), which both
@@ -399,37 +380,37 @@ def _yosys_version(binary: str = "yosys") -> str | None:
     return match.group(1) if match else None
 
 
-def _combined_content_hash(paths: list[str]) -> str | None:
+def combined_content_hash(paths: list[str]) -> str | None:
     """A single ``sha256:``-prefixed digest covering every file in ``paths``
-    (order-independent -- sorted before hashing), for the multi-``sources``
-    case :func:`build_provenance`'s single-path ``input_path`` argument
-    cannot express on its own. ``None`` if any file cannot be hashed.
+    (order-independent -- the per-file digests are sorted, not the paths), for
+    the multi-``sources`` case :func:`build_provenance`'s single-path ``input_path``
+    argument cannot express on its own. ``None`` if any file cannot be hashed.
 
     The digest is computed over file *contents* only, independent of the
     paths themselves -- so the same set of file contents at different paths
-    (e.g. a copy in a different worktree) hashes identically. Shared by
-    ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two previously had
-    independently-copied implementations that produced different digests for
-    the same inputs, one mixing the path into the hash and one not; this is
-    the path-independent scheme both now use).
+    (e.g. a copy in a different worktree, issue #9036) hashes identically.
+    Shared by ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two
+    previously had independently-copied implementations that produced
+    different digests for the same inputs, one mixing the path into the hash
+    and one not; this is the path-independent scheme both now use).
     """
     digests = []
-    for path in sorted(paths):
+    for path in paths:
         digest = sha256_file(path)
         if digest is None:
             return None
         digests.append(digest)
-    combined = hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
+    combined = hashlib.sha256("".join(sorted(digests)).encode("utf-8")).hexdigest()
     return f"sha256:{combined}"
 
 
-def _klt_version() -> str:
+def klt_version() -> str:
     """The same build identity as ``klt --version``, including ``+unknown``
     when no git provenance can be recovered."""
     return build_identity.build_version()
 
 
-def _klt_build_handle() -> tuple[str | None, str | None]:
+def klt_build_handle() -> tuple[str | None, str | None]:
     """``(git_commit, reinstall_spec)`` for this build (issue #4412) -- the
     values of ``klt version --format json``'s fields of the same names.
     ``None`` for each when unrecoverable (dirty tree, tarball install); never
@@ -439,14 +420,10 @@ def _klt_build_handle() -> tuple[str | None, str | None]:
     return (ident.get("git_commit") or None, spec)
 
 
-def _klayout_version() -> str | None:
+def klayout_version() -> str | None:
     """``klayout.__version__`` (the KLayout Python engine build), or ``None``
     -- mirrors ``lvs.py``'s existing engine-version lookup."""
-    try:
-        import klayout
-    except Exception:
-        return None
-    return getattr(klayout, "__version__", None)
+    return build_identity.klayout_version()
 
 
 #: `provenance` fields `--check` treats as a non-fatal *advisory*
@@ -462,8 +439,8 @@ def _klayout_version() -> str | None:
 #: all three fields from `--rerun`'s drift diff (#1106); that exclusion is
 #: unchanged by this constant.
 VERSION_ADVISORY_FIELDS: tuple[tuple[str, Callable[[], str | None]], ...] = (
-    ("klt_version", _klt_version),
-    ("klayout_version", _klayout_version),
+    ("klt_version", klt_version),
+    ("klayout_version", klayout_version),
 )
 
 
@@ -516,36 +493,34 @@ def _pdk_block(
 ) -> dict[str, Any] | None:
     """Normalise a :func:`klayout_tools.pdk.find_pdk`-style dict into the
     provenance ``pdk`` shape ``{name, source, version}``; ``None`` when no PDK
-    was resolved for the run.
+    was resolved for the run. ``install`` and ``store_layout`` (issue #8007)
+    ride along as reported, ``None`` included, when the input carries them.
 
-    ``ambiguous_sources`` (issue #2564) is added **only** when ``find_pdk``
-    reported more than one candidate install holding the resolved variant --
-    the search-order labels (``"search root: ~/.volare"``, ...) of the
-    installs the first-match-wins resolution skipped. Present only in that
-    abnormal case, so an unambiguous run's provenance is byte-identical to
-    what it was before this field existed and a ``--rerun`` diff against an
-    older committed report cannot drift on it. Deliberately the path-free
-    ``resolved_via`` labels rather than the absolute roots: this block is
-    committed evidence, and a raw store path carries the resolving machine's
-    home directory (see the ``{path, scope}`` discipline in
-    ``docs/json-contract.md``). The absolute roots are named in the
-    stderr warning instead (:func:`klayout_tools.pdk.ambiguity_warning`).
+    ``ambiguous_sources`` (issue #2564) is added **only** when ``find_pdk`` reported
+    more than one candidate install holding the resolved variant -- the search-order
+    labels (``"search root: ~/.volare"``, ...) of the installs the first-match-wins
+    resolution skipped. Present only in that abnormal case, so an unambiguous run's
+    provenance is byte-identical to what it was before this field existed and a
+    ``--rerun`` diff against an older committed report cannot drift on it. Deliberately
+    the path-free ``resolved_via`` labels rather than the absolute roots: this block is
+    committed evidence, and a raw store path carries the resolving machine's home
+    directory (see the ``{path, scope}`` discipline in ``docs/json-contract.md``). The
+    roots are named in the stderr warning instead (a home-directory root as ``~``,
+    issue #8975) (:func:`klayout_tools.pdk.ambiguity_warning`).
 
     ``commit`` (issue #3786) is added **only** when the install carries a
     ``.fetched-commit`` record (the 40-hex upstream commit); ``version``
     stays ``fetched:<tag>``.
 
-    ``compatibility`` (issue #3427) is likewise added **only** on a
-    ``mismatch`` -- the resolved tree's ``SOURCES`` stamp differs from the
-    declared open_pdks pin (:mod:`klayout_tools.pdk_compat`); ``version``
-    already carries the installed stamp.
+    ``compatibility`` (issue #3427) is likewise added **only** on a ``mismatch`` -- the
+    resolved tree's ``SOURCES`` stamp differs from the declared open_pdks pin
+    (:mod:`klayout_tools.pdk_compat`); ``version`` already carries the installed stamp.
 
-    ``linked_trees`` (issue #3070) is added **only** when ``deck_path`` -- the
-    model library the run resolved -- realpath-resolves into a *different* PDK
-    variant tree than ``pdk`` names (a cross-variant symlink): one
-    ``{name, version}`` entry for that tree, ``version`` from the same reader
-    as ``pdk.version``. Path-free, and absent otherwise, so a run with no
-    cross-tree resolution is byte-identical to before.
+    ``linked_trees`` (issue #3070) is added **only** when ``deck_path`` -- the model
+    library the run resolved -- realpath-resolves into a *different* PDK variant tree
+    than ``pdk`` names (a cross-variant symlink): one ``{name, version}`` entry for that
+    tree, ``version`` from the same reader as ``pdk.version``. Path-free, and absent
+    otherwise, so a run with no cross-tree resolution is byte-identical to before.
     """
     if not pdk:
         return None
@@ -574,6 +549,7 @@ def _pdk_block(
     linked = _linked_trees(pdk, deck_path)
     if linked:
         block["linked_trees"] = linked
+    block.update((key, pdk[key]) for key in ("install", "store_layout") if key in pdk)
     return block
 
 
@@ -634,25 +610,21 @@ def _deck_options_hash(options: Mapping[str, str]) -> str:
 
 
 def _resolved_deck_options(
-    name: str, deck_options: Mapping[str, str] | None
+    name: str, deck_options: Mapping[str, str] | None, parasitics: bool
 ) -> tuple[dict[str, str], dict[str, bool]]:
     """``(resolved, explicit)`` for deck ``name`` under ``deck_options``
     (issue #2394): every option key the deck declares mapped to the value
     actually wired, plus the same key set mapped to whether the *caller*
     passed it (``False`` -- the deck applied its own default).
 
-    Falls back to echoing ``deck_options`` alone (every key ``explicit``)
-    when the deck's declared option surface cannot be read at all -- an
-    unregistered deck name, or any error resolving it. Provenance is written
-    *after* a successful run, so the resolution here cannot legitimately
-    fail; degrading to the pre-#2394 caller-only echo beats letting a
-    provenance lookup raise out of a completed verb.
+    RC reports include their interconnect corner. If a historical deck is
+    unavailable, echo its supplied options as explicit.
     """
     passed = dict(deck_options or {})
     try:
         from .decks import resolve_deck_option_values
 
-        resolved = resolve_deck_option_values(name, deck_options)
+        resolved = resolve_deck_option_values(name, deck_options, parasitics=parasitics)
     except Exception:
         resolved = dict(passed)
     # A caller-passed key the deck does not declare cannot reach here (both
@@ -694,12 +666,15 @@ def explicit_deck_options(deck_block: Any) -> dict[str, str] | None:
     return passed or None
 
 
-def _deck_block(
+def deck_block(
     name: str | None,
     path: str | None,
     deck_options: Mapping[str, str] | None = None,
     resolve_deck_options: bool = False,
     path_envelope: Mapping[str, Any] | None = None,
+    *,
+    deck_sha256: str | None | EllipsisType = ...,
+    parasitics: bool = False,
 ) -> dict[str, Any] | None:
     """The provenance ``deck`` shape ``{name, content_hash, released}``;
     ``None`` when no rule/model deck was involved (e.g. LVS against a
@@ -765,25 +740,25 @@ def _deck_block(
     identity. Omitted when ``None``, so every other verb's block is
     byte-identical.
 
-    All three keys are omitted entirely when there is nothing to record --
-    a deck that declares no selectable option and a caller that passed none
-    -- keeping the block byte-identical to before these parameters existed
-    for every call site that does not pass them.
+    A deck with no declared or supplied options omits the option keys.
     """
     if name is None:
         return None
-    from ._deck_hash import source_file_hash
-    from .decks import deck_source_path
+    if deck_sha256 is ...:
+        from ._deck_hash import source_file_hash
+        from .decks import deck_source_path
 
-    builtin = path and os.path.abspath(path) == deck_source_path(name)
-    deck_hash = source_file_hash(path) if builtin else content_hash(path)
+        builtin = path and os.path.abspath(path) == deck_source_path(name)
+        deck_hash = source_file_hash(path) if builtin else content_hash(path)
+    else:
+        deck_hash = f"sha256:{deck_sha256}" if deck_sha256 is not None else None
     block: dict[str, Any] = {
         "name": name,
         "content_hash": deck_hash,
         "released": is_deck_hash_released(name, deck_hash),
     }
     if resolve_deck_options:
-        options, explicit = _resolved_deck_options(name, deck_options)
+        options, explicit = _resolved_deck_options(name, deck_options, parasitics)
         if options:
             block["options"] = options
             block["options_explicit"] = explicit
@@ -844,7 +819,7 @@ def deck_identity(name: str) -> dict[str, Any]:
     ``provenance.deck.content_hash`` is the identity that actually pins a
     run's rule set, but obtaining it used to require *running a check* (and
     therefore having some layout handy to run it against). This is the same
-    block a report carries for ``name``, computed by :func:`_deck_block`.
+    block a report carries for ``name``, computed by :func:`deck_block`.
 
     Raises :class:`UnknownProvenanceDeckError` for an unregistered name.
     """
@@ -855,8 +830,8 @@ def deck_identity(name: str) -> dict[str, Any]:
         raise UnknownProvenanceDeckError(
             f"unknown deck '{name}' (available: {', '.join(known)})"
         )
-    block = _deck_block(name, deck_source_path(name))
-    if block is None:  # unreachable: _deck_block is None only for name=None
+    block = deck_block(name, deck_source_path(name))
+    if block is None:  # unreachable: deck_block is None only for name=None
         raise UnknownProvenanceDeckError(f"unknown deck '{name}'")
     return block
 
@@ -874,20 +849,17 @@ def build_provenance(
     klayout_version_override: str | None = None,
     klayout_version_override_active: bool = False,
     deck_path_envelope: Mapping[str, Any] | None = None,
+    deck_sha256: str | None | EllipsisType = ...,
+    parasitics: bool = False,
 ) -> dict[str, Any]:
     """Build the shared ``provenance`` envelope block.
 
-    ``deck_name``/``deck_path`` identify the rule (or model) deck a run used
-    and the file whose content is hashed to pin it; pass both ``None`` when no
-    deck was involved. ``pdk`` is a :func:`klayout_tools.pdk.find_pdk`-style
-    dict (``variant``/``resolved_via``/``version``), or ``None`` when the run
-    resolved no PDK. ``input_path`` is the single input artifact a verb ran
-    against; when given, its content hash is recorded as ``provenance.input``
-    (``{content_hash, role}``, mirroring ``deck``) so a stale committed
-    report is a one-line diff against a freshly computed hash. Pass ``None``
-    (the default) only when the verb genuinely has no single input stream to
-    pin. A verb that pins its input under a *verb-specific* key of its own is
-    **not** such a case: ``klt lvs`` carries
+    ``deck_name`` and ``deck_path`` identify the rule or model deck. Omit
+    ``deck_sha256`` to hash it now, or supply the captured digest (including
+    ``None``). ``pdk`` is a ``find_pdk`` result or ``None``. ``input_path``
+    designates the artifact in ``provenance.input``. Pass ``None``
+    only when the verb has no single input stream. A verb that pins its
+    input under a *verb-specific* key still has one: ``klt lvs`` carries
     ``environment.layout_sha256``/``reference_sha256`` and was originally
     (issue #331) left with ``input: null`` on exactly that reasoning, but
     ``klt signoff --manifest``'s staleness gate reads
@@ -914,25 +886,23 @@ def build_provenance(
     a role outside :data:`INPUT_ROLES` -- a silently-unknown role would
     disable the cross-check for that verb instead of failing loudly.
     ``deck_options`` (issue #595) is recorded onto ``provenance.deck.options``
-    via :func:`_deck_block`; ``resolve_deck_options`` (issue #2394) additionally
+    via :func:`deck_block`; ``resolve_deck_options`` (issue #2394) additionally
     fills in the options the deck resolved *by default* and records which of
     the resulting values the caller actually pinned
     (``options_explicit``/``options_hash``) -- see that function's docstring
     for both. ``klt_version``/``klayout_version`` are read at call time.
 
     ``deck_path_envelope`` (issue #3785, opt-in) adds ``provenance.deck.path``
-    -- see :func:`_deck_block`.
+    -- see :func:`deck_block`.
 
     ``include_klayout_version_mismatch`` (issue #1490, opt-in and ``False``
     by default) adds ``provenance.klayout_version_mismatch``: ``True`` when
     the resolved ``klayout_version`` differs from
     :func:`klayout_tools.build_identity.klayout_version_expected` (the
     version this ``klayout-tools`` build/commit was tested against), else
-    ``False``. Passed by ``klt drc``/``klt lvs`` only -- see
-    ``docs/design/klayout-engine-version-pin.md`` for why those two verbs and
-    not every ``build_provenance`` caller. A ``True`` result also prints a
-    one-line warning to stderr (:func:`_warn_klayout_version_mismatch`) so a
-    caller sees the drift even without inspecting the JSON.
+    ``False``. DRC, LVS and in-process extraction opt in. A mismatch also
+    emits a stderr warning. See ``docs/design/klayout-engine-version-pin.md``
+    for the scope and :func:`_warn_klayout_version_mismatch` for the remedy.
     ``klayout_version_override`` (+ ``..._active``, issue #5660) repopulates
     ``klayout_version`` from the binary that ran the deck (``--engine klayout``
     sites); the wheel's version moves to ``klayout_module_version``.
@@ -942,37 +912,34 @@ def build_provenance(
             f"unknown provenance input role {input_role!r} "
             f"(expected one of {', '.join(sorted(INPUT_ROLES))})"
         )
-    actual_klayout_version = _klayout_version()
+    actual_klayout_version = klayout_version()
     if klayout_version_override_active:
         actual_klayout_version = klayout_version_override
-    git_commit, reinstall_spec = _klt_build_handle()
+    git_commit, reinstall_spec = klt_build_handle()
     block: dict[str, Any] = {
-        "klt_version": _klt_version(),
+        "klt_version": klt_version(),
         # Additive (issue #4412): the handle that re-obtains the build a
         # dev-build `klt_version` (never published to an index) names.
         "klt_git_commit": git_commit,
         "klt_reinstall_spec": reinstall_spec,
         "klayout_version": actual_klayout_version,
         "pdk": _pdk_block(pdk, deck_path),
-        "deck": _deck_block(
+        "deck": deck_block(
             deck_name,
             deck_path,
             deck_options,
             resolve_deck_options,
             deck_path_envelope,
+            deck_sha256=deck_sha256,
+            parasitics=parasitics,
         ),
         "input": _input_block(input_path, input_role),
     }
     if include_klayout_version_mismatch:
-        # Build-time-recorded only -- deliberately *not* the live-checkout
-        # `git` fallback of `build_identity.klayout_version_expected()`
-        # (issue #1490): it is fine as a one-shot cost for `klt version`,
-        # but every `klt drc`/`klt lvs` report would gain a subprocess call
-        # on a dev/editable install -- and no `uv tool install ... @<sha>`
-        # install (the case this field exists for) is ever editable. With
-        # no build-time record the field reports `False`, matching
-        # `_klayout_version_mismatch`'s "unresolvable renders as False" rule.
-        expected_klayout_version = build_identity._recorded_klayout_version_expected()
+        # Report generation uses the build-time record. The checkout fallback
+        # spawns git, which is appropriate for an explicit `klt version` call.
+        # Editable installs without a record cannot confirm a mismatch.
+        expected_klayout_version = build_identity.recorded_klayout_version_expected()
         mismatch = _klayout_version_mismatch(
             actual_klayout_version, expected_klayout_version
         )
@@ -987,5 +954,5 @@ def build_provenance(
                 reinstall_spec,
             )
     if klayout_version_override_active:
-        block["klayout_module_version"] = _klayout_version()
+        block["klayout_module_version"] = klayout_version()
     return block

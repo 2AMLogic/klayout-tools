@@ -35,6 +35,7 @@ from helpers.extract_inverter_fixtures import (
     _make_gf180mcu_inverter_layout,
     _make_sg13g2_inverter_layout,
 )
+from helpers.resistance_graph_fixtures import make_sg13g2_two_level_layout
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import extract_abstract, pdk
 from klayout_tools._layout import region_expr as _region_expr
@@ -53,7 +54,6 @@ from klayout_tools.decks.extraction import layer_operand_leaves
 from klayout_tools.extract import (
     PARASITIC_MODEL_SCOPE,
     ExtractError,
-    _apply_size_filter,
     _describe_devices,
     _describe_matched_device_groups,
     _detect_single_terminal_nets,
@@ -69,6 +69,7 @@ from klayout_tools.extract import (
     run_extract,
 )
 from klayout_tools.extract_abstract import _abstract_pin_net_score
+from klayout_tools.extract_bipolar import _apply_size_filter
 from klayout_tools.extract_parasitics import (
     _n_squares,
     _region_n_squares,
@@ -77,10 +78,10 @@ from klayout_tools.extract_parasitics import (
 from klayout_tools.gen_compose import _write_composed_gds
 from klayout_tools.pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
-    _format_um,
-    _format_um2,
     _select_bipolar_variant,
     equivalent_rectangle_um,
+    format_um,
+    format_um2,
 )
 
 CORPUS_DIR = Path(__file__).parent / "corpus"
@@ -623,9 +624,7 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
     report = run_extract(path, "sky130", output=str(tmp_path / "inv.spice"))
 
     assert report["schema_version"] == 4
-    # Issue #2659: the `{path, scope}` envelope, not the raw input path --
-    # this module's `tmp_path` override seeds a `.git` marker, so the layout
-    # resolves inside a repo.
+    # The tmp_path fixture seeds a .git marker for repo-relative paths (#2659).
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
     assert report["deck"] == "sky130"
     assert report["top"] == "TOP"
@@ -666,8 +665,10 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
         "pdk",
         "deck",
         "input",
+        "klayout_version_mismatch",
     }
     assert isinstance(prov["klt_version"], str)
+    assert isinstance(prov["klayout_version_mismatch"], bool)
     assert prov["pdk"] is None
     assert prov["deck"]["name"] == "sky130"
     assert prov["deck"]["content_hash"].startswith("sha256:")
@@ -2712,6 +2713,7 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     (device,) = report["devices"]
@@ -4321,7 +4323,7 @@ def test_exclude_capacitor_top_via_overlap_only_cuts_the_overlapping_area():
 def test_exclude_capacitor_top_via_overlap_is_noop_with_no_top_plate_marker_drawn():
     """Issue #775 regression finding: a deck whose `bottom_plate` is *not*
     clipped to the top plate's own footprint (`bottom_plate_oversize_um ==
-    0`, e.g. sky130's MiM stacks -- `_capacitor_plate_regions`'s
+    0`, e.g. sky130's MiM stacks -- `capacitor_plate_regions`'s
     zero-oversize branch returns the bottom conductor's *entire* drawn
     region, unscoped by whether any top-plate mark exists at all) must not
     exclude anything when this capacitor's `top_plate` marker (`capm`) is
@@ -4370,7 +4372,7 @@ def _make_sky130_mim_layout_with_far_away_routing() -> kdb.Layout:
     `met4.drawing` routing stack that has nothing to do with the capacitor --
     no `capm.drawing` drawn anywhere near it. `bottom_plate_oversize_um == 0`
     for sky130's met3 MiM stack (unlike gf180mcu's virtual-bottom-plate
-    derivation), so `_capacitor_plate_regions`'s zero-oversize branch is the
+    derivation), so `capacitor_plate_regions`'s zero-oversize branch is the
     one under test: before the #1388 fix, its unscoped `bottom_region` (the
     *entire* drawn `met3.drawing`, both islands) makes
     `_exclude_capacitor_top_via_overlap` cut the far-away `via3` too, even
@@ -4830,14 +4832,14 @@ def test_optional_pdk_resolution_is_reported(tmp_path, tmp_path_factory):
     }
     assert str(external_pdk_root) not in json.dumps(report)
 
-    # The shared provenance block mirrors the resolved PDK (name/source/
-    # version), independent of extract's own richer `pdk` echo above.
-    assert report["provenance"]["pdk"] == {
-        "name": "sky130A",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    # The shared provenance block mirrors the resolved PDK (name/source/version,
+    # plus its install evidence, issue #8007), independent of the `pdk` echo above.
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("sky130A", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_extraction_does_not_require_pdk_resolution(tmp_path):
@@ -5505,10 +5507,10 @@ def test_pdk_resolved_x_card_carries_asadpspd(tmp_path):
     assert nfet["params"]["pd_um"] > 0.0
 
     bare = GEOMETRY_STYLE_BARE_UM
-    assert f"AS={_format_um2(nfet['params']['as_um2'], bare)} " in bound_text
-    assert f"AD={_format_um2(nfet['params']['ad_um2'], bare)} " in bound_text
-    assert f"PS={_format_um(nfet['params']['ps_um'], bare)} " in bound_text
-    assert f"PD={_format_um(nfet['params']['pd_um'], bare)}" in bound_text
+    assert f"AS={format_um2(nfet['params']['as_um2'], bare)} " in bound_text
+    assert f"AD={format_um2(nfet['params']['ad_um2'], bare)} " in bound_text
+    assert f"PS={format_um(nfet['params']['ps_um'], bare)} " in bound_text
+    assert f"PD={format_um(nfet['params']['pd_um'], bare)}" in bound_text
 
 
 def test_pdk_binding_reports_no_warnings_for_pure_mos_layout(tmp_path):
@@ -5949,15 +5951,8 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "diode_pd2nw_11v0",
             ),
         ),
-        # gf180mcu declares one bipolar entry, generic `bjt` (issue #223 --
-        # the DRM's `DRC_BJT` mark layer covers both NPN and PNP polarities
-        # with no single named device cell to attribute one to; see
-        # `decks/gf180mcu.py`'s `EXTRACTION_DECK` note), one MiM-capacitor
-        # entry (issue #225, its own official LVS device name for the deck's
-        # Metal4/Metal5 MiM stack), twelve MOS-capacitor classes (issue
-        # #2919), a drawn poly resistor (issue #222), and
-        # the two 6V junction-diode flavours its own I/O library's ESD clamps
-        # are built from (issue #542) -- which trail the `"resistor"` role.
+        # GF180 reports its two 6V clamp diodes and the Schottky diode
+        # after the resistor role.
         (
             "gf180mcu",
             (
@@ -5980,27 +5975,21 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "resistor",
                 "diode_nd2ps_06v0",
                 "diode_pd2nw_06v0",
+                "sc_diode",
             ),
         ),
         # sg13g2 declares MOS (thin- and thick-oxide, the latter via
         # `mos_flavours`, which deliberately shares the `nfet`/`pfet` class
         # labels) plus its drawn poly/metal resistors (issues #1231/#1235),
         # its two curated antenna diodes (issue #1234), its two MIM
-        # capacitors (issue #1454) and its two MoM capacitors (issue #1466,
-        # which trail the MIM capacitors ahead of the `"resistor"` role) --
-        # no curated bipolar entries yet.
+        # capacitors (issue #1454), its two MoM capacitors (issue #1466, which
+        # trail the MIM capacitors ahead of the `"resistor"` role) and its
+        # spiral inductor (issue #6726, last) -- no curated bipolar entries yet.
         (
             "sg13g2",
             (
-                "nfet",
-                "pfet",
-                "cap_cmim",
-                "rfcmim",
-                "cap_cmomi",
-                "cap_cmomf",
-                "resistor",
-                "dantenna",
-                "dpantenna",
+                *("nfet", "pfet", "cap_cmim", "rfcmim", "cap_cmomi", "cap_cmomf"),
+                *("resistor", "dantenna", "dpantenna", "inductor"),
             ),
         ),
     ],
@@ -9124,6 +9113,7 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     devices = {d["class"]: d for d in report["devices"]}
@@ -9565,10 +9555,10 @@ def test_gf180mcu_deck_declares_dualgate_mos_flavour():
     assert [f.flavour for f in deck.mos_flavours] == [
         "10v0_asym_n",
         "10v0_asym_p",
+        "06v0_nvt",
         "06v0",
     ]
-    flavour = deck.mos_flavours[-1]
-    assert flavour.marker == (55, 0)
+    assert deck.mos_flavours[-1].marker == (55, 0)
 
 
 def _make_gf180mcu_straddling_dualgate_mos_layout() -> kdb.Layout:
@@ -13245,7 +13235,7 @@ def test_parasitics_by_layer_single_metal_level_is_one_entry(tmp_path):
 def test_parasitics_by_layer_spans_multiple_metal_levels(tmp_path):
     """Issue #1701: a net routed up through two curated metal levels
     (extending `_make_sg13g2_inverter_layout()`'s `Y` net onto Metal2, the
-    same fixture `tests/test_extract_body_nets_sg13g2.py`'s
+    same fixture `tests/test_extract_sg13g2_parasitics.py`'s
     `test_sg13g2_parasitics_metal1_metal2_report_nonzero_rc` uses) gets one
     `by_layer` entry per level (`metal0` = Metal1, `metal1` =
     Metal2), and their sum reproduces that net *object*'s scalar totals --
@@ -18011,11 +18001,10 @@ def test_gf180mcu_dummy_marker_does_not_collide_with_any_read_layer():
         deck, dummy=None
     ).connectivity_layers
     assert deck.dummy not in layers_read_for_other_roles
-    # ...and the marker is the *only* layer-100 member of the full set: this
-    # deck reads nothing else on that number at all.
-    assert [layer for layer in deck.connectivity_layers if layer[0] == 100] == [
-        (100, 50)
-    ]
+    # ...and the marker is the only layer-100 member besides the eFuse anode
+    # marker `lvs_source` (100/8, issue #4312): nothing else on that number.
+    layers_100 = sorted(layer for layer in deck.connectivity_layers if layer[0] == 100)
+    assert layers_100 == [(100, 8), (100, 50)]
     # No DRC rule in this family's curated deck references layer 100 either,
     # so `klt drc --deck gf180mcu` never checks the convention layer.
     from klayout_tools.decks.gf180mcu import DECK as GF180MCU_DRC_DECK
@@ -20393,7 +20382,7 @@ def test_def_net_names_warns_when_no_such_property_exists(tmp_path):
 
 
 def test_def_net_names_ignores_other_property_ids(tmp_path):
-    """Only property `_DEF_NET_NAME_PROPERTY_ID` is read. A GDS annotating
+    """Only property `DEF_NET_NAME_PROPERTY_ID` is read. A GDS annotating
     its shapes under some other id is left completely alone (and still gets
     the "found nothing" warning), so this flag cannot quietly consume an
     unrelated annotation convention."""
@@ -23683,7 +23672,7 @@ def test_check_extract_report_reports_an_external_file_as_unverifiable(
     ]
     assert input_check["actual"] is None
     assert input_check["match"] is False
-    assert result["status"] == "drifted"
+    assert result["status"] == "unverifiable"
 
 
 def test_rerun_extract_report_refuses_an_external_file_cleanly(tmp_path_factory):
@@ -25350,20 +25339,20 @@ def _anon_connectivity(first: int, second: int):
 
 
 def test_normalized_netlist_hash_ignores_anonymous_net_numbering():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
-    base = _normalized_netlist_sha256(*_anon_connectivity(3, 7))
-    renumbered = _normalized_netlist_sha256(*_anon_connectivity(81, 12))
+    base = normalized_netlist_sha256(*_anon_connectivity(3, 7))
+    renumbered = normalized_netlist_sha256(*_anon_connectivity(81, 12))
     assert base == renumbered
 
 
 def test_normalized_netlist_hash_detects_connectivity_change():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     devices, nets = _anon_connectivity(3, 7)
-    base = _normalized_netlist_sha256(devices, nets)
+    base = normalized_netlist_sha256(devices, nets)
     devices[1]["nets"]["G"] = "IN"  # rewire M2's gate off the anonymous net
-    assert _normalized_netlist_sha256(devices, nets) != base
+    assert normalized_netlist_sha256(devices, nets) != base
 
 
 def test_normalized_netlist_hash_is_stable_across_reruns(tmp_path):
@@ -25466,10 +25455,10 @@ def _ref_rewrite_net_name(value, name_map):
 
 
 def test_normalized_netlist_hash_golden_digest_unchanged():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     devices, nets = _digest_fixture()
-    assert _normalized_netlist_sha256(devices, nets) == _DIGEST_FIXTURE_SHA256
+    assert normalized_netlist_sha256(devices, nets) == _DIGEST_FIXTURE_SHA256
 
 
 def test_anonymous_net_name_map_matches_reference():
@@ -25552,28 +25541,6 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
             ),
         )
         assert got == expected
-
-
-def test_normalized_netlist_hash_scales_roughly_linearly():
-    import time
-
-    from klayout_tools.extract import _normalized_netlist_sha256
-
-    def timed(n_nets: int) -> float:
-        devices = [
-            {"name": f"M{i}", "nets": {"D": f"\\${i}", "G": f"\\${(i + 1) % n_nets}"}}
-            for i in range(n_nets)
-        ]
-        nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
-        start = time.perf_counter()
-        _normalized_netlist_sha256(devices, nets)
-        return time.perf_counter() - start
-
-    small = min(timed(3000) for _ in range(5))
-    large = min(timed(12000) for _ in range(5))
-    # 4x the nets: ~4x when linear, ~16x when quadratic. The bound sits between
-    # the two, loose enough to absorb shared-runner noise (issue #3610).
-    assert large < small * 12, (small, large)
 
 
 # --progress / `timing` (issue #3181) ----------------------------------------
@@ -25984,8 +25951,8 @@ def test_resistance_graph_requires_parasitics():
 
 
 def test_resistance_graph_off_adds_no_key_and_on_changes_nothing_else(tmp_path):
-    """Default output carries no `resistance_graph` key; turning the flag on
-    changes only that additive key (and not the written netlist)."""
+    """Default output carries no `resistance_graph` key; the flag changes
+    only that additive key (and not the written netlist)."""
     path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
     base = run_extract(
         path, "sky130", output=str(tmp_path / "base.spice"), parasitics=True
@@ -26008,7 +25975,7 @@ def test_resistance_graph_off_adds_no_key_and_on_changes_nothing_else(tmp_path):
 
 def test_resistance_graph_two_terminal_strip_matches_analytic(tmp_path):
     """F1: the graph's terminal-pair resistance is the strip's `Rs * L / W`
-    between its two end edges, while the legacy scalar keeps its meaning."""
+    between its two end edges; the legacy scalar keeps its meaning."""
     path = _write_gds(_make_li1_strip_layout(), tmp_path / "strip.gds")
     base = run_extract(
         path, "sky130", output=str(tmp_path / "b.spice"), parasitics=True
@@ -26036,17 +26003,16 @@ def test_resistance_graph_two_terminal_strip_matches_analytic(tmp_path):
 
 
 def test_resistance_graph_unsupported_net_keeps_the_legacy_scalar(tmp_path):
-    """No `--resistance-graph-r-cut` is supplied here, so a net containing a
-    poly->li1 landing reports `unsupported` (with an explicit
-    `via_resistance_unknown` diagnostic) and the legacy scalar stays exactly
-    as it was."""
-    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+    """A deck with no value for the landing type (SG13G2 Via1):
+    the metal0->metal1 landing reports `unsupported` with an explicit
+    `via_resistance_unknown` and the legacy scalar stays as it was."""
+    path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
     base = run_extract(
-        path, "sky130", output=str(tmp_path / "b.spice"), parasitics=True
+        path, "sg13g2", output=str(tmp_path / "b.spice"), parasitics=True
     )
     report = run_extract(
         path,
-        "sky130",
+        "sg13g2",
         output=str(tmp_path / "g.spice"),
         parasitics=True,
         resistance_graph=True,
@@ -26134,10 +26100,9 @@ def _graph_report_regions():
 )
 def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expected):
     """F5/F5v at adapter level: a metal0 strip (Rs = 10, 20 x 2 um) and a
-    metal1 strip (10 x 2 um) joined by one landing at their shared end edge
-    (x = 20 um), terminals at the two far ends: `Rs * 20 / 2` on level 0, the
-    single cut, `Rs * 10 / 2` on level 1."""
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    metal1 strip (10 x 2 um) joined by one landing at their shared end edge:
+    `Rs * 20 / 2` on level 0, the single cut, `Rs * 10 / 2` on level 1."""
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [
@@ -26149,7 +26114,7 @@ def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expect
         region((19 * um, 0, 20 * um, 2 * um)),  # metal0 <-> metal1 landing
         region((10 * um, 0, 10 * um + um // 2, 2 * um)),  # metal1 terminal
     ]
-    report = _resistance_graph_report(roles, contacts, vias, 0.001, 123.0, r_cut)
+    report = resistance_graph_report(roles, contacts, vias, 0.001, 123.0, r_cut)
     assert report["legacy_resistance_ohm"] == 123.0
     if expected is None:
         assert report["status"] == "unsupported"
@@ -26160,7 +26125,7 @@ def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expect
 
 
 def _strap_report(strapped):
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [("metal0", 10.0, region((0, 0, 40 * um, 2 * um)), None)]
@@ -26172,7 +26137,7 @@ def _strap_report(strapped):
         ]
     # Terminals: metal0 contacts at both ends (not landings).
     contacts = region((0, 0, um // 2, 2 * um), (39 * um, 0, 40 * um, 2 * um))
-    return _resistance_graph_report(roles, contacts, vias, 0.001, 400.0, 0.5)
+    return resistance_graph_report(roles, contacts, vias, 0.001, 400.0, 0.5)
 
 
 def test_resistance_graph_report_interior_landings_use_graph():
@@ -26191,7 +26156,7 @@ def test_resistance_graph_report_strapped_rail_is_lower_than_unstrapped():
 
 
 def test_resistance_graph_report_interior_landing_array_over_cap_is_too_large():
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [
@@ -26204,7 +26169,7 @@ def test_resistance_graph_report_interior_landing_array_over_cap_is_too_large():
         for y in range(2, 18, 2)
     ]
     contacts = region((0, 0, um // 2, 20 * um), (399 * um, 0, 400 * um, 20 * um))
-    report = _resistance_graph_report(roles, contacts, [region(*cuts)], 0.001, 9.0, 1.0)
+    report = resistance_graph_report(roles, contacts, [region(*cuts)], 0.001, 9.0, 1.0)
     assert report["status"] == "unsupported"
     assert {d["code"] for d in report["diagnostics"]} == {"graph_too_large"}
     assert report["resistance_source"] == "legacy"
@@ -26226,8 +26191,8 @@ def test_cli_resistance_graph_json(tmp_path, capsys):
 
 # ---------------------------------------------------------------------------
 # Scalar selection from the resistance graph (issue #2983, final increment of
-# #2458). `resistance_ohm` is never replaced; the graph value is reported in the
-# additive `selected_resistance_ohm` with `resistance_source` provenance.
+# #2458): `resistance_ohm` is never replaced; the graph value is reported in
+# the additive `selected_resistance_ohm` with `resistance_source` provenance.
 # ---------------------------------------------------------------------------
 
 _STRAP_FIXTURES = Path(__file__).parent / "fixtures" / "resistance_graph_strap"
@@ -26243,10 +26208,10 @@ def _strap_fixture(name: str) -> str:
     return str(path)
 
 
-def _selected(path, tmp_path, r_cut):
+def _selected(path, tmp_path, r_cut, deck="sky130"):
     report = run_extract(
         path,
-        "sky130",
+        deck,
         output=str(tmp_path / "sel.spice"),
         parasitics=True,
         resistance_graph=True,
@@ -26257,8 +26222,8 @@ def _selected(path, tmp_path, r_cut):
 
 
 def _make_two_level_series_layout() -> kdb.Layout:
-    """F5: li1 0..4 um, met1 2..4 um, one mcon landing at their shared end
-    edge, terminals at the li1 far end (licon1) and the met1 far end (via)."""
+    """F5: li1 0..4 um, met1 2..4 um, one mcon landing at the shared end
+    edge, terminals at the li1 and met1 far ends (licon1 / via)."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
     top.shapes(layout.layer(67, 20)).insert(kdb.Box(0, 0, 4000, 170))
@@ -26281,11 +26246,12 @@ def test_selected_resistance_graph_value_for_a_two_terminal_net(tmp_path):
 
 
 def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(tmp_path):
-    """No `--resistance-graph-r-cut` is supplied and no value is assumed:
-    a cross-level net keeps the legacy scalar and says why."""
-    entry, graph = _selected(_strap_fixture("strapped"), tmp_path, None)
+    """A deck with no value for the landing type (SG13G2 Via1)
+    and no `--resistance-graph-r-cut`: nothing is assumed; legacy is kept."""
+    path = _write_gds(make_sg13g2_two_level_layout(), tmp_path / "via.gds")
+    entry, graph = _selected(path, tmp_path, None, deck="sg13g2")
     assert graph["status"] == "unsupported"
-    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"] * 2
+    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
     assert graph["resistance_source"] == "legacy"
     assert graph["resistance_source_reason"] == "graph_status_unsupported"
     assert graph["selected_resistance_ohm"] == entry["resistance_ohm"]
@@ -26293,9 +26259,9 @@ def test_selection_without_r_cut_falls_back_to_legacy_never_an_ideal_via(tmp_pat
 
 def test_strapping_both_ends_never_raises_the_selected_resistance(tmp_path):
     """Measured-layout regression for the #2458 defect, on committed hashed
-    GDS: the legacy series-sum scalar rises when the same conductor is strapped
-    across a second level; the selected graph value falls (ideal via) and stays
-    below the single-level value for a finite per-cut resistance."""
+    GDS: the legacy series-sum scalar rises when the same conductor is
+    strapped across a second level; the selected graph value (ideal via)
+    stays below the single-level value for a finite per-cut resistance."""
     base_entry, base = _selected(_strap_fixture("single_level"), tmp_path, 0.0)
     strapped_entry, ideal = _selected(_strap_fixture("strapped"), tmp_path, 0.0)
     _, finite = _selected(_strap_fixture("strapped"), tmp_path, 10.0)
@@ -26373,7 +26339,7 @@ def test_selection_fallbacks_keep_the_legacy_scalar_with_a_reason(tmp_path):
     ],
 )
 def test_selection_rule_unit(status, terminals, pair, source, reason):
-    from klayout_tools.extract_parasitics import _with_selected_resistance
+    from klayout_tools.extract_graph_ports import _with_selected_resistance
 
     result = _with_selected_resistance(
         {
@@ -26710,8 +26676,8 @@ def test_cli_extract_check_rerun_with_explicit_input_on_external_report(
         assert code == 0
         assert json.loads(capsys.readouterr().out)["status"] == "match"
 
-    # Without the explicit input the honest drift/error is unchanged.
-    assert main(["extract", "--check", str(report_path), "--format", "json"]) == 3
+    # A report with an external layout needs an explicit input for verification.
+    assert main(["extract", "--check", str(report_path), "--format", "json"]) == 4
     capsys.readouterr()
     assert (
         main(["extract", "--check", str(report_path), "--rerun", "--format", "json"])

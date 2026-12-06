@@ -9,6 +9,7 @@ post-hoc ``model_bin_range`` message and the non-fatal pre-run
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +17,14 @@ from . import sim_model_bins
 
 #: ``(instance, model, w_um, nf)`` as returned by the culprit search.
 Culprit = tuple[str, str, float, float]
+
+
+MODELNAME_ABORT_RE = re.compile(
+    r"(?:^Error:[ \t]*|^[ \t]*Error on line \d+ or its substitute:[ \t]*\n"
+    r"[ \t]*m\S*(?:[ \t]+[^\s=]+){5}[ \t]+[^\n]*\b[wl]=[^\n]+\n)"
+    r"could not find a valid modelname",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def _cause(culprit: Culprit) -> str:
@@ -58,20 +67,6 @@ def preflight_diagnostic(culprit: Culprit, ceiling_um: float) -> dict[str, Any]:
     }
 
 
-def preflight_for_path(
-    netlist_path: str,
-    find_culprit: Callable[[str], Culprit | None],
-    ceiling_um: float,
-) -> dict[str, Any] | None:
-    """Scan ``netlist_path``; the diagnostic, or ``None`` (never raises)."""
-    try:
-        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
-            culprit = find_culprit(handle.read())
-    except OSError:
-        return None
-    return None if culprit is None else preflight_diagnostic(culprit, ceiling_um)
-
-
 def bin_miss_diagnostic(miss: dict[str, Any]) -> dict[str, Any]:
     """Non-fatal ``model_bin_range_preflight`` entry from a library bin miss."""
     nb = miss["nearest_bin"]
@@ -107,9 +102,13 @@ def preflight_with_bins(
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
+    except (OSError, ValueError):
+        return None
+    try:
         miss = sim_model_bins.find_miss(text, sim_model_bins.parse_bins(models_lib))
     except Exception:  # advisory only
         miss = None
     if miss is not None:
         return bin_miss_diagnostic(miss)
-    return preflight_for_path(netlist_path, find_culprit, ceiling_um)
+    culprit = find_culprit(text)
+    return None if culprit is None else preflight_diagnostic(culprit, ceiling_um)

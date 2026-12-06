@@ -12,10 +12,9 @@ Deck data lives in per-PDK sibling modules (``sky130.py``, ``gf180mcu.py``);
 this module only aggregates them into a name -> deck registry.
 
 The domain dataclasses/exceptions themselves live in three sibling modules
-split out of this one (issue #1821), grouped by independent domain -- none
-of the three references either of the others, except that ``extraction.py``
-reuses ``rules.py``'s :class:`RuleProvenance` for its own devices'
-provenance fields:
+split out of this one (issue #1821), grouped by independent domain -- none of
+the three references either of the others, except that ``extraction.py`` reuses
+``rules.py``'s :class:`RuleProvenance` for its own devices' provenance fields:
 
 - :mod:`klayout_tools.decks.rules` -- the DRC rule domain
   (:class:`DerivedLayer`, :class:`RuleProvenance`, :class:`DrcRule`,
@@ -23,10 +22,9 @@ provenance fields:
 - :mod:`klayout_tools.decks.extraction` -- the extraction device domain
   (:class:`ResistorDevice`, :class:`ResistorFlavour`, :class:`MOSFlavour`,
   :class:`ExtractionDeck`, :class:`BipolarDevice`, :class:`TerminalRelation`,
-  :class:`CapacitorDevice`,
-  :class:`CapacitorFlavour`, :class:`MomCapacitorDevice`,
-  :class:`DiodeDevice`, :class:`LayerExpr`, :class:`SizeFilter`,
-  :class:`InvalidLabelLayerError`).
+  :class:`CapacitorDevice`, :class:`CapacitorFlavour`,
+  :class:`MomCapacitorDevice`, :class:`DiodeDevice`, :class:`InductorDevice`,
+  :class:`LayerExpr`, :class:`SizeFilter`, :class:`InvalidLabelLayerError`).
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
   :class:`UnknownExtractionDeckError`, :class:`InvalidDeckOptionError`).
@@ -63,6 +61,7 @@ from .extraction import (
     UnmodelledDeviceFamily,
     UnsupportedDeviceMarker,
 )
+from .extraction_inductor import InductorDevice
 from .finfet import FinFETExtractionDeck, FinFETFlavour, FinFETPassiveCapacitor
 from .parasitics import (
     HIGH_CORNER,
@@ -102,6 +101,7 @@ __all__ = [
     "FinFETFlavour",
     "FinFETPassiveCapacitor",
     "HIGH_CORNER",
+    "InductorDevice",
     "InvalidDeckOptionError",
     "InvalidLabelLayerError",
     "LayerExpr",
@@ -476,24 +476,24 @@ def get_extraction_deck(
 
 
 def resolve_deck_option_values(
-    name: str, deck_options: Mapping[str, str] | None = None
+    name: str,
+    deck_options: Mapping[str, str] | None = None,
+    *,
+    parasitics: bool = False,
 ) -> dict[str, str]:
-    """The **fully resolved** deck-option mapping for deck ``name`` under
-    ``deck_options`` -- every caller-selectable option key the deck declares,
-    including the ones ``deck_options`` never mentions, mapped to the value
-    actually wired for this call (issue #2394).
+    """Return the selected device options, including their defaults.
 
-    Exactly :attr:`ExtractionDeck.resolved_option_values` read off the deck
-    :func:`get_extraction_deck` resolves for the same arguments, so it can
-    never drift from what the run itself extracted with. ``{}`` for a deck
-    that declares no ``flavour_option`` at all.
-
-    Raises the same :class:`UnknownExtractionDeckError`/
-    :class:`InvalidDeckOptionError` :func:`get_extraction_deck` raises -- a
-    caller recording provenance *after* a successful run (``_provenance.py``)
-    has already passed that validation, so neither can fire there; a caller
-    that has not should let them surface rather than record a guess.
+    RC extraction also records its interconnect corner. Other uses of the
+    extraction deck retain their device-only option set. Validation errors
+    from device selection propagate to the caller.
     """
+    if parasitics:
+        from .parasitics import device_deck_options, parasitic_corner
+
+        device = get_extraction_deck(name, device_deck_options(deck_options))
+        return device.resolved_option_values | {
+            "parasitic_corner": parasitic_corner(name, deck_options)
+        }
     return get_extraction_deck(name, deck_options).resolved_option_values
 
 
