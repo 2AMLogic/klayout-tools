@@ -204,6 +204,28 @@ def _disagreement(group_label: str, markers: list[str | None]) -> str:
     return f"{group_label}: devices disagree on params.voltage_flavor ({names})"
 
 
+def _undrawable_flavor_warnings(
+    group_label: str,
+    models: list[str | None],
+    table: Mapping[str | None, str | None],
+) -> list[str]:
+    """Disclose every known model flavour in ``models`` the family has no
+    marker for (sky130's read-only ``hvt``, #9058).
+
+    :func:`_voltage_markers` folds such a flavour into ``None`` together with
+    the ordinary model -- both are drawn unmarked -- but only the ordinary
+    model is unmarked by design. A flavour that is a key of ``table`` and maps
+    to ``None`` leaves a layout that disagrees with the netlist's device
+    flavour, so each one is named. An unrecognised flavour is not a key and
+    supplies no evidence, so it still says nothing."""
+    return [
+        f"{group_label}: the MOS model flavour '{model}' has no marker the "
+        "generator can draw; no params.voltage_flavor is derived from it"
+        for model in models
+        if model is not None and model in table and table[model] is None
+    ]
+
+
 def apply_mos_voltage_flavor(
     group: dict[str, Any],
     params: dict[str, Any],
@@ -227,7 +249,8 @@ def apply_mos_voltage_flavor(
     group whose devices want different markers (the first device's is used,
     as for a mixed MOS class). Derives nothing for a device the digest carries
     no ``model_flavour`` for (a plain-element netlist, a legacy digest), for an
-    ordinary model, for a model flavour the family has no marker for, for a
+    ordinary model, for a model flavour the family has no marker for (sky130's
+    ``hvt``; unlike the ordinary model it is named in a warning, #9058), for a
     generator without a ``voltage_flavor`` param, or off sky130.
     """
     if group["generator"] not in _MOS_FLAVOR_GENERATORS:
@@ -256,6 +279,7 @@ def apply_mos_voltage_flavor(
             f"{group_label}: derived params.voltage_flavor='{first}' "
             "from the declared MOS model flavour"
         )
+    warnings += _undrawable_flavor_warnings(group_label, models, table)
     if len(markers) > 1:
         using = f"'{first}'" if first is not None else "none"
         warnings.append(f"{_disagreement(group_label, markers)}. Using {using}")

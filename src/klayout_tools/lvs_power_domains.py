@@ -50,6 +50,7 @@ from .lvs_base import (
     RULE_POWER_MERGED_DOMAINS,
     LvsError,
 )
+from .lvs_power_pins import _describe_pin_carriers
 from .socket_check import classify_pin_by_name
 
 
@@ -261,17 +262,27 @@ def domain_matches(domain: PowerDomain, row: dict[str, Any]) -> bool:
     return domain.cell is None or _glob_matches(row["cell"], domain.cell)
 
 
-def _same_as_net(where: str, anchor: tuple[str, str], nets: set[str | None]) -> str:
-    """The one net an anchor's rows reach, or why they name none; ``where``
-    is the request path of the entry's ``net.same_as``."""
-    named = f"instance {anchor[0]!r} pin {anchor[1]!r}"
+def _same_as_net(
+    where: str, anchor: tuple[str, str], rows: Sequence[dict[str, Any]]
+) -> str:
+    """The one net an anchor's rows reach, or why they name none -- naming the
+    checked `rows` that carry its pin; `where` is the request path of the
+    entry's `net.same_as`."""
+    instance, pin = anchor
+    named = f"instance {instance!r} pin {pin!r}"
+    nets = {
+        None if row["net"] is None else row["net"].upper()
+        for row in rows
+        if row["pin"] == pin and row["instance"].upper() == instance
+    }
     if not nets:
         raise LvsError(
             f"{where} names {named}, which no checked layout-side instance "
             "carries as a power/ground pin: the pin is outside this run's "
             "power/ground pin universe or is a well/substrate-layer pin in "
             "excluded_pins, or the instance name is misspelt -- names are "
-            "matched case-insensitively, and klt extract's X cards list them"
+            "matched case-insensitively and are those of this run's extracted "
+            f"layout netlist; {_describe_pin_carriers(rows, pin)}"
         )
     if len(nets) > 1:
         raise LvsError(
@@ -309,22 +320,8 @@ def resolve_power_domains(
         if domain.same_as is None:
             resolved.append(domain)
             continue
-        instance, pin = domain.same_as
-        nets = {
-            None if row["net"] is None else row["net"].upper()
-            for row in rows
-            if row["pin"] == pin and row["instance"].upper() == instance
-        }
-        resolved.append(
-            replace(
-                domain,
-                net=_same_as_net(
-                    f"options.power_connectivity.domains[{domain.index}].net.same_as",
-                    domain.same_as,
-                    nets,
-                ),
-            )
-        )
+        where = f"options.power_connectivity.domains[{domain.index}].net.same_as"
+        resolved.append(replace(domain, net=_same_as_net(where, domain.same_as, rows)))
     return resolved
 
 

@@ -337,8 +337,41 @@ def test_an_unresolvable_same_as_anchor_is_an_error_naming_the_entry(
         LvsError, match=r"domains\[0\]\.net\.same_as names instance 'X9'"
     ) as refused:
         run_lvs(_two_domain_request(tmp_path, fake_klayout, power_connectivity=value))
-    assert "which no checked layout-side instance carries" in str(refused.value)
+    message = str(refused.value)
+    assert "which no checked layout-side instance carries" in message
+    assert "carry pin 'VPWR'" in message
+    assert "'X1', 'X2'" in message, "the runset's own extracted instance names"
+    assert "this run's extracted layout netlist" in message
+    assert "klt extract" not in message
     assert "cmd" in fake_klayout, "the anchor is read off the netlist it wrote"
+
+
+def test_a_same_as_anchor_on_a_pin_no_extracted_instance_carries_says_so(
+    tmp_path, fake_klayout
+):
+    """A pin nothing carries has no instances to offer: the refusal says that,
+    on the runset's extracted netlist as on the ``klayout`` engine's rows
+    (#9056)."""
+    value = {
+        "domains": [
+            {
+                "pin": "VPWR",
+                "instances": "X1",
+                "net": {"same_as": {"instance": "X2", "pin": "VOTHER"}},
+            }
+        ]
+    }
+    with pytest.raises(
+        LvsError, match=re.escape("names instance 'X2' pin 'VOTHER'")
+    ) as refused:
+        run_lvs(_two_domain_request(tmp_path, fake_klayout, power_connectivity=value))
+    message = str(refused.value)
+    assert "which no checked layout-side instance carries" in message
+    assert message.endswith(
+        "no checked layout-side instance in this run carries pin 'VOTHER'"
+    )
+    assert "'X1'" not in message, "nothing carries the pin, so none is named"
+    assert "klt extract" not in message
 
 
 def test_domains_echo_verbatim_and_replay_under_rerun(tmp_path, fake_klayout):
