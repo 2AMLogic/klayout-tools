@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
     from .decks.extraction import ExtractionDeck
     from .lvs import _ConstantNetBinding
+    from .lvs_derived_anchors import _DerivedAnchors
     from .lvs_pin_anchors import _TopLevelPinAnchor
     from .lvs_reference_stage import _ReferenceStage
     from .lvs_run_options import _LvsRunOptions
@@ -40,6 +41,7 @@ class _CompareResult:
     anchored_pins: list[_TopLevelPinAnchor] = field(default_factory=list)
     constant_bindings: list[_ConstantNetBinding] = field(default_factory=list)
     passive_pairing: dict[str, Any] | None = None
+    derived_anchors: _DerivedAnchors | None = None
 
 
 class _ComparerSetup(NamedTuple):
@@ -55,6 +57,7 @@ class _ComparerSetup(NamedTuple):
     constant_warnings: list[dict[str, Any]]
     anchored_pins: list[_TopLevelPinAnchor]
     anchor_warnings: list[dict[str, Any]]
+    derived: _DerivedAnchors | None = None
 
 
 def _setup_comparer(
@@ -63,12 +66,14 @@ def _setup_comparer(
     reference_circuit: kdb.Circuit,
     *,
     anchor_top_level_pins: bool,
+    derive_net_anchors: bool = False,
 ) -> _ComparerSetup:
     """Build one pass's fresh ``NetlistComparer`` and apply the request's
     explicit pairings to it in the one order every pass of the ``klayout``
     engine's compare shares (issue #8811): the top circuits, then the
     ``hints.same_nets``/``equivalent_pins`` declarations, then the
-    ``hints.constant_nets`` bindings, then the top-level pin anchors.
+    ``hints.constant_nets`` bindings, then the top-level pin anchors, then
+    the connectivity-derived anchors (issue #9146).
 
     That order is a precedence rule, not a list of independent steps: a
     hand-written ``hints.same_nets`` pair is the authority on the nets it
@@ -85,6 +90,7 @@ def _setup_comparer(
     import klayout.db as kdb
 
     from . import lvs
+    from .lvs_derived_anchors import apply_derived_net_anchors
 
     logger = lvs._make_compare_logger(layout_circuit, reference_circuit)
     comparer = kdb.NetlistComparer(logger)
@@ -127,6 +133,21 @@ def _setup_comparer(
             *lvs._constant_binding_pairs(constant_bindings),
         ],
     )
+    derived = (
+        apply_derived_net_anchors(
+            comparer,
+            layout_circuit,
+            reference_circuit,
+            hints=hints,
+            occupied=[
+                *same_nets_hints,
+                *lvs._constant_binding_pairs(constant_bindings),
+                *[(pin.layout_net, pin.reference_net) for pin in anchored_pins],
+            ],
+        )
+        if derive_net_anchors
+        else None
+    )
     return _ComparerSetup(
         comparer,
         logger,
@@ -136,6 +157,7 @@ def _setup_comparer(
         constant_warnings,
         anchored_pins,
         anchor_warnings,
+        derived,
     )
 
 
@@ -154,6 +176,7 @@ def _run_klayout_compare(
 ) -> _CompareResult:
     """Apply the request hooks, compare the circuits and classify mismatches."""
     from . import lvs
+    from .lvs_derived_anchors import derived_anchor_warnings
     from .lvs_passive_pairing import curated_pairing
 
     tolerance_warnings: list[dict[str, Any]] = []
@@ -254,11 +277,13 @@ def _run_klayout_compare(
         constant_warnings,
         anchored_pins,
         anchor_warnings,
+        derived,
     ) = _setup_comparer(
         request.get("hints") or {},
         layout_circuit,
         reference_circuit,
         anchor_top_level_pins=reference.anchor_top_level_pins,
+        derive_net_anchors=opts.derive_net_anchors,
     )
 
     # `logger` is already bound to the comparer by `_setup_comparer` above,
@@ -307,11 +332,13 @@ def _run_klayout_compare(
                 constant_warnings,
                 anchored_pins,
                 anchor_warnings,
+                derived,
             ) = _setup_comparer(
                 request.get("hints") or {},
                 layout_circuit,
                 reference_circuit,
                 anchor_top_level_pins=reference.anchor_top_level_pins,
+                derive_net_anchors=opts.derive_net_anchors,
             )
             compare_result, compare_timeout = lvs._guarded_compare(
                 comparer,
@@ -335,6 +362,7 @@ def _run_klayout_compare(
         constant_warnings,
         anchored_pins,
         anchor_warnings,
+        derived,
     ) = lvs._retry_with_neutral_family_names(
         request,
         layout_circuit,
@@ -350,9 +378,11 @@ def _run_klayout_compare(
             constant_warnings,
             anchored_pins,
             anchor_warnings,
+            derived,
         ),
         first_pass_timeout=compare_timeout,
         anchor_top_level_pins=reference.anchor_top_level_pins,
+        derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
         compare_context=compare_context,
     )
@@ -367,6 +397,7 @@ def _run_klayout_compare(
             for anchor in anchored_pins
         ],
         constant_bindings=constant_bindings,
+        derived_pairs=None if derived is None else derived.pairs,
         excluded_parameters=excluded_parameters,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
@@ -446,7 +477,7 @@ def _run_klayout_compare(
         compare_parameter_warnings=compare_parameter_warnings,
         ignore_mos_bulk_warnings=ignore_mos_bulk_warnings,
         geometry_warnings=geometry_warnings,
-        anchor_warnings=anchor_warnings,
+        anchor_warnings=[*anchor_warnings, *derived_anchor_warnings(derived)],
         constant_warnings=constant_warnings,
         device_parameter_coverage=device_parameter_coverage,
         equivalent_pins_applied=equivalent_pins_applied,
@@ -454,4 +485,5 @@ def _run_klayout_compare(
         anchored_pins=anchored_pins,
         constant_bindings=constant_bindings,
         passive_pairing=passive_pairing,
+        derived_anchors=derived,
     )

@@ -3,8 +3,8 @@
 Split out of ``lvs.py`` (issue #1721) as a self-contained,
 mismatch-classification-and-tolerance subsystem -- net/device mismatch
 construction (:func:`_build_net_correspondence`, :func:`_make_compare_logger`,
-:func:`_mismatch`, :func:`_build_mismatches`), same-nets hint reconciliation
-(:class:`_SameNetsHintOutcomes`, :func:`_same_nets_hint_outcomes`), parameter
+:func:`_mismatch`, :func:`_build_mismatches`), same-nets assertion
+reconciliation in :mod:`klayout_tools.lvs_same_nets_rejections`, parameter
 mismatch + tolerance handling (:func:`_classify_param_mismatch`,
 :func:`_parse_parameter_tolerance`, :func:`_collect_tolerance_snaps`,
 :func:`_apply_tolerance_snaps`), and net-mismatch pooling/classification
@@ -31,7 +31,7 @@ these classification helpers for existing callers.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from typing import Any, NamedTuple
 
@@ -47,7 +47,6 @@ from .lvs_base import (
     CATEGORY_DEVICE_FLAVOUR_MISMATCH,
     CATEGORY_DEVICE_PROPERTY,
     CATEGORY_DEVICE_UNMATCHED,
-    CATEGORY_HINTS_REJECTED,
     CATEGORY_NET_MERGED,
     CATEGORY_NET_SPLIT,
     CATEGORY_NET_UNMATCHED,
@@ -62,7 +61,6 @@ from .lvs_mismatch_tolerance import (  # noqa: F401  (re-exported)
     _tolerance_disclosure,
 )
 from .lvs_net_identity import (
-    lookup,
     name_key,
     new_registry,
     pair,
@@ -825,9 +823,15 @@ def _build_mismatches(
     same_nets_hints: list[tuple[str, str]] | None = None,
     anchored_pins: Sequence[tuple[str, str, str]] | None = None,
     constant_bindings: Sequence[tuple[str, str, str]] | None = None,
+    derived_pairs: Sequence[tuple[str, str]] | None = None,
     excluded_parameters: ExcludedParameters | None = None,
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
+    from .lvs_same_nets_rejections import (
+        _same_nets_assertion_pairs,
+        _same_nets_hint_outcomes,
+        _same_nets_rejections,
+    )
 
     mismatches: list[dict[str, Any]] = []
 
@@ -848,7 +852,9 @@ def _build_mismatches(
     # declared on the caller's behalf rather than ones the request spelled out.
     hint_outcomes = _same_nets_hint_outcomes(
         logger,
-        _same_nets_assertion_pairs(same_nets_hints, anchored_pins, constant_bindings),
+        _same_nets_assertion_pairs(
+            same_nets_hints, anchored_pins, constant_bindings, derived_pairs
+        ),
     )
 
     # Issue #4296: interchangeable same-cell instances on dangling outputs.
@@ -1129,7 +1135,12 @@ def _build_mismatches(
     # dropped -- see `_same_nets_rejections`.
     mismatches.extend(
         _same_nets_rejections(
-            logger, hint_outcomes, same_nets_hints, anchored_pins, constant_bindings
+            logger,
+            hint_outcomes,
+            same_nets_hints,
+            anchored_pins,
+            constant_bindings,
+            derived_pairs,
         )
     )
 
@@ -1137,226 +1148,10 @@ def _build_mismatches(
     return mismatches
 
 
-def _same_nets_assertion_pairs(
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> list[tuple[str, str]]:
-    """Every ``(layout net, reference net)`` pair this run asserted with
-    ``same_nets(..., must_match=True)`` -- the request's own
-    ``hints.same_nets`` pairs (issue #499), the automatic top-level-pin
-    anchors (issue #2692) and the caller's ``hints.constant_nets`` bindings
-    (issue #3014), whose third element (the pin / constant name) is dropped
-    here."""
-    return [
-        (layout_name, reference_name)
-        for layout_name, reference_name, _ in _same_nets_assertions(
-            same_nets_hints, anchored_pins, constant_bindings
-        )
-    ]
-
-
-def _same_nets_assertions(
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> Iterator[tuple[str, str, dict[str, str] | None]]:
-    """:func:`_same_nets_assertion_pairs` with provenance kept: each pair
-    yielded as ``(layout net, reference net, details or None)``, where
-    ``details`` is ``{"anchored_top_level_pin": <pin>}`` for an automatic
-    anchor (issue #2692), ``{"declared_constant_net": <constant>}`` for a
-    ``hints.constant_nets`` binding (issue #3014; ``constant_bindings`` is
-    ``(constant, layout net, reference net)``), and ``None`` marks a pair the
-    request declared by hand."""
-    for layout_name, reference_name in same_nets_hints or ():
-        yield layout_name, reference_name, None
-    for layout_name, reference_name, pin_name in anchored_pins or ():
-        yield layout_name, reference_name, {"anchored_top_level_pin": pin_name}
-    for constant, layout_name, reference_name in constant_bindings or ():
-        yield layout_name, reference_name, {"declared_constant_net": constant}
-
-
-def _same_nets_rejection_description(
-    provenance: dict[str, str] | None, refused_after_pairing: bool
-) -> str:
-    """The ``hints.rejected`` description for one refused
-    ``same_nets(..., must_match=True)`` assertion.
-
-    Issue #1484 distinguishes the two ways an assertion is refused. A pair the
-    comparer associated and then flagged (a both-sided ``net_mismatch``) is
-    refused *because the two nets are not topologically identical* -- the real
-    difference is reported elsewhere in the same ``mismatches[]``, and no hint
-    can paper over it. Saying so is the difference between an actionable report
-    and a caller re-declaring the hint expecting a different answer.
-
-    Issue #2692 adds the second axis: whether the assertion was the request's
-    own ``hints.same_nets`` entry or an automatic top-level-pin anchor. An
-    anchor's refusal is not a malformed request -- it is the finding the
-    anchoring exists to produce (typically a permuted boundary bus) -- so it
-    names the pin and points at the option rather than at the hint.
-    """
-    if provenance is None:
-        if refused_after_pairing:
-            return (
-                "hints.same_nets declared this pairing, but the comparer "
-                "associated the two nets and found them not identical "
-                "topologically -- the underlying structural difference is "
-                "reported separately in this same mismatches[]; a "
-                "hints.same_nets entry cannot resolve it (see "
-                'docs/cli/lvs.md, "hints.rejected")'
-            )
-        return (
-            "hints.same_nets declared this pairing, but the comparer "
-            "did not confirm it as a topological match"
-        )
-    if "declared_constant_net" in provenance:
-        return (
-            f"hints.constant_nets declared this layout net as the node that "
-            f"carries the reference constant '{provenance['declared_constant_net']}'"
-            ", and the comparer did not confirm that pairing. The layout net "
-            "is wired differently from the reference constant (a swapped or "
-            "mis-tied constant is the ordinary cause) -- the underlying "
-            "structural difference is reported separately in this same "
-            'mismatches[] (see docs/cli/lvs.md, "hints.constant_nets")'
-        )
-    pin_name = provenance["anchored_top_level_pin"]
-    return (
-        f"top-level pin '{pin_name}' is declared on both sides, so "
-        "options.anchor_top_level_pins asserted that its layout net and its "
-        "reference net are the same node -- and the comparer did not confirm "
-        "that pairing. The two sides disagree about what this boundary pin is "
-        "wired to (a permuted bus on a black-box macro is the ordinary cause: "
-        "every bit wired straight through is topologically interchangeable "
-        "with its neighbours, so only the pin names can tell them apart). Set "
-        "options.anchor_top_level_pins: false to compare on topology alone "
-        '(see docs/cli/lvs.md, "Top-level pin anchoring")'
-    )
-
-
-def _same_nets_rejections(
-    logger: Any,
-    hint_outcomes: _SameNetsHintOutcomes,
-    same_nets_hints: Sequence[tuple[str, str]] | None,
-    anchored_pins: Sequence[tuple[str, str, str]] | None,
-    constant_bindings: Sequence[tuple[str, str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """One ``hints.rejected`` entry per ``same_nets(..., must_match=True)``
-    assertion the comparer did not confirm (issue #499 / #1484 / #2692).
-
-    Detected structurally (declared pair vs. the comparer's own pairing
-    events, both keyed by the top circuit's ``top_scope`` -- see
-    :func:`_same_nets_hint_outcomes`), never by parsing the comparer's own
-    ``log_entry`` text: that field's contract (``docs/cli/lvs.md``,
-    ``mismatches[].description``) requires a curated description, never raw
-    ``NetlistComparer`` log text.
-
-    An automatically anchored pin's refusal (issue #2692) carries
-    ``details.anchored_top_level_pin`` naming the pin, and a refused
-    ``hints.constant_nets`` binding (issue #3014) carries
-    ``details.declared_constant_net`` naming the constant, so a reader can
-    always tell either apart from a hand-written ``hints.same_nets`` refusal
-    (whose ``details`` stays ``null``, exactly as before this distinction
-    existed).
-    """
-
-    net_ids = getattr(logger, "net_ids", None)
-    top_scope = getattr(logger, "top_scope", None)
-    entries: list[dict[str, Any]] = []
-    for layout_name, reference_name, provenance in _same_nets_assertions(
-        same_nets_hints, anchored_pins, constant_bindings
-    ):
-        declared_pair = ((top_scope, layout_name), (top_scope, reference_name))
-        if declared_pair in hint_outcomes.confirmed:
-            continue
-        entries.append(
-            _mismatch(
-                CATEGORY_HINTS_REJECTED,
-                "error",
-                _same_nets_rejection_description(
-                    provenance, declared_pair in hint_outcomes.refused_after_pairing
-                ),
-                "both",
-                net={
-                    "layout": layout_name,
-                    "layout_id": lookup(
-                        net_ids,
-                        "layout",
-                        None if top_scope is None else (top_scope, layout_name),
-                    ),
-                    "reference": reference_name,
-                    "reference_id": lookup(
-                        net_ids,
-                        "reference",
-                        None if top_scope is None else (top_scope, reference_name),
-                    ),
-                },
-                details=provenance,
-            )
-        )
-    return entries
-
-
 #: ``(compare scope, expanded net name)`` -- see ``_make_compare_logger``'s
 #: ``scope`` counter for why identity is keyed this way rather than by the
 #: net's circuit (which is not readable from a const reference).
 _NetKey = tuple[int, str]
-
-
-class _SameNetsHintOutcomes(NamedTuple):
-    """How the comparer answered each declared ``hints.same_nets`` assertion,
-    in :data:`_NetKey` pair terms (issue #499 / issue #1484).
-
-    ``confirmed`` -- the comparer paired the two nets cleanly
-    (``match_nets``/``match_ambiguous_nets``). The assertion was honored;
-    nothing is reported.
-
-    ``refused_after_pairing`` -- the comparer associated the declared pair but
-    reported it as a **both-sided** ``net_mismatch``. Empirically (KLayout
-    0.30.x) that is exactly the shape a *refused* ``same_nets(...,
-    must_match=True)`` assertion takes: ``NetlistComparer`` logs "Nets A vs. B
-    are paired explicitly, but are not identical topologically" and emits the
-    pair as a net mismatch. It is still a ``hints.rejected`` finding -- but the
-    same event *also* drives :func:`_classify_net_mismatches`'s ``topology``
-    "nets were paired despite a name/identity conflict" entry, so reporting
-    both would describe one comparer event twice and make declaring the hint
-    strictly worse than not declaring it (issue #1484). The narrower,
-    caller-attributed ``hints.rejected`` entry wins; the ``topology``
-    duplicate is suppressed.
-    """
-
-    confirmed: frozenset[tuple[_NetKey, _NetKey]]
-    refused_after_pairing: frozenset[tuple[_NetKey, _NetKey]]
-
-
-def _same_nets_hint_outcomes(
-    logger: Any,
-    same_nets_hints: list[tuple[str, str]] | None,
-) -> _SameNetsHintOutcomes:
-    """Classify each declared ``hints.same_nets`` pair -- see
-    :class:`_SameNetsHintOutcomes`.
-
-    Both buckets are empty when the top circuit pair was never compared
-    (``top_scope is None``), so every declared pair is then reported
-    ``hints.rejected`` with the generic description, exactly as before.
-    """
-    top_scope = getattr(logger, "top_scope", None)
-    declared = {
-        ((top_scope, layout_name), (top_scope, reference_name))
-        for layout_name, reference_name in same_nets_hints or ()
-    }
-    if top_scope is None or not declared:
-        return _SameNetsHintOutcomes(frozenset(), frozenset())
-    matched = set(getattr(logger, "matched_net_keys", None) or ())
-    flagged = {
-        (key_a, key_b)
-        for key_a, key_b in getattr(logger, "net_mismatch_keys", None) or ()
-        if key_a is not None and key_b is not None
-    }
-    confirmed = declared & matched
-    return _SameNetsHintOutcomes(
-        frozenset(confirmed),
-        frozenset((declared & flagged) - confirmed),
-    )
 
 
 class _DegradedParamPair(NamedTuple):
@@ -2003,7 +1798,8 @@ def _classify_net_mismatches(
     fake-logger unit tests, in which case nothing is ever "explained").
 
     ``hint_reported_pairs`` (issue #1484, from
-    :func:`_same_nets_hint_outcomes`) names the both-sided net-mismatch events
+    ``lvs_same_nets_rejections._same_nets_hint_outcomes``) names the
+    both-sided net-mismatch events
     already reported as ``hints.rejected`` by :func:`_build_mismatches`
     because the caller declared that exact pair via ``hints.same_nets``. A
     renamed pairing in that set is *not* also reported as a ``topology``
