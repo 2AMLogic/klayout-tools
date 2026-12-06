@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES
+from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES, assert_gen_drc_clean
 from helpers.pdk_install_fixtures import make_install
 from helpers.sky130_drc_landings import insert_licon_with_li1_landing
 from klayout_tools import gen, pdk
@@ -753,7 +753,7 @@ def test_phase2_generator_default_params_are_drc_clean(
     assert output.is_file()
 
     drc_report = run_drc(str(output), deck)
-    assert drc_report["status"] == "clean"
+    assert_gen_drc_clean(drc_report, deck, generator_name)
 
     # bbox_um and ports[] are populated (acceptance criterion #3).
     bbox = report["bbox_um"]
@@ -3575,7 +3575,7 @@ def test_res_array_rows_folded_is_drc_clean(tmp_path, both_pdk_root, deck):
     )
     assert output.is_file()
     drc_report = run_drc(str(output), deck)
-    assert drc_report["status"] == "clean", drc_report["violations"]
+    assert_gen_drc_clean(drc_report, deck, "res_array")
     assert report["device_count"] == 9
 
 
