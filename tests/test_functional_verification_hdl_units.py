@@ -11,6 +11,7 @@ from klayout_tools.functional_verification_base import FunctionalVerificationErr
 from klayout_tools.functional_verification_hdl_units import (
     _active_sources,
     _verilog_time_units,
+    direct_instance_names,
 )
 from test_functional_verification_verilog_top import (
     _edit,
@@ -428,3 +429,37 @@ def test_sdf_follows_the_target_despite_unrelated_nested_module(
         assert not (tmp_path / ".klt/functional-verification/build_icarus.log").exists()
     else:
         _assert_matching_ns_edge(tmp_path, str(request))
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("module tb; dut u_dut (.clk(c)); endmodule", ["u_dut"]),
+        ("module tb; dut #(.W(2)) u_dut (c, q); endmodule", ["u_dut"]),
+        ("module tb; dut u0 (), u1 (); endmodule", ["u0", "u1"]),
+        ("module tb; inv i0 (); dut u_dut (); endmodule", ["u_dut"]),
+        ("// dut nope ();\nmodule tb; dut u_dut (); endmodule", ["u_dut"]),
+        (
+            'module tb; dut u_dut (); initial $display("dut nope ()"); endmodule',
+            ["u_dut"],
+        ),
+        ("module tb; generate_clk g (); dut u_dut (); endmodule", ["u_dut"]),
+        ("module tb; if (P) begin : g dut u_dut (); end endmodule", []),
+        ("module tb; generate if (P) dut u_dut (); endgenerate endmodule", []),
+        ("module tb; dut u[3:0] (); endmodule", []),
+        ("module tb; dut u0 (), u1[0:0] (); endmodule", []),
+        (r"module tb; dut \always (), u1 (); endmodule", []),
+        ("module tb; dut u0 (); if (P) dut u1 (); endmodule", []),
+        ("module tb; for (genvar i=0; i<2; i++) dut u (); endmodule", []),
+        ("module tb; case (P) 0: dut u (); endcase endmodule", []),
+        ("module tb; initial if (P) begin f(); end dut dut (); endmodule", ["dut"]),
+        (r"module tb; dut \u.dut (); endmodule", []),
+        ("module tb; wrap u_dut (); endmodule", []),
+        ("module other; dut u_dut (); endmodule", []),
+    ],
+)
+def test_direct_instance_names_are_the_plain_module_items(text, expected):
+    """The Verilog bench's DUT lookup (issue #9111): instances of `dut` that
+    are plain module items of `tb`, never one under a generate region, an
+    instance array, another module, or another cell."""
+    assert direct_instance_names([text], "tb", "dut") == expected

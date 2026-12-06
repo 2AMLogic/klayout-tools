@@ -39,8 +39,8 @@ repair_power_stack` (#6909) repairs what it owns:
   carries its own V3 is **left** for M4-only moves -- repairing it needs
   via geometry this pass deliberately does not touch.
 * **Report, never force.** A target no candidate repairs safely is
-  counted in ``left`` and stays exactly what ``klt drc --deck asap7``
-  flags.
+  counted in ``left`` and stays exactly what the packaged ASAP7 deck
+  flags (``klt drc --engine klayout --deck-file``).
 
 Other PDK families skip this pass.
 """

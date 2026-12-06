@@ -1077,9 +1077,21 @@ the site came from an asserted region (lowest index when several boxes
 overlap it). A tap that physically sits inside a *drawn* well taps that well,
 not the substrate, so a substrate assertion (or complement) never claims
 another tie's well taps — an asserted `well_boxes` region reaching over a
-different net's drawn well cannot fabricate a merge (issue #5745). Which
-build graded a given report — and therefore whether it could see this
-attribution at all — is recorded in `provenance.klt_version`.
+different net's drawn well cannot fabricate a merge (issue #5745). An entry
+also carries `declared_net` — the net its `tie` declares in `ties[].net` —
+exactly when `net` is a different name (issue #9117): a tap of that tie
+physically landed on another net's rail, such as a substrate tap drawn on the
+other supply. That site is what welded the other net to the body, and it is
+the one site the list used to leave out, so with many correct taps and one
+wrong one `joins` named every innocent site and hid the fault. `declared_net`
+appears only on such mismatched entries; a tap on its own tie's net is
+reported exactly as before. When ties share tap layers, a tie declaring the
+reached net owns only the sites where it actually connects that electrical
+cluster to the same body. For example, a tie with `through` owns only sites
+connected through a qualifying cut. A passing tie whose net is absent from
+`nets[]` appears in body provenance and leaves the supply-short finding
+unchanged. Which build graded a given report — and therefore whether it could
+see this attribution at all — is recorded in `provenance.klt_version`.
 
 | PDK family (`--deck`) | Isolation layer | Evaluated when | Otherwise disclosed because |
 |---|---|---|---|

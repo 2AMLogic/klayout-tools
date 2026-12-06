@@ -372,7 +372,8 @@ including envelopes from older producers.
 
 A block that already has a self-checking Verilog testbench (`$display`
 PASS/FAIL, `$finish`) can run through the same verb — including gate-level
-with `options.sdf` — without a cocotb port. Give `testbench.verilog_top`
+with `options.sdf`, and from a seeded power-up state with
+`options.initial_state` — without a cocotb port. Give `testbench.verilog_top`
 (a module declared in `sources`) **instead of** `testbench.module`; giving
 both, or neither, is a request error (exit 1).
 
@@ -393,11 +394,11 @@ both, or neither, is a request error (exit 1).
 
 | Field | Meaning |
 |---|---|
-| `testbench.verilog_top` | Bench module name; becomes the `iverilog -s` root. `hdl_toplevel` stays the DUT module (used for the SDF port/instance preprocessing). |
+| `testbench.verilog_top` | Bench module name; becomes the `iverilog -s` root. `hdl_toplevel` stays the DUT module (used for the SDF port/instance preprocessing, and the module `options.initial_state` enumerates the state elements of). |
 | `testbench.pass_marker` | Optional substring that must appear in the transcript. |
 | `testbench.fail_marker` | Optional substring that must **not** appear in the transcript. |
-| `testbench.dut_instance` | Hierarchical path of the DUT inside the bench (e.g. `tb_and2.dut`). Required with `options.sdf` (it is the `$sdf_annotate` scope), rejected without it. |
-| `testbench.plusargs` | Optional array of non-empty strings, each starting with `+` (default `[]`); appended verbatim after the `.vvp` path (`vvp sim.vvp +bin=/abs/f ...`) so a bench can read them with `$value$plusargs` / `$test$plusargs`. One argv element per entry (no shell, so values may contain `=` or spaces). Entries are **not** path-rewritten: `vvp` runs with `cwd=<build dir>`, so file arguments must be absolute (or relative to the build dir). Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. The same field is also accepted on the cocotb path (see `testbench.plusargs` under "Request"). |
+| `testbench.dut_instance` | Hierarchical path of the DUT inside the bench (e.g. `tb_and2.dut`). Required with `options.sdf` (it is the `$sdf_annotate` scope). With `options.initial_state` it is the scope the power-up shim drives; without `options.sdf` it may be omitted, and the DUT is then the bench's single plain instance of `hdl_toplevel` — if the active source does not establish one directly addressable instance, give its elaborated path here (see "Gate-level power-up state"). Rejected with neither option. |
+| `testbench.plusargs` | Optional array of non-empty strings, each starting with `+` (default `[]`); appended verbatim after the `.vvp` path (`vvp sim.vvp +bin=/abs/f ...`) so a bench can read them with `$value$plusargs` / `$test$plusargs`. One argv element per entry (no shell, so values may contain `=` or spaces). Entries are **not** path-rewritten: `vvp` runs with `cwd=<build dir>`, so file arguments must be absolute (or relative to the build dir). Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. With `options.initial_state.mode: "random"`, the runner supplies `+klt_init_seed=<n>` for each seed. An entry named `klt_init_seed` (text after `+` up to the first `=`) then exits 1 on a run or under `--check`. With no initial state or with `mode: "x"`, the bench can use that name as an ordinary caller plusarg. The same field is also accepted on the cocotb path (see `testbench.plusargs` under "Request"). |
 
 `options.defines` and `options.build_args` apply to the `iverilog` build on
 this path exactly as on the cocotb path.
@@ -412,7 +413,8 @@ and no per-case result parsing.
 
 **Report.** Same envelope as the cocotb path, with one synthetic `tests`
 entry named after `verilog_top` (a failure carries
-`error_type: "VerilogBenchFailure"`). `environment.cocotb_version` is `null` and
+`error_type: "VerilogBenchFailure"`) — one per seed under
+`options.initial_state` (see below). `environment.cocotb_version` is `null` and
 `environment.results_xml` is the absent envelope (`{path: null, scope: "absent"}`); `environment.test_log`/`build_log`
 name the transcripts and `environment.sdf` is populated as on the cocotb path.
 A module that receives a delay needs a known HDL unit here. This path
@@ -427,10 +429,23 @@ the cocotb path, but a non-empty `request.parameters` is a request error here.
 The SDF diagnostic gate is unchanged: a partial annotation is still exit 1.
 No pass-through wrapper is generated, since the bench already nests the DUT.
 
+**`options.initial_state`** (issue #9111) runs here as on the cocotb path,
+with no cocotb port. In `random` mode the bench is built **once** and run
+once per seed, each run judged by the verdict rules above and tagged
+`initial_state_seed`: `tests` holds the seeds' entries in request order, the
+counts sum across seeds, a failing seed fails the run (exit 3), and
+`environment.initial_state` is populated as described under "Gate-level
+power-up state" — except that `runs[].results_xml` is the absent envelope,
+because this backend writes no JUnit. Each seed's transcript is its evidence
+(`test_<engine>_init_seed<n>.log` in the output directory);
+`environment.test_log` names the first run's, as on the cocotb path. The SDF
+gate reads every seed's transcript, so an annotation error in a later seed
+is still exit 1.
+
 **Not supported on this path** (each is a request error): `engine:
-"verilator"`, `options.coverage`, `options.initial_state`, `options.trace`,
-`options.random_seed`, `options.timescale` (put a `` `timescale `` in the
-sources), `request.parameters`, and `--mutations`.
+"verilator"`, `options.coverage`, `options.trace`, `options.random_seed`,
+`options.timescale` (put a `` `timescale `` in the sources),
+`request.parameters`, and `--mutations`.
 
 Worked example: `examples/functional-verification/verilog-tb/`
 (`request-rtl.json` and `request-sdf.json`).
@@ -681,6 +696,32 @@ instances renamed for annotation. Random mode runs all seeds against one
 annotated build. An actionable SDF diagnostic from any seed fails the run.
 `environment.sdf.dropped` counts benign diagnostics from the build and
 first run, so adding seeds preserves the count.
+
+**On a Verilog bench** (`testbench.verilog_top`, issue #9111). The same shim
+runs with no cocotb. `hdl_toplevel` still names the module the state elements
+are enumerated from; the shim drives the DUT where the bench instantiates it,
+which is the one thing that differs from the cocotb path:
+
+- With `options.sdf` the scope is `testbench.dut_instance` (required there
+  anyway), and each flop is driven by its elaborated name, including the
+  instances renamed for annotation. That rename covers every source, so a
+  bench's own hierarchical reference to a renamed instance is rewritten with
+  the netlist.
+- Without `options.sdf`, `testbench.dut_instance` is optional. Omitted, the
+  runner infers the path only for a **single plain instance** of `hdl_toplevel`
+  declared directly in the active bench source. Defines and includes select
+  the same declarations as the build. Give the explicit path for multiple
+  DUTs, escaped names, instance arrays, generated instances (including a
+  module-level `if`, `case`, or `for`), or a bench containing a
+  `generate` region. If the lookup cannot establish the path, the request
+  exits 1 before elaboration.
+
+`mode: "x"` is one unseeded run. In `random` mode the bench is built once and
+run once per seed, each judged by the bench's own markers and exit status;
+`tests` holds one entry per seed, tagged `initial_state_seed`, and a failing
+seed fails the run (exit 3). `environment.initial_state` is reported as
+below, with `runs[].results_xml` the absent envelope (this backend writes no
+JUnit) and each seed's transcript kept in the output directory as evidence.
 
 **Response.** `environment.initial_state` is `null` unless requested; otherwise
 `{mode, seeds, netlist, clock, state_elements, d_nets, runs}` where `netlist`
@@ -2021,7 +2062,7 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required — this verb does not synthesize testbenches; the module is human- or generator-authored. |
 | `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded when running (the same convention `sources` entries already use). With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
-| `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry — that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>` — whether or not `initial_state` is set. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. |
+| `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. |
 | `options.coverage` | boolean | Defaults to `false`. `true` requires `engine: "verilator"` (see "Coverage"). |
 | `options.timescale` | `[string, string]` | `[unit, precision]`, defaulting to `["1ns", "1ps"]`. Passed to **both** the build and test steps — Icarus elaboration otherwise fails the moment a testbench's `Clock(..., unit="ns")` meets an unset (default 1 s) simulator precision. |
 | `options.random_seed` | integer \| null | Optional. Pinned to `Runner.test()`'s own `seed` parameter (`COCOTB_RANDOM_SEED`) when given; omitted/`null` lets cocotb generate its own. Either way the seed actually used is echoed in `environment.random_seed` (see "Reproducibility: `random_seed`"). |
@@ -2040,7 +2081,7 @@ absolute path enters the report; `[]` when absent. Works with `--mutations`. Def
 | `pdk.cell_library` | string | Required when a `pdk` block is present (issue #5782). The standard-cell library whose behavioural Verilog models (`libs.ref/<cell_library>/verilog/`) are prepended to `sources` in dependency order — see "Gate-level cell models: `request.pdk`". |
 | `pdk.variant` | string \| null | Optional. PDK variant to resolve the install for (e.g. `sky130A`); `--pdk` overrides it. |
 | `pdk.root` | string \| null | Optional. Explicit install root, resolving against the request's own directory when relative (the same base every other path field uses); `--pdk-root` overrides it (resolved against the cwd, the sibling-verb convention). Pinning it is also the fix the `pdk_ambiguous_install` refusal's own message names. |
-| `options.initial_state` | object | Optional. Gate-level power-up state control, Icarus only (`mode`, `seeds`, `netlist`, `clock`) — see "Gate-level power-up state: `options.initial_state`". Works with `options.sdf`. Not combinable with `--mutations` (exit 1). |
+| `options.initial_state` | object | Optional. Gate-level power-up state control, Icarus only (`mode`, `seeds`, `netlist`, `clock`) — see "Gate-level power-up state: `options.initial_state`". Works with `options.sdf` and on a Verilog bench (`testbench.verilog_top`, issue #9111). Not combinable with `--mutations` (exit 1). |
 | `options.trace` | boolean | Defaults to `false`. `true` turns on cocotb's own `Runner(waves=True)` on both the build and test steps for whichever engine ran — Icarus dumps `<hdl_toplevel>.fst`, Verilator dumps `dump.vcd` — and the resulting file is contracted in the response's `trace` field, ready to hand to [`klt wave build`](wave.md). Not engine-restricted, unlike `options.coverage`/`options.sdf`: both engines have a waveform-dump path through cocotb. Not currently combinable with `--mutations` (exit 1) — see "Mutation testing: `--mutations`" → "Out of scope". |
 | `parameters` | object | Optional. String key -> scalar value (integer, float, string, or boolean), forwarded unchanged to both `Runner.build(parameters=...)` and `Runner.test(parameters=...)`. Overrides Verilog `parameter` (or VHDL `generic`) values at elaboration time -- e.g. `{"WIDTH": 8}` to elaborate a design's `#(parameter WIDTH = 16)` at 8 bits instead of its default. cocotb's own per-engine backend translates each entry into the right flag (Icarus: `-P<toplevel>.<name>=<value>`; Verilator: `-G<name>=<value>`) -- this verb never needs to know that syntax itself. Omitted/empty is a no-op, identical to today's behavior. Non-empty together with `options.sdf` on Icarus is exit 1 (see "How the annotation is wired") -- the SDF top-level-port workaround elaborates a generated wrapper as the new `-s` root, and cocotb's parameter-override syntax would then silently target that wrapper instead of the real DUT. Echoed verbatim as `environment.parameters` (`{}` when absent; issue #5697), so a stored envelope states which parameterization it is evidence for -- a parameterized DUT swept over several sizes produces reports that differ in this field, not only in log hashes. On `--mutations` runs the echo rides the baseline report the mutation envelope reuses. Whether a future `run_identity` digest (issue #2097) folds in `parameters` is explicitly left to that design's follow-up; nothing here changes it. |
 
@@ -2145,7 +2186,7 @@ For `--check` exit codes, see [Checking a committed report](#checking-a-committe
 | Code | Meaning |
 | --- | --- |
 | `0` | At least one test executed and every executed test passed (`status: "pass"`); skipped tests are allowed. |
-| `1` | Failed to run — bad request, a `request.requires_tools` entry that is unmet (`error.code` `missing_tool`; `error.unmet_tools` lists every unmet tool with what was wanted and what was found, and no build starts), unresolvable RTL source or testbench module, a `pdk` block that cannot resolve cell models (`error.code` `pdk_no_verilog_view`, `pdk_no_cell_models`, `pdk_ambiguous_install`, or — against an `options.from_synthesize` report's deck — `pdk_cell_library_mismatch`; see "Gate-level cell models: `request.pdk`"), coverage requested on an engine that has none, `options.sdf` on an engine (or an Icarus older than 13.0) that has no usable `$sdf_annotate` path, `options.sdf` alongside a `FUNCTIONAL` define, an unresolvable/unreadable SDF file, an SDF annotation that did not fully apply (`SDF WARNING`/`SDF ERROR` in the transcript; the error envelope then also carries `error.sdf.dropped` — the same per-class `{count, reason[, arcs]}` shape the success path reports as `environment.sdf.dropped` — omitted when no class was dropped, so the fidelity accounting survives the refusal instead of having to be reconstructed from the outdir's intermediate SDFs), `options.trace` requested but the run produced no waveform file, a bad `options.initial_state` (bad shape, `verilator`, a state element it cannot drive, an ambiguous clock), missing cocotb/simulator install, build or elaboration error, simulator crash, no `results.xml` produced, or a regression that registered zero tests or skipped every test. |
+| `1` | Failed to run — bad request, a `request.requires_tools` entry that is unmet (`error.code` `missing_tool`; `error.unmet_tools` lists every unmet tool with what was wanted and what was found, and no build starts), unresolvable RTL source or testbench module, a `pdk` block that cannot resolve cell models (`error.code` `pdk_no_verilog_view`, `pdk_no_cell_models`, `pdk_ambiguous_install`, or — against an `options.from_synthesize` report's deck — `pdk_cell_library_mismatch`; see "Gate-level cell models: `request.pdk`"), coverage requested on an engine that has none, `options.sdf` on an engine (or an Icarus older than 13.0) that has no usable `$sdf_annotate` path, `options.sdf` alongside a `FUNCTIONAL` define, an unresolvable/unreadable SDF file, an SDF annotation that did not fully apply (`SDF WARNING`/`SDF ERROR` in the transcript; the error envelope then also carries `error.sdf.dropped` — the same per-class `{count, reason[, arcs]}` shape the success path reports as `environment.sdf.dropped` — omitted when no class was dropped, so the fidelity accounting survives the refusal instead of having to be reconstructed from the outdir's intermediate SDFs), `options.trace` requested but the run produced no waveform file, a bad `options.initial_state` (bad shape, `verilator`, a state element it cannot drive, an ambiguous clock, a DUT it cannot locate inside a Verilog bench), missing cocotb/simulator install, build or elaboration error, simulator crash, no `results.xml` produced, or a regression that registered zero tests or skipped every test. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | Ran successfully; at least one test failed (`status: "fail"`). |
 
