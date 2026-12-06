@@ -162,10 +162,18 @@ The release notes are rewritten from what *this run* produced:
   Git LFS pointer. It follows symlinks within the commit. The notes identify
   a changed layout and say when the committed content could not be verified;
 - the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
-  raw `status` for anything else. It is *not* read from the action's
-  aggregate `status` output, which is `failure` whenever *any* verb failed,
-  DRC clean or not. Without `drc` in `verbs` the notes say `not run`; a DRC
-  run that produced no valid report says `failed to run` — never `clean`;
+  raw `status` for anything else — followed in parentheses by the deck the
+  report names, as in `**235 violations** (gf180mcu.drc)`. For the
+  PDK-native deck the notes then name the **selection** beside the verdict:
+  `decks=all,-cup` for the `decks` value passed in `drc-deck-vars`, or
+  `PDK default selection` when the run passed none. A report without
+  selection metadata ends at the deck name. Read the selection with the
+  count: the same die gives 235, 3 and 3 violations under `decks=all`,
+  `all,-cup` and `density` (#8727). The verdict is *not* read from the
+  action's aggregate `status` output, which is `failure` whenever *any*
+  verb failed, DRC clean or not. Without `drc` in `verbs` the notes say
+  `not run`; a DRC run that produced no valid report says `failed to run` —
+  never `clean`;
 - **LVS: not run.** The action has no LVS input, so the notes never claim an
   LVS result.
 
@@ -254,6 +262,32 @@ What the caller has to provide (the action installs none of it):
   result. The publisher uses the status in that report.
   A run that reaches the *job's* timeout instead cancels every remaining
   step, and nothing publishes.
+
+**What a die-sized deck costs on a hosted runner** (measured 2026-12-06:
+[hosted run 47625142219](https://github.com/2AMLogic/gf180-efuse-otp/actions/runs/47625142219),
+[recorded inputs and timing](https://github.com/2AMLogic/klayout-tools/issues/8727#issuecomment-7454132255)).
+An 18,466,594-byte GF180 die — `drc-engine: klayout`, `drc-pdk: gf180mcuC`,
+and the deck variables `variant=gf180mcuC`, `decks=all`, `threads=1`,
+`workers=2`, `run_mode=deep` — reported `# DRC Total Run time 197.136
+seconds` on a GitHub-hosted `ubuntu-24.04` runner, against
+`drc-timeout-s: "225"`. About 28 s were left, 12% of the cap. The job took
+271 s in all, so setup, the render, the artifact uploads and publishing
+added roughly 74 s beyond the deck. On December 2 the same selection had
+taken 157.46 s for the producer and publisher steps together on another
+host (#8727).
+
+Size the two budgets from such a measurement, with more margin than 12%:
+
+- **`drc-timeout-s`** bounds the deck alone. Leave comfortably more than
+  12% over a measurement taken on a hosted runner: hosted runners vary, and
+  this one needed at least a quarter longer for the deck alone than the
+  other host needed for the deck and the publisher together. Measure again
+  after a change to the deck, the PDK or the layout. A deck that overruns
+  the budget leaves the notes saying `DRC: failed to run`.
+- **`timeout-minutes`** bounds the whole job. Budget `drc-timeout-s`, not
+  the deck's measured time, plus the setup, the remaining verbs such as
+  `render`, the artifact uploads and the publisher — roughly 74 s in the
+  run above. A job that reaches its timeout publishes nothing.
 
 Replace `NATIVE_DRC_RELEASE_SHA` with the full commit SHA of a release that
 includes the `drc-*` inputs.

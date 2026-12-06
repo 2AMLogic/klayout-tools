@@ -230,6 +230,7 @@ runs:
       env:
         KLT_VERSION: ${{ inputs.klt-version }}
         ACTION_PATH: ${{ github.action_path }}
+        ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
         if [[ -n "$KLT_VERSION" ]]; then
@@ -237,7 +238,8 @@ runs:
           pip install "klayout-tools==$KLT_VERSION"
         else
           echo "Installing klt from this action's own pinned source checkout ($ACTION_PATH)"
-          pip install "$ACTION_PATH"
+          # Remote action archives lack .git. A full-SHA ref identifies their source.
+          KLT_BUILD_ACTION_REF="$ACTION_REF" pip install "$ACTION_PATH"
         fi
         klt --help > /dev/null
         # `klt --version` (not `klayout_tools.__version__`) so the log
