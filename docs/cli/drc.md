@@ -2196,10 +2196,8 @@ comp.not_interacting(v5_xtor).not_interacting(dualgate)`):
   rather than skipping the rule (the `"overlapping"` halves do skip, and
   appear in `coverage.rules_skipped`).
 
-The curated gf180mcu deck has no rules for the 10 V module's LDMOS layers
-(`LDMOS_XTOR` 226/0 and 210/0): a layout using them is not checked there, and
-the layers appear in `coverage.layers_in_stream_without_rules`
-(issue #4568).
+The 10 V module's LDMOS layers have rules of their own (issue #4569); see "10 V
+drain-extended LDMOS (`MDN.*`/`MDP.*`) rules" below.
 
 Only these two rule pairs are voltage-scoped today. Every other gf180mcu
 rule still encodes the 3.3 V column, which is what
@@ -3042,10 +3040,11 @@ Three transcribed absences, recorded rather than inferred — the issue's own
 **gf180mcu has the grid half only (issue #3001).** The PDK runset's
 `rule_decks/geom.drc` opens with the same on-by-default `if OFFGRID` group
 (`run_drc.py --no_offgrid` disables it), and the `gf180mcu` deck now carries
-29 `<layer>.ongrid.1` rules at its single published grid, 0.005 um — one per
+an `<layer>.ongrid.1` rule at its single published grid, 0.005 um, for every
 curated layer the runset grid-checks (`_OFFGRID_ROWS` in
-`src/klayout_tools/decks/gf180mcu.py`; the runset layers with no curated GDS
-number are listed in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
+`src/klayout_tools/decks/gf180mcu.py`; `klt deck rules --deck gf180mcu`
+lists the live set; the runset layers with no curated GDS number are listed
+in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
 `"angle"` rule: the runset's `<layer>_angle` statements are
 `edges.without_angle(0).without_angle(45)…` edge-direction checks, not the
 `with_angle` corner-angle primitive sky130 uses, and no `DrcRule` check kind
@@ -3065,10 +3064,15 @@ the per-net connectivity a real process-antenna-area-ratio check needs and
 not have. See [`docs/cli/erc.md`](erc.md); this deck's *not* authoring an
 `"antenna"`-kind `DrcRule` is a scoping choice, not missing capability.
 
-The `gf180mcu` deck is likewise a **curated starter subset**: 89 rules —
-width, spacing, and enclosure checks across the `Poly2`, `Comp`
-(diffusion/active), `Nplus`/`Pplus` (implant), `Contact`, `Via1`-`Via4`,
-`Metal1`-`Metal5`, and `MetalTop`
+The `gf180mcu` deck is likewise a **curated starter subset**. Rather than
+quote a rule total that stales with every transcription issue, this
+description names the rule families and points at the live sources:
+`klt deck info --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-info)) reports
+the current count as `enforced_rule_count`, and
+`klt deck rules --deck gf180mcu` ([`deck.md`](deck.md#klt-deck-rules)) lists
+every rule. The deck's core is width, spacing, and enclosure checks across
+the `Poly2`, `Comp` (diffusion/active), `Nplus`/`Pplus` (implant),
+`Contact`, `Via1`-`Via4`, `Metal1`-`Metal5`, and `MetalTop`
 layers (two of them, `Comp` width and spacing, as `_LV`/`_MV` pairs scoped
 to the `Dualgate` voltage-domain marker — see "Voltage-domain rule pairs"
 above), plus a first increment of well/substrate-tap coverage (`Nwell`
@@ -3087,7 +3091,8 @@ published GlobalFoundries 180nm MCU **Design Rule Manual**
 specifically the "7.4 Nwell" (`NW.*`), "7.5 Comp" (`DF.*`), "7.7 Poly2"
 (`PL.*`), "7.8 Nplus" (`NP.*`), "7.9 Pplus" (`PP.*`), "7.12 Contact"
 (`CO.*`), "7.13 Metaln" (`Mn.*`, extended to
-`n = 2..5`), "7.15 MetalTop" (`MT.*`), "9.1 Bond Pad" (`PAD.*`), "10.4.2
+`n = 2..5`), "7.14 Vian" (`Vn.*`, `n = 1..4`), "7.15 MetalTop" (`MT.*`),
+"9.1 Bond Pad" (`PAD.*`), "10.4.2
 MIM Capacitor, Option B" (`MIMTM.*`), and "10.7 DRC_BJT Mark Layer"
 (`BJT.*`) sections. Unlike
 sky130 (transcribed from a live, KLayout-runnable `.lydrc` script), most of
@@ -3110,6 +3115,15 @@ statement it was re-derived from. The same install's `comp.drc` (issue
 #1110's `_LV`/`_MV` voltage-split rules) and `{nplus,pplus}.drc` (issue
 #2369's `NP.3a`/`NP.5a`/`NP.5b` and `PP.*` mirrors, whose `PCOMP`/`NCOMP`/
 gate derivations only the executable deck states) are cited the same way.
+The families enumerated above are the deck's core, not its whole rule
+table: later issues added the deck-wide `<layer>.ongrid.1` family (see
+"gf180mcu has the grid half only" above), `Dualgate`'s own width and
+spacing (see "Voltage-domain rule pairs" above), the `Comp` coverage and
+tap-distance rules (see the `"comp_coverage"` and `"tap_distance"` check
+kinds above), and the salicide-block (`SB.*`), ESD-implant (`ESD.*`),
+guard-ring-marker (`GR.*`), e-fuse (`EF.*`) and 10 V LDMOS (`MDN.*`/`MDP.*`)
+rules described in the paragraphs below — `klt deck rules --deck gf180mcu`
+is the complete list.
 
 **"7.5 Comp"/"7.7 Poly2"/"7.12 Contact" are only partially transcribed, and
 the gap has a documented real-world cost (issue #1575).** This deck models
@@ -3243,9 +3257,9 @@ not evaluated either (issue #4001): only 9.1's `PAD.4` is a coded rule. They
 are listed in `coverage.unmodeled_rules`, so a `clean` verdict says nothing
 about pad opening size or spacing, pad-to-circuit clearance or via overlaps.
 
-Twenty-five of the fifty-six gf180mcu rules approximate an official DRM rule in
-some way — either a compound-layer context our single/two-layer check
-primitives can't isolate (`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
+Some gf180mcu rules approximate an official DRM rule in some way — either a
+compound-layer context our single/two-layer check primitives can't isolate
+(`comp.space.1`/`comp.space.mv.1`, `poly2.space.1`,
 `poly2.width.1`, `nwell.enclosing.comp.1`), a marker layer this deck's
 curated layer set doesn't draw (`comp.width.1`/`comp.space.1` model the
 `Dualgate` half of the PDK's own thin-oxide region but not its `v5_xtor`
