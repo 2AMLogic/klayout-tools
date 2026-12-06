@@ -3146,7 +3146,12 @@ runset measures `SB.2` and `SB.13` on `sab.outside(otp_mk)`; `OTP_MK` is not a
 curated layer, so every SAB shape is checked. Until then a poly-resistor cell
 with SAB too close to a contact or a poly that stops short of the SAB read
 `clean`, and until #9059 so did a SAB shape under 2 um^2 — the default gf180mcu
-`klt gen res_array` output among it (its 1.72 um^2 SAB per unit, #9085). The
+`klt gen res_array` output among it, with a 1.72 um^2 SAB per unit. Since
+#9085 that generator sizes each unit's SAB to clear `sab.area.1` at any
+`length_um`/`width_um` (2.0 x 1.01 um, 2.02 um^2, at its defaults), so the
+default output is `clean`; against the PDK's own deck it reports no `SB.*`
+finding either (see [`klt gen`](gen.md)'s `res_array` note for the SAB size
+and the rule ids of that run). The
 five rules are built in `decks/gf180mcu_sab.py`, and the rest of the group is
 deliberately not transcribed; the block comment there names each rule with its
 reason: `SB.3`/`SB.5a`/`SB.5b`/`SB.9`/`SB.15a`/`SB.15b` are scoped to

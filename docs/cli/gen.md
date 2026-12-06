@@ -1347,18 +1347,30 @@ On gf180mcu the `SAB` salicide block is not the body-only marker box (issue
 #3000). The PDK runset's `sab.drc` needs it `0.15` µm from every contact
 (`SB.4`) and running `0.22` µm past the poly body's long edges (`SB.9`/
 `SB.10`), so the end heads are lengthened to `0.52` µm (contact edge to body
-`0.15` µm) and the `SAB` is drawn `0.22` µm wider than the body on each side.
-The body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
+`0.15` µm) and the `SAB` is drawn at least `0.22` µm wider than the body on
+each side. At least, because `SB.13` also needs every `SAB` polygon to be
+`2` µm² or larger (issue #9085), and a unit's `SAB` is `length_um` by
+`width_um + 2 ×` the side extension. The generator therefore widens the side
+extension, per request, to `(2 / length_um − width_um) / 2` µm plus one
+`0.005` µm manufacturing-grid step, rounded up to that grid, wherever that
+exceeds `0.22` µm; the minimum area itself is read from the deck's
+`sab.area.1` rule. At the defaults (`length_um=2.0`, `width_um=0.42`) the
+`SAB` is `2.0` µm by `1.01` µm (`2.02` µm²), `0.295` µm past the body on each
+side. A longer or wider body needs less, down to the plain `0.22` µm. The
+body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
 `klt extract` still reads the same `L`. Folded rows are `0.4` µm apart, so
 neighbouring rows' `SAB` overlap and merge. A gf180mcu `res_array` cell is
-therefore `0.22` µm taller on each side and `0.20` µm longer than before; with
-`flavor` `1k`/`2k`/`3k` it reports no `SB.*` violation from the PDK's
-`run_drc.py` except `SB.13`, the minimum `SAB` area of `2` µm². That one fails
-on the default geometry, where the `SAB` is `length_um` by `width_um + 0.44` µm
-(`1.72` µm²): the PDK deck reports `SB.13` and the curated deck `sab.area.1`
-(#9059) on every flavour, and the generator fix is tracked in #9085.
-(`generic` still reports `PRES.5`/`PRES.6`/`PP.9`, which are not
-salicide-block rules.) sky130 and sg13g2 output is unchanged.
+therefore taller on each side by the side extension and `0.20` µm longer than
+before. Against the PDK's own deck (`klt drc --engine klayout --pdk
+gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12, run 2026-12-06) the default
+cell of every flavour (`generic`, `1k`, `2k`, `3k`) reports no `SB.*`
+violation at `rows` 1 or 3. That run covers `SB.1`–`SB.16`; the rules with a
+say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
+`SB.9`/`SB.10`, `SB.12` (SAB-to-poly overlap) and `SB.13`. `klt drc --deck
+gf180mcu` reports `clean` on the same cells. (`generic` still reports
+`PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
+every flavour the deck's die-level density rules, as any bare cell does.)
+sky130 and sg13g2 output is unchanged.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn over each body |
 | -------- | ------------------- | ------- | -------------------------- |

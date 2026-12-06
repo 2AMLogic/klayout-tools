@@ -1997,7 +1997,12 @@ def _resistor_layer_params(
     # Issue #2449: a precision-poly flavour draws its own rectangular cut, so
     # the layer-keyed ordinary fixed-size clamp (0.17um) must not shrink it.
     end_w_um, end_h_um = _res_end_contact_um(family, flavor)
-    sab_contact_space_um, sab_side_ext_um = _res_sab_geometry_um(family, flavor)
+    sab_contact_space_um, sab_side_ext_um = _res_sab_geometry_um(
+        family,
+        flavor,
+        length_um=params["length_um"],
+        width_um=params["width_um"],
+    )
     resolved = {
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
@@ -2027,7 +2032,8 @@ def _resistor_layer_params(
             if pair is not None and end_w_um > 0.0
             else 0.0
         )
-        # Issue #3000: the SAB runs past the poly body's long edges.
+        # Issue #3000: the SAB runs past the poly body's long edges, by
+        # enough for SB.13's minimum area (#9085).
         resolved[f"res_flavor_{i}_side_extension_um"] = (
             sab_side_ext_um
             if pair is not None and pair == _PDK_RES_SAB_UM.get(family, {}).get("layer")
