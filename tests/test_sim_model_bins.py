@@ -10,9 +10,7 @@ from klayout_tools import sim, sim_bin_range, sim_model_bins
 
 
 def _preflight(path, lib=None):
-    return sim_bin_range.preflight_with_bins(
-        path, lib, sim._find_width_ceiling_culprit, sim._MODEL_WIDTH_CEILING_UM
-    )
+    return sim_bin_range.preflight_with_bins(path, lib, sim._find_width_ceiling_culprit)
 
 
 LIB = """\
