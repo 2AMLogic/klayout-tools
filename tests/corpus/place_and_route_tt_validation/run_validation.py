@@ -80,9 +80,9 @@ PRIMITIVES_V = CELL_VERILOG_DIR / "primitives.v"
 CELLS_V = CELL_VERILOG_DIR / "sky130_fd_sc_hd.v"
 
 # Docker image + resolved in-container OpenROAD binary path, matching
-# tests/corpus/place_and_route/regenerate.sh and tests/corpus/legalize's own
-# convention -- see docs/cli/place-and-route.md's "Installing OpenROAD" for
-# why this is the only broadly reproducible install path today.
+# tests/corpus/place_and_route/regenerate.sh's own convention -- see
+# docs/cli/place-and-route.md's "Installing OpenROAD" for why this is the
+# only broadly reproducible install path today.
 # Pinned image -- mirrors scripts/install-openroad-docker.sh's own pin (issue
 # #2465/#2477): `openroad/orfs` publishes only a moving `:latest` tag, so the
 # digest is the only reproducible pin available. Re-pin with:
