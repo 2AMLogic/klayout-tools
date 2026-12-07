@@ -3347,7 +3347,7 @@ are told apart when a package still fails to load.
         {
           "name": "Via",
           "params": [
-            { "name": "w", "type": "double", "default": 1.0, "description": "Width (um)", "hidden": false, "settable": true }
+            { "name": "w", "type": "double", "default": 1.0, "description": "Width (um)", "hidden": false, "settable": true, "choices": [] }
           ]
         }
       ]
@@ -3392,6 +3392,13 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
 - `params[].default` — the vendor's default, rendered as JSON. A `layer`
   default becomes KLayout's own `"<layer>/<datatype>"` string (e.g. `"67/20"`),
   which is exactly the spelling `--params` accepts back.
+- `params[].choices` — the values the vendor declaration offers for this
+  parameter (KLayout's `choice_values()`), rendered as JSON; `[]` when it
+  offers none. A `list` parameter with a non-empty `choices` is a **choice
+  parameter**: `--params` selects a choice by passing that value itself
+  (`"volt": "6V"`) and accepts nothing else for it — see
+  [Choice parameters](#choice-parameters). For every other type `choices` is
+  reported for information only; the type check is unchanged.
 - `unavailable[].reason` — distinguishes three causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
@@ -3460,6 +3467,31 @@ plus one additive `pdk_pcell` object:
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
   vendor default.
+
+### Choice parameters
+
+A vendor `list` parameter whose `--list-pdk-pcells` entry carries a non-empty
+`choices` is a **choice parameter**. gf180mcu declares several this way —
+`volt` and `bulk` on `nfet`/`pfet`, `volt` on the `cap_nmos_*` cells,
+`res_type` on the resistors — as a `TypeList` plus `add_choice(...)`, and its
+`produce_impl` compares the parameter against a choice value
+(`if self.volt == "6V"`). KLayout forwards such a parameter to the vendor
+unchecked, so `--params` selects a choice by passing **that value itself**:
+
+```json
+{ "volt": "6V" }
+```
+
+Anything else is an application error (exit `1`) naming the parameter and
+listing its choices, and no GDS is written: the array a `list` parameter
+otherwise takes (`{"volt": ["6V"]}`), a value that is not a choice
+(`{"volt": "9V"}`), or a value of another JSON type. The array is refused
+rather than forwarded because the vendor would receive a list that equals
+none of its choices and would silently draw its **default-choice** device —
+a 6 V `nfet` requested as `{"volt": ["6V"]}` came back with geometry
+identical to the no-`volt` default, no `Dualgate` marker and
+`"warnings": []` (issue #9390). A `list` parameter whose `choices` is `[]`
+still takes a JSON array unchanged.
 
 ```bash
 # What does this PDK ship, and what do those cells take?
