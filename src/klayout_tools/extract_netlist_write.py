@@ -9,13 +9,16 @@ safe_spice_renames)`` -- the last ``None`` unless ``--safe-spice-names``
 
 The writer appends its diagnostics to the supplied ``warnings`` list. A
 persistent device-only deck is screened for case-equivalent node names just
-before serialization (issue #9279).
+before it is opened (issue #9279), on the spellings the writer itself gives
+the nets (:func:`written_node_spellings`).
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import tempfile
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import replace
 from typing import Any
@@ -29,7 +32,12 @@ from .extract_detect_block import refuse_device_only_case_fold_nets
 from .extract_netlist_target import _finish_netlist_write
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
-from .spice_safe_names import SafeSpiceRenames, apply_name_map, build_name_map
+from .spice_safe_names import (
+    SafeSpiceRenames,
+    apply_name_map,
+    build_name_map,
+    renamed_node_spelling,
+)
 
 #: KLayout's stock ``NetlistSpiceWriter`` (``use_net_names`` on; reported on
 #: 0.30.12, reproduced on 0.30.10, issue #6732) throws from inside ``Netlist.write`` --
@@ -150,6 +158,80 @@ def _write_nc_safe_netlist(
     _restore_nc_prefix(netlist_path, placeholder)
 
 
+def _record_writer_spellings(netlist: Any) -> dict[str, list[str]]:
+    """``{circuit name: [spelling of each of its nets]}`` exactly as
+    ``NetlistSpiceWriter`` writes them (issue #9279): its ``$<n>`` suffix on a
+    repeated name and its ``\\xHH`` escapes are KLayout's own, read back through
+    the delegate's ``net_to_string`` during a write of a *copy* of ``netlist``
+    into a scratch directory -- never re-derived here.
+
+    A circuit with no device never reaches ``write_device``, so each gets a
+    placeholder one in the copy. A net starting with ``nc_`` is written under
+    the placeholder prefix of :func:`_write_nc_safe_netlist` and mapped back,
+    so it is compared under the spelling the finished deck carries."""
+    import klayout.db as kdb
+
+    probe = netlist.dup()
+    placeholder = _unused_placeholder_prefix(probe)
+    device_class = kdb.DeviceClassResistor()
+    device_class.name = "KLT_SPELLING_PROBE"
+    probe.add(device_class)
+    for circuit in probe.each_circuit():
+        if not any(True for _ in circuit.each_device()):
+            circuit.create_device(device_class, "KLT_PROBE")
+
+    spellings: dict[str, list[str]] = {}
+
+    class _Recorder(kdb.NetlistSpiceWriterDelegate):
+        def write_device(self, device: Any) -> None:
+            circuit = device.circuit()
+            if circuit.name not in spellings:
+                spellings[circuit.name] = [
+                    self.net_to_string(net) for net in circuit.each_net()
+                ]
+
+    recorder = _Recorder()
+    writer = kdb.NetlistSpiceWriter(recorder)
+    writer.use_net_names = True
+    with tempfile.TemporaryDirectory(prefix="klt-spellings-") as scratch:
+        _write_nc_safe_netlist(
+            probe, os.path.join(scratch, "probe.spice"), writer, "spelling probe"
+        )
+    return {
+        name: [
+            _NC_NET_PREFIX + token[len(placeholder) :]
+            if token.startswith(placeholder)
+            else token
+            for token in tokens
+        ]
+        for name, tokens in spellings.items()
+    }
+
+
+def written_node_spellings(
+    netlist: Any,
+    *,
+    top_name: str | None,
+    tie_pins: Sequence[str] = (),
+    net_map: Mapping[str, str] | None = None,
+) -> dict[str, list[str]]:
+    """Per circuit, the spelling of every node as the *finished* deck will
+    carry it (issue #9279): the writer's own (:func:`_record_writer_spellings`,
+    taken inside the port-alias context the real write runs in), the
+    ``--tie-declared-pins`` ports :func:`_apply_pin_ties_to_spice` appends to
+    the ``top_name`` header afterwards, and -- with ``net_map`` -- the rename
+    ``--safe-spice-names`` applies last."""
+    spellings = _record_writer_spellings(netlist)
+    if top_name in spellings:
+        spellings[top_name].extend(tie_pins)
+    if net_map is None:
+        return spellings
+    return {
+        name: [renamed_node_spelling(token, net_map) for token in tokens]
+        for name, tokens in spellings.items()
+    }
+
+
 def write_flat_netlist(
     *,
     kdb: Any,
@@ -217,11 +299,18 @@ def write_flat_netlist(
     net_map = (
         _safe_spice_net_map(netlist, aliases, tied_ports) if safe_spice_names else None
     )
-    # Use the same aliases and safe spellings as serialization. Parasitic
-    # decks have an earlier check (#7091), and scratch decks are report-only.
+    # Screen the spellings the finished deck will carry, before its path is
+    # opened. Parasitic decks have an earlier check (#7091), and scratch decks
+    # are report-only.
     if parasitics_report is None and scratch_dir is None:
         with spice_port_names(netlist, aliases=aliases):
-            refuse_device_only_case_fold_nets(netlist, net_map or {})
+            spellings = written_node_spellings(
+                netlist,
+                top_name=None if circuit is None else circuit.name,
+                tie_pins=[pin for tie in pin_ties for pin in tie["tied_pins"]],
+                net_map=net_map,
+            )
+        refuse_device_only_case_fold_nets(spellings.values())
     try:
         with stage("netlist_write"):
             write_spice_netlist(

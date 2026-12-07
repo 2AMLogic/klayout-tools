@@ -23,10 +23,10 @@ parasitic injection, :func:`refuse_device_only_case_fold_nets` at the writer.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import string
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from .extract_base import spice_safe_net_name
 from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
@@ -253,28 +253,33 @@ def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> Non
     )
 
 
-def refuse_device_only_case_fold_nets(netlist: Any, net_map: Mapping[str, str]) -> None:
+#: ngspice folds only ASCII letters, and the writer spells every other byte as
+#: a ``\xHH`` escape, so ``ß`` never meets ``SS`` in a deck.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def refuse_device_only_case_fold_nets(circuits: Iterable[Iterable[str]]) -> None:
     """Refuse a persistent device-only flat SPICE write whose distinct nets,
-    within one circuit, would be emitted as case-equivalent node names
+    within one circuit, would stand in the deck as case-equivalent node names
     (issue #9279).
 
     ngspice folds case, so two nets ``Y``/``y`` left in one circuit are one
     node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
-    two nets the layout keeps apart. Unlike :func:`refuse_case_fold_nets`,
-    which reads the flat ``nets[]`` long before the writer runs, this reads
-    the live netlist immediately before serialization -- inside
-    :func:`~klayout_tools.extract_top_cell_pins.spice_port_names` -- so it
-    compares the node spellings the deck will carry, including optional
-    safe-name mappings. A port alias can disambiguate an internal net
-    (``vpwr`` -> ``vpwr$1``), and ``--hierarchical-cells`` can place same-spelled
-    nets in separate circuit namespaces. Raises :class:`ExtractError` before
-    the writer opens the output.
+    two nets the layout keeps apart. ``circuits`` holds, per circuit, the
+    spelling every one of its nets has in the *finished* deck
+    (:func:`~klayout_tools.extract_netlist_write.written_node_spellings`):
+    the writer's own ``$<n>`` suffix and ``\\xHH`` escapes, port aliases, the
+    ports ``--tie-declared-pins`` adds and any ``--safe-spice-names`` rename.
+    ``--hierarchical-cells`` places same-spelled nets in separate circuit
+    namespaces, which are compared apart. Raises :class:`ExtractError`
+    before the writer opens the output.
     """
-    groups = []
-    for circuit in netlist.each_circuit():
-        names = (spice_safe_net_name(net.expanded_name()) for net in circuit.each_net())
+    groups: list[list[str]] = []
+    for names in circuits:
         groups.extend(
-            detect_case_colliding_net_names(net_map.get(name, name) for name in names)
+            detect_case_colliding_net_names(
+                names, fold=lambda name: name.translate(_ASCII_LOWER)
+            )
         )
     if not groups:
         return

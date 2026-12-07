@@ -5450,9 +5450,16 @@ R$2 MID_A OUT_A 289.2 res_generic_po L=6U W=1U
   refuses before anything is injected, regardless of which nets
   `--parasitics-net` / `--critical-net` select, because their net-derived
   parasitic cards (`RN1_t0` / `Rn1_t0`) would also be rejected as duplicate
-  devices. A device-only run (issue #9279) refuses immediately before the
-  deck is serialized, using its port aliases and any `--safe-spice-names`
-  spellings. A deck can still be written when the writer disambiguates
+  devices. A device-only run (issue #9279) refuses before the output is
+  opened, comparing the spelling each net will have in the *finished* deck,
+  per circuit: the writer's own `$<n>` suffix for a repeated name (two
+  `Y` nets beside a drawn `y$1` collide as `Y$1` / `y$1`) and its
+  `\xHH` escapes (a literal `a|b` is written `a\x7cb`, so it does not meet
+  the merged `A,B` written `A|B`; non-ASCII labels such as `ß` and `SS` do
+  not meet either, because ngspice folds only ASCII), the ports
+  `--tie-declared-pins` adds, port aliases, and any `--safe-spice-names`
+  spellings (which can join names the default spelling keeps apart, such as
+  `A|B` and `a_b`). A deck can still be written when the writer disambiguates
   an internal net (`vpwr` → `vpwr$1` beside a `VPWR` port) or when
   `--hierarchical-cells` places the names in separate circuits. On refusal,
   an existing output file, including the default `<input>.spice`, is left

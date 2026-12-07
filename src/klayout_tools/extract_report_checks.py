@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .decks import ExtractionDeck, ParasiticsDeck
@@ -45,7 +45,9 @@ def _detect_merged_net_labels(nets: list[dict[str, Any]]) -> list[dict[str, Any]
     return merged
 
 
-def detect_case_colliding_net_names(names: Iterable[str]) -> list[list[str]]:
+def detect_case_colliding_net_names(
+    names: Iterable[str], *, fold: Callable[[str], str] = str.casefold
+) -> list[list[str]]:
     """Group net names that are equal after case-folding but differ as written.
 
     ``klt lvs`` reads the written SPICE back case-insensitively, so two
@@ -54,10 +56,13 @@ def detect_case_colliding_net_names(names: Iterable[str]) -> list[list[str]]:
     distinct spellings per colliding group, groups ordered by folded name.
     Exact duplicates (the split-label case, :func:`_detect_split_net_labels`)
     are not collisions. Always a list; empty when nothing collides.
+
+    ``fold`` is the case fold; a caller comparing spellings a SPICE reader will
+    see passes an ASCII-only one (ngspice does not fold ``ß`` to ``ss``).
     """
     spellings: dict[str, set[str]] = {}
     for name in names:
-        spellings.setdefault(name.casefold(), set()).add(name)
+        spellings.setdefault(fold(name), set()).add(name)
     return [sorted(group) for _, group in sorted(spellings.items()) if len(group) >= 2]
 
 

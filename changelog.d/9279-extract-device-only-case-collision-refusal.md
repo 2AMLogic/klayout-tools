@@ -5,7 +5,10 @@
   (the default, or `-o`) now exits 1 before the output is opened, naming both spellings
   and pointing at relabelling a net or `--no-netlist`; a fresh destination is left absent
   and an existing one, including the default `<input>.spice`, is untouched. The check
-  runs immediately before serialization, after port-name disambiguation, so an internal
+  compares the spelling each net will have in the finished deck, read from the writer
+  itself: its `$<n>` suffix (`Y$1` beside a drawn `y$1` collides), its `\xHH` escapes
+  (`a|b` is written `a\x7cb`, not the `A|B` of a merged label; `ß` is not `SS`), the
+  ports `--tie-declared-pins` adds and any `--safe-spice-names` rename. An internal
   net the writer already respells (`vpwr` -> `vpwr$1` beside a `VPWR` port) and a spelling
   `--hierarchical-cells` places in separate circuits still write. `--no-netlist` still
   returns the report with both `nets[]` entries and the warning. The `--parasitics`
