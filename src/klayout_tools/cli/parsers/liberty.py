@@ -16,7 +16,7 @@ CHECK_DESCRIPTION = (
     "units, nom_* attributes, operating conditions, every cell's pins and "
     "bus bits, and every timing() group with its tables. Findings cover "
     "malformed Liberty (an unclosed group, a missing ';', a repeated "
-    "attribute), timing tables whose entries are not finite numbers or "
+    "singleton attribute), timing tables whose entries are not finite numbers or "
     "whose values do not match index_1 x index_2, and -- with --lef -- the "
     "pin names a LEF MACRO and the cell of the same name do not share. "
     "Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the report "

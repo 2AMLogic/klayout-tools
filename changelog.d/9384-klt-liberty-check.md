@@ -4,8 +4,10 @@
   characterize` writes one rather than reads -- so a repo that generates a Liberty view had
   nothing to check it with. The
   new verb reads each file with the shared reader in a new opt-in strict mode, which refuses an
-  unclosed group, a missing `;` after either attribute form and a repeated attribute within a
-  group (repeated `timing()` groups stay distinct), and walks the group tree: the library name
+  unclosed group, a missing `;` after either attribute form and a repeated singleton attribute
+  within a group (repeated `timing()` groups stay distinct, and the attributes Liberty lets repeat
+  -- `voltage_map`, `define`, `power_rail`, `pin_opposite` and the rest of a listed set -- keep
+  every value), and walks the group tree: the library name
   against the file stem, units and `nom_*` as declared, operating conditions, each cell's pins
   and expanded bus bits, and every `timing()` group with its type, related pin, `when` and
   tables. Timing tables reject non-numeric and non-finite entries and a `values` shape that does

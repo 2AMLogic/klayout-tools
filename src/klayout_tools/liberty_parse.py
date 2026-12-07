@@ -29,13 +29,44 @@ from __future__ import annotations
 
 import functools
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import NoReturn
 
-#: Attributes Liberty lets appear more than once in one group: a timing arc's
-#: ``related_pin`` (one arc that is the same for several input pins) and a
-#: bundle's ``pins``. Every other attribute is a singleton within its group.
-REPEATABLE_ATTRIBUTES = frozenset({"related_pin", "pins"})
+#: Attributes Liberty lets appear more than once in one group; every other
+#: attribute is a singleton within its group, and strict mode refuses its
+#: repeat. A repeated attribute of either form keeps every value
+#: (:meth:`_Parser._store`).
+#:
+#: Each name is one the Liberty reference lets repeat, listed by the group
+#: that holds it. The set is checked against the open-PDK libraries (the
+#: gf180mcu cell and I/O libraries repeat ``define``, ``voltage_map`` and
+#: ``power_rail``); it is not a claim that no other attribute ever repeats --
+#: a name that is missing makes strict mode refuse valid Liberty, so add it
+#: here, with a case in ``tests/test_liberty_parse.py``, when one turns up.
+REPEATABLE_ATTRIBUTES = frozenset(
+    {
+        # library: one per declared extension attribute / group / cell-area
+        # resource, and one per supply voltage map
+        "define",
+        "define_group",
+        "define_cell_area",
+        "voltage_map",
+        # power_supply and operating_conditions: one per power rail
+        "power_rail",
+        # wire_load: one per fanout; wire_load_selection: one per area band
+        "fanout_length",
+        "wire_load_from_area",
+        # cell: one per pin pair, equivalent-pin set and rail connection
+        "pin_opposite",
+        "pin_equal",
+        "rail_connection",
+        # timing arc: one arc that is the same for several input pins; bundle:
+        # its member pins
+        "related_pin",
+        "pins",
+    }
+)
 
 
 class LibertyParseError(Exception):
@@ -206,7 +237,7 @@ class _Parser:
             self.pos += 1
         elif self.strict:
             self._fail(unterminated, attribute=name)
-        self._store(group, group.attributes, name, _unquote(" ".join(value_tokens)))
+        self._store_simple(group, name, _unquote(" ".join(value_tokens)))
 
     def _complex_attribute(self, group: Group, name: str) -> None:
         args = self._args()
@@ -225,26 +256,41 @@ class _Parser:
                 "terminating ';'",
                 attribute=name,
             )
-        self._store(group, group.complex_attributes, name, args)
+        self._store_complex(group, name, args)
 
-    def _store(self, group: Group, target: dict, name: str, value: object) -> None:
-        """Record an attribute, or in strict mode refuse a repeated one.
+    def _repeats(self, target: Mapping[str, object], name: str) -> bool:
+        """Whether storing ``name`` into ``target`` is a repeat to merge.
 
-        The check comes before the insertion: in strict mode a duplicate is
-        refused before it can replace its predecessor, while lenient mode
-        goes on replacing (the last value wins) as its callers rely on. An
-        attribute Liberty lets repeat keeps all its values, comma-joined, in
-        strict mode."""
-        if name not in target:
-            target[name] = value
-        elif not self.strict:
-            target[name] = value
-        elif name not in REPEATABLE_ATTRIBUTES:
+        The check comes before the insertion: in strict mode a repeated
+        singleton is refused before it can replace its predecessor, while
+        lenient mode goes on replacing (the last value wins) as its callers
+        rely on -- so it is never a repeat to merge. Only a name in
+        :data:`REPEATABLE_ATTRIBUTES` is, in strict mode."""
+        if name not in target or not self.strict:
+            return False
+        if name not in REPEATABLE_ATTRIBUTES:
             self._fail(
                 f"duplicate attribute '{name}' in {self._where()}", attribute=name
             )
-        else:
-            target[name] = f"{target[name]}, {value}"
+        return True
+
+    def _store_simple(self, group: Group, name: str, value: str) -> None:
+        """Record a simple attribute; a repeat keeps every value, comma-joined
+        (``liberty_check`` splits a bundle's ``pins`` back on the comma)."""
+        attributes = group.attributes
+        if self._repeats(attributes, name):
+            value = f"{attributes[name]}, {value}"
+        attributes[name] = value
+
+    def _store_complex(self, group: Group, name: str, args: list[str]) -> None:
+        """Record a complex attribute; a repeat keeps every argument, appended
+        to the earlier ones in order. The list is flat -- which occurrence an
+        argument came from is not kept -- and stays a ``list[str]`` as
+        :attr:`Group.complex_attributes` declares."""
+        complex_attributes = group.complex_attributes
+        if self._repeats(complex_attributes, name):
+            args = [*complex_attributes[name], *args]
+        complex_attributes[name] = args
 
     def _attribute_value_tokens(self) -> list[str]:
         """Read a simple attribute's value tokens, stopping at ``;``/``}``/``{``.

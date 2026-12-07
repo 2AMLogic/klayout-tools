@@ -40,10 +40,31 @@ characterize --compare-to`, `klt synthesize`'s pin scan); strict mode refuses:
 - a missing `;` after either attribute form -- `name : value` and
   `name (args)` -- including one whose value would otherwise swallow the next
   attribute;
-- a repeated attribute within one group. Repeated groups are not attributes:
-  two `timing()` groups on one pin pair stay two arcs. The two attributes
-  Liberty lets repeat, a timing arc's `related_pin` and a bundle's `pins`,
-  keep every value.
+- a repeated singleton attribute within one group. Repeated groups are not
+  attributes: two `timing()` groups on one pin pair stay two arcs. Liberty
+  also lets some attributes repeat within a group, and those are not
+  duplicates -- strict mode keeps every value of each:
+
+  | Held by | Repeats | One per |
+  |---|---|---|
+  | `library` | `voltage_map`, `define`, `define_group`, `define_cell_area` | supply, declared extension, cell-area resource |
+  | `power_supply`, `operating_conditions` | `power_rail` | rail |
+  | `wire_load` | `fanout_length` | fanout |
+  | `wire_load_selection` | `wire_load_from_area` | area band |
+  | `cell` | `pin_opposite`, `pin_equal`, `rail_connection` | pin pair, equivalent-pin set, rail connection |
+  | `timing` | `related_pin` | input pin sharing one arc |
+  | `bundle` | `pins` | member group |
+
+  A repeated simple attribute (`pins : "A, B"; pins : "C";`) is stored
+  comma-joined (`A, B, C`); a repeated complex one
+  (`voltage_map (VPWR, 1.8); voltage_map (VGND, 0.0);`) is stored as one flat
+  argument list in order (`VPWR, 1.8, VGND, 0.0`) -- the report does not
+  record which occurrence an argument came from. The set is a closed list in
+  `liberty_parse.REPEATABLE_ATTRIBUTES`, checked against the open gf180mcu
+  libraries; it is not a claim that no other attribute ever repeats. A valid
+  library that repeats a name missing from it gets a `syntax` finding naming
+  that attribute (`duplicate attribute '<name>' in <group>`) -- report it so the
+  name can be added.
 
 A syntax error ends the check of its file: there is no tree to walk, so the
 file's record carries no library, cells or timing.
@@ -245,7 +266,7 @@ A file that could not be read or parsed has only `path`, `status` and
 
 | `code` | Meaning |
 | --- | --- |
-| `syntax` | The strict parser refused the file: an unclosed group, a missing `;`, a repeated attribute, a malformed attribute or no `library()` group. |
+| `syntax` | The strict parser refused the file: an unclosed group, a missing `;`, a repeated singleton attribute, a malformed attribute or no `library()` group. |
 | `unreadable` | The file could not be read. |
 | `library_name_mismatch` | The `library` name differs from the file stem. |
 | `undefined_bus_type` | A `bus` names a `bus_type` the library does not define (or declares none, or one with no usable range). |

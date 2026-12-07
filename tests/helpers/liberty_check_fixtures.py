@@ -5,6 +5,11 @@ helpers, not pytest fixtures, and each test module keeps its own thin
 ``offline`` wrapper around :func:`go_offline`, so a fixture name is never
 shared between modules. ``HEADER`` / ``INV`` are hand-written Liberty text
 in the grammar ``klt characterize`` emits -- no vendor or PDK file.
+``VENDOR_HEADER_EXTRAS`` / ``VENDOR_CELL`` are hand-written too, but in the
+shape of a vendor multi-supply library: the attributes Liberty lets repeat
+within one group, which ``klt characterize`` never writes and which a suite
+of only its own grammar would never exercise (the strict-mode regression
+behind issue #9384's review).
 """
 
 from __future__ import annotations
@@ -104,9 +109,71 @@ INV = """\
 """
 
 
+#: Library-level constructs that repeat within one group in a multi-supply
+#: library: one ``voltage_map`` per supply, one ``define*`` per declared
+#: extension, one ``power_rail`` per rail, one ``fanout_length`` per fanout
+#: and one ``wire_load_from_area`` per area band.
+VENDOR_HEADER_EXTRAS = """\
+  voltage_map (VPWR, 1.8);
+  voltage_map (VGND, 0.0);
+  define (drive_strength, cell, string);
+  define (is_isolation, cell, boolean);
+  define_group (cell_class, cell);
+  define_group (pin_class, pin);
+  define_cell_area (bond_pads, pad_slot);
+  define_cell_area (macros, macro_slot);
+  power_supply () {
+    default_power_rail : VPWR;
+    power_rail (VPWR, 1.8);
+    power_rail (VGND, 0.0);
+  }
+  wire_load (small) {
+    resistance : 0;
+    capacitance : 1;
+    area : 0;
+    slope : 1;
+    fanout_length (1, 0.5);
+    fanout_length (2, 1.0);
+  }
+  wire_load_selection (by_area) {
+    wire_load_from_area (0, 100, small);
+    wire_load_from_area (100, 1000, small);
+  }
+"""
+
+#: A cell-level repeat: complementary and equivalent output pairs and the two
+#: rail connections.
+VENDOR_CELL = """\
+  cell (dff) {
+    area : 5.0;
+    pin_opposite ("Q", "QN");
+    pin_opposite ("Q2", "QN2");
+    pin_equal ("Q", "Q2");
+    pin_equal ("QN", "QN2");
+    rail_connection (vdd_conn, VPWR);
+    rail_connection (gnd_conn, VGND);
+    pin (D) { direction : input; }
+    pin (Q) { direction : output; }
+    pin (QN) { direction : output; }
+    pin (Q2) { direction : output; }
+    pin (QN2) { direction : output; }
+    pg_pin (VPWR) { pg_type : primary_power; }
+    pg_pin (VGND) { pg_type : primary_ground; }
+  }
+}
+"""
+
+
 def library(name: str, cells: str = INV) -> str:
     """A complete library ``name`` holding ``cells``."""
     return HEADER.format(name=name) + cells
+
+
+def vendor_library(name: str) -> str:
+    """A complete library ``name`` in the shape of a vendor multi-supply
+    library: :data:`VENDOR_HEADER_EXTRAS` after the header and
+    :data:`VENDOR_CELL` as its only cell."""
+    return HEADER.format(name=name) + VENDOR_HEADER_EXTRAS + VENDOR_CELL
 
 
 def write(tmp_path, name: str, text: str):

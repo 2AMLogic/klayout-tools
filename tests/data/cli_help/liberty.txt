@@ -15,11 +15,11 @@ Parse each Liberty (.lib) file with the shared reader in strict mode and
 report what it declares: the library name against the file stem, units, nom_*
 attributes, operating conditions, every cell's pins and bus bits, and every
 timing() group with its tables. Findings cover malformed Liberty (an unclosed
-group, a missing ';', a repeated attribute), timing tables whose entries are
-not finite numbers or whose values do not match index_1 x index_2, and -- with
---lef -- the pin names a LEF MACRO and the cell of the same name do not share.
-Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the report contains
-a finding. See docs/cli/liberty.md.
+group, a missing ';', a repeated singleton attribute), timing tables whose
+entries are not finite numbers or whose values do not match index_1 x index_2,
+and -- with --lef -- the pin names a LEF MACRO and the cell of the same name
+do not share. Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the
+report contains a finding. See docs/cli/liberty.md.
 
 positional arguments:
   FILE path to a Liberty (.lib) file; the files are checked in argument order

@@ -12,7 +12,13 @@ import json
 
 import pytest
 
-from helpers.liberty_check_fixtures import check, go_offline, library, write
+from helpers.liberty_check_fixtures import (
+    check,
+    go_offline,
+    library,
+    vendor_library,
+    write,
+)
 from klayout_tools.cli import main
 
 _BUS_BITS = [f"D[{bit}]" for bit in range(8)]
@@ -38,6 +44,47 @@ def test_valid_library_passes_offline_and_leaves_the_input_alone(
         assert report["schema_version"] == 1
         assert (report["status"], report["findings"]) == ("pass", [])
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_vendor_shaped_library_with_repeated_attributes_passes(
+    tmp_path, capsys, offline, fmt
+):
+    """Valid Liberty that repeats ``voltage_map``, ``define*``, ``power_rail``,
+    ``fanout_length``, ``wire_load_from_area`` and the cell-level ``pin_*`` /
+    ``rail_connection`` attributes is not malformed: a library
+    ``klt characterize`` never writes must not be reported as a syntax error."""
+    path = write(tmp_path, "vendor.lib", vendor_library("vendor"))
+    code, out, err = check(capsys, str(path), "--format", fmt)
+    assert (code, err) == (0, "")
+    if fmt == "text":
+        assert out == "1 file(s) checked: pass\n"
+    else:
+        report = json.loads(out)
+        assert (report["status"], report["findings"]) == ("pass", [])
+        [record] = report["files"]
+        assert record["status"] == "pass"
+        assert record["library"] == "vendor"
+        assert [cell["name"] for cell in record["cells"]] == ["dff"]
+
+
+def test_a_repeated_singleton_next_to_repeatable_ones_is_still_one_finding(
+    tmp_path, capsys, offline
+):
+    """The repeats above are accepted per group, not file-wide: a singleton
+    repeated in the same library is the one finding."""
+    text = vendor_library("vendor").replace(
+        "  voltage_map (VGND, 0.0);\n",
+        "  voltage_map (VGND, 0.0);\n  nom_voltage : 1.2;\n",
+        1,
+    )
+    path = write(tmp_path, "vendor.lib", text)
+    code, out, err = check(capsys, str(path), "--format", "json")
+    assert (code, err) == (1, "")
+    [finding] = json.loads(out)["findings"]
+    assert finding["code"] == "syntax"
+    assert finding["attribute"] == "nom_voltage"
+    assert "duplicate attribute 'nom_voltage'" in finding["message"]
 
 
 def test_report_records_header_pins_and_every_conditional_arc(
