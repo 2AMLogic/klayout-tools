@@ -1,5 +1,5 @@
 """Pin-interface checks ``klt lvs`` makes itself over the two compared
-netlists (issues #2845, #2854, #9149, #9194).
+netlists (issues #2845, #2854, #9149, #9160, #9194, #9246).
 
 Split out of ``lvs.py`` to keep that file under its size-ratchet ceiling.
 Each check compares what the two netlists *declare* -- the top circuits' pin
@@ -13,8 +13,8 @@ module at module level (the same direction ``lvs_pin_anchors`` takes).
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, NamedTuple
 
 from .lvs_base import (
     CATEGORY_HINTS_REJECTED,
@@ -27,6 +27,37 @@ from .lvs_base import (
 from .lvs_mismatch import _mismatch
 from .lvs_net_identity import _name_or_none
 from .lvs_pin_anchors import _pin_nets_by_name
+
+
+class _CellPins(NamedTuple):
+    """A circuit's declared interface: the circuit's name as its netlist
+    spells it, and its pin names in declaration order."""
+
+    name: str
+    pins: list[str]
+
+
+def _circuit_pins(circuit: Any) -> _CellPins:
+    return _CellPins(circuit.name, [pin.name() for pin in circuit.each_pin()])
+
+
+def _declared_cell_pins(
+    circuits: Iterable[Any], abstracted_cells: list[dict[str, Any]]
+) -> dict[str, _CellPins]:
+    """Issue #9160: what each of ``circuits`` declares, for every cell
+    ``abstracted_cells`` names, keyed by upper-cased circuit name -- the
+    snapshot a stage takes of its own side before its flatten. The stages
+    pass the circuits reachable from their compared top, so the snapshot is
+    what the compare would have seen without the flatten: a cell outside
+    that hierarchy is dropped before the compare, flattened or not, and is
+    not read from here either. ``{}`` when nothing was abstracted."""
+    names = {str(entry["cell"]).upper() for entry in abstracted_cells}
+    declared: dict[str, _CellPins] = {}
+    for circuit in circuits:
+        pins = _circuit_pins(circuit)
+        if pins.name.upper() in names:
+            declared[pins.name.upper()] = pins
+    return declared
 
 
 def _strict_pin_count_check(
@@ -112,6 +143,7 @@ def _abstract_cell_pin_findings(
     layout_netlist: Any,
     reference_netlist: Any,
     abstracted_cells: list[dict[str, Any]],
+    pre_flatten: tuple[dict[str, _CellPins], dict[str, _CellPins]] | None = None,
 ) -> list[dict[str, Any]]:
     """Issue #9149: ``pin.unmatched`` errors for the reference-stub pins that
     a cell abstracted by ``request.layout.abstract_cells`` (issue #2853)
@@ -127,10 +159,17 @@ def _abstract_cell_pin_findings(
     Every cell ``abstracted_cells`` names whose circuit both netlists still
     hold is checked, and a reference circuit declaring more pins than the
     layout circuit yields :func:`_stub_pins_absent_from_cell`. Deliberately
-    narrow: a layout circuit declaring pins the stub lacks, an equal count
-    under other names, and a cell flattened away by ``flatten_layout`` /
-    ``flatten_reference`` are all left to the comparer as before. ``[]`` when
-    nothing was abstracted, so every other request is unaffected.
+    narrow: a layout circuit declaring pins the stub lacks and an equal
+    count under other names are left to the comparer as before.
+
+    ``pre_flatten`` (issue #9160) is the ``(layout, reference)`` pair of
+    :func:`_declared_cell_pins` snapshots the two stages took before their
+    own flatten. The comparer sees no circuit either flatten removed, so
+    with both on there was nothing left to check and a stub pin the layout
+    lacked still passed. A cell neither netlist holds is now read from the
+    snapshots; one a netlist still holds is left to the comparer, which
+    reports the hierarchy difference itself. ``[]`` when nothing was
+    abstracted, so every other request is unaffected.
     """
     names = {str(entry["cell"]).upper() for entry in abstracted_cells}
     if not names:
@@ -143,23 +182,49 @@ def _abstract_cell_pin_findings(
         reference_circuit = reference_circuits.get(name)
         if layout_circuit is not None and reference_circuit is not None:
             findings.extend(
-                _stub_pins_absent_from_cell(layout_circuit, reference_circuit)
+                _stub_pins_absent_from_cell(
+                    _circuit_pins(layout_circuit), _circuit_pins(reference_circuit)
+                )
             )
+        elif (
+            pre_flatten is not None
+            and layout_circuit is None
+            and reference_circuit is None
+        ):
+            findings.extend(_flattened_cell_pin_findings(name, *pre_flatten))
     return findings
 
 
+def _flattened_cell_pin_findings(
+    name: str,
+    layout_declared: dict[str, _CellPins],
+    reference_declared: dict[str, _CellPins],
+) -> list[dict[str, Any]]:
+    """Issue #9160: :func:`_stub_pins_absent_from_cell` over what the two
+    sides declared for the circuit ``name`` before the flatten removed it
+    from both. ``[]`` when either side never declared it."""
+    layout_cell = layout_declared.get(name)
+    reference_cell = reference_declared.get(name)
+    if layout_cell is None or reference_cell is None:
+        return []
+    return _stub_pins_absent_from_cell(layout_cell, reference_cell)
+
+
 def _stub_pins_absent_from_cell(
-    layout_circuit: Any, reference_circuit: Any
+    layout_cell: _CellPins, reference_cell: _CellPins
 ) -> list[dict[str, Any]]:
     """Issue #9149: one ``pin.unmatched`` error per reference pin the
-    ``layout_circuit`` of an abstracted cell lacks, ``[]`` when the reference
-    circuit declares no more pins than it. That count gate is what keeps an
-    equal count under other names out of the report; inside it the missing
-    names follow from the pin counts, so the result is never empty. Names
-    compare without regard to case, the way the comparer pairs a pin-only
-    circuit's pins, and a repeated pin name counts once per instance."""
-    reference_pins = [pin.name() for pin in reference_circuit.each_pin()]
-    layout_pins = [pin.name() for pin in layout_circuit.each_pin()]
+    abstracted cell's layout circuit lacks, ``[]`` when the reference
+    circuit declares no more pins than it. Each side is its circuit's
+    declared interface (:class:`_CellPins`), read off the compared netlist
+    or, for a cell both flattens removed (issue #9160), off the snapshot
+    taken before it. That count gate is what keeps an equal count under
+    other names out of the report; inside it the missing names follow from
+    the pin counts, so the result is never empty. Names compare without
+    regard to case, the way the comparer pairs a pin-only circuit's pins,
+    and a repeated pin name counts once per instance."""
+    layout_name, layout_pins = layout_cell
+    reference_name, reference_pins = reference_cell
     if len(reference_pins) <= len(layout_pins):
         return []
     excess = Counter(map(str.upper, reference_pins)) - Counter(
@@ -173,7 +238,7 @@ def _stub_pins_absent_from_cell(
             _mismatch(
                 CATEGORY_PIN_UNMATCHED,
                 "error",
-                f"abstracted cell '{layout_circuit.name}': reference stub "
+                f"abstracted cell '{layout_name}': reference stub "
                 f"declares {len(reference_pins)} pin(s) "
                 f"({', '.join(reference_pins)}) but the extracted layout cell "
                 f"declares {len(layout_pins)} ({', '.join(layout_pins) or 'none'}); "
@@ -181,8 +246,8 @@ def _stub_pins_absent_from_cell(
                 "reference",
                 net={"layout": None, "reference": pin},
                 circuit={
-                    "layout": layout_circuit.name,
-                    "reference": reference_circuit.name,
+                    "layout": layout_name,
+                    "reference": reference_name,
                 },
                 details={"layout_pins": layout_pins, "reference_pins": reference_pins},
             )
@@ -212,11 +277,25 @@ def _is_open(net: Any) -> bool:
     return net.terminal_count() + net.subcircuit_pin_count() == 0
 
 
+def _subcircuit_wired_pin_names(circuit: Any) -> set[str]:
+    """Issue #9246: the upper-cased names of ``circuit``'s top-level pins
+    whose net touches a subcircuit pin, resolved by the rule top-level pin
+    anchoring uses (:func:`~klayout_tools.lvs_pin_anchors._pin_nets_by_name`:
+    a name declared twice, an unnamed pin, a pin without a net and a
+    repeated-label family name nothing). Read off the layout top *before*
+    ``options.flatten_layout`` inlines its subcircuits, which is what takes
+    those pins off the top's nets. A device terminal does not count: it
+    survives the flatten."""
+    nets, _families = _pin_nets_by_name(circuit)
+    return {name for name, net in nets.items() if net.subcircuit_pin_count() > 0}
+
+
 def _open_top_level_pin_findings(
     layout_circuit: Any,
     reference_circuit: Any,
     status: str,
     mismatches: Sequence[dict[str, Any]],
+    subcircuit_wired_before_flatten: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Issue #9194: one ``pin.open`` error per top-level pin name both sides
     declare exactly once whose layout net touches no device terminal and no
@@ -248,6 +327,23 @@ def _open_top_level_pin_findings(
     names the pin. An anchor that was only *applied* suppresses nothing,
     since only the refusal is a diagnosis.
 
+    ``subcircuit_wired_before_flatten`` (issue #9246) is
+    :func:`_subcircuit_wired_pin_names` read off the layout top before
+    ``options.flatten_layout`` ran, or ``None`` when it did not. The flatten
+    inlines every subcircuit, taking its pins off the layout top's nets, so
+    a pin wired only through an abstracted cell would otherwise read as a
+    cut wire while the reference -- which ``flatten_reference``'s keep list
+    left hierarchical -- is wired by touching that cell's stub pins. Such a
+    name is not reported when the reference pin is wired that same way, by
+    subcircuit pins alone: touching a subcircuit pin is then what wired
+    means on both sides. A reference pin with a device terminal on its net
+    holds the layout pin to that standard -- a layout flattened against a
+    flat reference must reach a device as well -- and is reported as before.
+    A cut wire's labelled stub touches no subcircuit pin before the flatten
+    either, so it is never in the set and is always reported; a pin wired
+    through a device terminal keeps it through the flatten and was never
+    open.
+
     ``status`` is the engine's own verdict for the compare these circuits
     produced. A timed-out compare
     (:data:`~klayout_tools.lvs_base.STATUS_INCONCLUSIVE`) reached none, and
@@ -263,6 +359,7 @@ def _open_top_level_pin_findings(
         reference_nets.pop(family, None)
     shared = set(layout_nets) & set(reference_nets)
     shared -= _refused_anchor_pins(mismatches)
+    spared = subcircuit_wired_before_flatten or set()
     spelled = {
         (pin.name() or "").upper(): pin.name() for pin in reference_circuit.each_pin()
     }
@@ -271,6 +368,8 @@ def _open_top_level_pin_findings(
         layout_net = layout_nets[pin_name]
         reference_net = reference_nets[pin_name]
         if not _is_open(layout_net) or _is_open(reference_net):
+            continue
+        if pin_name in spared and reference_net.terminal_count() == 0:
             continue
         pin = spelled[pin_name]
         layout_name = _name_or_none(layout_net)
@@ -291,3 +390,25 @@ def _open_top_level_pin_findings(
             )
         )
     return findings
+
+
+def _open_pin_findings(
+    engine: str,
+    comparison: Any,
+    layout_circuit: Any,
+    reference_circuit: Any,
+    subcircuit_wired_before_flatten: set[str] | None,
+) -> list[dict[str, Any]]:
+    """:func:`_open_top_level_pin_findings` as ``run_lvs`` calls it: on the
+    compare's own ``status`` and ``mismatches``, and ``[]`` for every engine
+    but ``"klayout"`` -- the netgen and ``klayout-runset`` engines emit no
+    ``pin.open``."""
+    if engine != "klayout":
+        return []
+    return _open_top_level_pin_findings(
+        layout_circuit,
+        reference_circuit,
+        comparison.status,
+        comparison.mismatches,
+        subcircuit_wired_before_flatten,
+    )

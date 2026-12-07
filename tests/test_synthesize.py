@@ -51,6 +51,7 @@ from unittest.mock import patch
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import _patch_yosys_run, fake_completed
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
@@ -165,20 +166,6 @@ def _abs_path(field: dict, tmp_path: Path) -> str:
     assert field["scope"] == "repo", field
     assert field["path"] is not None, field
     return str(tmp_path / field["path"])
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Scrub PDK env vars and empty `pdk.py`'s search-space constants, so
-    `find_pdk()` only ever resolves what a test explicitly points it at
-    (mirrors `tests/test_pdk.py`'s `_isolate` fixture). Not autouse: the
-    real-PDK integration test below deliberately runs *without* this."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(
@@ -3465,9 +3452,8 @@ def test_generated_script_maps_constants_to_tie_cells(tmp_path, monkeypatch):
 
 def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     """Ordering is load-bearing: `hilomap` can only see the constants ABC
-    left behind, so it must follow `abc`/`clean`, and the tie cells it
-    inserts are real instances, so it must precede `stat` (which populates
-    `instance_count`/`area_um2`) and `write_verilog`."""
+    left behind, so it follows `abc`/`clean`; the tie cells it inserts are real
+    instances, so it precedes `stat`/`write_verilog`; a `clean` (#9242) follows."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_yosys_success(monkeypatch)
 
@@ -3485,6 +3471,7 @@ def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     }
 
     assert index["clean"] < index["hilomap"] < index["stat"] < index["write_verilog"]
+    assert lines[index["hilomap"] + 1] == "clean" and lines.count("clean") == 2
 
 
 def test_generated_script_maps_constants_to_tie_cells_gf180mcu(tmp_path, monkeypatch):

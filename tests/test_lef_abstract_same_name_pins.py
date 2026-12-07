@@ -13,6 +13,7 @@ import klayout.db as kdb
 import pytest
 
 import test_lef_abstract as base
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.cli import main
 from klayout_tools.lef_abstract import LefAbstractError
 
@@ -139,7 +140,7 @@ def test_same_named_unroutable_entry_reports_its_own_layer(tmp_path, monkeypatch
 
 
 def _cli(tmp_path: Path, monkeypatch, descriptor: dict) -> tuple[int, Path]:
-    base._isolate_pdk(monkeypatch, tmp_path)
+    _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     base._make_pdk_install(install_root, "sky130A")
     monkeypatch.setenv("PDK_ROOT", str(install_root))

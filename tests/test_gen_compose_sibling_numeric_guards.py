@@ -11,6 +11,7 @@ import math
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose
 from klayout_tools.cli import main
 from klayout_tools.gen_compose_routing import (
@@ -25,8 +26,9 @@ from test_gen_compose import (
     _gen_block,
     _mos_gate_bus_request,
 )
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 INVALID_WIDTHS = [
     pytest.param(10**400, id="huge"),

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import compose
 from test_gen_compose_well_tap import (
     _FAMILIES,
@@ -19,9 +20,8 @@ from test_gen_compose_well_tap import (
     _request,
     _run,
 )
-from test_gen_compose_well_tap import (
-    _isolate as _isolate,
-)
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILIES))

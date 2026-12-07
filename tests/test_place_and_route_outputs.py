@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
     rerun_place_and_route_report,
@@ -16,7 +17,6 @@ from klayout_tools.place_and_route import (
 )
 from test_place_and_route import (
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _setup_success_env,
     _stub_merge_with_pdk_layer_map,

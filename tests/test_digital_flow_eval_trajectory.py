@@ -42,9 +42,9 @@ import klayout.db as kdb
 import pytest
 
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import CLOCK_METRICS, fake_completed, patch_openroad_run
 from klayout_tools import functional_verification as fv
-from klayout_tools import pdk as pdk_module
 from klayout_tools import place_and_route
 from klayout_tools.eval import run_eval
 from klayout_tools.trajectory import (
@@ -182,20 +182,8 @@ def _write_descriptor(tmp_path: Path, descriptor: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# PDK fixture (liberty for synthesize + place-and-route; tech/cell LEF for
-# place-and-route -- mirrors tests/test_synthesize.py's/
-# tests/test_place_and_route.py's own `_isolate_pdk`/`_make_pdk_install`)
+# PDK fixture with Liberty for synthesis and routing, plus tech/cell LEF for routing.
 # --------------------------------------------------------------------------- #
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(

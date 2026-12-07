@@ -45,6 +45,7 @@ from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
+from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
 from ._openroad_engine import (
@@ -114,9 +115,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP as _ROW_RAIL_STRAP
 from .place_and_route_cell_libraries import _TAPCELL_CELLS as _TAPCELL_CELLS
 
-# Deck-known configuration warnings (issue #7311) for the two gf180mcu
-# `request.power` shapes the bundled deck is known to reject: pure, static
-# (no DRC run) strings kept out of this file for its size ceiling.
+# Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_fences import checked_fence_reports, fence_failure_context
 
@@ -231,9 +230,6 @@ from .place_and_route_request import (
     _validate_power as _validate_power,
 )
 from .place_and_route_request import (
-    _validate_target_stage as _validate_target_stage,
-)
-from .place_and_route_request import (
     blank_verilog_comments as blank_verilog_comments,
 )
 from .place_and_route_request import (
@@ -244,9 +240,6 @@ from .place_and_route_request_checks import (
 )
 
 # Keep the split script emitters importable here for existing callers (#3904).
-from .place_and_route_script import (
-    _antenna_check_lines as _antenna_check_lines,
-)
 from .place_and_route_script import (
     _clock_lines as _clock_lines,
 )
@@ -298,9 +291,6 @@ from .place_and_route_script import (
 # this split). The redundant `X as X` aliases mark them as intentional
 # re-exports (mirrors `gen_compose.py`'s own re-export block for
 # `gen_compose_routing.py`'s names).
-from .place_and_route_sta import (
-    _corner_sweep_script_lines as _corner_sweep_script_lines,
-)
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
@@ -1030,6 +1020,7 @@ def _run_single_corner(
         hdl_toplevel=hdl_toplevel,
     )
 
+    split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
     stage_index = STAGE_ORDER.index(target_stage)
     stages_to_run = STAGE_ORDER[: stage_index + 1]
 
@@ -1427,8 +1418,10 @@ def _run_single_corner(
     # back to this module's plain defaults, without re-deriving it from the request
     # document itself. `connects` always lists one entry per consecutive strap pair
     # (built via :func:`_pdn_connects_applied`), whether or not the caller supplied
-    # `power.connects[]` tuning for it. `preset` (issue #2123) echoes the
-    # `request.power.preset` name this run's `straps`/`connects` were resolved from
+    # `power.connects[]` tuning for it. `split_cuts_drc` (issue #9239, attached below
+    # by :mod:`klayout_tools.place_and_route_split_cuts`) is the deck's split-cut rules
+    # measured on `gds_path` (`null` unless a routed gf180mcu run split cuts). `preset`
+    # (issue #2123) echoes the `request.power.preset` name `straps`/`connects` came from
     # (`None` for a hand-supplied block, and for a `request.power`-less run). Because
     # `straps`/`connects` are echoed identically either way -- a preset resolves into
     # the *same* validated values an explicit request produces, before any Tcl is
@@ -1436,15 +1429,12 @@ def _run_single_corner(
     # of the two a given response describes, keeping a preset auditable rather than
     # opaque. `row_rail` (issue #1442): reports the separate, `request.power`-
     # independent fallback :func:`_row_rail_lines` may have emitted at the start of the
-    # `"route"` stage -- see that function's own and :data:`_ROW_RAIL_STRAP`'s own
-    # docstrings for why this exists and why it is never active when `power is not None`
-    # (a `request.power`-bearing run's real PDN already covers this, if its own
-    # `straps[]` include the row-rail layer). `emitted` is `True` only once a run both
-    # omitted `request.power` *and* actually reached the `"route"` stage on a
-    # `cell_library` with a verified :data:`_ROW_RAIL_STRAP` entry. `filler_masters`
-    # mirrors `power.filler_masters`'s own shape: the row-rail fallback also drives this
-    # same `"route"`-stage-only `filler_placement` call (see `_stage_script_lines`),
-    # safe only because the row-rail obstruction above already precedes `global_route`.
+    # `"route"` stage -- why it exists and why it is never active when `power is not
+    # None` is in its own and :data:`_ROW_RAIL_STRAP`'s docstrings. `emitted` is `True`
+    # only once a run both omitted `request.power` *and* reached the `"route"` stage
+    # on a `cell_library` with a verified :data:`_ROW_RAIL_STRAP` entry; its
+    # `filler_masters` mirror `power.filler_masters` (the fallback drives that
+    # `"route"`-only `filler_placement`, safe: its obstruction precedes `global_route`).
     row_rail_emitted = (
         power is None and target_stage == "route" and cell_library in _ROW_RAIL_STRAP
     )
@@ -1563,6 +1553,7 @@ def _run_single_corner(
         # would be a false alarm.
         expect_fillers=target_stage == "route",
     )
+    _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
     warnings = _response_warnings(
         power_info["placed"],
         power_requested=power is not None,
@@ -1572,10 +1563,10 @@ def _run_single_corner(
     warnings.extend(_antenna_repair_warnings(target_stage, library))
     warnings.extend(unconstrained_warnings(target_stage, clocks.port, clocks.period_ns))
     warnings.extend(_layer_map_warnings(layer_map_info))
+    warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
-    # Additive producer (issue #7411): one entry when any stage's Liberty
-    # read discarded a timing model (STA-1253/STA-1311). A clean deck adds
-    # nothing -- `warnings` stays byte-identical to the pre-#7411 run.
+    # Additive producer (issue #7411): one entry when any stage's Liberty read
+    # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )

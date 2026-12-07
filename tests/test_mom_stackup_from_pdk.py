@@ -20,26 +20,18 @@ import klayout.db as kdb
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools.cli import main
 from klayout_tools.mom import MomError, _resolve_stackup_from_pdk, run_mom
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 # --------------------------------------------------------------------------- #
 # Fixtures: fabricated hermetic PDK installs (same pattern as
 # tests/test_pdk_stackup.py) plus a minimal GDS layout.
 # --------------------------------------------------------------------------- #
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars, redirect HOME, and empty the host search space, so
-    a machine with a real ``~/.volare`` install never leaks into a result."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 _make_install = partial(make_install, assets=("libs_ref",))

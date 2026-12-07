@@ -229,9 +229,6 @@ from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
     _draw_routed_entry as _draw_routed_entry,
 )
-from .gen_compose_draw import (
-    _insert_via_cuts as _insert_via_cuts,
-)
 from .gen_compose_draw import apply_interface_labels, draw_routed_entries
 from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
@@ -246,9 +243,6 @@ from .gen_compose_landing_pads import (
     _make_landing_pad_side_um,
     _pad_other_block_contact_reason,
     _parse_landing_pad_override,
-)
-from .gen_compose_landing_pads import (
-    _leg_conflict_message as _leg_conflict_message,
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule

@@ -13,14 +13,13 @@
   seconds. An intact layout is unchanged: two circuits that refine alike
   give every class the same count, the rule never fires, and the pairs and
   `rounds` are identical (the intact macro: 1,863 pairs, 37 rounds, pair for
-  pair). **The verdict on that cut is `match`, not `mismatch`**, and the
-  rule is not what decides it: the labelled `CLK` stub keeps its pin and
-  touches nothing, `kdb.NetlistComparer` pairs the internal piece with the
-  reference `CLK` and raises no finding for the pin-only net (issue #9194).
-  Before this change the same request never returned a verdict at all, so a
-  defective macro of this size that used to hang now compares `match`. Until
-  issue #9194 lands, set `options.anchor_top_level_pins: true` on such a
-  request — the same cut then reports `mismatch` (exit 3) with the refused
-  `CLK` pin anchor — or read `net_correspondence` for a `pin: true` row
-  whose `reference` is `null` before trusting a `match`. See
+  pair). The rule decides the pairs, not the verdict. On that cut the only
+  pair it drops is `CLK`: its labelled stub keeps the pin and touches
+  nothing, `kdb.NetlistComparer` pairs the internal piece with the reference
+  `CLK` and raises no finding of its own for the pin-only net, so the open
+  clock is reported by `klt lvs`'s `pin.open` check (issue #9194) and the
+  run is `mismatch` (exit 3) with that one error, about 23 s after one
+  extraction. Before this change the same request never returned a verdict
+  at all. With `options.anchor_top_level_pins: true` the cut is `mismatch`
+  as well, with the refused `CLK` pin anchor among its four errors. See
   `docs/cli/lvs.md`, "Derived net anchors" and "A large array from GDS".
