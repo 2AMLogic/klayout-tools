@@ -11,9 +11,11 @@ deck" -- which two gf180mcu shapes are:
   ``metal2/3/4.ongrid.1``, ``via2/via3.ongrid.1`` and ``via2/via3.width.1``
   hits under ``klt drc --deck gf180mcu`` on a routed ``gcd`` (#4301), which
   is why the ``gf180mcu_*_6M`` presets omit it;
-- the per-library ``tapcell -distance`` default (100 um for both gf180mcu
-  libraries, transcribed from ORFS) against the deck's 15 um 5 V/6 V
-  ``comp.tap_distance.{nwell,psub}.mv.1`` tap reach (#3793).
+- the ``tapcell -distance`` pitch against the deck's 15 um 5 V/6 V
+  ``comp.tap_distance.{nwell,psub}.mv.1`` tap reach (#3793). This trigger
+  fires when the effective pitch exceeds the reach. The pitch comes from
+  ``power.tapcell.distance_um`` when set, then ``library.tapcell.distance_um``,
+  then the built-in library pitch (15 um for both libraries since #9238).
 
 :func:`deck_warnings` derives the static entries from the validated request
 and its ``power`` echo alone -- no refusal, no default change -- so
@@ -122,11 +124,10 @@ def tap_distance_warning(
     distance_um: float, limit_um: float, override_um: float | None
 ) -> str:
     """The tap-pitch entry for an effective ``distance_um`` above the deck's
-    ``limit_um``. ``override_um`` is the validated
-    ``request.power.tapcell.distance_um`` (``None`` = the per-library default
-    was used), which the text names as the pitch's source. Worded as "may
-    fail": OpenROAD's ``tapcell -distance`` is a placement input whose
-    relation to the deck's cell-to-tap distance is not verified here."""
+    ``limit_um``. ``override_um`` is the validated power-level override.
+    With no override, “the per-library default” covers both a pitch declared
+    in ``library.tapcell`` and the built-in library pitch. OpenROAD uses this
+    pitch for placement. The deck measures the resulting cell-to-tap distance."""
     source = (
         "a request.power.tapcell.distance_um override"
         if override_um is not None
