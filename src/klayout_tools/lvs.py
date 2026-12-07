@@ -357,6 +357,7 @@ from .lvs_same_nets import resolve_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
+from .lvs_source_cards import SourceCard, prepare_reference_text, source_card_hint
 from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
@@ -673,6 +674,7 @@ def _aggregate_lvs_findings(
     combine_per_circuit_warnings: Any,
     short_nets_warnings: Any,
     layout_short_nets_warnings: Any,
+    source_card_findings: Any,
     anchor_warnings: Any,
     constant_warnings: Any,
     finfet_bulk_records: Any,
@@ -775,6 +777,11 @@ def _aggregate_lvs_findings(
     # records a *request-side* layout transform (net merges) applied before
     # the compare (empty list is a no-op); a warning never changes `status`.
     mismatches.extend(layout_short_nets_warnings)
+
+    # Issue #9183: same rationale -- a `reference.source_card_applied`
+    # disclosure records a request-side reference transform (a source card
+    # removed before the read, a `short`'s net join) the comparer never saw.
+    mismatches.extend(source_card_findings)
 
     # Issue #2692: same rationale as `short_nets_warnings` just above -- a
     # `topology.top_level_pins_anchored` disclosure records a *request-side*
@@ -1426,6 +1433,7 @@ def run_lvs(
         combine_per_circuit_warnings=combine_per_circuit_warnings,
         short_nets_warnings=comparison.short_nets_warnings,
         layout_short_nets_warnings=layout_short_nets_warnings,
+        source_card_findings=ref_stage.reference_source_card_findings,
         anchor_warnings=comparison.anchor_warnings,
         constant_warnings=comparison.constant_warnings,
         finfet_bulk_records=finfet_bulk_records,
@@ -2628,34 +2636,12 @@ def _resolve_layout(
     return netlist, layout_spec["netlist"], layout_netlist_path, None, {}, None, [], {}
 
 
-def _quote_includes_for_read(
-    text: str, path: str, form: str
-) -> tuple[str, str, str | None]:
-    """Issue #4605: KLayout's SPICE reader truncates an unquoted `.include`
-    path at a `-`; quote (and absolutize) it, via a temp copy so the caller's
-    file is never modified. Returns ``(text, read_path, tmp_path)``.
-    """
-    from klayout_tools.netlist_normalize import quote_spice_includes
-
-    if form == "gate-level-verilog":
-        return text, path, None
-    quoted = quote_spice_includes(text, os.path.dirname(os.path.abspath(path)))
-    if quoted is text:
-        return text, path, None
-    if form == "subckt-call":
-        return quoted, path, None
-    import tempfile
-
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".spice", delete=False, encoding="utf-8"
-    ) as tmp:
-        tmp.write(quoted)
-    return quoted, tmp.name, tmp.name
-
-
-def _reference_parse_message(path: str, exc: Exception) -> str:
+def _reference_parse_message(
+    path: str, exc: Exception, source_cards: Mapping[str, str] | None = None
+) -> str:
     """The "could not parse" message, plus a hint when KLayout rejected a
-    valueless foundry-style resistor card."""
+    valueless foundry-style resistor card, or a source card the request did
+    not opt out of through ``reference.source_cards`` (issue #9183)."""
     message = f"could not parse reference netlist '{path}': {exc}"
     if "Can't find a value for a R, C or L device" in str(exc):
         message += (
@@ -2664,7 +2650,7 @@ def _reference_parse_message(path: str, exc: Exception) -> str:
             "together with `reference.deck`, which rewrites it for the "
             "deck's resistor classes)"
         )
-    return message
+    return message + source_card_hint(str(exc), source_cards)
 
 
 def read_reference_netlist(
@@ -2688,6 +2674,8 @@ def read_reference_netlist(
     deck_options: Mapping[str, str] | None = None,
     mos_flavour_classes: bool = False,
     subckt_headers: list[tuple[str, str]] | None = None,
+    source_cards: Mapping[str, str] | None = None,
+    source_card_records: list[SourceCard] | None = None,
 ) -> kdb.Netlist:
     """Parse ``path`` via ``NetlistSpiceReader``, in the reference netlist's
     declared ``form`` (issue #280, extended by issue #1336).
@@ -2730,6 +2718,13 @@ def read_reference_netlist(
 
     When supplied, ``subckt_headers`` collects the original-case names and
     arguments of the active declarations in the SPICE files KLayout reads.
+
+    ``source_cards`` (issue #9183) is the ``reference.source_cards`` policy
+    and ``source_card_records`` its record collector: the selected source
+    cards are removed from the reference text before KLayout parses it (the
+    file on disk is never modified). Both, and the ``"short"`` treatment the
+    caller applies to the returned netlist, are documented in
+    :mod:`klayout_tools.lvs_source_cards`.
 
     ``gate_level_port_aliases`` (issue #2021) is the same kind of optional
     *output* collector, populated only for ``form="gate-level-verilog"``:
@@ -2783,7 +2778,9 @@ def read_reference_netlist(
     )
 
     text = _read_reference_text(path, prepared=gate_level_converted)
-    text, read_path, tmp_path = _quote_includes_for_read(text, path, form)
+    text, read_path, tmp_path = prepare_reference_text(
+        text, path, form, source_cards, source_card_records
+    )
     # Recover device classes from the effective SPICE text, including after conversion.
     read_text = text
 
@@ -2889,7 +2886,7 @@ def read_reference_netlist(
     try:
         read_netlist(netlist, read_path, reader)
     except Exception as exc:
-        message = _reference_parse_message(path, exc)
+        message = _reference_parse_message(path, exc, source_cards)
         raise _ReferenceNetlistParseError(message) from exc
     else:
         if subckt_headers is not None:

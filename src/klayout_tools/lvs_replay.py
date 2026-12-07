@@ -56,6 +56,7 @@ def _reference_conversion_echo(
     reference_form: str,
     reference_spec: dict[str, Any],
     pin_order_files: list[str] | None = None,
+    source_cards: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """``{"reference_conversion": {...}}`` for a ``subckt-call`` or
     ``gate-level-verilog`` reference, else ``{}`` (issues #2673, #4353).
@@ -67,51 +68,77 @@ def _reference_conversion_echo(
     verilog`` echoes ``library``/``pdk``/``pdk_root`` and the *resolved*
     ``pin_order_files`` (``null`` when omitted). Values are echoed as the
     caller gave them.
+
+    ``source_cards`` (issue #9183) is the resolved ``request.reference.
+    source_cards`` policy, echoed as ``source_cards`` inside the block so
+    ``--rerun`` re-applies it -- without it a reference that only parses
+    because its source cards were filtered would fail the plain re-read. It
+    is the one reason a ``plain-element`` report carries the block at all:
+    with no policy every other form still emits ``{}``, byte-identical to
+    before.
     """
+    echo: dict[str, Any]
     if reference_form == "subckt-call":
-        return {
-            "reference_conversion": {
-                "form": reference_form,
-                "deck": reference_spec.get("deck"),
-                "device_map": reference_spec.get("device_map"),
-            }
+        echo = {
+            "form": reference_form,
+            "deck": reference_spec.get("deck"),
+            "device_map": reference_spec.get("device_map"),
         }
-    if reference_form == "gate-level-verilog":
-        return {
-            "reference_conversion": {
-                "form": reference_form,
-                "library": reference_spec.get("library"),
-                "pdk": reference_spec.get("pdk"),
-                "pdk_root": reference_spec.get("pdk_root"),
-                "pin_order_files": list(pin_order_files) if pin_order_files else None,
-            }
+    elif reference_form == "gate-level-verilog":
+        echo = {
+            "form": reference_form,
+            "library": reference_spec.get("library"),
+            "pdk": reference_spec.get("pdk"),
+            "pdk_root": reference_spec.get("pdk_root"),
+            "pin_order_files": list(pin_order_files) if pin_order_files else None,
         }
-    return {}
+    elif source_cards:
+        echo = {"form": reference_form}
+    else:
+        return {}
+    if source_cards:
+        echo["source_cards"] = dict(source_cards)
+    return {"reference_conversion": echo}
+
+
+def _replay_gate_level_conversion(echoed: dict[str, Any]) -> dict[str, Any]:
+    """The ``request.reference`` keys that rebuild a ``gate-level-verilog``
+    report's ``reference_conversion`` echo (issue #4353)."""
+    spec: dict[str, Any] = {"form": "gate-level-verilog"}
+    for key in ("library", "pdk", "pdk_root"):
+        if echoed.get(key) is not None:
+            spec[key] = echoed[key]
+    if isinstance(echoed.get("pin_order_files"), list):
+        spec["pin_order_files"] = list(echoed["pin_order_files"])
+    return spec
 
 
 def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """The ``request.reference`` keys that rebuild a committed report's
     ``reference_conversion`` echo (issues #2673, #4353); ``{}`` for a report
-    without one (every other form, and any committed before the echo existed
-    -- those stay best-effort, as documented)."""
+    without one (any other form, and any committed before the echo existed
+    -- those stay best-effort, as documented).
+
+    Issue #9183: the echoed ``source_cards`` policy is replayed too, and is
+    the only payload a ``plain-element`` echo carries."""
     echoed = committed.get("reference_conversion")
     if not isinstance(echoed, dict):
         return {}
     if echoed.get("form") == "gate-level-verilog":
-        spec: dict[str, Any] = {"form": "gate-level-verilog"}
-        for key in ("library", "pdk", "pdk_root"):
-            if echoed.get(key) is not None:
-                spec[key] = echoed[key]
-        if isinstance(echoed.get("pin_order_files"), list):
-            spec["pin_order_files"] = list(echoed["pin_order_files"])
-        return spec
-    if echoed.get("form") != "subckt-call":
+        return _replay_gate_level_conversion(echoed)
+    source_cards = echoed.get("source_cards")
+    if echoed.get("form") == "subckt-call":
+        spec: dict[str, Any] = {"form": "subckt-call"}
+        if echoed.get("deck") is not None:
+            spec["deck"] = echoed["deck"]
+        if isinstance(echoed.get("device_map"), dict):
+            spec["device_map"] = dict(echoed["device_map"])
+    elif echoed.get("form") == "plain-element" and isinstance(source_cards, dict):
+        spec = {"form": "plain-element"}
+    else:
         return {}
-    spec = {"form": "subckt-call"}
-    if echoed.get("deck") is not None:
-        spec["deck"] = echoed["deck"]
-    if isinstance(echoed.get("device_map"), dict):
-        spec["device_map"] = dict(echoed["device_map"])
+    if isinstance(source_cards, dict):
+        spec["source_cards"] = dict(source_cards)
     return spec
 
 
