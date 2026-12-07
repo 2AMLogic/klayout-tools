@@ -72,7 +72,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present only for reference.form 'subckt-call' or 'gate-level-verilog'.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -80,6 +80,7 @@
             "form": {"const": "subckt-call"},
             "deck": {"type": ["string", "null"]},
             "device_map": {"type": ["object", "null"]},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
             "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
             "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."}
           }
@@ -92,6 +93,13 @@
             "pdk": {"type": ["string", "null"]},
             "pdk_root": {"type": ["string", "null"]},
             "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}}
+          }
+        },
+        {
+          "required": ["form", "source_cards"],
+          "properties": {
+            "form": {"const": "plain-element"},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"}
           }
         }
       ],
@@ -231,6 +239,13 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "source_card_policy": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Issue #9183. The applied request.reference.source_cards policy: independent source element letter (I or V, any case in the request) -> \"open\" or \"short\". Each selected card was removed from the reference text before it was read and is disclosed as one reference.source_card_applied mismatches[] entry.",
+      "patternProperties": {"^[IV]$": {"enum": ["open", "short"]}},
+      "additionalProperties": false
+    },
     "path_value": {
       "description": "A path string, or when request.portable_paths is true (issue #3798), a {path, scope} object with scope 'repo' or 'external'. PDK-rooted paths use '$PDK_ROOT/...' strings when portable_paths is true. PDK-rooted provenance.pin_order_sources[].path entries use that form even when portable_paths is false or omitted (issue #5812).",
       "oneOf": [
