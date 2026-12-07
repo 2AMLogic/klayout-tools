@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:13:14.180411+00:00",
+  "generated_at": "2026-12-07T07:47:10.919058+00:00",
   "slug": "sky130-temp-por",
   "name": "Sky130 Temp Por",
   "description": "Canary \u2014 sky130 temperature sensor + power-on reset. AI-designed, open-source.",
   "pdk": "sky130",
   "layer_count": 29,
-  "cell_count": 150,
-  "instance_count": 149,
+  "cell_count": 154,
+  "instance_count": 153,
   "layout_file": "bias_core.gds",
   "renders": {
     "overview": "renders/overview.png",
@@ -46,7 +46,7 @@
     "rows": [
       {
         "parameter": "Operating temperature",
-        "target": "\u221240\u2026+125 \u00b0C",
+        "target": "see [`spec/target-spec.md`](spec/target-spec.md)",
         "status": "ratified (DR-003)"
       },
       {
@@ -73,7 +73,7 @@
       },
       {
         "parameter": "Supply",
-        "target": "2.97\u20133.63 V (3.3 V \u00b110 %)",
+        "target": "see [`spec/target-spec.md`](spec/target-spec.md)",
         "status": "ratified (DR-003)"
       },
       {
@@ -95,16 +95,16 @@
     "engine": "ngspice",
     "engine_version": "reports",
     "status": "fail",
-    "corner_count": 7,
+    "corner_count": 10,
     "default_corner_id": "bias-core-op-branch/overall",
-    "passed": 5,
-    "failed": 2,
+    "passed": 6,
+    "failed": 4,
     "errored": 0,
     "measurements": [
       {
         "name": "Bias Core Op Branch",
         "limits": null,
-        "status": "pass",
+        "status": "fail",
         "worst_case": null
       },
       {
@@ -120,6 +120,12 @@
         "worst_case": null
       },
       {
+        "name": "Dr003 Rows Startup Check",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
         "name": "Native Device Characterization",
         "limits": null,
         "status": "pass",
@@ -127,6 +133,18 @@
       },
       {
         "name": "Pnp Mismatch",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Por Output Chain Deglitch",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Supply Ramp Top",
         "limits": null,
         "status": "pass",
         "worst_case": null
@@ -150,7 +168,7 @@
         "process": null,
         "supply_v": {},
         "temperature_c": 27,
-        "status": "pass",
+        "status": "fail",
         "runtime_s": 0,
         "measurements": [],
         "diagnostics": []
@@ -165,7 +183,7 @@
         "measurements": [
           {
             "name": "vref",
-            "value": 1.25601,
+            "value": 1.25766,
             "unit": "V",
             "status": "pass",
             "margin": null
@@ -186,7 +204,7 @@
           },
           {
             "name": "isup",
-            "value": 9.32333e-07,
+            "value": 9.12148e-07,
             "unit": "A",
             "status": "pass",
             "margin": null
@@ -204,14 +222,14 @@
         "measurements": [
           {
             "name": "vref",
-            "value": 1.25603,
+            "value": 1.25768,
             "unit": "V",
             "status": "pass",
             "margin": null
           },
           {
             "name": "vref_settled",
-            "value": 3.29208e-10,
+            "value": 1.40764e-10,
             "unit": "V",
             "status": "pass",
             "margin": null
@@ -232,8 +250,75 @@
           },
           {
             "name": "isup",
-            "value": 9.32355e-07,
+            "value": 9.12164e-07,
             "unit": "A",
+            "status": "pass",
+            "margin": null
+          }
+        ],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "dr003-rows-startup-check/tt_27c_2.97v",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [
+          {
+            "name": "vref_row_operating_temperature",
+            "value": 1.25766,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "vref_settled_row_operating_temperature",
+            "value": 2.4502e-10,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "ibias_row_operating_temperature",
+            "value": 2.97,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "bias_ok_row_operating_temperature",
+            "value": 2.97,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "isup_row_operating_temperature",
+            "value": 9.12158e-07,
+            "unit": "A",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "vref_row_supply",
+            "value": 1.25766,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "vref_settled_row_supply",
+            "value": 2.4502e-10,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "ibias_row_supply",
+            "value": 2.97,
+            "unit": "V",
             "status": "pass",
             "margin": null
           }
@@ -309,6 +394,83 @@
       },
       {
         "corner_id": "pnp-mismatch/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "por-output-chain-deglitch/tt_27c_2.97v",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [
+          {
+            "name": "release_delay",
+            "value": 0.00105926,
+            "unit": "s",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "t_release",
+            "value": 0.00305926,
+            "unit": "s",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "rstn_released",
+            "value": 2.71056,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "rstn_asserted",
+            "value": -4.4108e-06,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "tim_max",
+            "value": 2.96998,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "tim_min",
+            "value": -0.00186648,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "ndg_max",
+            "value": 2.98497,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          },
+          {
+            "name": "ndg_min",
+            "value": -0.000606801,
+            "unit": "V",
+            "status": "pass",
+            "margin": null
+          }
+        ],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "supply-ramp-top/overall",
         "process": null,
         "supply_v": {},
         "temperature_c": 27,
@@ -455,7 +617,7 @@
   },
   "source": {
     "repo": "2AMLogic/sky130-temp-por",
-    "ref": "c1a06d630548a07dedd5a331d63c88bfa8fcf359",
+    "ref": "8d3aa42babf0baf5f62034d3cd96dcb0c26ba6be",
     "path": "layout/bias_core/bias_core.gds"
   },
   "downloadable": true,

@@ -16,8 +16,7 @@ installed package, matching this repo's other corpus scripts):
 
 Needs a real, volare-fetched `sky130A` PDK install (`klt pdk find` must
 resolve it) -- the liberty file itself is too large (~13 MB) to check into
-this repo, per `docs/design-evidence-tiers.md`'s own corpus-size discipline
-(mirrors `tests/corpus/legalize/README.md`'s equivalent note about LEF).
+this repo, per `docs/design-evidence-tiers.md`'s own corpus-size discipline.
 Does **not** need Docker/OpenROAD to run -- `oracle_results.json` is a
 checked-in snapshot of a real OpenSTA run; see that file and README.md
 "Reproducing the OpenSTA oracle numbers" for how to regenerate it.

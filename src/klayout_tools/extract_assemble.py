@@ -45,6 +45,7 @@ def assemble_extract_report(
     dead_metal_summary: Any,
     deck: Any,
     emit_resistance_network: Any = False,
+    safe_spice_renames: Any = None,
     deck_name: Any,
     deck_options: Any,
     declared_pins: Any,
@@ -248,6 +249,20 @@ def assemble_extract_report(
     # each net's canonical port plus the declared names tied to it by a
     # `Rtie_*` resistor in the written `.SUBCKT`.
     result.update(_pin_ties_field(tie_declared_pins, pin_ties))
+
+    # Additive fields (issue #9207), present only under `--safe-spice-names`
+    # so an unflagged report is byte-identical: each `nets[]`/`devices[]`
+    # entry gains `spice_name` beside its unchanged `name`, and the
+    # `safe_spice_names` block lists every rename. Attached here, after
+    # `netlist_normalized_sha256` above was taken over the plain entries, so
+    # that numbering-independent digest is the same with and without the flag.
+    if safe_spice_renames is not None:
+        result["nets"] = _with_spice_names(
+            nets, safe_spice_renames.nets, safe_spice_renames.top_net_aliases
+        )
+        result["devices"] = _with_spice_names(devices, safe_spice_renames.devices)
+        result["safe_spice_names"] = safe_spice_renames.report_block()
+
     if pdk_info is not None:
         result["pdk"] = {
             "variant": pdk_info["variant"],
@@ -371,3 +386,24 @@ def _pin_ties_field(tie_declared_pins: bool, pin_ties: list[Any]) -> dict[str, A
     """The ``pin_ties`` key of the extract report (issue #4383), present only
     under ``--tie-declared-pins``."""
     return {"pin_ties": pin_ties} if tie_declared_pins else {}
+
+
+def _with_spice_names(
+    entries: list[dict[str, Any]],
+    renames: Mapping[str, str],
+    net_aliases: Mapping[tuple[int, str], str] | None = None,
+) -> list[Any]:
+    """``entries`` with ``spice_name`` inserted after ``name`` (issue #9207):
+    the deck's spelling of that name under ``--safe-spice-names`` -- the
+    physical net alias when labels repeat, or the original entry name,
+    with any unsafe characters renamed."""
+    result = []
+    for entry in entries:
+        name = entry["name"]
+        deck_name = (
+            net_aliases.get((entry["net_id"], name), name) if net_aliases else name
+        )
+        result.append(
+            {"name": name, "spice_name": renames.get(deck_name, deck_name), **entry}
+        )
+    return result
