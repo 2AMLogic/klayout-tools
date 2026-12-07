@@ -3382,7 +3382,7 @@ minimum M1 area, so no net changes (the cut keeps the wire's own net
 property). A long facing edge is a wire's side, via metal is never a wire,
 and a bare pad is refused for carrying no route rather than by the pair;
 none of them is touched. The committed fixture in
-`tests/test_place_and_route_via_tip_repair.py` is the measured case: an
+`tests/test_place_and_route_via_tip_repair_paired.py` is the measured case: an
 18 × 18 nm cut whose 22 nm cut-flush face looks at an 18 nm wire end across
 22 nm, both neighbouring tracks occupied. The packaged deck reports exactly
 `V1.M1.EN.1` and `M1.S.4` on it and both add-only repairs leave it unchanged
