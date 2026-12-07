@@ -736,9 +736,9 @@ def test_provision_returns_documented_response_shape(manifest_path):
     assert info["provider"] == "aws"
     assert info["region"] == "us-east-1"
     assert info["instance_type"] == "c7i.12xlarge"
-    assert info["instance_id"] == "i-abc123"
+    assert launcher.instance_id == "i-abc123" and "instance_id" not in info
     assert info["spot"] is True
-    assert info["ami_id"] == "ami-sky130"
+    assert launcher.ami["ami_id"] == "ami-sky130" and "ami_id" not in info
     assert info["pdk_snapshot"] == "sky130A-2026.06.01"
     assert isinstance(info["estimated_hourly_cost_usd"], float)
     assert isinstance(info["spin_up_s"], float)
@@ -845,7 +845,7 @@ def test_provision_uses_explicit_security_group_when_given(manifest_path):
         manifest_path, aws, launcher_cidr=None, security_group_id="sg-existing"
     )
     info = launcher.provision()
-    assert info["instance_id"] == "i-abc123"
+    assert launcher.instance_id == "i-abc123" and "instance_id" not in info
     # No create-security-group call -- reused the caller-supplied one.
     assert all(call[:2] != ["ec2", "create-security-group"] for call in aws.calls)
     launcher.instance_id = None
@@ -888,7 +888,7 @@ def test_spot_capacity_failure_retries_on_demand_by_default(manifest_path):
     launcher = _make_launcher(manifest_path, aws)
     info = launcher.provision()
 
-    assert info["instance_id"] == "i-ondemand"
+    assert launcher.instance_id == "i-ondemand" and "instance_id" not in info
     assert info["spot"] is False
     run_instances_calls = [c for c in aws.calls if c[:2] == ["ec2", "run-instances"]]
     assert len(run_instances_calls) == 2
@@ -1012,7 +1012,7 @@ def test_spot_capacity_failure_fallback_allowed_at_cost_ceiling_boundary(
     launcher = _make_launcher(manifest_path, aws, max_hourly_cost_usd=on_demand_hourly)
     info = launcher.provision()
 
-    assert info["instance_id"] == "i-ondemand"
+    assert launcher.instance_id == "i-ondemand" and "instance_id" not in info
     assert info["spot"] is False
     run_instances_calls = [c for c in aws.calls if c[:2] == ["ec2", "run-instances"]]
     assert len(run_instances_calls) == 2
@@ -1040,7 +1040,7 @@ def test_spot_capacity_failure_fallback_cost_gate_skipped_with_no_ceiling(
     launcher = _make_launcher(manifest_path, aws)
     info = launcher.provision()
 
-    assert info["instance_id"] == "i-ondemand"
+    assert launcher.instance_id == "i-ondemand" and "instance_id" not in info
     assert info["spot"] is False
     launcher.instance_id = None
 
@@ -1652,7 +1652,7 @@ def test_provision_reap_failure_does_not_block_provisioning(manifest_path):
     launcher = _make_launcher(manifest_path, aws_runner)
     info = launcher.provision()
 
-    assert info["instance_id"] == "i-abc123"
+    assert launcher.instance_id == "i-abc123" and "instance_id" not in info
     launcher.instance_id = None
     launcher._created_security_group = False
 

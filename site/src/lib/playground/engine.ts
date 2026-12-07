@@ -44,14 +44,18 @@ import { assembleNetlist, type StimulusParams } from "./netlist";
 /**
  * The ngspice version embedded in the pinned `eecircuit-engine` release
  * (`site/package.json`), recorded from the result header's `Command:` line at
- * pin time (`Command: ngspice-45.2, Build Sat Sep  5 01:00:10 UTC 2026`).
+ * pin time (`Command: ngspice-45.2, Build Sat Oct 24 23:49:49 UTC 2026`).
  * Verified at runtime by {@link extractNgspiceVersion}; update alongside any
  * engine bump.
  */
 export const EMBEDDED_NGSPICE_VERSION = "ngspice-45.2";
 
-/** The ngspice build date string recorded at pin time (informational). */
-export const EMBEDDED_NGSPICE_BUILD = "Sat Sep  5 01:00:10 UTC 2026";
+/**
+ * Build timestamp recorded at pin time. On an engine bump, run
+ * `npm run playground-perf -- --json` and copy the date after `, Build `
+ * from the report's `ngspice` field.
+ */
+export const EMBEDDED_NGSPICE_BUILD = "Sat Oct 24 23:49:49 UTC 2026";
 
 /**
  * Memoized start-promise for the single `Simulation` instance. Held at module
