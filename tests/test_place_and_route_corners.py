@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import place_and_route
 from klayout_tools.cli import main
@@ -29,7 +30,6 @@ from klayout_tools.place_and_route_request import _validate_library
 from klayout_tools.place_and_route_request_checks import _validate_request_level
 from test_place_and_route import (
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _stub_merge_def_to_gds,
     _stub_openroad_success,

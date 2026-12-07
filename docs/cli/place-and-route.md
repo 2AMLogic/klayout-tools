@@ -2165,10 +2165,16 @@ each such net to a *point* and drawing the missing name carrier there:
    (`layer_map` above) maps the `PORT`'s LEF layer name to the GDS
    layer/datatype the cell's GDS view draws that pin on.
 4. A 2 dbu marker box carrying the DEF net name under the same shape property
-   is drawn there — but only where the merged layout **already** has drawn
-   conductor covering it. That is what makes the marker both a geometric
-   no-op (it vanishes into the pad it sits inside on the region merge every
-   DRC/LVS/extraction consumer performs) and a point
+   is drawn there, its **edges on even source-dbu coordinates**: the 2 dbu
+   square with even edges nearest the pin centre (issue #9197), so a stream
+   at twice the source dbu — a `0.0005` um gf180mcu DEF composed at the
+   family's `0.001` um — takes it exactly instead of `klt gen-compose`
+   refusing the whole block. It is drawn only where the merged layout
+   **already** has drawn conductor covering it; where the conductor covers
+   no even-edged box, the box centred on the pin is drawn instead, so no net
+   that resolved before stops resolving. Coverage is what makes the marker
+   both a geometric no-op (it vanishes into the pad it sits inside on the
+   region merge every DRC/LVS/extraction consumer performs) and a point
    `LayoutToNetlist.probe_net` resolves to the real net rather than to an
    isolated island.
 

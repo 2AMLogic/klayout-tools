@@ -4,16 +4,9 @@
 The two test modules split from one file (issue #1884) and carried
 byte-identical copies of this preamble; the builders moved here verbatim,
 docstrings included -- the docstrings record the real PDK shapes each
-parameter models. As in both test modules, every test runs against
-**fabricated** installs created under ``tmp_path`` -- CI never downloads a
-real PDK, and ``isolate_pdk_search_space`` (the shared body of both modules'
-``_isolate`` autouse fixture) points the module's search-space constants
-away from the host so results are hermetic regardless of what is installed
-on the machine running the suite.
-
-The gen/compose/layout-plan modules opt into the same scrub per module
-through the ``pdk_isolation`` fixture (issue #9013) instead of each
-carrying a private copy.
+parameter models. Tests using fabricated installs opt into ``pdk_isolation``
+to clear the host search space, or ``pdk_isolation_with_home`` to also
+redirect ``HOME`` to a temporary directory.
 """
 
 import pytest
@@ -181,8 +174,9 @@ def scrub_pdk_search_space(monkeypatch):
 def isolate_pdk_search_space(monkeypatch, tmp_path):
     """Scrub PDK env vars, redirect HOME, and empty the host search space."""
     scrub_pdk_search_space(monkeypatch)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
 
 
 @pytest.fixture
@@ -202,3 +196,9 @@ def pdk_isolation(monkeypatch):
     :func:`isolate_pdk_search_space`.
     """
     scrub_pdk_search_space(monkeypatch)
+
+
+@pytest.fixture
+def pdk_isolation_with_home(monkeypatch, tmp_path):
+    """Empty the host PDK search space and use a temporary home directory."""
+    isolate_pdk_search_space(monkeypatch, tmp_path)

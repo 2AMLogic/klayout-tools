@@ -3,8 +3,8 @@
 Every test runs against **fabricated** open_pdks-layout installs created under
 ``tmp_path`` — CI never downloads a real PDK. The environment is scrubbed and
 the module's search-space constants are pointed away from the host by default
-(the ``_isolate`` autouse fixture) so results are hermetic regardless of what
-is installed on the machine running the suite.
+(the ``pdk_isolation_with_home`` fixture) so results are hermetic regardless
+of what is installed on the machine running the suite.
 """
 
 import json
@@ -12,9 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from helpers.pdk_install_fixtures import (
-    isolate_pdk_search_space,
-)
 from helpers.pdk_install_fixtures import (
     make_cell_library as _make_cell_library,
 )
@@ -24,13 +21,13 @@ from helpers.pdk_install_fixtures import (
 from helpers.pdk_install_fixtures import (
     make_install as _make_install,
 )
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk, pdk_cells
 from klayout_tools.cli import main
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 
 # --------------------------------------------------------------------------- #

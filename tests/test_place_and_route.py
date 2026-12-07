@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.place_and_route_merge import (
     _skipped_m4_grid_repair,
     _skipped_power_stack_repair,
@@ -274,19 +275,6 @@ def _base_request(**overrides) -> dict:
     }
     request.update(overrides)
     return request
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Scrub PDK env vars and empty `pdk.py`'s search-space constants, so
-    `find_pdk()` only ever resolves what a test explicitly points it at
-    (mirrors `tests/test_synthesize.py`'s own fixture)."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(
@@ -9852,10 +9840,10 @@ def test_merge_stamps_def_net_names_on_unrouted_single_pin_nets(tmp_path):
     }
     stamped = _stamped_def_net_names(out_path)
     assert set(stamped) == {"net_hi_1", "net_hi_2"}
-    # Each marker sits at its *own* instance's placed pin centre -- the LEF
-    # `PORT` rect's centre (1.8, 0.5) um, plus that instance's placement.
-    assert stamped["net_hi_1"] == (1799, 499, 1801, 501)
-    assert stamped["net_hi_2"] == (7799, 8499, 7801, 8501)
+    # Each marker is the 2 dbu even-edged box nearest its own instance's placed
+    # pin centre (issue #9197) -- the LEF `PORT` centre (1.8, 0.5) um + its placement.
+    assert stamped["net_hi_1"] == (1800, 500, 1802, 502)
+    assert stamped["net_hi_2"] == (7800, 8500, 7802, 8502)
 
 
 def test_merge_single_pin_net_markers_survive_extraction(tmp_path):

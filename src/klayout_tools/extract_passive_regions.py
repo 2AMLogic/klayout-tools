@@ -37,21 +37,6 @@ from .extract_cap_top_plate import (
 from .extract_mom_capacitor import (
     _build_mom_capacitor_extractor as _build_mom_capacitor_extractor,
 )
-from .extract_mom_capacitor import (
-    _mom_extractor_metal_layer_specs as _mom_extractor_metal_layer_specs,
-)
-from .extract_mom_capacitor import (
-    _mom_finger_stack_metal_range as _mom_finger_stack_metal_range,
-)
-from .extract_mom_capacitor_class import (
-    _MOM_FEED_CLASS_NAMES as _MOM_FEED_CLASS_NAMES,
-)
-from .extract_mom_capacitor_class import (
-    _mom_feed_variant as _mom_feed_variant,
-)
-from .extract_mom_capacitor_class import (
-    _set_mom_feed_parameter as _set_mom_feed_parameter,
-)
 from .extract_mom_capacitor_class import (
     mom_capacitor_device_class as mom_capacitor_device_class,
 )

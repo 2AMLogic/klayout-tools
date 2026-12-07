@@ -8,8 +8,8 @@ stays legal. Synthetic sky130 macros only."""
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import GenComposeError
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_port_derivation import (
     MET1,
@@ -20,6 +20,8 @@ from test_gen_compose_port_derivation import (
     _make_macro,
     _spec,
 )
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 ACCESS = {"up_to": "metal3", "grid_um": 0.5}  # met2: one via hop from met1
 SPACE_DBU = 140  # met2.space.1 / met1.space.1 in the sky130 deck (0.14 um)

@@ -13,13 +13,15 @@ another net (issue #1680).
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_plane_climb import _climbable
 from test_gen_compose import _gen_block
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["SIG-first", "VDD-first"])

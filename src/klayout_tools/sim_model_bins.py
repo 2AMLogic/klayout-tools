@@ -136,11 +136,12 @@ def _distance(bin_: Bin, w: float, length: float) -> float:
 
 
 class Geometry(NamedTuple):
-    """A ``W``/``L`` literal in both units, each read straight off the
-    literal. Neither is derived from the other: a metres -> micrometres ->
-    metres round trip moves roughly a quarter of ordinary literals (measured
-    over ``0.01``..``1000`` with ``u``/``n`` suffixes) by one ulp, enough to
-    flip a width that sits exactly on a bin edge."""
+    """A ``W``/``L`` literal in both units, each scaled from the parsed
+    literal in one step. Neither is converted back from the other unit's
+    already-scaled value: a metres -> micrometres -> metres round trip moves
+    roughly a quarter of ordinary literals (measured over ``0.01``..``1000``
+    with ``u``/``n`` suffixes) by one ulp, enough to flip a width that sits
+    exactly on a bin edge."""
 
     m: float
     um: float

@@ -17,6 +17,7 @@ from unittest import mock
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import place_and_route_preplaced_pins as preplaced_pins
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
@@ -26,7 +27,6 @@ from klayout_tools.place_and_route import (
 from klayout_tools.place_and_route_preplaced_pins import def_pins_preplaced
 from test_place_and_route import (
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _stub_openroad_success,
     _write,
