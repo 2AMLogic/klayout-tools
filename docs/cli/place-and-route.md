@@ -548,7 +548,7 @@ the SDF 250 `INTERCONNECT` entries, 89 of them to `u_sram.<pin>`. No flat
 baseline was run for this design; the 44 minutes is why the pass's runtime
 is tracked separately in #9324. The `post-route-sta-live` lane runs a small
 version of the same shape (one macro, one inverter, two top-level ports;
-`tests/test_place_and_route_spef_macro.py`) and asserts the SDF's
+`tests/test_place_and_route_spef_macro_extraction.py`) and asserts the SDF's
 `INTERCONNECT` endpoints: the top-level port and both macro pins appear in
 the three driver-to-load connections. The run also showed two things #9312
 does not change: the session reads no `macros[].lib`, so `u_sram` has no `CELL`
