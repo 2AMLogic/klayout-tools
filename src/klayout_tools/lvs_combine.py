@@ -31,6 +31,7 @@ from .lvs_base import (
     LvsError,
 )
 from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
+from .lvs_combine_origin import carry_origin
 from .lvs_mismatch import _mismatch
 
 if TYPE_CHECKING:
@@ -670,6 +671,7 @@ def _move_devices_to_class(
             if old_class.name != from_class_name:
                 continue
             replacement = circuit.create_device(to_class, device.name)
+            carry_origin(device, replacement)  # issue #9208: keep the retained name
             for terminal in old_class.terminal_definitions():
                 net = _net_for_terminal_or_none(device, terminal.name)
                 if net is not None:
@@ -859,12 +861,10 @@ def _combine_devices_safely(
     """
 
     # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
-    # below copies the pristine pre-combine state; skipped when there is no
-    # retry budget to spend (`max_attempts == 1`).
+    # below copies the pristine pre-combine state.
     pre_combine_signatures = _device_class_net_signatures(netlist)
-    # Issue #3019: classes with devices on the same nets must not be copies of
-    # each other's identity -- rebuild all but one (before the snapshot, so the
-    # retries below start from the rebuilt classes too).
+    # Issue #3019: classes with devices on the same nets must not be identity
+    # copies -- rebuild all but one, before the snapshot so retries start from them.
     _renew_conflicting_device_classes(netlist, pre_combine_signatures)
     snapshot = netlist.dup() if max_attempts > 1 else None
     last_error = ""

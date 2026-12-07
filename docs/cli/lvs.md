@@ -6125,7 +6125,7 @@ retained. Such an entry carries:
 
 | `details` key | Meaning |
 |---|---|
-| `constituents` | `{"layout": [...], "reference": [...]}`, one list per side the entry names. Each member is `{"circuit": <string>, "class": <string>, "device": <string>}`: one device of that side's combine input, in the circuit it was drawn in. The surviving device is first; the absorbed devices follow, sorted by name. A side whose device did not fold is its own one-member list. |
+| `constituents` | `{"layout": [...], "reference": [...]}`, one list per side the entry names. Each member is `{"circuit": <string>, "class": <string>, "device": <string>}`: one device of that side's combine input, in the circuit it was drawn in. The surviving device is first; the absorbed devices follow, sorted by name. A side whose device did not fold is its own one-member list, but only where that circuit's fold was verified (see "How the membership is established"); a side whose circuit was not has no entry here, so a missing side means "not known", never "did not fold". |
 | `combined_parameters` | `{"layout": {...}, "reference": {...}}` for the same sides: each device's class parameters **as compared** — after the fold and after every post-combine correction (`device.combine_parameter_corrected`, the `fixed_offset_ohm` correction). Keys are spelled exactly as `property.name` spells them (`w_um`, `l_um`, every other parameter lower-cased) and carry the same units, so `property.layout` / `property.reference` of a `device.property` entry always equal the matching value here. |
 
 Both keys merge with whatever else the entry's `details` carries (a
@@ -6136,8 +6136,15 @@ the device's class (array-valued `options.combine_devices`), and every
 finding after a `device.combine_incomplete` rollback restored both netlists.
 
 **Reading the names.** A member's `device` is KLayout's own name for the
-device, spelled as `device.layout` / `device.reference` spell it (a leading
-`$` is backslash-escaped: `\$6`). KLayout's SPICE reader drops the element
+device, with a leading `$` or `\` backslash-escaped (`\$6`); removing one
+leading backslash gives the name back. It is **not** spelled the way
+`device.layout` / `device.reference` spell a name, which rewrites `.` to `_`
+and `,` to `|` as it does for a net: the cards `Mfoo.bar` and `Mfoo_bar` are
+the members `FOO.BAR` and `FOO_BAR`, though both read `FOO_BAR` in
+`device.layout`. A nameless device is named for the order KLayout numbered it
+in the netlist the combine started from — the one `options.keep_extracted`
+retained — so a member may read `\$2` where the compared netlist numbers
+the same device `$4`. KLayout's SPICE reader drops the element
 prefix, so a reference card `MMIRROR` is named `MIRROR`, and `M1` and `R1`
 of one circuit are both named `1` — which is why every member also carries
 its `class`. To find a member in the netlist `options.keep_extracted`
@@ -6158,8 +6165,13 @@ retry's result is adopted. `klt lvs` therefore snapshots every circuit
 before the fold, replays the fold's structure on the snapshot, and reports a
 fold's membership only where the replay reproduces KLayout's own result —
 the same surviving devices, each with the same absorbed count and the same
-connectivity. A circuit where it does not (none is known) reports no
-lineage rather than a guess. `options.combine_devices_per_circuit` does not
+connectivity. A device may already carry fold history when the combine starts
+(devices absorbed by an earlier `combine_devices()`): KLayout counts them
+without naming them, so the count is taken from the snapshot, and only the
+devices present at the snapshot are members. A circuit where the replay does
+not reproduce KLayout's result (none is known) reports no lineage rather
+than a guess: neither its folds nor a one-member list for an unfolded
+device, because an unverified circuit may hide a fold. `options.combine_devices_per_circuit` does not
 carry the evidence.
 
 **Replay.** `--check --rerun` compares both keys like any other field, so a

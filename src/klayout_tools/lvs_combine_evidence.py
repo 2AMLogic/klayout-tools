@@ -12,33 +12,32 @@ from __future__ import annotations
 
 from typing import Any
 
-from .extract_base import spice_safe_net_name
 from .lvs_base import _PARAM_DISPLAY_NAMES
-from .lvs_combine_lineage import DeviceKey, FoldLineage, Lineage
+from .lvs_combine_lineage import FoldLineage, SideLineage
+from .lvs_combine_origin import DeviceKey, reported_key
 
 
-def device_key(device: Any) -> DeviceKey:
-    """A KLayout ``Device`` in the lineage's own terms: ``(circuit, class,
-    Device.expanded_name())``."""
-    return (
-        device.circuit().name,
-        device.device_class().name,
-        device.expanded_name(),
-    )
-
-
-def _fold_of(side_lineage: Lineage, device: Any) -> tuple[DeviceKey, ...] | None:
+def _members(side: SideLineage, device: Any) -> tuple[DeviceKey, ...] | None:
+    """The pre-combine devices ``device`` stands for, or ``None`` when that is
+    not known: a fold is known from the lineage, an unfolded device only
+    where its circuit's replay was verified (any other circuit may hide one)."""
     if device is None:
         return None
-    return side_lineage.get(device_key(device))
+    key = reported_key(device)
+    if key in side.folds:
+        return side.folds[key]
+    return (key,) if key[0] in side.verified else None
+
+
+def _spelling(name: str) -> str:
+    """KLayout's own device name -- not the net-name rewrite the display ids
+    use, which maps ``FOO.BAR`` and ``FOO_BAR`` to one name -- with a leading
+    ``$`` or ``\\`` backslash-escaped; one leading backslash off is the name."""
+    return "\\" + name if name[:1] in ("$", "\\") else name
 
 
 def _member(key: DeviceKey) -> dict[str, str]:
-    return {
-        "circuit": key[0],
-        "class": key[1],
-        "device": spice_safe_net_name(key[2]),
-    }
+    return {"circuit": key[0], "class": key[1], "device": _spelling(key[2])}
 
 
 def _parameters(device: Any) -> dict[str, float]:
@@ -63,20 +62,23 @@ def combine_evidence(
     side's pre-combine devices, the survivor first, as ``{"circuit",
     "class", "device"}`` -- and ``combined_parameters``, each present side's
     post-combine class parameters spelled as ``property.name`` spells them.
-    A counterpart that did not fold is its own one-member list.
+    A counterpart that did not fold is its own one-member list, but only
+    where its circuit was verified; a side whose circuit was not has no
+    ``constituents`` entry rather than a guess.
     """
     if not lineage:
         return None
     sides = (("layout", layout), ("reference", reference))
-    folds = {side: _fold_of(lineage.sides[side], device) for side, device in sides}
-    if all(fold is None for fold in folds.values()):
+    known = {side: _members(lineage.sides[side], device) for side, device in sides}
+    if not any(members and len(members) > 1 for members in known.values()):
         return None
     constituents: dict[str, list[dict[str, str]]] = {}
     parameters: dict[str, dict[str, float]] = {}
     for side, device in sides:
         if device is None:
             continue
-        members = folds[side] or (device_key(device),)
-        constituents[side] = [_member(key) for key in members]
+        members = known[side]
+        if members is not None:
+            constituents[side] = [_member(key) for key in members]
         parameters[side] = _parameters(device)
     return {"constituents": constituents, "combined_parameters": parameters}

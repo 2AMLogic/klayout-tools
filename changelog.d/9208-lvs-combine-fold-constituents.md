@@ -7,8 +7,10 @@
   retained, and nothing said which drawn devices the fold had merged. An
   entry that names a folded device now carries `details.constituents`
   (`{"layout": [{"circuit", "class", "device"}, ...], "reference": [...]}`,
-  the survivor first and then the absorbed devices sorted by name; a side
-  that did not fold is its own one-member list) and
+  the survivor first and then the absorbed devices sorted by name, each named
+  as in the netlist the combine started from, in KLayout's own spelling; a
+  side that did not fold is its own one-member list where its circuit's
+  replay was verified, and has no entry otherwise) and
   `details.combined_parameters` (each side's class parameters as compared,
   spelled and in the units of `property.name`). Membership is established by
   replaying the fold on a pre-combine snapshot and keeping it only where the

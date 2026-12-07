@@ -50,13 +50,15 @@ def test_fold_lineage_refuses_a_fold_it_cannot_reproduce(tmp_path):
     netlist.combine_devices()
 
     lineage = fold_lineage(fold_input, netlist)
-    assert [key[2] for key in lineage] == ["$6"]
-    assert [key[2] for key in lineage[("TOP", "NFET", "$6")]] == ["$6", "$48"]
+    assert [key[2] for key in lineage.folds] == ["$6"]
+    assert [key[2] for key in lineage.folds[("TOP", "NFET", "$6")]] == ["$6", "$48"]
+    assert lineage.verified == {"TOP"}
 
     circuit = netlist.circuit_by_name("TOP")
     survivor = next(d for d in circuit.each_device() if d.expanded_name() == "$6")
     survivor.connect_terminal(0, circuit.create_net("stray"))
-    assert fold_lineage(pristine, netlist) == {}
+    refused = fold_lineage(pristine, netlist)
+    assert (refused.folds, refused.verified) == ({}, frozenset())
 
 
 def test_combine_evidence_is_absent_without_a_fold(tmp_path):

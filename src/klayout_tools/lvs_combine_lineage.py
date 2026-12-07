@@ -28,15 +28,25 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-#: ``(circuit name, device class name, Device.expanded_name())``: one device
-#: of a side's combine input. The class is part of the key because KLayout's
-#: SPICE reader drops the element prefix, so ``M1`` and ``R1`` of one circuit
-#: are both named ``1``.
-DeviceKey = tuple[str, str, str]
+from .lvs_combine_origin import DeviceKey, stamp_origin
 
-#: ``(surviving device) -> the devices folded into it``: the survivor first,
-#: then the absorbed devices sorted by name. Only folds appear.
+#: ``(surviving device) -> the devices folded into it``, each named as in the
+#: netlist the combine started from (:mod:`~klayout_tools.lvs_combine_origin`):
+#: the survivor first, then the absorbed devices sorted by name. Only folds
+#: appear.
 Lineage = dict[DeviceKey, tuple[DeviceKey, ...]]
+
+
+class SideLineage(NamedTuple):
+    """One side's lineage: its folds, and the circuits whose replay reproduced
+    KLayout's own result. A device of a verified circuit that is not in
+    ``folds`` is known not to have folded; elsewhere nothing is known."""
+
+    folds: Lineage
+    verified: frozenset[str]
+
+
+_SIDES = ("layout", "reference")
 
 #: ``abs(L_a - L_b)`` below this is KLayout's "gate lengths are identical".
 _MOS_LENGTH_TOLERANCE = 1e-6
@@ -69,25 +79,44 @@ class _Class(NamedTuple):
 
 class _Device:
     """One device through the replay: its KLayout ``Device.id()`` (stable for
-    a survivor across the fold), its key, and ``terminals``, the net on each
-    terminal id (``None`` for an unconnected one) -- a series fold reroutes it."""
+    a survivor across the fold), its key, its ``origin`` name, ``terminals``,
+    the net on each terminal id (``None`` for an unconnected one; a series fold
+    reroutes it), and ``prior``, how many devices it had absorbed before the
+    capture (KLayout counts them but keeps no name)."""
 
-    __slots__ = ("id", "key", "class_name", "terminals", "length", "alive", "absorbed")
+    __slots__ = (
+        "id",
+        "key",
+        "class_name",
+        "origin",
+        "terminals",
+        "length",
+        "prior",
+        "alive",
+        "absorbed",
+    )
 
     def __init__(
         self,
         device_id: int,
         key: DeviceKey,
+        origin: str,
         terminals: list[str | None],
         length: float,
+        prior: int,
     ) -> None:
         self.id = device_id
         self.key = key
         self.class_name = key[1]
+        self.origin = origin
         self.terminals = terminals
         self.length = length
+        self.prior = prior
         self.alive = True
         self.absorbed: list[_Device] = []
+
+    def reported(self) -> DeviceKey:
+        return (self.key[0], self.key[1], self.origin)
 
 
 class _Net:
@@ -172,10 +201,12 @@ def capture_fold_input(
             entry = _Device(
                 device.id(),
                 (circuit.name, device_class.name, device.expanded_name()),
+                stamp_origin(device),
                 _terminals_of(device, device_class),
                 device.parameter("L")
                 if is_mos and device_class.has_parameter("L")
                 else 0.0,
+                sum(1 for _ in device.each_combined_abstract()),
             )
             state.devices.append(entry)
             by_id[device.id()] = entry
@@ -217,8 +248,9 @@ class FoldLineage:
     """
 
     def __init__(self) -> None:
-        self.sides: dict[str, Lineage] = {"layout": {}, "reference": {}}
+        self.sides: dict[str, SideLineage] = {}
         self._input: dict[str, _Circuit] = {}
+        self.discard()
 
     def before(self, candidate: Any, device_classes: list[str] | None) -> None:
         self._input = capture_fold_input(candidate, device_classes)
@@ -227,33 +259,36 @@ class FoldLineage:
         self.sides[side] = fold_lineage(self._input, candidate)
 
     def discard(self) -> None:
-        self.sides = {"layout": {}, "reference": {}}
+        self.sides = {side: SideLineage({}, frozenset()) for side in _SIDES}
 
 
-def fold_lineage(fold_input: dict[str, _Circuit], combined: Any) -> Lineage:
+def fold_lineage(fold_input: dict[str, _Circuit], combined: Any) -> SideLineage:
     """The fold ``combined`` just underwent, read against ``fold_input``
     (captured from the same object before the fold and before any
     ``Netlist.assign()``).
 
     Each circuit is replayed from its captured state. Where the replay's
-    survivors, each survivor's absorbed count and each survivor's terminal
-    connectivity equal KLayout's own result, the replay's membership is that
-    fold's; any other circuit contributes nothing, so a fold is reported only
-    when it is known and never guessed.
+    survivors, each survivor's absorbed count (on top of the fold history it
+    arrived with) and each survivor's terminal connectivity equal KLayout's
+    own result, the replay's membership is that fold's and the circuit is
+    ``verified``; any other circuit contributes nothing, so a fold is
+    reported only when it is known and never guessed.
     """
     circuits = {circuit.name: circuit for circuit in combined.each_circuit()}
-    lineage: Lineage = {}
+    folds: Lineage = {}
+    verified = set()
     for state in fold_input.values():
         _replay(state)
         if _reproduced(state, circuits.get(state.name)):
+            verified.add(state.name)
             for device in state.devices:
                 if device.alive and device.absorbed:
-                    absorbed = sorted(device.absorbed, key=lambda d: d.key[2])
-                    lineage[device.key] = (
-                        device.key,
-                        *(other.key for other in absorbed),
+                    absorbed = sorted(device.absorbed, key=lambda d: d.origin)
+                    folds[device.reported()] = (
+                        device.reported(),
+                        *(other.reported() for other in absorbed),
                     )
-    return lineage
+    return SideLineage(folds, frozenset(verified))
 
 
 def _replay(state: _Circuit) -> None:
@@ -411,7 +446,9 @@ def _absorb(state: _Circuit, survivor: _Device, other: _Device) -> None:
     device's own absorbed list, and the absorbed device leaves its nets."""
     survivor.absorbed.append(other)
     survivor.absorbed.extend(other.absorbed)
+    survivor.prior += other.prior
     other.absorbed = []
+    other.prior = 0
     other.alive = False
     for terminal_id, name in enumerate(other.terminals):
         if name is not None:
@@ -422,15 +459,20 @@ def _absorb(state: _Circuit, survivor: _Device, other: _Device) -> None:
 def _reproduced(state: _Circuit, circuit: Any) -> bool:
     """Whether the replay of ``state`` equals the fold KLayout performed on
     ``circuit``: the same surviving devices, each with the same absorbed
-    count and the same net on every terminal. Survivors whose keys collide
-    (one class naming two devices alike) fail the check: a lineage keyed by
-    such a key could name the wrong device."""
+    count (its prior history included) and the same net on every terminal.
+    Devices whose names collide (one class naming two devices alike) fail the
+    check: a lineage keyed by such a name could name the wrong device."""
     if circuit is None:
         return False
     survivors = {device.id: device for device in state.devices if device.alive}
     actual = list(circuit.each_device())
     keys = [device.key for device in survivors.values()]
-    if len(actual) != len(survivors) or len(set(keys)) != len(keys):
+    named = {device.reported() for device in state.devices}
+    if (
+        len(actual) != len(survivors)
+        or len(set(keys)) != len(keys)
+        or len(named) != len(state.devices)
+    ):
         return False
     if {device.id() for device in actual} != set(survivors):
         return False
@@ -440,7 +482,7 @@ def _reproduced(state: _Circuit, circuit: Any) -> bool:
         if (
             device.device_class().name != expected.class_name
             or device.expanded_name() != expected.key[2]
-            or absorbed != len(expected.absorbed)
+            or absorbed != expected.prior + len(expected.absorbed)
             or _terminals_of(device, device.device_class()) != expected.terminals
         ):
             return False
