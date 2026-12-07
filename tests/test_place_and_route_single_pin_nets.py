@@ -1,0 +1,197 @@
+"""Unrouted single-pin DEF net markers keep even source-dbu edges (#9197).
+
+`klt place-and-route` stamps a 2 dbu marker box on an unrouted single-pin
+net's pin centre so that `klt extract --def-net-names` can recover the name
+(issue #1488). Centred on an *even* dbu coordinate that box has two *odd*
+edges, and `klt gen-compose` moves a block onto a twice-as-coarse stream dbu
+(a gf180mcu DEF at 0.0005 um composed at the family's 0.001 um) only when
+every coordinate halves exactly (#6062) -- so one such marker made a whole
+routed block uncomposable. The marker is now the even-edged 2 dbu box
+nearest the pin centre, and falls back to the centred box only where the
+drawn conductor does not cover the even-edged one, so no net that resolved
+before stops resolving.
+
+Split out of ``tests/test_place_and_route.py`` so the new coverage carries
+no entry in that file's own per-file size ratchet (``file-size-baseline.json``).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools import gen_compose_dbu, place_and_route
+from klayout_tools import place_and_route_single_pin_nets as single_pin_nets
+from klayout_tools.extract_abstract import DEF_NET_NAME_PROPERTY_ID
+from test_place_and_route import (
+    _stamped_def_net_names,
+    _tie_cell_merge_inputs,
+    _write_tie_cell_def,
+)
+
+#: The tie-cell fixture's `li1` conductor pair (`tests/test_place_and_route.py`).
+_LI1 = (67, 20)
+
+_SHEET = kdb.Box(-10_000, -10_000, 10_000, 10_000)
+
+_RESOLVED = {"single_pin_markers": 2, "unresolved_single_pin_nets": []}
+
+
+def _stamp_pin_over(
+    centre: tuple[int, int], conductor: kdb.Box
+) -> tuple[bool, list[tuple[int, int, int, int]]]:
+    """`_stamp_pin`'s verdict and stamped marker boxes for one `li1` port
+    centred on `centre` (dbu), over a top cell whose only drawn conductor
+    is `conductor`."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top_cell = layout.create_cell("top")
+    layer_index = layout.layer(*_LI1)
+    top_cell.shapes(layer_index).insert(conductor)
+    cx, cy = (value * layout.dbu for value in centre)
+    port = {"layer": "li1", "bbox_um": [cx - 0.2, cy - 0.3, cx + 0.2, cy + 0.3]}
+    stamped = single_pin_nets._stamp_pin(
+        kdb,
+        layout,
+        top_cell,
+        "net",
+        DEF_NET_NAME_PROPERTY_ID,
+        kdb.Trans(),
+        [port],
+        {"li1": _LI1},
+    )
+    markers = [
+        shape.bbox()
+        for shape in top_cell.shapes(layer_index).each()
+        if shape.property(DEF_NET_NAME_PROPERTY_ID) == "net"
+    ]
+    return stamped, [(box.left, box.bottom, box.right, box.top) for box in markers]
+
+
+@pytest.mark.parametrize(
+    ("centre", "expected"),
+    [
+        ((1800, 500), (1800, 500, 1802, 502)),  # even centre: shifted +1 dbu
+        ((1801, 501), (1800, 500, 1802, 502)),  # odd centre: unshifted
+        ((1800, 501), (1800, 500, 1802, 502)),  # each axis on its own
+        ((-1800, -500), (-1800, -500, -1798, -498)),  # negative even centre
+        ((-1801, -501), (-1802, -502, -1800, -500)),  # negative odd centre
+    ],
+)
+def test_stamp_pin_keeps_every_marker_edge_even(centre, expected):
+    """The marker is the 2 dbu box with even source-dbu edges nearest the
+    pin centre: an odd centre already gives one, an even centre shifts the
+    box +1 dbu, and `//` floors, so a negative centre stays even too."""
+    stamped, markers = _stamp_pin_over(centre, _SHEET)
+    assert (stamped, markers) == (True, [expected])
+
+
+def test_stamp_pin_falls_back_to_the_centred_marker_past_an_odd_conductor_edge():
+    """Conductor ending at x = 1801 dbu covers the box centred on the even
+    pin centre (x 1799..1801) but not the even-edged one (x 1800..1802)."""
+    stamped, markers = _stamp_pin_over(
+        (1800, 500), kdb.Box(-10_000, -10_000, 1801, 10_000)
+    )
+    assert (stamped, markers) == (True, [(1799, 499, 1801, 501)])
+
+
+def test_stamp_pin_stamps_nothing_when_no_marker_box_is_covered():
+    stamped, markers = _stamp_pin_over(
+        (1800, 500), kdb.Box(-10_000, -10_000, 1799, 10_000)
+    )
+    assert (stamped, markers) == (False, [])
+
+
+def _cut_li1_right_of(tmp_path: Path, x_dbu: int) -> None:
+    """Erase everything right of `x_dbu` on the tie-cell GDS view's `li1`
+    layer, so each drain pad ends there while the source and gate pads
+    (x <= 1150) stay as drawn."""
+    gds_view = next((tmp_path / "install").rglob("sky130_fd_sc_hd.gds"))
+    layout = kdb.Layout()
+    layout.read(str(gds_view))
+    cell = layout.cell("tiecell")
+    layer_index = layout.layer(*_LI1)
+    kept = kdb.Region(cell.shapes(layer_index)) - kdb.Region(
+        kdb.Box(x_dbu, -10_000, 10_000, 10_000)
+    )
+    cell.shapes(layer_index).clear()
+    cell.shapes(layer_index).insert(kept)
+    layout.write(str(gds_view))
+
+
+def _merge_two_tie_cells(
+    tmp_path: Path, *, li1_right_edge: int | None = None
+) -> tuple[Path, dict, dict[str, tuple[int, int, int, int]]]:
+    """Merge two tie cells, each driving its own unrouted `HI` net, with the
+    cell view's `li1` cut right of `li1_right_edge` when given: the merged
+    GDS, its `def_net_names` report, and the DEF net names it stamped."""
+    inputs = _tie_cell_merge_inputs(tmp_path)
+    if li1_right_edge is not None:
+        _cut_li1_right_of(tmp_path, li1_right_edge)
+    def_path = tmp_path / "design.def"
+    _write_tie_cell_def(
+        def_path,
+        nets="- net_hi_1 ( u_tie1 HI ) + USE SIGNAL ;\n"
+        "- net_hi_2 ( u_tie2 HI ) + USE SIGNAL ;\n",
+    )
+    out_path = tmp_path / "out.gds"
+    result = place_and_route._merge_def_to_gds(
+        def_path=str(def_path), out_path=str(out_path), **inputs
+    )
+    return out_path, result["def_net_names"], _stamped_def_net_names(out_path)
+
+
+def test_merge_stamps_every_single_pin_marker_on_even_source_dbu_edges(tmp_path):
+    """The #1488 fixture's pin centre, (1800, 500) dbu, is on an even
+    coordinate on both axes, so on a real merge every stamped marker keeps
+    even edges."""
+    _, report, stamped = _merge_two_tie_cells(tmp_path)
+
+    assert report == _RESOLVED
+    assert set(stamped) == {"net_hi_1", "net_hi_2"}
+    assert all(coordinate % 2 == 0 for box in stamped.values() for coordinate in box)
+
+
+def test_merge_keeps_resolving_a_net_whose_even_edged_marker_is_uncovered(tmp_path):
+    """The even-edged marker is a preference, never a requirement: with the
+    tie cell's drain pad ending 1 dbu past the pin centre, the merge falls
+    back to the centred marker, and the `def_net_names` counts and marker
+    coordinates are exactly the pre-#9197 ones."""
+    _, report, stamped = _merge_two_tie_cells(tmp_path, li1_right_edge=1801)
+
+    assert report == _RESOLVED
+    assert stamped == {
+        "net_hi_1": (1799, 499, 1801, 501),
+        "net_hi_2": (7799, 8499, 7801, 8501),
+    }
+
+
+def test_stamped_markers_halve_exactly_under_the_composers_2x_dbu_coarsening(
+    tmp_path,
+):
+    """The refusal #9197 reports, on the merge's own output: `klt gen-compose`
+    coarsens a block onto a twice-as-coarse stream dbu with
+    `reconcile_block_dbu`, which refuses any coordinate the ratio does not
+    divide. The stamped markers go through it alone (the rest of the fixture
+    is not on that grid and is not what the marker is about), so they halve
+    exactly instead of taking the whole block down with them."""
+    out_path, _, _ = _merge_two_tie_cells(tmp_path)
+    merged = kdb.Layout()
+    merged.read(str(out_path))
+    markers = kdb.Layout()
+    markers.dbu = merged.dbu
+    markers_top = markers.create_cell("markers")
+    for layer_index in merged.layer_indexes():
+        target = markers.layer(merged.get_info(layer_index))
+        for shape in merged.top_cell().shapes(layer_index).each():
+            if isinstance(shape.property(DEF_NET_NAME_PROPERTY_ID), str):
+                markers_top.shapes(target).insert(shape)
+
+    assert gen_compose_dbu.reconcile_block_dbu(markers, markers_top, 0.002) == 2
+    assert sorted(
+        (box.left, box.bottom, box.right, box.top)
+        for layer_index in markers.layer_indexes()
+        for box in (shape.bbox() for shape in markers_top.shapes(layer_index).each())
+    ) == [(900, 250, 901, 251), (3900, 4250, 3901, 4251)]
