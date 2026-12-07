@@ -43,9 +43,10 @@ CORPUS = (
 #: Recorded on issue #8360 for all eight committed sky130 corpus layouts, and
 #: re-recorded on issue #8101 when `decks/sky130.py`'s docstrings moved from
 #: `_PDK_ROLE_LAYERS` to `PDK_ROLE_LAYERS` (the deck identity covers its bytes),
-#: and again on issue #9037 when `decks/sky130_tap.py` added `difftap.10`.
+#: on issue #9037 when `decks/sky130_tap.py` added `difftap.10`, and on
+#: issue #9295 when the SKY130 deck docstring explained the MiM capacitance estimate.
 SKY130_DECK_HASH = (
-    "sha256:cd1b585b69182eb6f9c540b988208779842f9431589af6598e9f3cb8391e4135"
+    "sha256:4c9f613f8c991fb5bac882b4db0ee4a22cb6b8a6b8c93bc7e7869c2c8ceefc7a"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

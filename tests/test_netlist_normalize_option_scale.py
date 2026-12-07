@@ -8,6 +8,7 @@ and never guesses one: without it a suffixed literal stays absolute SI.
 
 import json
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.lvs import run_lvs
@@ -33,8 +34,9 @@ def _nfet(geometry=_LIBRARY_GEOMETRY, scale=None):
     return directive + _NFET_CARD.format(geometry=geometry)
 
 
-def _compare(tmp_path, reference):
-    layout = ".subckt top D G S B\nM0 D G S B nfet L=0.15U W=0.42U\n.ends top\n"
+def _compare(
+    tmp_path, reference, layout=f".subckt top D G S B\n{_SCALED_NFET}\n.ends top\n"
+):
     request = {"engine": "klayout", "options": {}}
     for side, text in (("layout", layout), ("reference", reference)):
         path = tmp_path / f"{side}.spice"
@@ -64,6 +66,111 @@ def test_run_lvs_library_card_matches_a_layout_nfet_with_the_directive(tmp_path)
     report, warnings = _compare(tmp_path, _nfet(scale="1.0u"))
     assert report["status"] == "match", report
     assert report["error_count"] == 0
+    assert not warnings
+
+
+# --------------------------------------------------------------------------- #
+# The scale counts once: the sizes carry it, so the reader must not see it.
+# KLayout 0.30.14 applies ``.option scale`` itself (0.30.13 skipped the card),
+# which scaled every converted size a second time.
+# --------------------------------------------------------------------------- #
+
+
+def _cards(text):
+    return [line for line in text.splitlines() if not line.startswith("*")]
+
+
+@pytest.mark.parametrize(
+    "directive, kept",
+    [
+        (".option scale=1u", None),
+        (".options scale=1u", None),
+        (".opt scale=1u", None),
+        (".OPTION SCALE = 1U", None),
+        (".option scale=1u $ microns", None),
+        (".option scale=1u temp=27", ".option temp=27"),
+        (".option x=1,scale=1u,scale=1u,y=2", ".option x=1,y=2"),
+        (".option temp=27 scale=1u", ".option temp=27"),
+        (".option temp=27, scale=1u, reltol=1e-3", ".option temp=27, reltol=1e-3"),
+    ],
+)
+def test_the_applied_directive_is_dropped_and_its_companions_kept(directive, kept):
+    cards = _cards(_converted(directive + "\n" + _nfet()))
+    assert not any("scale" in card.lower() for card in cards)
+    assert (kept in cards) if kept else not any(c.startswith(".opt") for c in cards)
+    assert _SCALED_NFET in cards
+
+
+def test_a_dropped_directive_leaves_a_comment_and_the_line_count():
+    text = _nfet(scale="1u")
+    out = _converted(text).splitlines()
+    assert len(out) == len(text.splitlines())
+    assert out[0].startswith("* ")
+
+
+def test_a_directive_without_scale_is_untouched():
+    text = ".option temp=27\n" + _NFET_CARD.format(geometry=_LIBRARY_GEOMETRY)
+    assert ".option temp=27" in _converted(text).splitlines()
+
+
+@pytest.mark.parametrize(
+    "layout_nfet, expected",
+    [("L=0.15u W=0.42u", "match"), ("L=0.30u W=0.84u", "mismatch")],
+)
+def test_mixed_reference_scales_plain_and_converted_mos(
+    tmp_path, layout_nfet, expected
+):
+    reference = (
+        ".option scale=0.5\n.subckt top D G S B\n"
+        "M0 D G S B nfet L=0.30u W=0.84u\n"
+        "X1 S G D B sky130_fd_pr__pfet_01v8 L=0.36u W=1.30u\n.ends top\n"
+    )
+    layout = (
+        f".subckt top D G S B\nM0 D G S B nfet {layout_nfet}\n"
+        "M1 S G D B pfet L=0.18u W=0.65u\n.ends top\n"
+    )
+    report, _ = _compare(tmp_path, reference, layout)
+    assert report["status"] == expected
+
+
+def test_plain_device_parameters_survive_conversion(tmp_path):
+    source = (
+        ".option scale=0.5 defw=2u\n.subckt top d g s b\n"
+        "M0 d g s b nfet L=0.30u AS=4p AD=8p PS=6u PD=2u\n"
+        "R1 d s 20 res L=2u A=8p P=12u M=2 W={2 * L} * drawn resistor\n"
+        "C2 g b 2p cap A=4p P=2u\n"
+        "D3 d b diode A=2 * 2p P=2u ; junction geometry\n"
+        "Q4 d g s npn AE=4p PE=2u AB=8p PB=4u AC=12p PC=6u NE=3\n"
+        "L5 s b 10n\n.ends top\n"
+    )
+
+    def parameters(text):
+        path = tmp_path / "devices.spice"
+        path.write_text(text)
+        netlist = kdb.Netlist()
+        netlist.read(str(path), kdb.NetlistSpiceReader())
+        return {
+            (device.name, param.name): device.parameter(param.name)
+            for device in netlist.circuit_by_name("TOP").each_device()
+            for param in device.device_class().parameter_definitions()
+        }
+
+    before = parameters(source)
+    assert before["0", "W"] == pytest.approx(1.0)
+    assert before["1", "W"] == pytest.approx(4.0)
+    assert before["2", "A"] == pytest.approx(1.0)
+    assert parameters(_converted(source)) == pytest.approx(before)
+
+
+def test_run_lvs_directive_inside_the_subcircuit_counts_once(tmp_path):
+    reference = (
+        ".subckt top D G S B\n"
+        ".option scale=1u\n"
+        "X0 D G S B sky130_fd_pr__nfet_01v8 w=420000u l=150000u\n"
+        ".ends top\n"
+    )
+    report, warnings = _compare(tmp_path, reference)
+    assert report["status"] == "match", report
     assert not warnings
 
 
@@ -279,6 +386,15 @@ def test_an_expression_is_resolved_then_scaled(param, expected):
     assert expected in _converted(text)
 
 
+@pytest.mark.parametrize("separator", [" ", ", ", "\n+ ", "\n.option "])
+def test_equal_assignments_preserve_other_options(separator):
+    directive = f".option temp=27 scale=1u{separator}scale=1e-6"
+    result = _cards(_converted(directive + "\n" + _nfet()))
+    assert ".option temp=27" in result
+    assert _SCALED_NFET in result
+    assert all("scale=" not in line.lower() for line in result)
+
+
 def test_repeated_equal_declarations_are_one_scale():
     text = _nfet(scale="1u").replace(".ends top", ".option scale=1.0e-6\n.ends top")
     assert _SCALED_NFET in _converted(text)
@@ -295,10 +411,19 @@ def test_an_unusable_scale_is_refused(scale):
         _converted(_nfet(scale=scale))
 
 
-def test_conflicting_scales_are_refused():
-    text = _nfet(scale="1u").replace(".ends top", ".option scale=1m\n.ends top")
+@pytest.mark.parametrize(
+    "separator", ["\n.option ", " ", ", ", "\n+ ", " ; first value\n+ "]
+)
+def test_conflicting_scales_are_refused(separator):
+    text = f".option scale=1u{separator}scale=1m\n" + _nfet()
     with pytest.raises(NormalizeError, match="conflicting.*1u.*1m"):
         _converted(text)
+
+
+@pytest.mark.parametrize("separator", [" ", "\n+ "])
+def test_all_scale_assignments_must_be_valid(separator):
+    with pytest.raises(NormalizeError, match="positive SPICE number"):
+        _converted(f".option scale=1u{separator}scale=oops\n" + _nfet())
 
 
 def test_the_directive_does_not_leak_into_a_later_conversion():
