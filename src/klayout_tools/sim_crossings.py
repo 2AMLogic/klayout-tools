@@ -16,9 +16,7 @@ The series is extracted **inside the corner run**, in Python, from a small
 per-measurement ASCII rawfile the generated ``.control`` block writes right
 after the analysis (``let __klt_xing_<k> = <signal>`` /
 ``write <corner_dir>/crossings_<k>.raw __klt_xing_<k>`` -- the plot's scale
-vector, ``time``, comes along automatically; a bracketed node such as ``Q[0]``
-is quoted on that ``let``, ``v("Q[0]")``, because ngspice would otherwise read
-``v(Q[0])`` as the vector ``Q`` indexed -- issue #9210, :func:`_let_rhs`). So:
+vector, ``time``, comes along automatically). So:
 
 - only the reduced array crosses an off-host boundary: a ``remote``/``batch``
   worker runs the same corner code, and its report carries the series inline,
@@ -54,7 +52,6 @@ from __future__ import annotations
 import contextlib
 import math
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,6 +65,7 @@ from .sim_crossings_reduce import (
     validate_reduce,
     validate_value_from,
 )
+from .sim_crossings_signal import let_rhs
 from .sim_errors import SimError
 
 #: The ``crossings.edge`` values: a rising crossing, a falling one, or both.
@@ -282,67 +280,6 @@ def rawfile_path(corner_dir: str, index: int) -> str:
     return sim_measurement_kind.rawfile_path(corner_dir, _RAWFILE_PREFIX, index)
 
 
-#: One voltage reference in a ``crossings.signal`` text, as
-#: :func:`_let_rhs` requotes it: ``v`` with one of ngspice's derivative
-#: suffixes (``vdb(out)``, ``vm(a,b)``), its opening parenthesis, the node
-#: arguments, and the closing parenthesis. The voltage branch of the token
-#: shape :data:`klayout_tools.sim_form_signals.SAVE_TOKEN_RE` uses when it
-#: scans the same text for the ``save`` card; a vector index after the
-#: closing parenthesis (``v(out)[2]``) lies outside the match. Voltages
-#: only: a bracketed branch name has no ``i(...)`` spelling that a ``let``
-#: resolves.
-_VOLTAGE_REF_RE = re.compile(r"(\bv[a-z]{0,2}\()([^()]*)(\))", re.IGNORECASE)
-
-#: What may already wrap a node argument. Wrapped is wrapped: never a second
-#: pair, whatever the quote character.
-_QUOTE_CHARS = "\"'"
-
-
-def _quote_bracketed_nodes(args: str) -> str:
-    """The comma-separated node arguments of one ``v(...)`` reference, each
-    stripped, with every bracket-bearing name that is not already wrapped in
-    quotes (``Q[0]`` -> ``"Q[0]"``); the others as they are."""
-    quoted = []
-    for arg in args.split(","):
-        arg = arg.strip()
-        if ("[" in arg or "]" in arg) and not (
-            len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in _QUOTE_CHARS
-        ):
-            arg = f'"{arg}"'
-        quoted.append(arg)
-    return ",".join(quoted)
-
-
-def _requote(match: re.Match[str]) -> str:
-    args = _quote_bracketed_nodes(match.group(2))
-    if args == match.group(2):
-        return match.group(0)
-    return f"{match.group(1)}{args}{match.group(3)}"
-
-
-def _let_rhs(signal: str) -> str:
-    """``crossings.signal`` as the right-hand side of the generated ``let``
-    (issue #9210).
-
-    A node name may carry brackets -- ``Q[0]`` from a bus-indexed schematic
-    -- and ``.meas tran q0 FIND v(Q[0])`` accepts it. The control language
-    does not: on a ``let`` RHS ngspice parses ``v(Q[0])`` as the vector ``Q``
-    indexed by ``[0]``, so the assignment fails and no rawfile is written.
-    Inside double quotes the name resolves: ``v("Q[0]")``. Every node argument
-    of each ``v(...)`` reference that carries a bracket is quoted that way,
-    wherever it sits in the expression. Everything else -- ordinary names,
-    arithmetic around the reference, a differential pair's other node, a
-    vector index after the closing parenthesis -- is left exactly as written,
-    and a signal without a bracketed voltage node comes back unchanged (deck
-    byte-identical).
-
-    The quoting is for this ``let`` only. The ``save`` card and the
-    diagnostics read the request's own spelling: ``sim._required_save_vectors``
-    keeps ``v(q[0])``, which ``save`` takes unquoted.
-    """
-    return _VOLTAGE_REF_RE.sub(_requote, signal)
-
-
 def control_lines(
     measurements_spec: list[dict[str, Any]], corner_dir: str
 ) -> list[str]:
@@ -353,7 +290,7 @@ def control_lines(
     lines: list[str] = []
     for index, spec in enumerate(crossings_measurements(measurements_spec)):
         vector = f"{_VECTOR_PREFIX}{index}"
-        lines.append(f"let {vector} = {_let_rhs(spec['crossings']['signal'])}")
+        lines.append(f"let {vector} = {let_rhs(spec['crossings']['signal'])}")
         lines.append(f"write {rawfile_path(corner_dir, index)} {vector}")
     return lines
 
