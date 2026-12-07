@@ -523,6 +523,35 @@ IHP-Open-PDK v0.3.0 and `--pdk-root` pointed at it. The `request.power`
 `Metal1` followpin geometry needs no different width/via strategy on this
 platform.
 
+### Hard macro with `post_route_spef` (issue #9312)
+
+Run 2026-12-07 with OpenROAD `26Q3-1510-g6cb3f2b704` (the pinned
+`openroad/orfs` image via the wrapper recipe above) against a real sky130A
+install (`--pdk sky130A`), on a hand-mapped `top`: 120 `sky130_fd_sc_hd`
+instances (`dfrtp_1`, `buf_1`, `inv_1`, `conb_1`) around one
+`sky130_sram_1kbyte_1rw1r_32x256_8` declared in `request.macros` with its
+`lef`, `gds` and `lib` — explicit 700 × 560 µm die, `halo: 3`, 20 ns clock,
+no `request.power`, `post_route_spef: true`, `post_route_sdf: true`. A
+manual run on a shared host, not automated.
+
+**Routing result**: `status: "ok"`, `stage_reached: "route"`; floorplan
+through route about 30 s, the 17-corner sweep about 30 s, the DEF→GDS merge
+about 10 s.
+
+**The SPEF pass**: the extraction took **44 min** with the macro abstracted
+— its 161-cell hierarchy (137,724 shapes in its own cell definitions)
+contributed none of the 920 recognised devices, and the merged GDS also
+carries about 17,000 filler instances — then the OpenSTA session about 2 s.
+`spef_sta.design_nets_annotated` 157 / 157, `annotation_complete: true`; the
+SPEF has 155 `*D_NET` blocks and 89 `*I u_sram:<pin>` `*CONN` entries, and
+the SDF 250 `INTERCONNECT` entries, 89 of them to `u_sram.<pin>`. No flat
+baseline was run for this design; the 44 minutes is why the pass's runtime
+is tracked separately in #9324. The run also showed two things #9312 does
+not change: the session reads no `macros[].lib`, so `u_sram` has no `CELL`
+block in the SDF (#9322), and the by-product SPICE black box binds about 15
+of the macro's pins to synthesized nets because the pass's `run_extract`
+call carries no PDK layer map (#9323).
+
 ## Stage granularity and invocation shape
 
 The contract names exactly four stages, in execution order:
@@ -2065,12 +2094,14 @@ What this does **not** change:
   matched cell's routing, via and label layers (a parent's connection to a
   black-boxed pin has to reach through them) and erases only its
   device-recognition layers, so the pass's cost still scales with the metal
-  that remains. Whether abstracting the macro alone bounds the pass on the
-  50k-device macro issue #9312 reports is **unmeasured on `main`**: per that
-  issue's own klt 0.9.2 measurements, the macro alone abstracted was still
-  in `device_extraction` at 4 minutes, and the run completed (1,431 s) only
-  with the standard cells abstracted too. The `device_extraction` hot spot
-  #8419 closed (2026-12-02) postdates those measurements.
+  that remains. Abstracting the macro alone does **not** make the pass
+  quick: on `main` with this change, a 120-cell top with one 1 kB sky130
+  SRAM still spent 44 min in the extraction ("Hard macro with
+  `post_route_spef`" under "Live verification"), and in the issue's own klt
+  0.9.2 measurements the macro alone abstracted was still in
+  `device_extraction` at 4 minutes when killed, while the run that also
+  abstracted the standard cells completed in 1,431 s. The runtime question
+  is tracked in #9324.
 - The session in step 2 still reads only the standard-cell liberty, never
   `macros[].lib`: the macro instance is untimed there, so the SDF carries no
   timing arc through the macro itself.

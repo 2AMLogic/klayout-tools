@@ -7,6 +7,6 @@
   own `NETS` section, and the top-level nets keep their `*D_NET` blocks. With no
   `request.macros` the extraction call is unchanged, and a macro whose LEF declares no
   `PORT` geometry is left flat as before rather than failing the pass. Standard cells are
-  not abstracted and the macro's own routing metal stays in the layout; whether
-  abstracting the macro alone bounds the pass on the 50k-device macro the issue reports
-  is unmeasured on `main`.
+  not abstracted and the macro's own routing metal stays in the layout, so abstracting the
+  macro alone does not make the pass quick: 44 min on a 120-cell top with one 1 kB sky130
+  SRAM, measured live on the tree carrying this change (#9324).
