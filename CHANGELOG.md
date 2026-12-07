@@ -14,6 +14,32 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt place-and-route` pitches gf180mcu tapcells at 15 µm by default — a
+  behaviour change to placement output** (issue #9238, 2026-12-07;
+  `schema_version` unchanged — no field shape changes,
+  `power.tapcell_distance_um` just echoes a different number): the
+  per-library `tapcell -distance` for `gf180mcu_fd_sc_mcu9t5v0` and
+  `gf180mcu_fd_sc_mcu7t5v0` was ORFS's own `tapcell.tcl` value, 100 µm,
+  which the bundled deck rejects. Both are 5 V libraries whose devices carry
+  `Dualgate`, so `klt drc --deck gf180mcu` applies its 15 µm 5 V/6 V
+  `comp.tap_distance.{nwell,psub}.mv.1` reach (DRM `DF.13_MV`/`DF.14_MV`;
+  the 20 µm 3.3 V `_lv_` rules are `inapplicable` for them), and a default
+  `request.power` run reported `status: "ok"` with
+  `route_drc_violation_count: 0` and then failed the deck on essentially
+  every diffusion — the #7311 `warnings[]` entry was the only signal. The
+  default is now the deck's own 15 µm reach, the exact value at which that
+  warning goes silent. Measured on a routed `gcd` (`gf180mcuD`,
+  `gf180mcu_9t_6M` preset): 100 µm → 603 `comp.tap_distance.*.mv.1` hits and
+  a 49.7 µm worst diffusion-to-tap distance; 15 µm → 0 hits and 7.5 µm
+  (30 µm → 0 hits too, but 14.9 µm, within 0.2 µm of the limit). A gf180mcu
+  `request.power` run therefore places several times more `filltie`
+  instances than before (222 vs 18 on that `gcd`).
+  `power.tapcell.distance_um` overrides `library.tapcell.distance_um`,
+  which in turn overrides the built-in pitch. An effective pitch above
+  15 µm still adds the #7311 entry. The defaults for sky130 (14 µm),
+  asap7 and sg13g2 are unchanged. A test pins each gf180mcu table pitch
+  `<=` the deck's limit. See `docs/cli/place-and-route.md`, "Tapcell pitch".
+
 ## 0.10.0 (2026-11-22)
 
 - **`klt sta` `spef_annotation.annotation_warning` names a re-extraction
