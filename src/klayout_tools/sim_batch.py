@@ -805,7 +805,7 @@ def dry_run_runner_check(
         runner_out.update(
             status=assessment["status"],
             client_klt_version=assessment["client_klt_version"],
-            images=assessment["images"],
+            images=sim_batch_image.reportable_runner_images(assessment["images"]),
         )
     if config_out is not None:
         config_out["config"] = config
@@ -841,13 +841,14 @@ def _assess_published_runner(
         return assessment
     assessment["status"] = "mismatch"
     published = "; ".join(
-        f"{image['ami_id']} (pdk {image['pdk']}, region {image['region']}) "
-        f"runs klt {image['klt_version']}"
+        f"pdk {image['pdk']}, region {image['region']} running "
+        f"klt {image['klt_version']}"
         + (f" from ref {image['klt_ref']}" if image["klt_ref"] else "")
         for image in images
     )
     assessment["message"] = (
-        f"the batch image pointer publishes the fleet runner image as {published}, "
+        "the batch image pointer publishes the fleet runner image for "
+        f"{published}, "
         f"but the submitting client is klt {client}; their major.minor "
         "releases differ, so the runner-side version gate would reject the job"
     ) + older_client_remedy(client_release, releases)
@@ -1668,14 +1669,12 @@ def batch_environment(
     """The additive ``environment.remote`` block a batch job reports -- the
     same slot the `remote` backend populates (one block for ``hosts == 1``,
     a ``fleet[]`` array under sharding), carrying what ``status.json``
-    actually observed rather than what was requested."""
+    actually observed rather than what was requested, minus the instance's
+    cloud identity (``instance_id``, ``availability_zone``, ``ami_id``; #9187)."""
     return {
         **_batch_job_environment(config, job_id),
         "region": status.get("region") or config.region,
-        "instance_id": status.get("instance_id"),
         "instance_type": status.get("instance_type"),
-        "availability_zone": status.get("availability_zone"),
-        "ami_id": status.get("ami_id"),
         "lifecycle": status.get("lifecycle"),
         "spot": status.get("spot"),
         "state": status.get("state"),
