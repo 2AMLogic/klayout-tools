@@ -239,7 +239,9 @@ scripts/verify-proposal-refs.sh
 scripts/tests/test-verify-proposal-refs.sh
 
 # #2020: pr-worktree.sh carries a local-only call to the repo-owned
-# .loom/hooks/post-worktree.sh (a `run_post_worktree_hook` helper, invoked
+# post-worktree.sh (.loom-project/hooks/ first, legacy .loom/hooks/ second,
+# the same order as worktree.sh, #16396; see docs/loom-pin-drift.md) (a
+# `run_post_worktree_hook` helper, invoked
 # both from the "reuse an existing PR worktree" path and the "freshly
 # created PR worktree" path) so a PR review worktree gets its own uv-synced
 # venv + editable install, the same treatment worktree.sh already gave issue

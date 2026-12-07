@@ -297,12 +297,22 @@ its two call sites. The whole-file pin remains in `.loom/resync-ignore`.
 
 ### Protected local behavior
 
-#2020: `run_post_worktree_hook` invokes the repo-owned
-`.loom/hooks/post-worktree.sh` after both fresh creation and reuse of a PR
-review worktree. The hook runs `uv sync --extra dev` to give the worktree its
-own virtual environment and editable install. Without it, tests in a review
-worktree can silently import the main checkout's `src/`, hiding regressions
-or missing fixes. Hook failure warns without aborting worktree creation.
+#2020: `run_post_worktree_hook` invokes the repo-owned `post-worktree.sh` after
+both fresh creation and reuse of a PR review worktree. The hook runs
+`uv sync --extra dev` to give the worktree its own virtual environment and
+editable install. Without it, tests in a review worktree can silently import
+the main checkout's `src/`, hiding regressions or missing fixes. Hook failure
+warns without aborting worktree creation.
+
+**Lookup order (2026-12-07, v0.20.103 resync).** The helper resolves the hook
+from `.loom-project/hooks/post-worktree.sh` first and the legacy
+`.loom/hooks/post-worktree.sh` second, with the same order and warning text as
+`worktree.sh` and upstream (#16396). The v0.20.103 resync script *moves* a
+repo-owned hook from the legacy path to `.loom-project/hooks/`; a helper that
+read only the legacy path would then skip `uv sync --extra dev` on creation
+and refresh while still exiting 0. Cases 5a-5e of
+`.loom/scripts/tests/test-pr-worktree-post-hook.sh` cover both layouts, and
+5b/5c fail against the previous (legacy-only) helper.
 
 ### Upstream differences observed (2026-11-17)
 
@@ -347,6 +357,12 @@ requires a test PATH without a real `uv` binary.
 Drop the pin when upstream `pr-worktree.sh` invokes an equivalent
 post-worktree hook on both the fresh and reuse paths, and the local post-hook
 suite passes against the upstream file. [Upstream hook issue](https://github.com/2AMLogic/loom/issues/15045)
+
+As of the v0.20.103 resync the upstream file carries that call
+(#15045, project-first lookup #16396) plus the detached-checkout fallback
+(#14391) that the pin still lacks, so the retirement condition looks met.
+Confirming it (run the local post-hook suite against the upstream file, then
+drop the pin) is a pin-audit decision and was deliberately not made here.
 
 ## Upstream proposal: section-scoped resync (PROPOSED, not shipped)
 

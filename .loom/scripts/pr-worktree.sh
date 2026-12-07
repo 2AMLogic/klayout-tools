@@ -75,19 +75,33 @@ print_success() { echo -e "${GREEN}✓ $1${NC}"; }
 print_info() { echo -e "${BLUE}ℹ $1${NC}"; }
 print_warning() { echo -e "${YELLOW}⚠ $1${NC}"; }
 
-# Runs the repo-owned .loom/hooks/post-worktree.sh (if present) inside a PR
+# Runs the repo-owned post-worktree.sh (if present) inside a PR
 # review worktree (LOCAL klayout-tools #2020; pinned in .loom/resync-ignore). worktree.sh already invokes this hook for
 # issue worktrees; pr-worktree.sh did not, so a PR review worktree's `pytest`
 # run could silently import the MAIN CHECKOUT's src/ via a stale editable
 # install instead of the worktree's own copy -- a false negative on a PR
 # that fixes a bug, or a (more dangerous) false positive on a PR that
-# introduces one. .loom/hooks/ is NOT overwritten by a Loom upgrade (see
+# introduces one. The hook is not overwritten by a Loom upgrade (see
 # .loom/docs/repo-owned-files.md), so this call is stable across reinstalls
 # even though the file it invokes lives outside pr-worktree.sh itself.
+#
+# Lookup order matches worktree.sh and upstream (#16396): the consumer-owned
+# .loom-project/hooks/post-worktree.sh first, the legacy .loom/hooks/ copy
+# second. A resync (resync-installed.sh) MOVES a repo-owned hook from the
+# legacy path to .loom-project/hooks/, so a helper that read only the legacy
+# path would silently skip `uv sync --extra dev` on both fresh creation and
+# refresh once that move ran. When both exist the .loom-project/ copy wins and
+# the shadowed legacy copy is named on stderr.
 # Best-effort: a hook failure warns and never aborts worktree creation.
 run_post_worktree_hook() {
     local worktree_path="$1" pr_number="$2"
-    local hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+    local hook="$REPO_ROOT/.loom-project/hooks/post-worktree.sh"
+    if [[ -x "$hook" && -e "$REPO_ROOT/.loom/hooks/post-worktree.sh" ]]; then
+        print_warning "Both .loom-project/hooks/post-worktree.sh and .loom/hooks/post-worktree.sh exist; running the .loom-project/ copy. Remove the .loom/hooks/ copy once you have confirmed which one is right." >&2
+    fi
+    if [[ ! -x "$hook" ]]; then
+        hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+    fi
     if [[ -x "$hook" ]]; then
         print_info "Running project-specific post-worktree hook..."
         local branch
@@ -112,6 +126,11 @@ Judge's supported review checkout for any PR shape.
 
 If another worktree holds the branch, exits 1 and names the holder; use it or
 stop. Never invent a judge-* directory or run raw `git worktree add` instead.
+
+After each create or refresh, runs the primary checkout's executable
+post-worktree.sh (.loom-project/hooks/, else the legacy .loom/hooks/, #16396)
+from the worktree with <worktree path> <branch> <PR number>; a missing hook is
+skipped and a failing one only warns.
 
 Exit codes:
   0 = worktree ready at .loom/worktrees/pr-<PR_NUMBER>/

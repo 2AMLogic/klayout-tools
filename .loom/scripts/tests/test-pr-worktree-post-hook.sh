@@ -29,6 +29,11 @@
 #   4. A full pr-worktree.sh run against a scratch repo (mocked `gh pr
 #      checkout`, mocked `uv`) actually invokes the hook and the hook
 #      actually invokes `uv sync`.
+#   5. The hook lookup order (#16396): .loom-project/hooks/post-worktree.sh
+#      first, the legacy .loom/hooks/ copy second -- on BOTH fresh creation
+#      and refresh. A resync moves the hook to .loom-project/hooks/, and a
+#      helper that read only the legacy path would then skip the setup
+#      silently while still exiting 0.
 
 set -euo pipefail
 
@@ -37,7 +42,11 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 PR_WORKTREE_SH="$SCRIPTS_DIR/pr-worktree.sh"
-POST_WORKTREE_HOOK="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+# The repo-owned hook lives in .loom-project/hooks/ once a resync has migrated
+# it (#16396), else in the legacy .loom/hooks/: resolve it the way
+# pr-worktree.sh does so this suite passes on either layout.
+POST_WORKTREE_HOOK="$REPO_ROOT/.loom-project/hooks/post-worktree.sh"
+[[ -x "$POST_WORKTREE_HOOK" ]] || POST_WORKTREE_HOOK="$REPO_ROOT/.loom/hooks/post-worktree.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -65,7 +74,9 @@ echo "Test 1: pr-worktree.sh wires up run_post_worktree_hook"
 assert_grep "run_post_worktree_hook\(\)" "$PR_WORKTREE_SH" \
     "pr-worktree.sh defines a run_post_worktree_hook helper"
 assert_grep '\.loom/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
-    "pr-worktree.sh references .loom/hooks/post-worktree.sh"
+    "pr-worktree.sh references the legacy .loom/hooks/post-worktree.sh"
+assert_grep '\.loom-project/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
+    "pr-worktree.sh references .loom-project/hooks/post-worktree.sh"
 HOOK_CALL_COUNT="$(grep -c 'run_post_worktree_hook "\$WORKTREE_PATH"' "$PR_WORKTREE_SH" || true)"
 if [[ "$HOOK_CALL_COUNT" -ge 2 ]]; then
     pass "run_post_worktree_hook is called at least twice (reuse path + fresh-creation path)"
@@ -75,7 +86,7 @@ fi
 
 # --- Test 2: .loom/hooks/post-worktree.sh exists and syncs uv ---
 echo ""
-echo "Test 2: .loom/hooks/post-worktree.sh exists and runs uv sync"
+echo "Test 2: the repo-owned post-worktree.sh exists and runs uv sync"
 if [[ -x "$POST_WORKTREE_HOOK" ]]; then
     pass "post-worktree.sh exists and is executable"
 else
@@ -226,6 +237,114 @@ if [[ -f "$UV_LOG2" ]] && grep -qE 'sync --extra dev --quiet' "$UV_LOG2"; then
     pass "the real pr-worktree.sh run caused 'uv sync --extra dev --quiet' to be invoked inside the PR worktree"
 else
     fail "expected 'uv sync --extra dev --quiet' to have been invoked via $UV_LOG2"
+fi
+
+cd "$REPO_ROOT"
+
+# --- Test 5: hook lookup order (.loom-project/hooks/ first, legacy second) ---
+echo ""
+echo "Test 5: pr-worktree.sh resolves the hook from .loom-project/hooks/, then the legacy .loom/hooks/ (#16396)"
+
+TMP5=$(mktemp -d /tmp/loom-pr-posthook-lookup.XXXXXX)
+MOCKBIN5=$(mktemp -d /tmp/loom-pr-posthook-lookup-mockbin.XXXXXX)
+trap 'rm -rf "$TMP" "$MOCKBIN2" "${TMP5:-}" "${MOCKBIN5:-}"; cd "$REPO_ROOT" 2>/dev/null || true' EXIT
+
+cat > "$MOCKBIN5/gh" <<'MOCKEOF'
+#!/usr/bin/env bash
+# `gh pr checkout` / `gh pr view` stand-in: always succeeds, no live forge.
+exit 0
+MOCKEOF
+chmod +x "$MOCKBIN5/gh"
+
+# new_lookup_repo <name> [legacy] [project]: a scratch repo whose recording
+# hook(s) append their own layout name to $HOOK_LOG, so a run shows WHICH copy
+# of the hook executed (a copy that never ran leaves no line).
+new_lookup_repo() {
+    local name="$1" layout hook_dir dir="$TMP5/$1"
+    shift
+    git init -q -b main "$TMP5/$name-origin.git" --bare
+    git init -q -b main "$dir"
+    git -C "$dir" config user.email t@t
+    git -C "$dir" config user.name t
+    git -C "$dir" commit --allow-empty -q -m init
+    git -C "$dir" remote add origin "$TMP5/$name-origin.git"
+    git -C "$dir" push -q origin main
+    for layout in "$@"; do
+        case "$layout" in
+            legacy)  hook_dir="$dir/.loom/hooks" ;;
+            project) hook_dir="$dir/.loom-project/hooks" ;;
+        esac
+        mkdir -p "$hook_dir"
+        printf '#!/usr/bin/env bash\necho %s >> "$HOOK_LOG"\n' "$layout" > "$hook_dir/post-worktree.sh"
+        chmod +x "$hook_dir/post-worktree.sh"
+    done
+}
+
+# run_lookup_case <name>: run pr-worktree.sh for PR 2020 inside scratch repo
+# <name>; stdout -> $LOOKUP_OUT, stderr -> $LOOKUP_ERR, exit code -> $LOOKUP_RC.
+run_lookup_case() {
+    local name="$1"
+    set +e
+    LOOKUP_OUT=$(cd "$TMP5/$name" && env -u LOOM_WORKTREE_ROOT PATH="$MOCKBIN5:$PATH" \
+        LOOM_DEFAULT_BRANCH=main HOOK_LOG="$TMP5/$name.hook.log" "$PR_WORKTREE_SH" 2020 2>"$TMP5/$name.err")
+    LOOKUP_RC=$?
+    set -e
+    LOOKUP_ERR="$(cat "$TMP5/$name.err")"
+}
+
+hook_log_lines() { [[ -f "$TMP5/$1.hook.log" ]] && cat "$TMP5/$1.hook.log" || true; }
+
+# 5a: both present -> the .loom-project/ copy runs, the legacy copy is named
+new_lookup_repo both legacy project
+run_lookup_case both
+if [[ "$LOOKUP_RC" -eq 0 && "$(hook_log_lines both)" == "project" ]]; then
+    pass "5a: both present -> only the .loom-project/ copy ran (rc 0)"
+else
+    fail "5a: expected rc 0 and only 'project' in the hook log, got rc=$LOOKUP_RC log='$(hook_log_lines both | paste -sd, -)' out: $LOOKUP_OUT err: $LOOKUP_ERR"
+fi
+if grep -q 'Both .loom-project/hooks/post-worktree.sh and .loom/hooks/post-worktree.sh exist' <<<"$LOOKUP_ERR"; then
+    pass "5a: the shadowed legacy copy is named on stderr"
+else
+    fail "5a: expected the 'Both ... exist' warning on stderr, got: $LOOKUP_ERR"
+fi
+
+# 5b: project-only, fresh creation -> the hook runs (this is the post-resync layout)
+new_lookup_repo projonly project
+run_lookup_case projonly
+if [[ "$LOOKUP_RC" -eq 0 && "$(hook_log_lines projonly)" == "project" ]] \
+    && grep -q "Post-worktree hook completed" <<<"$LOOKUP_OUT"; then
+    pass "5b: project-only, fresh creation -> the .loom-project/ hook ran"
+else
+    fail "5b: expected rc 0, one 'project' hook run and 'Post-worktree hook completed', got rc=$LOOKUP_RC log='$(hook_log_lines projonly | paste -sd, -)' out: $LOOKUP_OUT err: $LOOKUP_ERR"
+fi
+
+# 5c: project-only, REFRESH of the now-existing worktree -> the hook runs again
+run_lookup_case projonly
+if [[ "$LOOKUP_RC" -eq 0 && "$(hook_log_lines projonly | paste -sd, -)" == "project,project" ]] \
+    && grep -q "reusing" <<<"$LOOKUP_OUT"; then
+    pass "5c: project-only, refresh of an existing worktree -> the hook ran again"
+else
+    fail "5c: expected rc 0, a reuse and two 'project' hook runs, got rc=$LOOKUP_RC log='$(hook_log_lines projonly | paste -sd, -)' out: $LOOKUP_OUT err: $LOOKUP_ERR"
+fi
+
+# 5d: legacy-only, refresh -> still honoured (a repo that has not migrated yet)
+new_lookup_repo legonly legacy
+run_lookup_case legonly
+run_lookup_case legonly
+if [[ "$LOOKUP_RC" -eq 0 && "$(hook_log_lines legonly | paste -sd, -)" == "legacy,legacy" ]]; then
+    pass "5d: legacy-only, creation and refresh -> the legacy hook ran both times"
+else
+    fail "5d: expected rc 0 and two 'legacy' hook runs, got rc=$LOOKUP_RC log='$(hook_log_lines legonly | paste -sd, -)' out: $LOOKUP_OUT err: $LOOKUP_ERR"
+fi
+
+# 5e: no hook anywhere -> skipped silently, still exits 0
+new_lookup_repo nohook
+run_lookup_case nohook
+if [[ "$LOOKUP_RC" -eq 0 && -z "$(hook_log_lines nohook)" ]] \
+    && ! grep -q "post-worktree hook" <<<"$LOOKUP_OUT"; then
+    pass "5e: no hook in either location -> skipped without a message (rc 0)"
+else
+    fail "5e: expected rc 0, no hook run and no hook message, got rc=$LOOKUP_RC log='$(hook_log_lines nohook | paste -sd, -)' out: $LOOKUP_OUT err: $LOOKUP_ERR"
 fi
 
 cd "$REPO_ROOT"
