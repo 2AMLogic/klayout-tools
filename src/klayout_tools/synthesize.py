@@ -1145,9 +1145,10 @@ def run_synthesize(
             defines=defines,
         )
 
-    # Issue #7010: on engines that lose ABC's redirected stdout (the WASI
-    # builds), stage the engine's own constrained script with `stime -pd`
-    # so its statistics dump lands in the run directory and is recoverable.
+    # Issue #7010: on an engine that identifies itself as WASI (issue #9249;
+    # it loses ABC's redirected stdout), stage the engine's own constrained
+    # script with `stime -pd` so its statistics dump lands in the run
+    # directory and is recoverable. Every other engine stages nothing.
     stats_capture = plan_abc_stats_capture(
         output_dir,
         constrained=constr_inputs is not None,
@@ -1184,11 +1185,12 @@ def run_synthesize(
     )
 
     try:
-        # Issue #7010: with the statistics-dump capture staged, Yosys runs
-        # from this run's own directory (the run sibling carries absolute
-        # paths for exactly this) so ABC's `stats.txt` cannot land anywhere
-        # shared. Without it, the pre-#7010 cwd rule stands: `repo_root`
-        # whenever relative-form paths were embedded.
+        # Issue #7010: with the statistics-dump capture staged (a WASI engine
+        # alone, issue #9249), Yosys runs from this run's own directory (the
+        # run sibling carries absolute paths for exactly this) so ABC's
+        # `stats.txt` cannot land anywhere shared. Without it, the pre-#7010
+        # cwd rule stands: `repo_root` whenever relative-form paths were
+        # embedded -- which is also what a cwd-relative `$readmemh` needs.
         executed_script_path, yosys_log = abc_stages.run_mapping(
             scripts,
             cwd=output_dir if stats_capture is not None else repo_root,

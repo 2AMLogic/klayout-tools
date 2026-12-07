@@ -21,7 +21,11 @@ negative control). The RTL's default `` `H01_SINLOG_HEX ``/`` `H01_SINEXP_HEX ``
 are the **cwd-relative** paths `reference/tables/{sinlog,sinexp}_table.hex`, so
 the test lays the files out as `rtl/operator_probe.v` +
 `reference/tables/*.hex` under a temp repo root (with a `.git` marker, so
-`klt synthesize` runs Yosys with `cwd` there).
+`klt synthesize` runs Yosys with `cwd` there on a native `yosys` -- the
+Yosys 0.67+post this golden was measured with). A WASI-sandboxed engine is
+the exception: `klt synthesize` identifies it by its `yosys -V` line and
+runs Yosys from the run directory instead, so the cwd-relative tables do
+not resolve there.
 
 ## Measured comparison (one-time run, 2026-10-15)
 
