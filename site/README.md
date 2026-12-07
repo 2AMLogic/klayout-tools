@@ -354,10 +354,11 @@ MIT-licensed WASM build of ngspice (BSD-3 core) recommended by the spike
   `WaveformData` shape.
 
 **Engine version pinning** (spike open question): `eecircuit-engine` is pinned to
-an **exact** version in `package.json` (`1.8.0`); the ngspice version it embeds
-is recorded in `EMBEDDED_NGSPICE_VERSION` (`ngspice-45.2`, build
-`Sat Sep  5 01:00:10 UTC 2026`) and confirmed at runtime from each result
-header by `extractNgspiceVersion()` — the same way `klt sim`'s
+an **exact** version in `package.json`, the single source of truth — the wrapper
+exports no mirrored version constant, and `engine.test.ts` asserts the pin is
+exact. The ngspice version it embeds is recorded in `EMBEDDED_NGSPICE_VERSION`
+(`ngspice-45.2`, build `Sat Sep  5 01:00:10 UTC 2026`) and confirmed at runtime
+from each result header by `extractNgspiceVersion()` — the same way `klt sim`'s
 `environment.engine_version` records the server-side engine.
 
 **Perf validation** (spike open question, "Real-browser perf validation"):
