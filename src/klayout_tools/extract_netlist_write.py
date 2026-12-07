@@ -5,7 +5,9 @@ netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
 Returns ``(reported_netlist_path, netlist_sha256, pin_ties)``.
 
-The writer appends its diagnostics to the supplied ``warnings`` list.
+The writer appends its diagnostics to the supplied ``warnings`` list. A
+persistent device-only deck is screened for case-equivalent node names just
+before serialization (issue #9279).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .extract_base import ExtractError, _parasitic_model_header_comment
+from .extract_detect_block import refuse_device_only_case_fold_nets
 from .extract_netlist_target import _finish_netlist_write
 from .extract_top_cell_pins import spice_port_names
 from .pdk_models import create_model_binding_delegate
@@ -151,6 +154,7 @@ def write_flat_netlist(
     warnings: Any,
     pin_order: Any = (),
     nwell_body_binding_lines: list[str] | None = None,
+    refuse_case_fold: bool = False,
 ) -> tuple[Any, Any, Any]:
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
@@ -185,6 +189,15 @@ def write_flat_netlist(
         netlist_description += "".join(
             "\n* " + note for note in fixed_value_capacitor_note
         )
+    # Issue #9279: refuse a persistent device-only deck whose nets of one
+    # circuit would be emitted as case-equivalent nodes, before the writer
+    # opens the output. Under `spice_port_names` so a demoted internal net is
+    # seen under the port alias the writer is about to use; outside the
+    # error wrapper because this is a deliberate refusal, not a failed write.
+    # `--parasitics` keeps its own earlier refusal on `nets[]` (#7091).
+    if refuse_case_fold:
+        with spice_port_names(netlist):
+            refuse_device_only_case_fold_nets(netlist)
     try:
         with stage("netlist_write"):
             write_spice_netlist(netlist, netlist_path, writer, netlist_description)

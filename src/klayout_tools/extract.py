@@ -2430,6 +2430,9 @@ def run_extract(
         warnings=warnings,
         pin_order=getattr(declared_pins, "order", ()),
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
+        # Issue #9279: every persistent device-only deck. `--parasitics` was
+        # already refused on `nets[]` (#7091); `--no-netlist` is report-only.
+        refuse_case_fold=parasitics_report is None and not no_netlist,
     )
 
     # Write and hash the flat result before --subcircuit slices the live

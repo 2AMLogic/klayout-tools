@@ -16,7 +16,9 @@ block did. ``DetectionFindings`` is a :class:`typing.NamedTuple` so the call
 site can keep unpacking the results into the same local names it used before.
 
 This stage owns the fixed-value capacitor findings and reads the remaining
-findings from the report and warning helpers.
+findings from the report and warning helpers. The two case-fold refusals
+live beside the detection they share: :func:`refuse_case_fold_nets` before
+parasitic injection, :func:`refuse_device_only_case_fold_nets` at the writer.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .extract_base import spice_safe_net_name
 from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
@@ -232,9 +235,10 @@ def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> Non
     devices -- whether or not the RC selection covers them. ``nets`` is the
     pre-injection ``nets[]`` (one row per distinct net, so labels repeated
     on one net are already a single name such as ``A|a``). ``spice_output``
-    is ``parasitics and not no_netlist``: the device-only and report-only
-    paths keep the #4200 warning instead. Raises :class:`ExtractError`
-    before anything is injected or written.
+    is ``parasitics and not no_netlist``: the report-only path keeps the
+    #4200 warning instead, and a persistent device-only deck is refused at
+    the writer by :func:`refuse_device_only_case_fold_nets`. Raises
+    :class:`ExtractError` before anything is injected or written.
     """
     groups = detect_case_colliding_net_names(n["name"] for n in nets)
     if not spice_output or not groups:
@@ -246,6 +250,41 @@ def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> Non
         "into one node and reject their net-derived parasitic card names as "
         "duplicates, so no netlist was written; relabel one net of each group "
         "or use --no-netlist for the report only"
+    )
+
+
+def refuse_device_only_case_fold_nets(netlist: Any) -> None:
+    """Refuse a persistent device-only flat SPICE write whose distinct nets,
+    within one circuit, would be emitted as case-equivalent node names
+    (issue #9279).
+
+    ngspice folds case, so two nets ``Y``/``y`` left in one circuit are one
+    node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
+    two nets the layout keeps apart. Unlike :func:`refuse_case_fold_nets`,
+    which reads the flat ``nets[]`` long before the writer runs, this reads
+    the live netlist immediately before serialization -- inside
+    :func:`~klayout_tools.extract_top_cell_pins.spice_port_names` -- so it
+    compares the node spellings the writer is about to emit: a demoted
+    internal net the port alias already respells (``vpwr`` -> ``vpwr$1``) is
+    distinct, and under ``--hierarchical-cells`` one spelling in two circuits
+    is two namespaces, not a short. Raises :class:`ExtractError` before the
+    writer opens the output.
+    """
+    groups = [
+        group
+        for circuit in netlist.each_circuit()
+        for group in detect_case_colliding_net_names(
+            spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
+        )
+    ]
+    if not groups:
+        return
+    named = "; ".join(", ".join(repr(name) for name in group) for group in groups)
+    raise ExtractError(
+        f"distinct nets differ only by case ({named}) -- a case-insensitive "
+        "SPICE reader (ngspice, `klt lvs`) would join them into one node, "
+        "shorting nets the layout keeps separate, so no netlist was written; "
+        "relabel one net of each group or use --no-netlist for the report only"
     )
 
 
