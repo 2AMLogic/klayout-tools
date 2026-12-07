@@ -32,8 +32,8 @@ from .lvs_base import (
 )
 from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
 from .lvs_combine_cross_class import (
-    _cross_class_folds,
-    _cross_class_membership_fold,
+    _cross_class_folds,  # noqa: F401 -- tests/test_lvs.py reads lvs_combine._cross_class_folds
+    _cross_class_rejection,
     _device_class_membership,
 )
 from .lvs_combine_origin import carry_origin
@@ -635,32 +635,6 @@ def _device_class_net_signatures(
     return signatures
 
 
-def _cross_class_rejection(
-    pre_combine_signatures: dict[tuple[Any, ...], set[str]],
-    membership: dict[tuple[str, str], int],
-    candidate: kdb.Netlist,
-) -> str | None:
-    """Why ``candidate``'s combine must be discarded as a cross-class fold, or ``None``.
-
-    Two independent checks, the net-signature one first (issue #3019: a class
-    vanished from nets another class still occupies) and, only when that finds
-    nothing, the devices-per-class one (issue #9223: a series fold empties the
-    absorbed class's own nets, which hides it from the signature check). Either
-    finding is treated like the partial-match ``RuntimeError``.
-    """
-    folds = _cross_class_folds(
-        pre_combine_signatures, _device_class_net_signatures(candidate)
-    )
-    if folds:
-        circuit_name, _nets, lost = folds[0]
-        return (
-            f"device class(es) {', '.join(lost)} were folded into a "
-            f"different device class in circuit {circuit_name!r} "
-            f"({len(folds)} net group(s) affected)"
-        )
-    return _cross_class_membership_fold(membership, _device_class_membership(candidate))
-
-
 def _move_devices_to_class(
     netlist: kdb.Netlist, from_class_name: str, to_class: Any
 ) -> None:
@@ -906,7 +880,10 @@ def _combine_devices_safely(
             cross_class_fold = False
             continue
         rejection = _cross_class_rejection(
-            pre_combine_signatures, membership, candidate
+            pre_combine_signatures,
+            _device_class_net_signatures(candidate),
+            membership,
+            candidate,
         )
         if rejection:
             # Issues #3019, #9223: no exception, but devices of one class were
