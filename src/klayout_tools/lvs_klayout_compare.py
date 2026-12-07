@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .lvs_timeout import CompareBudget, CompareTimeout
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -47,10 +49,12 @@ class _CompareResult:
 class _ComparerSetup(NamedTuple):
     """One pass's fresh ``NetlistComparer`` and the disclosures its setup
     produced (issue #8811): what a pass hands its ``compare()`` and the
-    report assembly afterwards."""
+    report assembly afterwards. ``budget`` (issue #9163) is what is left of
+    the pass's ``options.compare_timeout_s`` after anchor derivation."""
 
     comparer: Any
     logger: Any
+    budget: CompareBudget
     same_nets_hints: list[tuple[str, str]]
     equivalent_pins_applied: dict[str, list[list[str]]]
     constant_bindings: list[_ConstantNetBinding]
@@ -67,6 +71,7 @@ def _setup_comparer(
     *,
     anchor_top_level_pins: bool,
     derive_net_anchors: bool = False,
+    compare_timeout_s: float | None = None,
 ) -> _ComparerSetup:
     """Build one pass's fresh ``NetlistComparer`` and apply the request's
     explicit pairings to it in the one order every pass of the ``klayout``
@@ -86,6 +91,10 @@ def _setup_comparer(
     netlist state. A fresh comparer that skipped this setup would silently
     drop the caller's hints, compare on topology alone, and could reach a
     ``match`` the anchored first pass had already refused (#2692, #3014).
+
+    ``compare_timeout_s`` (issue #9163) starts the pass's budget right
+    before the derivation; a derivation that outlives it leaves that budget
+    spent on the returned setup instead of raising (see ``CompareBudget``).
     """
     import klayout.db as kdb
 
@@ -133,24 +142,29 @@ def _setup_comparer(
             *lvs._constant_binding_pairs(constant_bindings),
         ],
     )
-    derived = (
-        apply_derived_net_anchors(
-            comparer,
-            layout_circuit,
-            reference_circuit,
-            hints=hints,
-            occupied=[
-                *same_nets_hints,
-                *lvs._constant_binding_pairs(constant_bindings),
-                *[(pin.layout_net, pin.reference_net) for pin in anchored_pins],
-            ],
-        )
-        if derive_net_anchors
-        else None
-    )
+    budget = CompareBudget(compare_timeout_s)
+    derived = None
+    if derive_net_anchors:
+        try:
+            derived = apply_derived_net_anchors(
+                comparer,
+                layout_circuit,
+                reference_circuit,
+                hints=hints,
+                occupied=[
+                    *same_nets_hints,
+                    *lvs._constant_binding_pairs(constant_bindings),
+                    *[(pin.layout_net, pin.reference_net) for pin in anchored_pins],
+                ],
+                check=budget.check,
+            )
+            budget.check()
+        except CompareTimeout:  # the checkpoint recorded the expiry on `budget`
+            pass
     return _ComparerSetup(
         comparer,
         logger,
+        budget,
         same_nets_hints,
         equivalent_pins_applied,
         constant_bindings,
@@ -271,6 +285,7 @@ def _run_klayout_compare(
     (
         comparer,
         logger,
+        compare_budget,
         same_nets_hints,
         equivalent_pins_applied,
         constant_bindings,
@@ -284,18 +299,15 @@ def _run_klayout_compare(
         reference_circuit,
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
+        compare_timeout_s=opts.compare_timeout_s,
     )
 
     # `logger` is already bound to the comparer by `_setup_comparer` above,
     # so the 2-arg overload is used here (not the 3-arg one, which would
     # pass a second, redundant logger reference).
     compare_context = lvs._compare_context(layout_circuit, reference_circuit)
-    compare_result, compare_timeout = lvs._guarded_compare(
-        comparer,
-        layout_netlist,
-        reference_netlist,
-        opts.compare_timeout_s,
-        compare_context,
+    compare_result, compare_timeout = compare_budget.guarded_compare(
+        comparer, layout_netlist, reference_netlist, compare_context
     )
 
     if not compare_result and opts.parameter_tolerance is not None:
@@ -326,6 +338,7 @@ def _run_klayout_compare(
             (
                 comparer,
                 logger,
+                compare_budget,
                 same_nets_hints,
                 equivalent_pins_applied,
                 constant_bindings,
@@ -339,13 +352,10 @@ def _run_klayout_compare(
                 reference_circuit,
                 anchor_top_level_pins=reference.anchor_top_level_pins,
                 derive_net_anchors=opts.derive_net_anchors,
+                compare_timeout_s=opts.compare_timeout_s,
             )
-            compare_result, compare_timeout = lvs._guarded_compare(
-                comparer,
-                layout_netlist,
-                reference_netlist,
-                opts.compare_timeout_s,
-                compare_context,
+            compare_result, compare_timeout = compare_budget.guarded_compare(
+                comparer, layout_netlist, reference_netlist, compare_context
             )
             if compare_result or compare_timeout:
                 break

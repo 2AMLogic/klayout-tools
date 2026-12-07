@@ -152,13 +152,15 @@ def _retry_with_neutral_family_names(
     equivalent_pins_applied, constant_bindings, constant_warnings,
     anchored_pins, anchor_warnings, derived)`` of the first compare and is
     returned unchanged when the first pass already matched or timed out, when
-    neither side has such a family, or when the retry does not produce a real
-    ``match``. Otherwise the same-shaped tuple of the matching retry (with
-    the disclosure added) is returned.
+    neither side has such a family, when the retry does not produce a real
+    ``match`` -- and when the retry's own compare budget
+    (``compare_timeout_s``, issue #9163) is spent by its anchor derivation:
+    the retry is optional, so its expiry keeps the first pass's verdict just
+    as a retry compare that ran out of time does. Otherwise the same-shaped
+    tuple of the matching retry (with the disclosure added) is returned.
     """
     if first_pass[0] or first_pass_timeout:
         return first_pass
-    from .lvs import _guarded_compare
     from .lvs_klayout_compare import _setup_comparer
 
     layout_family = _repeated_label_pin_nets(layout_circuit)
@@ -168,6 +170,7 @@ def _retry_with_neutral_family_names(
     (
         retry_comparer,
         retry_logger,
+        retry_budget,
         retry_hints,
         retry_equivalent,
         retry_constants,
@@ -181,19 +184,21 @@ def _retry_with_neutral_family_names(
         reference_circuit,
         anchor_top_level_pins=anchor_top_level_pins,
         derive_net_anchors=derive_net_anchors,
+        compare_timeout_s=compare_timeout_s,
     )
+    if retry_budget.spent is not None:
+        # Issue #9163: the retry's derivation outlived its budget. The retry
+        # is optional, so its expiry keeps the first pass's verdict, exactly
+        # as a retry compare that ran out of time does below.
+        return first_pass
     # Hints/anchors above resolved names to net objects already, so renaming
     # now cannot disturb them.
     restore = _rename_nets_neutral(layout_family, "L") + (
         _rename_nets_neutral(reference_family, "R")
     )
     try:
-        retry_result, retry_timeout = _guarded_compare(
-            retry_comparer,
-            layout_netlist,
-            reference_netlist,
-            compare_timeout_s,
-            compare_context,
+        retry_result, retry_timeout = retry_budget.guarded_compare(
+            retry_comparer, layout_netlist, reference_netlist, compare_context
         )
     finally:
         for net, name in restore:

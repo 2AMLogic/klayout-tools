@@ -1593,6 +1593,12 @@ comparer refuses is reported as `hints.rejected` with
 `details.derived_net_anchor` naming the method (see "`hints.rejected`"
 below).
 
+**A cut can leave nothing asserted.** On a macro whose supply nets touch
+every device the tear does not stay local. On the GF180 256×32 SRAM one cut
+`CLK` wire made every net class one-sided within four rounds, so nothing was
+asserted and the unanchored compare reached no verdict in 60 minutes ("A
+large array from GDS" below; issue #9179).
+
 **Reading the outcome from the report.** A run with the option on carries a
 top-level `derived_net_anchors` block:
 
@@ -1632,6 +1638,31 @@ only when the option was on, so a request without it is byte-identical.
 `--check --rerun` replays the opt-in, never the pairs — they name nets of
 one extraction — so the rerun derives its own; a report committed before
 either field existed is not reported as drift.
+
+**Budget (issue #9163).** With `options.compare_timeout_s` set, the
+refinement runs under that budget, and the compare that follows gets what is
+left of it. The budget is per compare pass — the first pass, each
+`parameter_tolerance` re-pass and the repeated-label retry each start with a
+fresh `compare_timeout_s` for their own derivation plus compare. Applying
+hints, constant bindings and pin anchors, counting nets and devices, and
+renaming nets for the retry all happen outside the budget. The refinement
+checks the deadline after each graph build, at the start of each round,
+before and after collecting candidate pairs, and when the derivation returns. A phase runs to completion, so expiry can overrun
+by up to the longest unchecked phase, such as a graph build, a refinement
+round, pair collection, or sorting and asserting pairs.
+
+If refinement exhausts the budget, the pass reports `compare.timeout` and
+`status: "inconclusive"` (exit 4) without launching a compare. An expiry
+observed inside the refinement leaves `derived_net_anchors` absent. If the
+deadline is reached when the derivation returns, the report includes its
+completed result, even when all candidate pairs were skipped and
+`pair_count` is zero. In the repeated-label retry, which only runs after a
+first-pass `mismatch`, that expiry keeps the first pass's `status:
+"mismatch"` (exit 3) with no `compare.timeout` entry, as a retry compare that
+ran out of time already does. A compare that runs out of what is left reports
+`timeout_s` as the requested budget and an `elapsed_s` covering derivation and
+compare time. Without `derive_net_anchors`, or with `compare_timeout_s` unset,
+nothing changes.
 
 ## Netlist form: the schematic-equivalent, plain-element form
 
@@ -3730,7 +3761,13 @@ for tens of minutes with no output, which looks identical to a hang.
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
-  as "no verdict", not as a failure of the design.
+  as "no verdict", not as a failure of the design. The budget also covers
+  `options.derive_net_anchors` (issue #9163): it applies per compare pass,
+  each pass's refinement is paid from its own fresh budget before the
+  compare gets the remainder, the check between the refinement's phases is
+  not preemptive (a pass overruns by at most one phase), and an expiry in
+  the optional repeated-label retry keeps the first pass's `mismatch`. See
+  "Derived net anchors" above.
 - **Bounding the problem by hand.** `flatten_reference: true` forces the worst
   case for large regular designs. KLayout extraction is flat, so there is no
   built-in cell-by-cell mode; to approximate one, compare each repeated cell
@@ -3784,7 +3821,9 @@ and `reference.netlist`, each with the cell as a `.subckt` and no
 bottom-up. From a layout, extraction is flat, so the hierarchy comes from
 `layout.abstract_cells` (see "Mixed-level LVS" above) plus one separate request
 for the cell itself, as in "Large flat designs" above. A top level too regular
-for the comparer to resolve on its own also needs `hints.same_nets` pairs, as
+for the comparer to resolve on its own also needs net anchors:
+`options.derive_net_anchors` derives them inside the compare ("Derived net
+anchors" above), or `hints.same_nets` states them by hand. Both are measured
 in "A large array from GDS" below.
 
 ### What it does not prove
@@ -3830,7 +3869,7 @@ Reproduce: `python scripts/lvs_array_bench.py --rows 91 --cols 91 --form hier
 [--broken wiring|internal]`. CI runs a 12 x 12 instance of the same shape
 (`tests/test_lvs_regular_array.py`).
 
-### A large array from GDS: the GF180 256×32 SRAM (issue #5322)
+### A large array from GDS: the GF180 256×32 SRAM (issues #5322, #9147)
 
 The measured case is the GF180 256×32 SRAM from
 [`2AMLogic/gf180-sram`](https://github.com/2AMLogic/gf180-sram): 8,192 bitcell
@@ -3839,12 +3878,149 @@ of identical instances, and the comparer cannot tell those nets apart by their
 neighbourhood. Without hints the native comparer was still running after 30
 minutes of CPU time on the intact macro and reached no verdict.
 
+Two routes have been measured on it. The current one compares the macro as
+committed and derives the anchors inside the compare (issue #9147). The
+earlier one prepared the inputs by hand and stated 1,863 precomputed pairs
+(issue #5322); it is kept at the end of this section as the historical
+record.
+
+**Inputs.** Four files from gf180-sram commit `4351c26`, each used as
+committed except for the stub ([preparation, commands and reports of the runs
+below](https://github.com/2AMLogic/klayout-tools/issues/9147#issuecomment-7465561736)):
+
+- Physical, macro: `sram_256x32.gds`, compared as committed. Its SHA-256 is
+  `6f676f00bea7d557c714a2cf58403ce512060a32fe4e0b88a5346166a3a9657c`. It has
+  109 top-level labels and no pin text in its `sram_bitcell_6t` cell.
+- Physical, leaf: `sram_bitcell_6t.gds`, the standalone labelled bitcell. Its
+  five interface labels give the request's pin declarations, and it is the
+  layout of the separate leaf request.
+- Schematic, macro: `macro-with-stub.spice`, the `sram_256x32.spice` netlist
+  with the bitcell definition replaced by a pin-only stub of the GDS cell's
+  name, `.subckt sram_bitcell_6t BL BLB WL VDD VSS`, at all 8,192 calls. The
+  periphery is kept as written.
+- Schematic, leaf: `bitcell_6t.spice`.
+
+**Request.** One `klt lvs` request per layout; extraction, anchor derivation
+and comparison run in the same process.
+
+```json
+{
+  "layout": {"file": "sram_256x32.gds", "deck": "gf180mcu",
+             "top": "sram_256x32",
+             "top_cell_pins": true,
+             "declared_pins": ["A[0]", "...", "VDD", "VSS", "..."],
+             "abstract_cells": ["sram_bitcell_6t"],
+             "abstract_cell_pins": {
+               "sram_bitcell_6t": {
+                 "BL":  [[34, 10, 350, 2700]],
+                 "BLB": [[34, 10, 4110, 2700]],
+                 "WL":  [[30, 10, 180, 1010]],
+                 "VDD": [[36, 10, 960, 2700]],
+                 "VSS": [[36, 10, 2230, 1350]]
+               }}},
+  "reference": {"netlist": "macro-with-stub.spice", "top": "sram_256x32",
+                "form": "subckt-call"},
+  "options": {"flatten_reference": ["sram_bitcell_6t"],
+              "derive_net_anchors": true}
+}
+```
+
+- `layout.abstract_cells` black-boxes every bitcell instance, so the leaf is
+  compared once, not per instance.
+- `layout.abstract_cell_pins` declares the five pin texts the committed cell
+  is missing, at the cell-local database-unit positions read from the
+  standalone leaf (`30/10` is gf180mcu's `poly_label`, `34/10` its Metal1
+  label purpose and `36/10` its Metal2 label purpose). They are drawn in
+  memory, so the committed GDS is the file compared and the report's
+  `environment.layout_sha256` is its digest.
+- `options.flatten_reference` is the keep-list: every other reference
+  subcircuit is flattened, and the pin-only stub stays hierarchical to pair
+  with the layout's black box.
+- `layout.declared_pins` restricts the boundary to the 109 schematic ports.
+  Automatic `top_cell_pins` alone finds the same 109.
+- `options.derive_net_anchors` derives the net pairs inside the compare
+  ("Derived net anchors" above), so the request states no `hints.same_nets`.
+
+**The `CLK` cut.** `broken-clk.gds` is the control. It is built from a fresh
+read of the committed macro by removing the Metal2 box
+`(323240, -248050, 323590, -247950)` in database units from the top cell,
+which opens a 100 nm gap across the 350 nm-wide top-level `CLK` wire. `CLK`
+is the only label on that wire and no Via1 or Via2 sits in the cut. Its
+request is the one above with `layout.file` changed and nothing else.
+
+**Results.** Measured on 2026-12-06 on one shared Linux dispatch host
+(Intel Xeon Platinum 8488C), one process at a time under `nice 10`, with klt
+`0.10.1.dev696+g616a83edfe03`, KLayout 0.30.13 and the default `gf180mcu`
+deck options. Each row is one request in a fresh process. "Extractions"
+counts that process's calls to
+`klayout_tools.lvs.extract_netlist_from_layout`. "Derived pairs" is what the
+run's anchor derivation asserted: `derived_net_anchors.pair_count` in the
+report, or the same count from the run's trace when no report was written.
+
+| Macro | Verdict | Exit | Nets (layout / reference) | Peripheral devices matched | Errors | Extractions | Derived pairs | Wall time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intact, as committed | `match` | 0 | 1,863 / 1,863 | 4,476 / 4,476 | 0 | 1 | 1,863 | 24.25 s |
+| `CLK` cut | no verdict in 60 min | — | — | — | — | 1 | 0 | stopped at 3,600 s |
+
+The intact report binds the committed files: `environment.layout_sha256` is
+the macro's digest above and `environment.reference_sha256` is the stub's.
+`error_count` is 0 and `mismatch_count` is 3, all warnings: a `bjt` device
+class with no devices, the reference flattening and the derived anchors.
+`abstracted_cells` lists `sram_bitcell_6t` with 8,192 instances and 5 pins.
+Of the 24.25 s, the extraction took 15.6 s, the anchor derivation about 7 s
+and the compare 0.4 s.
+
+**Anchor provenance.** The intact report's `derived_net_anchors` block gives
+`method: "connectivity_refinement"`, `pair_count: 1863`,
+`skipped_occupied_count: 0`, `ambiguous_class_count: 0`,
+`unmatched_class_count: 0` and `rounds: 37`. Of the 1,863 pairs, 109 pair a
+labelled boundary net with the reference port of the same name and 1,754 pair
+an anonymous layout net -- by the `$<cluster id>` expanded name of this
+extraction -- with a named reference net. Two earlier runs of the same
+request in fresh processes produced byte-identical reports (18.70 s and
+19.04 s when the host was less loaded), so the names and the pairs are
+stable across extractions of the same file.
+
+**The cut does not reach a verdict.** On the cut macro the same derivation
+asserts nothing: all 3,727 final net classes hold nets from one side only. A
+probe that runs the same extraction and derivation and skips the compare
+shows why. The `CLK` classes split in the first refinement round and `VDD`
+and `VSS` follow in the second, because the control block the `CLK` wire
+feeds also touches both supplies; by the fourth round no net class holds
+nets from both sides. The compare therefore runs with no anchors at all --
+the regime described at the top of this section -- and was stopped after 60
+minutes (3,600 s of wall time, about 3,300 s of it on the CPU) with no
+report. The anchors are all-or-nothing on this macro: one cut wire withdraws
+all 1,863. Until that changes (issue #9179), a defective macro of this size
+has one measured route to a bounded `mismatch`: the explicit pair list of the
+historical runs below, which was derived from the intact inputs.
+`options.compare_timeout_s` bounds the wait, but only to `status:
+"inconclusive"` (exit 4), which is no verdict either.
+
+**The leaf check is a separate request** with its own extraction, and it
+needs no anchors:
+
+```json
+{"layout": {"file": "sram_bitcell_6t.gds", "deck": "gf180mcu",
+             "top": "sram_bitcell_6t"},
+ "reference": {"netlist": "bitcell_6t.spice", "form": "subckt-call"}}
+```
+
+It reaches `match` (exit 0): six devices, seven nets, zero errors.
+
+#### Historical prepared-input runs (issue #5322)
+
+The first route to a verdict on this macro prepared the inputs by hand. The
+timings and verdicts here describe a GDS with the five bitcell pin texts
+restored and a request carrying 1,863 precomputed pairs, not the request
+above.
+
 **Inputs.** Four files, prepared once
 ([preparation script](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7113803529)):
 
-- Physical, macro: `sram_256x32.gds`, with the five bitcell pin texts (`BL`,
-  `BLB`, `WL`, `VDD`, `VSS`) restored in its `sram_bitcell_6t` cell. The
-  published GDS has 109 top-level labels and no in-cell pin text.
+- Physical, macro: `intact.gds`, `sram_256x32.gds` with the five bitcell pin
+  texts (`BL`, `BLB`, `WL`, `VDD`, `VSS`) restored in its `sram_bitcell_6t`
+  cell. The published GDS has 109 top-level labels and no in-cell pin text.
 - Physical, leaf: `sram_bitcell_6t.gds`, the standalone labelled bitcell for
   the separate leaf request.
 - Schematic, macro: `macro-with-stub.spice`, the `sram_256x32.spice` netlist
@@ -3854,8 +4030,8 @@ minutes of CPU time on the intact macro and reached no verdict.
 - Schematic, leaf: `bitcell_6t.spice`.
 
 **Request.** One `klt lvs` request per layout; extraction and comparison run
-in the same process. `broken-clk.gds` is the same macro with a 100 nm gap cut
-across the top-level Metal2 `CLK` wire.
+in the same process. `broken-clk.gds` is the labelled macro with the same
+100 nm gap cut across the top-level Metal2 `CLK` wire.
 
 ```json
 {
@@ -3888,22 +4064,17 @@ own. Two nets that end in one class are a pair; this macro gives 1,863. The
 script is in the
 [hint-derivation comment](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049).
 
-`options.derive_net_anchors: true` (issue #9146) derives pairs of the same
-kind inside the compare, so a request needs no pair list at all — see
-"Derived net anchors" above. It is measured on this macro separately (issue
-#9147); the numbers in this section are the explicit-pair runs.
-
 The layout side of a pair is the extracted net's `Net.expanded_name()`. A net
 that no drawn label reached has no stored name, and KLayout displays it as
-`$<cluster id>`; `$1409` is one from this run. `hints.same_nets` binds such a
-net by that expanded name. **These names belong to this extraction.** They
+`$<cluster id>`; `$1409` is one from these runs. `hints.same_nets` binds such
+a net by that expanded name. **These names belong to this extraction.** They
 are not drawn in the layout, and a pair list is specific to the inputs it was
 derived from: regenerate it when the layout or the extraction settings
 change. `klt extract` output and the report's `net_correspondence` spell the
 same net `\$<cluster id>`; a hint takes the unescaped `$<cluster id>`.
 
 **Results.** Measured out of band on a single host with KLayout 0.30.12 and
-this issue's lookup change applied locally to `main`. Each run was one
+issue #5322's lookup change applied locally to `main`. Each run was one
 GDS-start request with 1,863 pairs, and both sides had 109 boundary pins
 ([single-request results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7124075851)):
 
@@ -3923,14 +4094,6 @@ two-stage measurement, which extracted to SPICE first and compared the
 written netlists: there the intact comparison took 1.71 s after its own
 extraction
 ([staged results](https://github.com/2AMLogic/klayout-tools/issues/5322#issuecomment-7115183049)).
-
-The leaf request is separate and needs no hints:
-
-```json
-{"layout": {"file": "sram_bitcell_6t.gds", "deck": "gf180mcu",
-            "top": "sram_bitcell_6t"},
- "reference": {"netlist": "bitcell_6t.spice", "form": "subckt-call"}}
-```
 
 CI does not run the macro. `tests/test_lvs_regular_array.py` keeps a
 two-buffer GDS with one unnamed wire between its instances.
@@ -4051,7 +4214,7 @@ each resolves relative paths inside the document.
 | `options.normalize_stacks` | boolean | Issue #8191. FinFET decks only (e.g. `asap7`); default `false`. `true` reduces both netlists to one canonical stack form before comparing, per circuit pair and before any flatten: series chains are re-ordered by gate key through nodes that carry nothing but two same-class MOS source/drain terminals, parallel series stacks with the same gates are folded (`NFIN` summed), and the device groups along a path of such series cuts are sorted. A pair whose two sides already draw their stacks the same way is left untouched. Every applied reduction is disclosed as a `topology.stack_normalised` warning, so a `match` reached this way is distinguishable from an identity match. A non-FinFET deck is an application error. See "Stack normalisation" above. |
 | `options.netgen_setup` | string | Only used with `"engine": "netgen"`. Path to a netgen LVS setup `.tcl` file — see "Engine" -> `"netgen"` above. Omit to run with netgen's own default setup. |
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
-| `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
+| `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **It also covers `options.derive_net_anchors`** (issue #9163), and it applies **per pass**: the first compare, each `parameter_tolerance` re-pass and the repeated-label retry each get a fresh budget for their own refinement plus compare, the refinement being checked in-process between its phases (after each graph build, at the start of every round, before and after pair collection, and when derivation returns) and the compare then running on the budget less the refinement's time. Those checks are not preemptive: a phase that outlives the budget is left to finish and the next checkpoint reports it, so a run overruns the deadline by at most its longest unchecked phase — one graph build, one refinement round, or the pair-collection and assertion tail — not by at most one round. A refinement that outlives the budget reports the same `compare.timeout` outcome without launching a compare. In the repeated-label retry, which only runs after a first-pass `mismatch`, that expiry keeps the first pass's `status: "mismatch"` (exit 3) with no `compare.timeout` entry, as a retry compare that ran out of time does. A run without `derive_net_anchors`, or with this option unset, is unchanged. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
 | `options.flatten_reference` | boolean \| array\<string\> | **Keep-list form (issue #5322):** an array of circuit-name globs (`fnmatch`, case-insensitive) flattens every non-top circuit *except* those matching a glob, e.g. `["SC_BUF"]` keeps the pin-only stub of an `abstract_cells` cell un-flattened so it still pairs with the layout side's black box. The `topology.flattened` warning names the kept circuits. A glob matching nothing flattens everything (as `true`); `[]` is `false`. Elements must be non-empty strings. Otherwise, when `true`, calls `klayout.db.Netlist.flatten()` on the **reference** netlist in-process, before comparison (issue #1085). `klt extract` always extracts a *flat* layout-side netlist — a single top circuit, no subcircuit calls (see `klt extract`'s "flat, not hierarchical" limitation note) — so a hierarchical reference (one leaf `.subckt` plus N instance calls of it, the shape a macro built by tiling one verified leaf cell naturally takes) can never structurally match it: `NetlistComparer` compares circuit-by-circuit, and the flat layout side simply has no subcircuit-call circuit to pair against the reference's, producing an undiagnosable `topology` "circuit could not be matched to a counterpart" mismatch on both sides. Flattening the reference first collapses every subcircuit-call instance in place, so only its top-level circuit(s) remain — directly comparable against the already-flat layout side. Default `false` (today's unconditional per-circuit matching, unchanged) — a caller who genuinely wants a hierarchy-preserving compare (e.g. because both sides are hierarchical, see `tests/test_lvs.py`'s `test_net_correspondence_scopes_dedup_by_circuit`) is never silently flattened out from under them. When `reference.top` names a circuit instantiated by a wrapper, klt first selects that circuit as the root. It then flattens its descendants and honors any keep globs. Each side that is actually flattened (its circuit count changes) is disclosed as a `severity: "warning"`, `category: "topology.flattened"` entry — see "`topology.flattened`" below — so a `"match"` reached after flattening is never silently indistinguishable from one reached against the netlist's original hierarchy; a netlist that already had only its top circuit(s) (nothing to flatten) adds no such entry. |
 | `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape, since that netlist is already flat. Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. |
 
@@ -4371,7 +4534,7 @@ section this engine buckets rather than fully structures:
 | `power_connectivity` | object | Issue #1952. The **power/ground half** of the verdict, reported beside `status` rather than folded into it — see "Power/ground connectivity" above for the full field table, what the check verifies, and the invariant it rests on. Always present, for every `reference.form`: `status` is `"match"`/`"mismatch"` when the check ran, and `"unchecked"` (with a human-readable `reason`) when it did not, so "was power connectivity verified by this run?" is answerable from any `klt lvs` report on its own. **A caller wanting full LVS on a digital block gates on both `status == "match"` and `power_connectivity.status == "match"`** — this field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts`, all of which stay exactly the signal-connectivity compare's own results. |
 | `body_verification` | object | Issue #1983. Whether this layout's MOS **body terminals** were resolved from real drawn/derived tap geometry or from a deck-synthesized net — the machine-checkable form of the `device.body_unverified` warning, reported beside `status` rather than folded into it. See "The same condition, machine-checkable" below for the full field table. Always present: `status` is `"verified"`/`"unverified"` when a `layout.deck` was given and at least one MOS device was eligible for the check, and `"unchecked"` (with a human-readable `reason`) for the pre-extracted `layout.netlist` form or when no MOS device was eligible at all (issue #5749 — a vacuous run no longer reads `"verified"`), so "were the device bodies verified by this run?" is answerable from any `klt lvs` report on its own rather than being inferred from the *absence* of a warning. `inspected_count` (issue #5749) states how many devices the check examined in every branch. The block does not feed grading: `status`, `error_count` and `category_error_counts` are unchanged. With `compare_mos_flavour: true`, previously skipped `device.body_unverified` warnings now fire for untied flavoured bodies, increasing `mismatch_count` by one per newly inspected unverified class and adding to `category_counts["device.body_unverified"]`. |
 | `top_level_pin_anchoring` | object | Issue #8197. The **effective** top-level pin anchoring state, `{"enabled": <boolean>, "anchored_pin_count": <integer>}`, so "did anchoring run?" is answerable from a named field rather than by pinning the informational [`topology.top_level_pins_anchored`](#topologytop_level_pins_anchored-top-level-pin-names-were-used-as-compare-anchors) entry in `mismatches[]`. `enabled` is `options.anchor_top_level_pins` *as resolved*: the caller's boolean, else the form-dependent default (on for `reference.form: "gate-level-verilog"`, off for every other form); always `false` on `"engine": "netgen"`, which has no `same_nets` hook to anchor through whatever the form resolved to. `anchored_pin_count` is how many top-level pin names were asserted on the comparer for the reported compare — the same number as the disclosure entry's `details.pin_count` whenever that entry is present, and `0` when `enabled` is `true` but no pin name is declared on both sides (no entry is emitted then, so a boolean alone could not tell it from a run that anchored). After a `compare.timeout` only the timeout is reported, so there a nonzero count states what was asserted before the compare ran out of time (`status` is `"inconclusive"`). The block never feeds grading: `status`, `error_count` and `category_error_counts` are unchanged. `options.anchor_top_level_pins` (the `options` row above) stays the **request echo** — `null` when omitted — so a committed report round-trips into `--check --rerun`, which never reports drift for a report committed before this block existed. Omitted on `"engine": "klayout-runset"`, whose `options` refuse `anchor_top_level_pins`. See "Top-level pin anchoring" above. |
-| `derived_net_anchors` | object | Issue #9146. Present only when `options.derive_net_anchors` was on: `{"enabled": true, "method": "connectivity_refinement", "pairs": [[<layout_net>, <reference_net>], ...], "pair_count": <integer>, "skipped_occupied_count": <integer>, "ambiguous_class_count": <integer>, "unmatched_class_count": <integer>, "rounds": <integer>}` — every net pair the compare pass that supplied the verdict asserted on the comparer's behalf, derived from the two prepared top circuits before comparing (an unnamed layout net by its `$<cluster id>` expanded name), with the classes left to KLayout counted. The automatic counterpart of `same_nets_applied`, which stays the caller's own declarations and never shares an endpoint with these pairs. `pair_count` equals the `topology.net_anchors_derived` entry's `details.pair_count` when that entry is present (`pairs` is empty and the entry absent when the refinement found no unique pair). Omitted when the option was off and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before. The pairs name nets of one extraction, so `--check --rerun` replays the opt-in (`options.derive_net_anchors`) and derives its own rather than replaying them as `hints.same_nets`; a report committed before the block existed is not reported as drift. See "Derived net anchors" above. |
+| `derived_net_anchors` | object | Issue #9146. Present only when `options.derive_net_anchors` was on: `{"enabled": true, "method": "connectivity_refinement", "pairs": [[<layout_net>, <reference_net>], ...], "pair_count": <integer>, "skipped_occupied_count": <integer>, "ambiguous_class_count": <integer>, "unmatched_class_count": <integer>, "rounds": <integer>}` — every net pair the compare pass that supplied the verdict asserted on the comparer's behalf, derived from the two prepared top circuits before comparing (an unnamed layout net by its `$<cluster id>` expanded name), with the classes left to KLayout counted. The automatic counterpart of `same_nets_applied`, which stays the caller's own declarations and never shares an endpoint with these pairs. `pair_count` equals the `topology.net_anchors_derived` entry's `details.pair_count` when that entry is present (`pairs` is empty and the entry absent when the refinement found no unique pair). Omitted when the option was off and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before. Expiry observed during refinement also omits the block. Expiry observed when derivation returns includes the completed result, even with `pairs: []` (issue #9163, "Budget" above). The pairs name nets of one extraction, so `--check --rerun` replays the opt-in (`options.derive_net_anchors`) and derives its own rather than replaying them as `hints.same_nets`; a report committed before the block existed is not reported as drift. See "Derived net anchors" above. |
 | `device_parameter_coverage` | array \| `null` | Issue #2461; MOS added by issue #5653. Per participating **resistor/capacitor/MOS** device class, which of its declared parameters this compare actually covered — reported beside `status` rather than folded into it. For a resistor/capacitor class this is the machine-checkable form of the `device.geometry_not_compared` warning (see below); a MOS class's `L`/`W` *are* compared, so its entry never raises that warning — the entry exists so the block positively says its sizing took part instead of leaving an empty array ambiguous. One object per class, sorted by class name: `class` (the device class's own name), `device_kind` (`"resistor"` \| `"capacitor"` \| `"mos"`), `layout_devices` / `reference_devices` (how many instances each side contributed), `compared` (the parameters `NetlistComparer` compared, in the class's own declaration order), and `not_compared` (one `{"parameter": <string>, "reason": <string>}` object per parameter that took no part, with `reason` identifying the source. `"secondary"` means KLayout declares the parameter non-primary. `"placeholder_value"` identifies a placeholder in the reference, `"deck"` identifies a parameter excluded by the layout deck, and `"compare_parameters"` identifies a parameter excluded by the caller’s option. Each of the latter three has its own `mismatches[]` disclosure). `"compare_parameters"` is reserved for a parameter that was **primary, and therefore actually being compared, until that option scoped its class to a subset that does not name it** (issue #2654): since the option can only narrow, it also disables every sibling the caller did not name, and a sibling the class itself declares secondary reads `"secondary"` — the honest reason — rather than crediting the caller's option with an exclusion that was KLayout's own class default. So a resistor class scoped to `["R", "L", "W"]` reports `compared: ["R", "L", "W"]` with the derived `A`/`P` as `"secondary"`, not as `"compare_parameters"`. Issue #5653: a participating **MOS** class (`device_kind: "mos"`) is reported too, so the block positively says its `L`/`W` took part (`compared: ["L", "W"]`, with `AS`/`AD`/`PS`/`PD` as `"secondary"`; `options.compare_parameters: {"nfet": ["W"]}` narrows it to `compared: ["W"]` with `L` as `"compare_parameters"`). The `device.geometry_not_compared` *warning* stays resistor/capacitor-only — a MOS class's `L`/`W` are compared, so a per-run warning would be noise. This is an additive JSON-contract change: a caller asserting `device_parameter_coverage == []` on a MOS design now sees entries. `[]` means no resistor, capacitor or MOS class participated, and `null` for `"engine": "netgen"`, which builds no KLayout device classes to read this from. This field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts` — answering "was this class's sizing verified?" is exactly its purpose, and the answer is routinely "no" on a perfectly good `"match"`. |
 | `mismatch_count` | integer | `len(mismatches)`. Can be nonzero even when `status` is `"match"` — a `severity: "warning"` entry (e.g. an ambiguity the comparer resolved on its own) does not change the verdict. |
 | `mismatches_omitted` | boolean | Issue #5610. Always present; `true` when this run was produced with `--omit-mismatches` / `request.omit_mismatches` — `mismatches` below is then emitted as `[]` (the key stays present, schema-required) while `mismatch_count`/`error_count`/`category_counts`/`category_error_counts` above keep their full-run values, all tallied over the complete list before it was blanked. `false` otherwise: the list is complete. `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from this echo. |

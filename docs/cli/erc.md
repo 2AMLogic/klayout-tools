@@ -655,7 +655,10 @@ draws that the spec never declared" below.
     whose bulk has no drawn well/tub shape (a p-type bulk with n-wells on a
     separate layer): the tie's region is the top-cell extent **minus** the
     merged union of the named layers, derived from the stream, so it follows
-    the layout instead of going stale like a `well_boxes` list. Valid **only**
+    the layout instead of going stale like a `well_boxes` list. The extent is
+    the selected top cell's own bounding box, so a cell checked on its own
+    can gain a substrate strip its parent does not have — see "A row
+    boundary that clips the substrate complement" below. Valid **only**
     with `well_layer: null` and mutually exclusive with `well_boxes` (either
     combination, or a drawn `well_layer`, is a spec error naming both keys).
     Graded like `well_boxes`: listed in `erc_coverage.checked_by_well_assertion`,
@@ -1620,6 +1623,117 @@ missing-tie verdict. The citation's
 asserted well, so the weaker provenance is stated in the verdict of record
 rather than reachable only by re-opening the ERC envelope — see
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11.
+
+#### A row boundary that clips the substrate complement (issue #9176)
+
+`well_complement_of` subtracts the named layers from the **selected** top
+cell's own bounding box. Run per cell, that box is the cell's extent, so
+whatever the cell draws beyond its wells counts as substrate. A
+standard-cell row shows the consequence: its n-well spans the full row
+width and its `li1` supply rail runs over the well and slightly past it.
+The overhang enlarges the row's bounding box, the complement gains a
+device-free strip above the well, and the well itself cuts that strip off
+from the tapped substrate — `erc.missing_tie` reports it. In the parent
+the substrate continues around the row, and nothing is reported.
+
+The synthetic stream below produces both reports. Micrometres; layer numbers
+as in the supply-rail recipe below (`li1` = 3/0 labelled on 3/5, `nwell` =
+10/0, a tap-only layer = 11/0). Tested by
+`tests/test_erc_sparse_substrate.py::test_substrate_*`.
+
+- **`ROW`** spans x = 0–20, y = 0–12.5. `nwell` spans the full width from
+  y = 8 to 12. The VDD rail (`li1`, y = 11–12.5) overhangs the well by
+  0.5 µm. The VSS rail runs along y = 0–1, with a dedicated tap at
+  x = 2–2.6, y = 0.5–1.5 below the well.
+- **`PARENT`** places `ROW` at the origin and draws a second `VDD` rail,
+  disjoint from the row's, from x = 22 to 45 on the same track.
+
+With the substrate tie in complement form (`nets[]` declares `VDD` and
+`VSS` as `kind: "supply"`; the tap and `VSS` declarations do not change
+between the two forms, only the well-side source does):
+
+```json
+{ "name": "substrate_tie", "well_layer": null, "well_complement_of": "10/0",
+  "tap_layer": "11/0", "tap_is_dedicated": true,
+  "connect_to": "li1", "net": "VSS" }
+```
+
+the same stream answers differently at each top:
+
+| `--top` | Substrate the tie grades | What the report says |
+| ------- | ------------------------ | -------------------- |
+| `ROW` | the row's bounding box (0,0)–(20,12.5) minus the well: y < 8, and the strip y = 12–12.5 | `erc_status: "violations"`; one `erc.missing_tie` on `VSS` with `bbox` (0,12)–(20,12.5) µm, "no 'substrate_tie' tap contact drawn inside it"; `matched_islands: 1` for `VDD` and `VSS` |
+| `PARENT` | the parent's bounding box (0,0)–(45,12.5) minus the well: one body, joined around the well's right end | no `erc.missing_tie`, but still `erc_status: "violations"`: `erc.unconnected_net` on `VDD`, `matched_islands: 2`, `islands[]` at (0,11)–(20,12.5) and (22,11)–(45,12.5) µm |
+
+`bbox` values are quoted in micrometres here; the report carries them in
+raw database units.
+
+The first report names a defect the layout does not have. The second is
+free of it only because it asked a different question: the supply-island
+check now spans the parent, so a `VDD` rail that is legitimately separate
+elsewhere fails it. Neither is the per-cell verdict.
+
+**Keep `--top ROW` and assert the enclosing substrate.** Replace
+`well_complement_of` with `well_boxes` naming the substrate components of
+the *enclosing* stream that overlap the row, in the row instance's local
+micrometre coordinates:
+
+```json
+{ "name": "substrate_tie", "well_layer": null,
+  "well_boxes": [[0, 0, 45, 8], [20, 8, 45, 12], [0, 12, 45, 12.5]],
+  "tap_layer": "11/0", "tap_is_dedicated": true,
+  "connect_to": "li1", "net": "VSS" }
+```
+
+```
+klt erc parent.gds spec.json --top ROW --format json
+```
+
+The first box is the substrate below the row's well, across the parent's
+width; the other two reach from it around the right end of the row's well
+and back over the top, so the strip joins the body that holds the tap. Boxes
+union, as `tap_boxes` does, so the three are one asserted polygon. The row
+run reports `erc_status: "clean"` (exit `4` without `--pdk`; the runs above
+exit `3`) with:
+
+- no `erc_findings`, and `matched_islands: 1` for both `VDD` and `VSS` —
+  the per-cell supply-island check is intact;
+- the tie in `erc_coverage.checked` **and** in
+  `erc_coverage.checked_by_well_assertion`, and an empty
+  `erc_coverage.skipped`;
+- `well_assertion_coverage[].extent_uncovered_fraction: 0.32`, the part of
+  the row's own extent the boxes leave out — its well. Boxes reaching
+  outside the cell do not make the assertion degenerate; only one covering
+  the top cell's whole extent does.
+
+To derive the boxes, subtract the union of the named well layers from the
+enclosing extent, keep every resulting substrate component that overlaps
+the row (enclosed pockets included), and write each as an exact union of
+rectangles in the instance's local coordinates. Keep the part of a
+component that lies outside the row — it is what carries the connection —
+and regenerate the boxes whenever the enclosing wells or the placement
+change. ERC takes the boxes as a caller assertion and checks the tap
+against row-local conductors only; that the union matches the parent
+geometry for that placement is for the caller to verify.
+
+**Why exact, and why regenerated.** Give `ROW` a closed `nwell` ring with
+outer bounds (7,1)–(12,5) and inner bounds (8,2)–(11,4) µm: its interior is
+an isolated pocket of substrate with no tap. Rederived from that geometry,
+the boxes are
+
+```json
+[[0, 0, 45, 1], [0, 5, 45, 8], [0, 1, 7, 5], [12, 1, 45, 5],
+ [8, 2, 11, 4], [20, 8, 45, 12], [0, 12, 45, 12.5]]
+```
+
+— the first box split around the ring, the pocket asserted on its own. The
+pocket is now an asserted polygon in its own right, and the same
+`--top ROW` run reports exactly one finding: `erc.missing_tie` on `VSS`
+with `bbox` (8,2)–(11,4) µm, `matched_islands` still 1 for both supplies.
+With the three original boxes kept instead, that run reads `clean`: they
+still cover the ring's footprint as substrate, so the pocket is hidden. A
+blanket box or a bounding rectangle around a polygon with holes hides an
+isolated pocket the same way.
 
 #### One well layer, two bias classes (`well_requires`/`well_excludes`, issue #2339)
 
