@@ -183,6 +183,9 @@ def test_unrepairable_pad_wire_keeps_geometry(obstruction):
     report = _repair(layout, top)
     assert report["tip_check"]["violations"] > 0
     assert report["m1_landing_pad_wire_pairs_extended"] == 0
+    # A bare pad is refused for carrying no route, not by the tip pair's
+    # spacing: that is not the paired case, so the wire keeps its tip.
+    assert report["m1_landing_wire_tips_retracted"] == 0
     assert (before ^ _region(layout, top, 19)).is_empty()
 
 

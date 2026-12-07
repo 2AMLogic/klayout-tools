@@ -824,7 +824,11 @@ written to every block.
       (`uncovered_tap_area_um2` / `uncovered_tap_fraction`). Zero
       `erc.missing_tie` covers only what the assertion covers; tap geometry
       outside it was never examined, and a non-zero uncovered fraction means
-      the assertion no longer spans the drawn device contacts. Reporting
+      the assertion no longer spans the drawn device contacts. Both figures
+      are over the substrate side of the `tap_layer` — the geometry outside
+      every drawn well a sibling tie declares (issue #9344) — so a block
+      with a drawn n-well beside its asserted substrate carries none of the
+      well-side diffusion in either number. Reporting
       only — `klt signoff` does not grade it.
       **The spec's own coverage of the layout must be disclosed, not
       assumed** (issue #2389), on the same principle item 3 applies to a

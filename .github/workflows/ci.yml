@@ -465,7 +465,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -488,6 +489,16 @@ jobs:
         # against erf(sqrt(2))). `matrix.cargo_test_args` is only non-empty
         # for mom (see the matrix comment above).
         run: cargo test ${{ matrix.cargo_test_args }}
+
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ matrix.dir }}/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -770,7 +781,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -790,6 +802,16 @@ jobs:
         # Exercises timing extraction, the netlist parser, and timing propagation.
         # The native-techmap job also runs the shared Liberty and NLDM crate tests.
         run: cargo test
+
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/statime/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -903,7 +925,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-techmap-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -922,6 +945,16 @@ jobs:
       - name: cargo test
         run: cargo test
 
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-techmap-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/techmap/target
+          key: ${{ steps.cargo-techmap-cache.outputs.cache-primary-key }}
+
       - name: Cache cargo registry + build output (nldm-interp)
         # `native/nldm-interp` (issue #2272) is a path dependency of both
         # `native/statime` and `native/techmap`, but this repo has no root
@@ -929,7 +962,8 @@ jobs:
         # above only runs *its own* package's tests, never a path
         # dependency's, so the shared crate's own union-of-both-forks test
         # suite needs its own explicit invocation below.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-nldm-interp-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -949,6 +983,16 @@ jobs:
       - name: cargo test (nldm-interp)
         working-directory: native/nldm-interp
         run: cargo test
+
+      - name: Cache save cargo registry + build output (nldm-interp, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-nldm-interp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/nldm-interp/target
+          key: ${{ steps.cargo-nldm-interp-cache.outputs.cache-primary-key }}
 
       - name: cargo fmt --check (liberty-parse)
         working-directory: native/liberty-parse
@@ -989,7 +1033,8 @@ jobs:
         run: cargo --version && rustc --version
 
       - name: Cache cargo registry + build output
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1007,6 +1052,16 @@ jobs:
 
       - name: cargo test
         run: cargo test
+
+      - name: Cache save cargo registry + build output (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wave/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   signoff-example:
     name: examples/signoff round-trip
@@ -1227,7 +1282,8 @@ jobs:
         # and MANIFEST_VERSION, so any pin/manifest edit forces a refetch and
         # re-verification. The fetch step below is unchanged and still fails
         # closed on a checksum mismatch.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cell-netlists-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: pdks/cell-netlists
           key: cell-netlists-${{ runner.os }}-${{ hashFiles('scripts/fetch-cell-netlists.sh', 'scripts/_install_common.sh') }}
@@ -1240,9 +1296,16 @@ jobs:
         # silently pass) if this step is ever unavailable, but CI always has it.
         run: scripts/fetch-cell-netlists.sh
 
+      - name: Cache save gallery-cell SPICE netlists (main only)
+        if: github.ref == 'refs/heads/main' && steps.cell-netlists-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: pdks/cell-netlists
+          key: ${{ steps.cell-netlists-cache.outputs.cache-primary-key }}
+
       - name: Cache pinned Yosys build
         id: yosys-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/yosys-0.67
           key: yosys-0.67-${{ runner.os }}-${{ hashFiles('scripts/install-yosys.sh', 'scripts/_install_common.sh') }}
@@ -1321,6 +1384,13 @@ jobs:
         if: steps.yosys-cache.outputs.cache-hit != 'true'
         run: scripts/install-yosys.sh
 
+      - name: Cache save pinned Yosys build (main only)
+        if: github.ref == 'refs/heads/main' && steps.yosys-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/yosys-0.67
+          key: ${{ steps.yosys-cache.outputs.cache-primary-key }}
+
       - name: Add pinned Yosys to PATH
         run: echo "$HOME/.cache/yosys-0.67/bin" >>"$GITHUB_PATH"
 
@@ -1333,7 +1403,7 @@ jobs:
         # release asset, so -- unlike the Yosys block above -- a cache
         # miss is a ~2 MB download + unzip, no apt packages and no build.
         id: sv2v-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/sv2v-0.0.13
           key: sv2v-0.0.13-${{ runner.os }}-${{ hashFiles('scripts/install-sv2v.sh', 'scripts/_install_common.sh') }}
@@ -1348,6 +1418,13 @@ jobs:
         # only, on hosts that happen to have sv2v on PATH.
         if: steps.sv2v-cache.outputs.cache-hit != 'true'
         run: scripts/install-sv2v.sh
+
+      - name: Cache save pinned sv2v install (main only)
+        if: github.ref == 'refs/heads/main' && steps.sv2v-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/sv2v-0.0.13
+          key: ${{ steps.sv2v-cache.outputs.cache-primary-key }}
 
       - name: Add pinned sv2v to PATH
         run: echo "$HOME/.cache/sv2v-0.0.13/bin" >>"$GITHUB_PATH"
@@ -1389,7 +1466,7 @@ jobs:
 
       - name: Cache pinned SymbiYosys + Bitwuzla install
         id: symbiyosys-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/symbiyosys-0.67
           key: symbiyosys-0.67-bitwuzla-0.9.1-${{ runner.os }}-${{ hashFiles('scripts/install-symbiyosys.sh', 'scripts/_install_common.sh') }}
@@ -1397,6 +1474,13 @@ jobs:
       - name: Install pinned SymbiYosys + Bitwuzla (cache miss only)
         if: steps.symbiyosys-cache.outputs.cache-hit != 'true'
         run: scripts/install-symbiyosys.sh
+
+      - name: Cache save pinned SymbiYosys + Bitwuzla install (main only)
+        if: github.ref == 'refs/heads/main' && steps.symbiyosys-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/symbiyosys-0.67
+          key: ${{ steps.symbiyosys-cache.outputs.cache-primary-key }}
 
       - name: Add pinned SymbiYosys + Bitwuzla to PATH
         # sby's own launcher (share/yosys/python3/sby.py) locates its
@@ -1415,7 +1499,7 @@ jobs:
 
       - name: Cache pinned sky130_fd_sc_hd liberty
         id: sky130-liberty-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: pdks/sky130-liberty
           key: sky130-liberty-${{ hashFiles('scripts/fetch-sky130-liberty.sh', 'scripts/_install_common.sh') }}
@@ -1428,6 +1512,13 @@ jobs:
         # script's header comment for why this can't come from
         # scripts/fetch-pdks.sh's lambdapdk payload.
         run: scripts/fetch-sky130-liberty.sh
+
+      - name: Cache save pinned sky130_fd_sc_hd liberty (main only)
+        if: github.ref == 'refs/heads/main' && steps.sky130-liberty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: pdks/sky130-liberty
+          key: ${{ steps.sky130-liberty-cache.outputs.cache-primary-key }}
 
       - name: Install Icarus Verilog + Verilator build dependencies
         # scripts/install-icarus-verilog.sh / scripts/install-verilator.sh
@@ -1458,7 +1549,7 @@ jobs:
 
       - name: Cache pinned Icarus Verilog build
         id: icarus-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/icarus-13.0
           key: icarus-13.0-${{ runner.os }}-${{ hashFiles('scripts/install-icarus-verilog.sh', 'scripts/_install_common.sh') }}
@@ -1466,6 +1557,13 @@ jobs:
       - name: Build + install pinned Icarus Verilog (cache miss only)
         if: steps.icarus-cache.outputs.cache-hit != 'true'
         run: scripts/install-icarus-verilog.sh
+
+      - name: Cache save pinned Icarus Verilog build (main only)
+        if: github.ref == 'refs/heads/main' && steps.icarus-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/icarus-13.0
+          key: ${{ steps.icarus-cache.outputs.cache-primary-key }}
 
       - name: Add pinned Icarus Verilog to PATH
         run: echo "$HOME/.cache/icarus-13.0/bin" >>"$GITHUB_PATH"
@@ -1475,7 +1573,7 @@ jobs:
 
       - name: Cache pinned Verilator build
         id: verilator-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/verilator-5.050
           key: verilator-5.050-${{ runner.os }}-${{ hashFiles('scripts/install-verilator.sh', 'scripts/_install_common.sh') }}
@@ -1484,6 +1582,13 @@ jobs:
         if: steps.verilator-cache.outputs.cache-hit != 'true'
         run: scripts/install-verilator.sh
 
+      - name: Cache save pinned Verilator build (main only)
+        if: github.ref == 'refs/heads/main' && steps.verilator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/verilator-5.050
+          key: ${{ steps.verilator-cache.outputs.cache-primary-key }}
+
       - name: Add pinned Verilator to PATH
         run: echo "$HOME/.cache/verilator-5.050/bin" >>"$GITHUB_PATH"
 
@@ -1491,7 +1596,8 @@ jobs:
         run: verilator --version
 
       - name: Cache native/techmap cargo build (debug)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cargo-techmap-debug-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1513,6 +1619,16 @@ jobs:
         # the cache step above keeps a warm-cache rebuild fast.
         run: cargo build --manifest-path native/techmap/Cargo.toml
 
+      - name: Cache save native/techmap cargo build (debug, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-techmap-debug-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/techmap/target
+          key: ${{ steps.cargo-techmap-debug-cache.outputs.cache-primary-key }}
+
       - name: Cache native/wave cargo build (debug)
         # tests/test_wave.py::test_build_then_query_modexp_canary_counts_done_handshakes
         # builds `native/wave` from inside pytest (`build_cargo_binary`), which
@@ -1520,9 +1636,10 @@ jobs:
         # al. in every matrix leg; one stalled fetch reds an unrelated PR
         # (issue #6635, PR #6304's `Tests (Python 3.12)`). Mirrors the
         # `native/techmap` step above. No separate build step: pytest builds
-        # the crate, and this step's post-job save captures the fetched
-        # registry.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        # the crate, and the main-only save step after pytest captures the
+        # fetched registry.
+        id: cargo-wave-debug-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -1594,6 +1711,16 @@ jobs:
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
           # Use that scheduling on the other four Python versions as well.
           XDIST_ARGS: -n auto --dist=loadfile --durations=50
+
+      - name: Cache save native/wave cargo build (debug, main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-wave-debug-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/wave/target
+          key: ${{ steps.cargo-wave-debug-cache.outputs.cache-primary-key }}
 
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130

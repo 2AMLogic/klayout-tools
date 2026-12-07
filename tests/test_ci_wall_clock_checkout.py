@@ -405,9 +405,9 @@ def test_cache_miss_step_naming_convention_still_holds_in_ci_yml() -> None:
     assert '"Cache ", "Post Cache "' in module
     # Yosys, SymbiYosys/Bitwuzla, Icarus Verilog, Verilator.
     assert workflow.count("(cache miss only)") >= 4
-    # Each rebuild is gated on its `actions/cache` step's `cache-hit` output,
-    # and that step's name is what the restore/save exclusion matches on.
-    assert "uses: actions/cache@" in workflow
+    # Rebuild is gated on `actions/cache/restore` (`actions/cache@` forbidden).
+    assert "uses: actions/cache/restore@" in workflow
+    assert "uses: actions/cache@" not in workflow
     assert workflow.count("name: Cache pinned ") >= 4
 
 
