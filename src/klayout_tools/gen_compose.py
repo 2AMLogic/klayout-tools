@@ -1026,8 +1026,8 @@ def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
     A port may legitimately carry no geometry at all (name only): that port
     simply cannot be routed to or labelled, exactly as an under-reported
     ``klt gen`` port cannot (see :func:`_port_has_geometry`). Returns the
-    parsed port dicts in declaration order, with ``direction_deg`` normalised
-    to ``int`` so :data:`_ORIENTATION_DIRECTION_MAP` can remap it.
+    parsed port dicts in declaration order, with ``direction_deg`` normalised to ``int``
+    so :data:`~klayout_tools.gen_compose_base._ORIENTATION_DIRECTION_MAP` can remap it.
     """
     if raw_ports is None:
         return []

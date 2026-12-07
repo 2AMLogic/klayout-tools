@@ -142,9 +142,9 @@ rule file inserted between ``hierarchy`` and ``synth`` (see
 ``_TECHMAP_FAIL_`` so only the probed widths are replaced and every other
 ``$add`` keeps Yosys's own expansion. Every substituted adder is proven
 equivalent to a behavioural ``a + b + cin`` by ``klt equiv`` before it is
-kept (:func:`_verify_generated_adder`) -- scoped to the *adder module*
-rather than the whole design, which is both far cheaper and, unlike a
-whole-design check, usable on the sequential canaries that motivated the
+kept (:func:`~klayout_tools.synthesize_arithmetic_stages._verify_generated_adder`) --
+scoped to the *adder module* rather than the whole design, which is both far cheaper
+and, unlike a whole-design check, usable on the sequential canaries that motivated the
 lever. Off by default (``arithmetic`` absent -> ``response.arithmetic`` is
 ``None``, byte-identical script). Multipliers (compressor trees) and search
 over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
