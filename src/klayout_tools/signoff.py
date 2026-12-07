@@ -44,7 +44,6 @@ from . import _report_verify_hints as hints
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
-from ._git_tracked import is_untracked_working_tree_file
 from ._jsonnum import is_finite_number, is_int, is_number
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
@@ -325,7 +324,10 @@ from .signoff_sta_geometry import (
 from .signoff_store_pin import (
     CONTENT_HASH_BASIS_ARTIFACT_MANIFEST as CONTENT_HASH_BASIS_ARTIFACT_MANIFEST,
 )
-from .signoff_store_pin import _companion_candidates, store_pin_samples_entry
+from .signoff_store_pin import (
+    _index_filtered_companion_candidates,
+    store_pin_samples_entry,
+)
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
@@ -3856,18 +3858,16 @@ def _yield_samples_content_hash(
     disclosure with the manifest path and a named ``reason`` (issue #5963).
 
     Drop untracked candidates before hashing and from ``searched`` so both
-    disclosures use the one git-index basis (#6139, #7195). A future
+    disclosures use the one git-index basis (#6139, #7195): the graded
+    checkout's own index, never another repository's, so a candidate outside
+    it renders alike on every host (#9292). A future
     ``provenance.input.content_hash`` takes precedence in :func:`_grade_evidence`.
     """
     samples = envelope.get("samples")
     if not isinstance(samples, str):
         return None, None, None, None
 
-    candidates = [
-        c
-        for c in _companion_candidates(samples, spec)
-        if not is_untracked_working_tree_file(c)
-    ]
+    candidates = _index_filtered_companion_candidates(samples, spec)
     for candidate in candidates:
         digest = sha256_file(candidate)
         if digest is not None:
