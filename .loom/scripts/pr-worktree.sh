@@ -24,6 +24,11 @@
 # exits 1 naming it; reuse that worktree (after checking it matches the PR)
 # rather than creating another checkout.
 #
+# If the PRIMARY clone holds the PR's branch (an attended author left it checked
+# out), there is no builder worktree to reuse, so this script instead creates
+# `pr-<N>` DETACHED at the PR head sha, says so, and exits 0 (#14391). Review
+# only: do not commit or push from a detached `pr-<N>`.
+#
 # What it does:
 #   1. Fetches the PR's branch into a local tracking branch via `gh pr checkout`
 #      INSIDE the new worktree (not in the orchestrator's main worktree)
@@ -32,6 +37,11 @@
 #      ever checked out in the dedicated worktree
 #   3. Writes a `.loom-managed` sentinel so merge-pr.sh / loom-clean will
 #      remove the worktree on PR merge
+#   4. Runs the primary checkout's `.loom/hooks/post-worktree.sh` provisioning
+#      hook once from the worktree after each successful create or refresh
+#      (#15045), so review checkouts get the same project setup the Builder's
+#      worktrees get (#926) — e.g. an editable-install repo re-points its
+#      environment at the PR's code instead of the main checkout's
 #
 # Known failure mode (#6264, reproduced): if the PR's branch is ALREADY
 # checked out in another local worktree (most commonly this same PR's
@@ -75,31 +85,6 @@ print_success() { echo -e "${GREEN}✓ $1${NC}"; }
 print_info() { echo -e "${BLUE}ℹ $1${NC}"; }
 print_warning() { echo -e "${YELLOW}⚠ $1${NC}"; }
 
-# Runs the repo-owned .loom/hooks/post-worktree.sh (if present) inside a PR
-# review worktree (LOCAL klayout-tools #2020; pinned in .loom/resync-ignore). worktree.sh already invokes this hook for
-# issue worktrees; pr-worktree.sh did not, so a PR review worktree's `pytest`
-# run could silently import the MAIN CHECKOUT's src/ via a stale editable
-# install instead of the worktree's own copy -- a false negative on a PR
-# that fixes a bug, or a (more dangerous) false positive on a PR that
-# introduces one. .loom/hooks/ is NOT overwritten by a Loom upgrade (see
-# .loom/docs/repo-owned-files.md), so this call is stable across reinstalls
-# even though the file it invokes lives outside pr-worktree.sh itself.
-# Best-effort: a hook failure warns and never aborts worktree creation.
-run_post_worktree_hook() {
-    local worktree_path="$1" pr_number="$2"
-    local hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
-    if [[ -x "$hook" ]]; then
-        print_info "Running project-specific post-worktree hook..."
-        local branch
-        branch="$(git -C "$worktree_path" branch --show-current 2>/dev/null || true)"
-        if (cd "$worktree_path" && "$hook" "$worktree_path" "$branch" "$pr_number"); then
-            print_success "Post-worktree hook completed"
-        else
-            print_warning "Post-worktree hook failed (worktree still usable)"
-        fi
-    fi
-}
-
 show_help() {
     cat <<'EOF'
 Loom PR Worktree Helper
@@ -110,8 +95,15 @@ Checks the PR out in .loom/worktrees/pr-<PR_NUMBER>/ (reused if present), never
 in the main worktree, when no builder issue-<N> worktree holds its branch: the
 Judge's supported review checkout for any PR shape.
 
-If another worktree holds the branch, exits 1 and names the holder; use it or
-stop. Never invent a judge-* directory or run raw `git worktree add` instead.
+If a builder issue-<N> worktree holds the branch, exits 1 and names the holder;
+use it or stop. Never invent a judge-* directory or run raw `git worktree add`
+instead. If the primary clone holds the branch, pr-<PR_NUMBER> is created
+detached at the PR head sha instead (review only; the output says so).
+
+After each successful create or refresh (not a failed refresh), runs the
+primary checkout's executable .loom/hooks/post-worktree.sh from the worktree
+with <worktree path> <branch> <PR number> (#15045); a missing hook is skipped
+and a failing one only warns on stderr.
 
 Exit codes:
   0 = worktree ready at .loom/worktrees/pr-<PR_NUMBER>/
@@ -159,18 +151,181 @@ fi
 
 WORKTREE_PATH="$WORKTREE_ROOT_DIR/pr-$PR_NUMBER"
 
+# --- Primary-clone holder: detached fallback (#14391) -----------------------
+# True when worktree path $1 is the primary clone (REPO_ROOT).
+is_primary_clone() {
+    [[ -n "$1" ]] || return 1
+    local a b
+    a="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    b="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" || return 1
+    [[ "$a" == "$b" ]]
+}
+
+# True when worktree path $1 is registered in `git worktree list` — matched by
+# pwd -P-canonicalized PHYSICAL path, never by substring (#15196): the porcelain
+# listing always prints git's resolved real_path while $1 may be spelled through
+# a symlink (a logical REPO_ROOT, #15121, or a symlinked LOOM_WORKTREE_ROOT), so
+# an unanchored grep both missed a live registered worktree (refusing re-entry
+# with an rm -rf hint on it) and falsely matched a prefix-colliding sibling
+# (pr-1 beside pr-10). A porcelain entry whose directory no longer exists
+# (stale until `git worktree prune`) keeps its literal spelling instead of
+# aborting the scan.
+is_registered_worktree() {
+    [[ -n "$1" ]] || return 1
+    local target_p wt wt_p
+    target_p="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    while IFS= read -r wt; do
+        wt_p="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_p="$wt"
+        if [[ "$wt_p" == "$target_p" ]]; then
+            return 0
+        fi
+    done < <(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
+    return 1
+}
+
+# Print the PR head sha, making sure the commit exists locally. Empty on failure.
+resolve_pr_head_sha() {
+    local sha
+    sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+    [[ "$sha" =~ ^[0-9a-f]{40,64}$ ]] || sha=""
+    if [[ -z "$sha" ]] || ! git -C "$REPO_ROOT" cat-file -e "$sha^{commit}" 2>/dev/null; then
+        if git -C "$REPO_ROOT" fetch -q origin -- "pull/$PR_NUMBER/head" >/dev/null 2>&1; then
+            local fetched
+            fetched="$(git -C "$REPO_ROOT" rev-parse FETCH_HEAD 2>/dev/null || true)"
+            [[ -n "$sha" ]] || sha="$fetched"
+        fi
+    fi
+    if [[ -n "$sha" ]] && git -C "$REPO_ROOT" cat-file -e "$sha^{commit}" 2>/dev/null; then
+        echo "$sha"
+    fi
+}
+
+# Print the first NON-primary worktree (other than this PR's own pr-<N>) that
+# has branch $1 checked out, e.g. the builder's issue-<N> worktree. Empty if none.
+# The builder wins over a detached review checkout (#14391).
+# The own-worktree exclusion compares PHYSICAL paths (#15121): `git worktree
+# list --porcelain` prints physical spellings (/private/tmp/... on macOS) while
+# WORKTREE_PATH keeps the logical spelling the repo was reached by (/tmp/...),
+# so a raw string compare reports the PR's own pr-<N> as a foreign builder
+# holder and re-entry dies with the builder-wins error. Same pwd -P idiom as
+# is_primary_clone above.
+builder_holder() {
+    [[ -n "$1" ]] || return 0
+    local own_p
+    own_p="$(cd "$WORKTREE_PATH" 2>/dev/null && pwd -P)" || own_p="$WORKTREE_PATH"
+    git -C "$REPO_ROOT" worktree list --porcelain | awk -v branch="refs/heads/$1" '
+        /^worktree / { wt = substr($0, 10) }
+        /^branch /   { if ($2 == branch) print wt }
+    ' | while IFS= read -r w; do
+        # A porcelain path may itself be a logical spelling (registered by an
+        # older git); canonicalise before the own-worktree exclusion.
+        local w_p
+        w_p="$(cd "$w" 2>/dev/null && pwd -P)" || w_p="$w"
+        if [[ "$w_p" == "$own_p" ]]; then
+            continue
+        fi
+        is_primary_clone "$w" || { echo "$w"; break; }
+    done
+}
+
+fail_builder_holds() {
+    print_error "The PR's branch ($HEAD_BRANCH) is already checked out in another worktree ($1) — the builder's worktree wins (#6594/#14391); no detached review checkout is created or reused."
+    print_info "Reuse the existing worktree directly instead: cd '$1'"
+    exit 1
+}
+
+write_sentinel() {
+    cat > "$WORKTREE_PATH/.loom-managed" <<SENTINEL
+# Loom-managed worktree marker
+# Created by .loom/scripts/pr-worktree.sh
+# PR: $PR_NUMBER
+# Removing this file makes Loom treat the worktree as user-owned and refuse
+# to clean it up automatically.
+SENTINEL
+}
+
+link_mcp_json() {
+    if [[ -f "$REPO_ROOT/.mcp.json" && ! -e "$WORKTREE_PATH/.mcp.json" ]]; then
+        ln -s "$REPO_ROOT/.mcp.json" "$WORKTREE_PATH/.mcp.json" 2>/dev/null || true
+    fi
+}
+
+# Run the repository's provisioning hook from the PR worktree (#15045),
+# mirroring worktree.sh's post-worktree convention (#926): the hook is looked
+# up in the PRIMARY checkout ($REPO_ROOT) — never the PR's own copy — and is
+# invoked as (cd "$WORKTREE_PATH" && "$HOOK" "$WORKTREE_PATH" "<branch>" "<PR
+# number>"). The branch is the PR head branch when known; when branch lookup
+# was unavailable (the detached fallbacks) it is derived from the resulting
+# checkout — `git rev-parse --abbrev-ref HEAD`, i.e. "HEAD" when detached. An
+# absent or non-executable hook is skipped silently; a failing hook only warns
+# (on stderr — callers capture stdout, whose last line must stay the worktree
+# path, so hook output is routed to stderr) and the checkout stays usable.
+run_post_worktree_hook() {
+    local hook="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+    [[ -x "$hook" ]] || return 0
+    local branch="${HEAD_BRANCH:-}"
+    if [[ -z "$branch" ]]; then
+        branch="$(git -C "$WORKTREE_PATH" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)"
+    fi
+    if (cd "$WORKTREE_PATH" && "$hook" "$WORKTREE_PATH" "$branch" "$PR_NUMBER" >&2); then
+        print_info "Post-worktree hook completed for pr-$PR_NUMBER"
+    else
+        print_warning "Post-worktree hook failed for pr-$PR_NUMBER (worktree still usable)" >&2
+    fi
+}
+
+# Create pr-<N> detached at the PR head sha (the branch itself is checked out in
+# the primary clone, which git will not allow twice). Exits the script.
+create_detached_pr_worktree() {
+    local sha
+    sha="$(resolve_pr_head_sha)"
+    if [[ -z "$sha" ]]; then
+        print_error "Could not resolve PR #$PR_NUMBER's head sha (gh pr view and 'git fetch origin -- pull/$PR_NUMBER/head' both failed)"
+        exit 1
+    fi
+    mkdir -p "$WORKTREE_ROOT_DIR"
+    if ! git -C "$REPO_ROOT" worktree add --detach "$WORKTREE_PATH" "$sha" >/dev/null 2>&1; then
+        print_error "Failed to create detached worktree at $WORKTREE_PATH"
+        exit 1
+    fi
+    write_sentinel
+    link_mcp_json
+    run_post_worktree_hook
+    print_info "Detached at ${sha} because the PR's branch is checked out in the primary clone (${REPO_ROOT}); review only, do not commit or push from here. Record 'reviewed at detached worktree ${sha}' in the verdict."
+    print_success "PR worktree ready at $WORKTREE_PATH (detached at ${sha})"
+    echo "$WORKTREE_PATH"
+    exit 0
+}
+
 # If the worktree already exists, treat it as reusable. The doctor may
 # re-enter for the same PR across multiple iterations.
 if [[ -d "$WORKTREE_PATH" ]]; then
-    if git -C "$REPO_ROOT" worktree list | grep -q "$WORKTREE_PATH"; then
+    if is_registered_worktree "$WORKTREE_PATH"; then
+        HEAD_BRANCH="$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName 2>/dev/null || true)"
+        BUILDER_WT="$(builder_holder "$HEAD_BRANCH")"
+        [[ -z "$BUILDER_WT" ]] || fail_builder_holds "$BUILDER_WT"
         print_info "PR worktree already exists at $WORKTREE_PATH (reusing)"
         # Refresh the PR branch in case upstream pushed new commits.
         if (cd "$WORKTREE_PATH" && gh pr checkout "$PR_NUMBER" --force >/dev/null 2>&1); then
             print_success "Refreshed PR branch in existing worktree"
+            run_post_worktree_hook
+        elif ! git -C "$WORKTREE_PATH" symbolic-ref -q HEAD >/dev/null 2>&1; then
+            # #14391: a detached pr-<N> (primary-clone holder) cannot be refreshed
+            # by `gh pr checkout`; move it to the current PR head sha instead.
+            NEW_SHA="$(resolve_pr_head_sha)"
+            if [[ -n "$NEW_SHA" ]] && git -C "$WORKTREE_PATH" checkout -q --detach "$NEW_SHA" 2>/dev/null; then
+                print_success "Refreshed detached PR worktree to ${NEW_SHA}"
+                run_post_worktree_hook
+            else
+                print_error "Could not move detached PR worktree $WORKTREE_PATH to the PR head (${NEW_SHA:-unresolved}); local edits are preserved and the checkout is still at $(git -C "$WORKTREE_PATH" rev-parse HEAD 2>/dev/null)"
+                exit 1
+            fi
         else
+            # No run_post_worktree_hook here (#15045): this checkout was NOT
+            # successfully refreshed, so it keeps whatever provisioning its
+            # last successful refresh applied.
             print_warning "Could not refresh PR branch (continuing with existing checkout)"
         fi
-        run_post_worktree_hook "$WORKTREE_PATH" "$PR_NUMBER"
         echo "$WORKTREE_PATH"
         exit 0
     else
@@ -195,6 +350,11 @@ if [[ -n "$HEAD_BRANCH" ]]; then
         /^worktree / { wt = substr($0, 10) }
         /^branch /   { if ($2 == branch) print wt }
     ' | head -1)"
+    BUILDER_WT="$(builder_holder "$HEAD_BRANCH")"
+    [[ -z "$BUILDER_WT" ]] || fail_builder_holds "$BUILDER_WT"
+    if is_primary_clone "$EXISTING_WT"; then
+        create_detached_pr_worktree
+    fi
     if [[ -n "$EXISTING_WT" ]]; then
         print_error "The PR's branch ($HEAD_BRANCH) is already checked out in another worktree ($EXISTING_WT) — this is the #6264 detached-HEAD collision, caught up front (#6594) before creating $WORKTREE_PATH."
         print_info "Reuse the existing worktree directly instead: cd '$EXISTING_WT'"
@@ -227,13 +387,7 @@ fi
 # recognize it as Loom-managed even if `gh pr checkout` fails midway.
 # Mirrors the heredoc shape used by worktree.sh:761-768 but records the PR
 # number instead of the issue number.
-cat > "$WORKTREE_PATH/.loom-managed" <<EOF
-# Loom-managed worktree marker
-# Created by .loom/scripts/pr-worktree.sh
-# PR: $PR_NUMBER
-# Removing this file makes Loom treat the worktree as user-owned and refuse
-# to clean it up automatically.
-EOF
+write_sentinel
 
 # Now check out the PR branch from inside the new worktree. Capture output
 # (rather than discarding it) so a failure can be diagnosed instead of just
@@ -251,6 +405,12 @@ if ! CHECKOUT_OUTPUT="$(cd "$WORKTREE_PATH" && gh pr checkout "$PR_NUMBER" --for
     # way (git already refused the checkout before touching HEAD here).
     if echo "$CHECKOUT_OUTPUT" | grep -qi "already used by worktree"; then
         COLLIDING_WT="$(echo "$CHECKOUT_OUTPUT" | grep -oE "worktree at '[^']*'" | sed -E "s/worktree at '(.*)'/\1/" | head -1)"
+        if is_primary_clone "$COLLIDING_WT"; then
+            # #14391: the holder is the primary clone, so there is nothing to
+            # reuse. Drop the half-built worktree and make a detached one.
+            git -C "$REPO_ROOT" worktree remove "$WORKTREE_PATH" --force >/dev/null 2>&1 || true
+            create_detached_pr_worktree
+        fi
         print_error "The PR's branch is already checked out in another worktree${COLLIDING_WT:+ ($COLLIDING_WT)} — this is the #6264 detached-HEAD collision. $WORKTREE_PATH now sits on a detached HEAD instead of the PR branch; do NOT evaluate code in it as-is."
         if [[ -n "$COLLIDING_WT" ]]; then
             print_info "Prefer reusing the colliding worktree directly instead of retrying here: cd '$COLLIDING_WT'"
@@ -272,11 +432,9 @@ fi
 
 # Symlink .mcp.json so MCP servers work in the PR worktree (same pattern
 # as worktree.sh).
-if [[ -f "$REPO_ROOT/.mcp.json" && ! -e "$WORKTREE_PATH/.mcp.json" ]]; then
-    ln -s "$REPO_ROOT/.mcp.json" "$WORKTREE_PATH/.mcp.json" 2>/dev/null || true
-fi
+link_mcp_json
 
-run_post_worktree_hook "$WORKTREE_PATH" "$PR_NUMBER"
+run_post_worktree_hook
 
 print_success "PR worktree ready at $WORKTREE_PATH"
 echo "$WORKTREE_PATH"
