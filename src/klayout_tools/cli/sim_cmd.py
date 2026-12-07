@@ -118,6 +118,13 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
+    if getattr(args, "retry_interrupted", None) is not None:
+        return emit_error(
+            "sim",
+            "--retry-interrupted only applies with --batch-set",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     if all(getattr(args, a, None) is not None for a in ("pdk_root", "job_status")):
         return emit_error(
             "sim",
@@ -269,6 +276,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             aggregate_path=getattr(args, "report_out", None),
             max_in_flight=limit,
             capacity_retries=args.capacity_retries or 0,
+            retry_interrupted=getattr(args, "retry_interrupted", None) or 0,
             max_workers=args.max_workers,
             hosts=args.hosts,
             budget_s=args.budget_s,

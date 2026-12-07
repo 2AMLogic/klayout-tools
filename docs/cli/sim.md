@@ -2137,6 +2137,29 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   for any other reason are never retried, and an interrupt during a backoff
   returns the partial report. Default `0` (off) is byte-identical to before; an
   unsharded single job has nothing to retry.
+- **Interrupted members (`--retry-interrupted`,
+  [#9310](https://github.com/2AMLogic/klayout-tools/issues/9310)).** When the
+  fleet reclaims a member's Spot instance mid-run, that member's poll gives up
+  after `batch.interrupted_grace_s` and its report comes back with every
+  unobserved unit carrying a `batch_job_interrupted` diagnostic ("An
+  interrupted (Spot-reclaimed) shard" below). `--retry-interrupted N` (default
+  `0`, off) then resumes **that member only**, up to `N` more times with
+  doubling backoff (5 s, 10 s, ...): each retry is the member's own `--resume`
+  run from the same directory -- it re-polls the interrupted job briefly, then
+  submits its replacement, reusing every finished unit, so nothing is
+  re-billed -- while the other members and their finished reports are
+  untouched. While a member waits out its backoff it holds its
+  `--max-in-flight` slot. The member's entry carries an additive integer
+  `interrupted_retries` (present only when at least one was used), and
+  `set-manifest.json`'s `attempts` counts every run of the member, retries
+  included. Only `batch_job_interrupted` triggers a retry -- never another
+  error code, never a member the *client* stopped (`interrupted: true`) or a
+  `set_interrupted` entry -- and the flag applies to `--batch-set` only (a
+  usage error, exit `2`, without it). A resume the fleet refuses for capacity
+  goes through `--capacity-retries` as usual; the two budgets are counted
+  separately. After `N` retries the member reports exactly as without the flag
+  and stays resumable. Default `0` is byte-identical to before; a negative `N`
+  exits `1`.
 - **All-or-nothing preflight** ([#4972](https://github.com/2AMLogic/klayout-tools/issues/4972)).
   Before anything is submitted, every member is resolved (with
   `--max-units-per-job` / `--max-concurrent-jobs` applied) and run through the
@@ -2219,8 +2242,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   and `job_id`/`job_ids`, recorded the moment each batch job is submitted
   (status `running`) rather than when the request finishes, so a client
   interrupted mid-poll still leaves the request -> job id mapping on disk.
-  Member progress lines on stderr name the request:
-  `klt sim: batch job <id> (<request>): submitted`. The aggregate envelope is
+  `attempts` counts every run of the request, so it exceeds `1` after a
+  `--capacity-retries` re-submit or a `--retry-interrupted` resume. Member
+  progress lines on stderr name the request:
+  `klt sim: batch job <id> (<request>): submitted`, and a resume announces
+  itself the same way (`klt sim: <request>: job interrupted (Spot reclaimed);
+  resuming member (retry 1 of 2) in 5s`). The aggregate envelope is
   unchanged.
 - **After a killed client.** If the client is killed mid-wait (for example by
   a caller timeout), the manifest keeps the last state it wrote: the request
@@ -2287,7 +2314,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   mid-run (a later `--resume` does, above).
   To re-run only the units with no result, re-run the same set with the same
   `-o` and `--resume` (which also harvests the retained shard map, above; or
-  `--attach <batch-shards.json> --collect-partial`, then `--resume`). A request the *client* stopped (Ctrl-C/SIGTERM) carries
+  `--attach <batch-shards.json> --collect-partial`, then `--resume`), or let
+  the set do it for that member with `--retry-interrupted N` (above). A request the *client* stopped (Ctrl-C/SIGTERM) carries
   `interrupted: true` in its `requests[]` entry (additive; present only when
   true), distinguishing it from a shard that really failed; its unfinished
   shards are `lost_shard` units.
@@ -2325,7 +2353,12 @@ The stdout payload is one aggregate envelope
 `job_id`/`job_ids` come from each report's `environment.remote` (several ids
 for a sharded request). Aggregate `status` is `pass`, `fail` (a measurement
 failed, nothing errored) or `error` (any request errored or was refused, or any
-request's own status was `error`/`not_checked`/`inconclusive`).
+request's own status was `error`/`not_checked`/`inconclusive`). Entries also
+carry additive fields that appear only when they apply: `interrupted: true`
+(the client stopped the member), `shards[]` (per-shard summary, below),
+`expected_report` (a `not_launched` member that holds a job) and
+`interrupted_retries` (how many `--retry-interrupted` resumes the member used,
+at least `1`).
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits
