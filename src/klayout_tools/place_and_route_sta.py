@@ -591,8 +591,8 @@ def _post_route_spef_metrics(
     drives a net or the physical wire path to each load), only that they
     are the same net at its own lumped potential.
 
-    ``macros`` (issue #9312): every macro whose LEF declares ``PORT`` geometry is
-    abstracted here -- ``place_and_route_spef_macros`` states the contract.
+    ``macros`` (issue #9312): a macro whose pins resolve (LEF ``PORT`` boxes or labels
+    on its GDS cell) is abstracted -- ``place_and_route_spef_macros`` has the contract.
 
     The `*CONN`/`*RES` shape above was verified structurally when #961 landed and
     live later (`docs/cli/place-and-route.md`, "*CONN device-terminal pin correlation").
@@ -631,7 +631,7 @@ def _post_route_spef_metrics(
     # matching `def_net_instance_pins`'s own "absence is not proof of zero" posture) for
     # a DEF with no parseable `NETS` section.
     net_instance_pins = def_net_instance_pins(def_path)
-    abstract_cell_patterns, abstract_cell_lef_paths = abstract_cell_args(macros or ())
+    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, extract_deck)
     try:
         extraction = run_extract(
             gds_path,
@@ -655,8 +655,8 @@ def _post_route_spef_metrics(
             # Issue #961: real cell-instance `*CONN`/`*RES` correlation --
             # see this function's docstring, "def_net_connections" paragraph.
             def_net_connections=net_instance_pins,
-            abstract_cell_patterns=abstract_cell_patterns,
-            abstract_cell_lef_paths=abstract_cell_lef_paths,
+            abstract_cell_patterns=patterns,
+            abstract_cell_lef_paths=lef_paths,
         )
     except ExtractError as exc:
         raise PlaceAndRouteError(
