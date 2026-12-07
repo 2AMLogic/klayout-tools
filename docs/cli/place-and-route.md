@@ -2806,7 +2806,7 @@ live re-measurement above.
 | `power.connects[].layers` | array\<string\> | Required, exactly 2 entries: `[lower_layer, upper_layer]`. Must name one of `power.straps`'s own consecutive pairs, in that pair's own order — an unmatched or duplicated pair is a validation error. |
 | `power.connects[].max_columns` | integer \| omitted | → `add_pdn_connect -max_columns`. Positive integer when given. |
 | `power.connects[].ongrid` | array\<string\> \| omitted | → `add_pdn_connect -ongrid`. Non-empty list of layer names when given. |
-| `power.connects[].split_cuts` | object \| omitted | → `add_pdn_connect -split_cuts`. `{ layer: string, width_um: positive number }`, both required together when given. On the gf180mcu libraries an applied `split_cuts` adds a `warnings[]` entry naming the rule ids it is measured to trip under `klt drc --deck gf180mcu` (issue #7311; `{Metal3 0.128}`, #4301). |
+| `power.connects[].split_cuts` | object \| omitted | → `add_pdn_connect -split_cuts`, passed to OpenROAD verbatim. `{ layer: string, width_um: positive number }`, both required together when given. On `pdngen` the named layer's two adjacent via stacks become single-cut vias on a `width_um` pitch (issue #9239), so the effective value — a preset's `connects` override included — is checked against the loaded tech LEF before any stage runs, and `warnings[]` names: each adjacent stack whose `VIARULE ... GENERATE` cut is wider than the pitch (overlapping cuts); a pitch that is not a multiple of `MANUFACTURINGGRID` (exact decimal comparison); and every check that could not be made (no generate rule or cut `RECT` for a stack, disagreeing candidate rules, a split layer no via stack of that connect touches, no declared grid). A split that passes every check adds nothing; nothing is refused and the tuning is still applied. On the gf180mcu 7T/9T 5 V libraries a completed route additionally reports `power.split_cuts_drc` — see "Split-cut pitch and deck checks" below. On the measured `{Metal3 0.128}` tuning the deck is known to trip the seven rules listed there (issues #7311, #4301). |
 | `constraints.clocks` | array of objects, optional | Real root clocks in order. Each entry requires a unique linked port name and a positive, finite scalar `period_ns`. The list must contain at least one clock and is mutually exclusive with both scalar clock fields. |
 | `constraints.clock_groups` | array of arrays, optional | At least two non-empty groups of port names from `constraints.clocks`. Paths between different groups are asynchronous. |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). Optional at every stage. **Unconstrained run** (issue #5672, additive): with all clock fields omitted, `place`/`cts`/`route` still run — global placement keeps its routability optimization and omits `-timing_driven`, no `create_clock` is emitted, and the timing-driven passes `repair_design` and `repair_timing` (`place`) and `clock_tree_synthesis` and `repair_timing -hold` (`cts`) are skipped, any clock net is routed as an ordinary signal net, `timing_status` is `"unconstrained"`, and `warnings` names every skipped pass. This lets a timing-free (structural) standard-cell Liberty reach routing; a caller who merely *forgot* the period gets the same unoptimised result, hence the warning. **Virtual clock** (issue #4913, additive): `clock_period_ns` *without* `clock_port` defines a port-less clock (`create_clock -name klt_virtual_clk -period P`) for purely combinational blocks; `input_delay_ns`/`output_delay_ns` then apply to every input/output, so slack is the real input-to-output budget (`period - in - out`) and `timing_status` is `constrained`. CTS is skipped (no registers). `clock_port` without `clock_period_ns`, or a non-positive period, is still an error. |
@@ -3113,6 +3113,7 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
         "split_cuts": null
       }
     ],
+    "split_cuts_drc": null,
     "placed": {
       "evidence": "def",
       "def_path": "/abs/path/.klt/place-and-route/gcd.def",
@@ -3260,6 +3261,7 @@ uncapped.
 | `verilog_path` | string \| null | Additive field (issue #996). The **as-built** gate-level Verilog netlist — OpenROAD's own `write_verilog` output, written from the same linked design `write_def` dumped, so it describes the exact design state `def_path`/`gds_path` implement (CTS buffers, `repair_design`/`repair_timing` resizes, and `repair_antennas` diodes all included). Populated once the `"route"` stage has run (i.e. `stage_reached` is `"route"`); `null` otherwise, exactly like `def_path`. See "As-built netlist (`verilog_path`)" below. |
 | `spef_sta` | object \| null | Additive field (issue #948; `design_nets_*` added by #951). `null` unless `post_route_spef: true` **and** `stage_reached` is `"route"`. `spef_path` — the written SPEF file. `sdf_path` (issue #1002) — the written IEEE-1497 SDF file, or `null` unless `post_route_sdf: true`; see "SDF export". `sdf_time_unit`/`sdf_converted_from`/`sdf_content_hash` (issue #8332) — present only with `post_route_sdf_time_unit`: the delivered file's unit, the unit OpenSTA wrote, and the `sha256:` digest of the delivered bytes. `worst_slack_ns`/`total_negative_slack_ns`/`setup_violation_count`/`hold_violation_count` — the `read_spef`-fed re-report, directly comparable to the top-level fields above (same design, same checkpoint, different parasitics source). `timing_status` (issue #1865) — the same constrained/unconstrained verdict the top-level field carries, computed from this block's own `worst_slack_ns`. `nets_annotated`/`nets_total` — SPEF-side correlation (`get_nets -quiet` against every SPEF-declared net name, run before `read_spef`); flat extraction also emits intra-standard-cell nodes the gate-level design never had, so this ratio cannot reach 1 by construction. `design_nets_annotated`/`design_nets_total` — design-side correlation: how many of the nets OpenSTA times the SPEF names at all, excluding confirmed empty internal nets and internal nets with just one output pin and no port (the same `klt sta` definition, #6970/#7267/#7367; connectivity OpenSTA cannot establish keeps the net counted); this pair is a name-match count, not evidence that parasitics were applied. `annotation_complete` — `true` only when the design-side pair is equal and non-zero (name correlation only; `klt sta`'s `spef_annotation.annotation_complete` is the machine-checkable four-check signal). `annotation_warning` — `null` when complete, otherwise a sentence naming the shortfall and stating that the timing values are not a real-parasitics measurement to the extent annotation is missing. |
 | `power` | object | Additive field (issue #1091). Always present (never `null`) so a caller can tell a signal-only "route" result from a power-complete one without parsing the DEF for a missing `SPECIALNETS` section — see "Power delivery" below. `connects_overridden` — additive (issue #4348): `true` only when the request supplied `power.connects` alongside `power.preset`, else `false`. `preset` — additive (issue #2123): the `request.power.preset` name this run's `straps`/`connects` were resolved from, or `null` for a hand-written block (and for a `request.power`-less run). Because a preset resolves into the *same* validated values an explicit request produces, `straps`/`connects` alone cannot say which of the two a response describes; this field can. `pdn`/`global_connect` — `false`/`false` unless `request.power` was given, in which case both are `true` (they always run together, at the end of the `"floorplan"` stage). `power_net`/`ground_net` — echo of the request (or its `"VDD"`/`"VSS"` defaults), `null` when `request.power` was omitted. `tapcell_master`/`endcap_master` — the per-library masters `tapcell` actually used, `null`/`null` when `request.power` was omitted. `tapless` — additive (issue #4199): `true` for a powered run whose effective tap master is null. An explicit `request.library.tapcell: null` declares the library tapless. A named override takes precedence over a built-in tapless default. With no `request.power`, `tapless` is `false`. Lets `klt signoff` tell "tapless by design" from "tap step never ran". `tapcell_distance_um` — additive (issue #3051): the effective `tapcell -distance` pitch in µm (`power.tapcell.distance_um`, then `library.tapcell.distance_um`, then the built-in library pitch, in order of precedence), `null` when `request.power` was omitted or the library places no tapcells. `filler_masters` — the per-library masters the `"route"` stage's own `filler_placement` call used; `[]` unless `request.power` was given **and** `stage_reached` is `"route"` (`filler_placement` is a `"route"`-stage-only call). **Not** a live placed-instance count — see "Power delivery" below. `straps`/`connects` — additive (issue #1133); `[]`/`[]` when `request.power` was omitted. `straps[].spacing_um` echoes each strap's applied `-spacing` value (`null` when not given). `connects[]` lists one entry per consecutive `power.straps` pair (regardless of whether the caller's own `request.power.connects[]` tuned it) with the `max_columns`/`ongrid`/`split_cuts` actually applied to that pair's `add_pdn_connect` call — `null` for any flag not applied. Lets a caller citing a real platform PDN config confirm whether its request reproduced that config's via-stack tuning or silently fell back to this command's plain defaults, without re-deriving it from the request document itself. `row_rail` — additive (issue #1442): the separate, `request.power`-*independent* row-rail obstruction fallback (`emitted`/`layer`/`power_net`/`ground_net`/`filler_masters`) — see "Row-rail fallback" below. `emitted` is `true` only once a run both omitted `request.power` *and* reached the `"route"` stage on a `cell_library` this defect affects (`sky130_fd_sc_hd` today). `filler_masters` mirrors `power.filler_masters`'s own shape: the per-library masters this fallback's own `filler_placement` call used, `[]` whenever `emitted` is `false`. `placed` — additive (issue #2086): what the run's own DEF says was actually *placed*, as opposed to every field above, which reports what it was *configured* with. `evidence` is `"def"` (the DEF was read and parsed — every count below is a measurement, and a `0` means zero) or `"unavailable"` (no DEF at this stage, unreadable, or no `COMPONENTS` section — every count is `null` and `unavailable_reason` says why; never a fabricated `0`). `def_path` names the DEF graded (the routed `def_path` at `"route"`, `unrouted_def_path` at `"place"`/`"cts"`, `null` at `"floorplan"`). `components`/`tapcells`/`endcaps`/`fillers` are instance counts by master. `special_nets` is one entry per DEF `SPECIALNETS` net — `{name, use, followpin_segments, stripe_segments, other_segments, stripe_layers, vias}` — i.e. the PDN's rails, straps and vias. `status` is `"complete"`/`"partial"`/`"absent"`/`"unknown"`, and `missing` names every failed check (`tapcells`, `endcaps`, `fillers`, `power_special_net`, `ground_special_net`, `special_nets`, `followpin_segments`, `stripe_segments`, `pdn_vias`) — a check that cannot apply (no endcap master in this library, a pre-`"route"` DEF that cannot yet carry fillers) is omitted, not failed. See "Measured power delivery" below. |
+| `power.split_cuts_drc` | object \| null | Additive field (issue #9239). `null` unless `stage_reached` is `"route"`, the `cell_library` is `gf180mcu_fd_sc_mcu7t5v0` or `gf180mcu_fd_sc_mcu9t5v0`, and an effective `power.connects[].split_cuts` (a preset's `connects` override included) names `Metal3`. Otherwise the seven `klt drc --deck gf180mcu` rules the reported `-split_cuts {Metal3 0.128}` run trips — `via2.width.1`, `via3.width.1`, `metal2.ongrid.1`, `metal3.ongrid.1`, `metal4.ongrid.1`, `via2.ongrid.1`, `via3.ongrid.1` — are run on the final merged `gds_path` (routed top cell, counts only), across the whole routed top **including the PDN**: `deck` (`"gf180mcu"`), `rules_selected`, `rules_checked` (the subset that ran, same order), `rule_counts` (one entry per checked rule, zeros included), `violation_count` (their sum; `null` when no rule ran), `status` and `reason`. `status` is `"violations"` when any rule counted a hit (a `split_cuts deck warning (issue #9239)` entry carries the same counts), `"clean_partial"` when all seven ran and counted none — a selected-rule result, never `"clean"` — and otherwise `"not_checked"` with a `reason` saying what was not covered: a split on another layer, a rule whose layer the GDS does not draw, or a deck error. Whatever was measured is still disclosed. Counts are layout-level and equal a standalone `klt drc <gds_path> --deck gf180mcu --rules <those seven>` on the same GDS. `route_drc_violation_count` is unchanged: still TritonRoute's signal-routing count. See "Split-cut pitch and deck checks" below. |
 | `warnings` | array\<string\> | Additive field (issue #2086). Non-fatal conditions a caller must see before trusting this run's numbers; `[]` when there are none, never `null`. Today's producers are the power-delivery audit, the layer-map caveat (issue #4481: `layer_map.resolution == "none"`), the row-rail fallback caveat (issue #1985) and the Liberty-model caveat (issue #7411): a run with no `request.power` (0 tapcells, 0 PDN, 0 fillers), a run whose *supplied* `request.power` produced an incomplete grid, a run whose `power.row_rail.emitted` is `true`, and a run where any stage's Liberty read discarded a timing model (`[WARNING STA-1253]`/`[WARNING STA-1311]`, deduplicated across stages) all warn here — the first two quoting the measured counts, the third stating that the row-rail fallback's horizontal rails are not a complete PDN, the fourth stating that timing groups without a delay model were discarded so the timing numbers may omit the paths launched through them (typically every register-launched path). This is a warning, not a refusal — `status` stays `"ok"` and the exit code stays `0`; the same strings are also written to **stderr** by the CLI in both `--format json` and `--format text`, so stdout stays a single parseable document. See "Measured power delivery" and "Row-rail fallback" below, and `sta.md`'s "Liberty model warnings" for the per-corner `liberty_warnings` block `klt sta` carries. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `netlist`, with `input.role: "netlist"` (issue #2027 — this verb pins the gate-level netlist it placed, never a layout stream). |
 
@@ -3542,15 +3544,93 @@ it, the 7t run had no hits on those rules. Its remaining hits were on
 A separate deck run on the 9t `gcd` layout measured zero tap-distance
 hits at the new 15 µm pitch (#9238, see "Tapcell pitch" below).
 `split_cuts` remains a supported request field — a caller who wants
-the ORFS tuning keeps it — but on `gf180mcu_fd_sc_mcu9t5v0`/`7t5v0` a run
-that applies one (explicitly, or by overriding a preset's `connects`) now
-says so: `warnings[]` carries a `gf180mcu deck warning (issue #7311)` entry
-naming the applied `-split_cuts {layer width}` and its strap pair, the seven
-rule ids above and #4301. The measured evidence covers `{Metal3 0.128}` only;
-other values are reported as unverified, not clean. `status` stays `"ok"`
-and nothing is refused — the entry exists so that
-`route_drc_violation_count: 0` does not read as DRC-clean under this deck
-(see "Measured power delivery" below for both deck-known entries).
+the ORFS tuning keeps it — but it is now checked twice: a pitch precheck
+against the tech LEF before any stage runs, and on the gf180mcu 7T/9T
+libraries a measured run of those seven deck rules on the routed GDS, both
+described next. Nothing is refused and `status` stays `"ok"`.
+
+### Split-cut pitch and deck checks (issue #9239)
+
+`split_cuts` reaches OpenROAD verbatim, and what `pdngen` does with it is
+easy to miss: on OpenROAD `26Q3-1510-g6cb3f2b704` the named layer's **two
+adjacent via stacks become single-cut vias on a `width_um` pitch**. A route
+of `gcd` on `gf180mcu_fd_sc_mcu9t5v0` with the `gf180mcu_9t_6M` preset and its
+`connects` overridden to the ORFS tuning wrote this into the routed DEF (the
+sibling `Via1` stack, not adjacent to `Metal3`, kept its ordinary array; DBU
+at 2000/um):
+
+```text
+- via2_3_8960_1800_1_1_256_256 + VIARULE Via2_GEN_HH + CUTSIZE 520 520  + LAYERS Metal2 Via2 Metal3  + CUTSPACING -264 -264 ...
+- via3_4_8960_1800_1_1_256_256 + VIARULE Via3_GEN_HH + CUTSIZE 520 520  + LAYERS Metal3 Via3 Metal4  + CUTSPACING -264 -264 ...
+- via1_2_8960_1800_2_5_1040_1040 + VIARULE Via1_GEN_HH + CUTSIZE 520 520  + LAYERS Metal1 Via1 Metal2  + CUTSPACING 520 520 ... + ROWCOL 2 5
+```
+
+The cut stays the tech LEF's 0.26 x 0.26 um (`CUTSIZE 520`) while the pitch
+is the requested 0.128 um, so the spacing goes negative (`-264` DBU) and the
+cuts overlap; and 0.128 is not a multiple of the 0.005 um manufacturing
+grid, so every enclosing shape lands off-grid. That run reported
+`route_drc_violation_count: 0` and `antenna_violation_count: 0` —
+TritonRoute's check covers signal routing only — while
+`klt drc --deck gf180mcu` counted **2,624** hits on the seven rules below,
+the same figure #4301 recorded for this tuning. Two things now say so.
+
+**Pitch precheck (every PDK, before any stage runs).** From the effective
+`connects[]` (explicit, or a preset's `connects` override) and the loaded
+tech LEF, `klt` locates each via stack adjacent to the split layer inside
+the connection's `layers` span, reads the cut `RECT` of every
+`VIARULE ... GENERATE` that connects that stack, and compares `width_um`
+with it and with `MANUFACTURINGGRID` — in exact decimal arithmetic, so an
+off-grid pitch cannot round onto the grid. `warnings[]` carries up to three
+`split_cuts pitch warning (issue #9239)` entries per tuned connect, each
+naming the connect, the split layer and the requested pitch:
+
+- **overlapping cuts** — the pitch is below a resolved cut on an adjacent
+  stack, citing the stack, the cut size and the via rules it came from
+  (`Metal2-Metal3: 0.26 x 0.26 um cut (Via2_GEN_HH, ...)`); a pitch exactly at
+  the cut size is not flagged;
+- **off-grid pitch** — not a multiple of the declared grid, naming the grid;
+- **could not verify** — a check that could not be made, each named: no
+  `VIARULE ... GENERATE` for a stack, a rule without a cut `RECT`, candidate
+  rules that disagree on the cut size (which one `pdngen` generates depends
+  on the strap geometry, so the pitch is not called clean), a split layer no
+  via stack of that connect touches, no `MANUFACTURINGGRID`, an unreadable
+  tech LEF. The grid is checked independently of the cut size.
+
+A split that passes every check adds nothing. The precheck establishes the
+*risk* in the request; the geometry is what the deck measures.
+
+**Selected-rule deck result (`power.split_cuts_drc`, gf180mcu 7T/9T 5 V).**
+For a completed `"route"` with a split on `Metal3`, the seven deck rules that
+tuning is measured to trip run on the final merged `gds_path`:
+
+| rule | what it catches |
+|---|---|
+| `via2.width.1`, `via3.width.1` | the fixed 0.26 x 0.26 um cut — overlapped cuts merge into a larger shape |
+| `via2.ongrid.1`, `via3.ongrid.1` | cut vertices off the 0.005 um grid |
+| `metal2.ongrid.1`, `metal3.ongrid.1`, `metal4.ongrid.1` | the via landing metal and strap ends off-grid |
+
+`status` is `"violations"` with a per-rule count (and a
+`split_cuts deck warning (issue #9239)` entry carrying the same counts),
+`"clean_partial"` when all seven ran with zero hits, or `"not_checked"` with a
+`reason` — a split on another layer, a rule whose layer the GDS does not
+draw, or a deck error. A count is never fabricated: `violation_count` is
+`null` when no rule ran. Measured on the `gcd` run above, against the same
+request with only `split_cuts` removed:
+
+| run | `via2.width.1` | `via3.width.1` | `via2.ongrid.1` | `via3.ongrid.1` | `metal2.ongrid.1` | `metal3.ongrid.1` | `metal4.ongrid.1` | total |
+|---|---|---|---|---|---|---|---|---|
+| `-split_cuts {Metal3 0.128}` | 144 | 144 | 576 | 576 | 576 | 576 | 32 | **2,624** |
+| `split_cuts` omitted | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Each count equals a standalone
+`klt drc <gds_path> --deck gf180mcu --rules <those seven>` on the same GDS.
+The block is layout-level and selected-rule: it says nothing about the rest
+of the deck (the tap-distance rules above are unrelated to the PDN and still
+need a full `klt drc`), and a split on any other layer is outside its scope.
+
+**Workaround.** Omit `split_cuts`: `pdngen` then emits ordinary via arrays
+that match the untouched sibling stack (the second row above) — which is
+what the `gf180mcu_7t_6M`/`gf180mcu_9t_6M` presets do deliberately.
 
 ### `sg13g2_stdcell`: a supported PDN with no tapcell step (issues #1784, #2441)
 
@@ -4221,28 +4301,39 @@ with `warnings: []`.
 
 - `power.connects[].split_cuts` applied on `gf180mcu_fd_sc_mcu9t5v0` or
   `gf180mcu_fd_sc_mcu7t5v0` (explicitly, or by overriding a preset's
-  `connects`) — see "Strap spacing and via-stack tuning" above;
+  `connects`) — see "Strap spacing and via-stack tuning" and "Split-cut pitch
+  and deck checks" above;
 - an effective `power.tapcell_distance_um` above 15 µm on either library.
   This can come from `power.tapcell.distance_um` or the library declaration
   (`library.tapcell.distance_um`). See "Tapcell pitch" above.
 
 Each adds a `warnings[]` string beginning `gf180mcu deck warning (issue
-#7311)`, derived from the request alone (no DRC runs inside place-and-route):
-the first names the applied `-split_cuts`, the seven rule ids it was measured
-to trip and #4301; the second names the two
-`comp.tap_distance.{nwell,psub}.mv.1` rules, the effective pitch and whether
-it is the per-library default or a `power.tapcell.distance_um` override. The
-15 µm limit is read from the deck's own rule table, so the two cannot drift.
-They go to stderr like every other entry and change nothing else — `status`,
-the exit code and `route_drc_violation_count` keep their meanings — which is
-the point: when one of these shapes is present, `status: "ok"` must not read
-as "DRC-clean under `klt drc --deck gf180mcu`". A default-pitch preset run
-carries neither entry (its `warnings` is the measured audit's alone) since
-#9238 put the table pitch at the deck's reach. Run `klt drc` on `gds_path`
-for the verdict; whether the deck misfires on merged via arrays or
-`pdngen`'s output is genuinely off-grid is
-left open (#4348) — these entries only make the known-dirty configurations
-visible.
+#7311)`, derived from the request alone: the first names the applied
+`-split_cuts`, the seven rule ids it is measured to trip and #4301; the
+second names the two `comp.tap_distance.{nwell,psub}.mv.1` rules, the
+effective pitch and whether it is the per-library default or a
+`power.tapcell.distance_um` override. The 15 µm limit is read from the deck's
+own rule table, so the two cannot drift. They go to stderr like every other
+entry and change nothing else — `status`, the exit code and
+`route_drc_violation_count` keep their meanings — which is the point: when
+one of these shapes is present, `status: "ok"` must not read as "DRC-clean
+under `klt drc --deck gf180mcu`". A default-pitch preset run carries neither
+entry (its `warnings` is the measured audit's alone) since #9238 put the
+table pitch at the deck's reach.
+
+The split-cuts entry is the *fallback* (issue #9239): its "other `split_cuts`
+values are unverified" claim holds only while no deck measurement exists. A
+`"route"`-stage run on either gf180mcu library with a `Metal3` split also
+reports `power.split_cuts_drc`, and then that block speaks instead —
+`"violations"` replaces the static entry with the measured per-rule counts,
+and `"clean_partial"` replaces it with silence. While the block is
+`not_checked` (a deck error, an incomplete rule run, a split on another
+layer) or `null` (an earlier stage, another PDK), the static entry stays.
+For this tuning the old open question (#4348) is settled by measurement: the
+overlapped cuts are not 0.26 um squares and the split vias' own vertices are
+off the grid, so these are real hits rather than a deck misfire; ordinary
+merged via arrays are a separate question this issue does not touch. Run
+`klt drc` on `gds_path` for the full-deck verdict either way.
 
 **Design decision: the `klt power` `gcd` fixture.** `tests/corpus/
 place_and_route/gcd.gds.gz` is also `klt power`'s own "no PDN, fragmented

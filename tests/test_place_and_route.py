@@ -2945,11 +2945,10 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     # on `request.power` alone) also runs, closing every row gap safely --
     # see `_ROW_RAIL_STRAP`'s own docstring for the live-verified evidence.
     #
-    # Issue #2086's own additive `power.placed` block is compared
-    # separately below (it carries a tmp-path `def_path`, so it cannot be
-    # spelled inline here) -- this assertion still pins every *other*
-    # `power` member exactly, so a future field addition has to be
-    # deliberate.
+    # Issue #2086's own additive `power.placed` block is compared separately
+    # below (it carries a tmp-path `def_path`) -- this assertion still pins
+    # every *other* `power` member exactly, so a field addition has to be
+    # deliberate (issue #9239's `split_cuts_drc` is additive and `null` here).
     assert _power_without_placed(report) == {
         "preset": None,
         "connects_overridden": False,
@@ -2964,6 +2963,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "filler_masters": [],
         "straps": [],
         "connects": [],
+        "split_cuts_drc": None,
         "row_rail": {
             "emitted": True,
             "layer": "met1",
@@ -3193,8 +3193,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             "sky130_fd_sc_hd__fill_8",
         ],
         # issue #1133: no `spacing_um`/`connects[]` given -- echoed back as
-        # `None`/no-tuning for every strap/pair, confirming the additive
-        # fields don't fabricate anything when omitted.
+        # `None`/no-tuning; nothing is fabricated when a field is omitted.
         "straps": [
             {"layer": "met1", "spacing_um": None},
             {"layer": "met4", "spacing_um": None},
@@ -3214,6 +3213,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
                 "split_cuts": None,
             },
         ],
+        "split_cuts_drc": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own

@@ -6753,6 +6753,20 @@ than one pin on either side, a pin without a net, or a repeated-label family
 - a pin net reached by any other route (a short, a wrong via, a missing
   device): only the open layout pin is measured.
 
+A layout flattened by `options.flatten_layout` is read with that in mind
+(issue #9246). The flatten inlines every subcircuit, taking its pins off the
+top's nets, so a pin wired only through an abstracted (pin-only) cell would
+read as open while the reference — which `flatten_reference`'s keep list
+left hierarchical — is wired by that cell's stub pins, and the entry blamed
+a cut wire that was not there. Before the flatten, `klt lvs` records which
+top-level pin names have a subcircuit pin on their layout net, and such a
+pin is **not** reported when the reference pin is wired the same way, by
+subcircuit pins alone. The reference side decides: a reference pin with a
+device terminal on its net holds the layout pin to that standard, so a
+layout flattened against a flat reference is reported as before. A cut
+wire's labelled stub touches no subcircuit pin before the flatten either,
+and is reported with or without `flatten_layout`.
+
 With `options.anchor_top_level_pins` on, the comparer refuses that pin's
 anchor on its own and the [`hints.rejected`](#hintsrejected-a-declared-hintssame_nets-pairing-the-comparer-refused)
 entry carrying `details.anchored_top_level_pin` is the one report: no
