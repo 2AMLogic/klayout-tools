@@ -552,7 +552,7 @@ def test_job_status_fresh_running_job_is_not_stale(tmp_path, monkeypatch):
     assert "stale_seconds" not in status
 
 
-@pytest.mark.parametrize("state", ["done", "failed", "timeout"])
+@pytest.mark.parametrize("state", ["done", "failed", "timeout", "cancelled"])
 def test_job_status_terminal_job_is_never_stale(tmp_path, monkeypatch, state):
     status = _read_at(tmp_path, monkeypatch, _status(state), 86400)
 
