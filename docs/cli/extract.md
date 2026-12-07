@@ -5441,16 +5441,32 @@ R$2 MID_A OUT_A 289.2 res_generic_po L=6U W=1U
   case-insensitively and would report a false `net.merged`. Pair it with
   `options.flatten_layout` in `klt lvs` — see
   [`klt lvs`](lvs.md) (`options.flatten_layout`).
-  A flat `--parasitics` run that would *write* such a netlist fails instead
-  (exit 1, issue #7091), naming each colliding group: ngspice folds case,
-  so the two nets would become one node and their net-derived parasitic
-  cards (`RN1_t0` / `Rn1_t0`) would be rejected as duplicate devices —
-  regardless of which nets `--parasitics-net` / `--critical-net` select.
-  Nothing is written and an existing output file (including the default
-  `<input>.spice`) is left untouched; `klt pex` reports it as
-  `extraction failed` before any simulation. `--parasitics --no-netlist`
-  still returns the report with the warning, and a device-only extraction
-  still writes its netlist with the warning. Several labels on *one* net
+- **Case-equivalent node names are refused, not written (issues #7091,
+  #9279).** Any run that would *write* a flat netlist in which two distinct
+  nets of one circuit differ only by case fails instead (exit 1), naming
+  each colliding group: ngspice folds case, so the two nets would become one
+  node — the deck would list the port twice in `.SUBCKT` and silently short
+  two nets the layout keeps separate. A `--parasitics` run (issue #7091)
+  refuses before anything is injected, regardless of which nets
+  `--parasitics-net` / `--critical-net` select, because their net-derived
+  parasitic cards (`RN1_t0` / `Rn1_t0`) would also be rejected as duplicate
+  devices. A device-only run (issue #9279) refuses before the output is
+  opened, comparing the spelling each net will have in the *finished* deck,
+  per circuit: the writer's own `$<n>` suffix for a repeated name (two
+  `Y` nets beside a drawn `y$1` collide as `Y$1` / `y$1`) and its
+  `\xHH` escapes (a literal `a|b` is written `a\x7cb`, so it does not meet
+  the merged `A,B` written `A|B`; non-ASCII labels such as `ß` and `SS` do
+  not meet either, because ngspice folds only ASCII), the ports
+  `--tie-declared-pins` adds, port aliases, and any `--safe-spice-names`
+  spellings (which can join names the default spelling keeps apart, such as
+  `A|B` and `a_b`). A deck can still be written when the writer disambiguates
+  an internal net (`vpwr` → `vpwr$1` beside a `VPWR` port) or when
+  `--hierarchical-cells` places the names in separate circuits. On refusal,
+  an existing output file, including the default `<input>.spice`, is left
+  untouched. `klt pex` reports `extraction failed` before any simulation.
+  `--no-netlist` still returns
+  the report — both `nets[]` entries and the warning — and is how to take a
+  census of such a layout without relabelling. Several labels on *one* net
   (`A|a`) are not a collision.
 
 ### Flat vs hierarchical
