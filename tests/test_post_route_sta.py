@@ -31,8 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
-from klayout_tools import pdk as pdk_module
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
 from klayout_tools.cli import main
@@ -64,17 +64,6 @@ def _base_request(**overrides) -> dict:
     }
     request.update(overrides)
     return request
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Mirrors `tests/test_place_and_route.py`'s identical fixture."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(

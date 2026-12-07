@@ -23,7 +23,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.drc import run_drc
@@ -32,6 +32,8 @@ from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_well_tap_site import stack_for
 from klayout_tools.lvs import run_lvs
 from test_gen_compose import _make_install
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 #: Per family: its deck and variant names, the drawn layers of the fixture's
 #: own geometry, the implant margins the block author drew that geometry
@@ -91,15 +93,6 @@ _TAP = 0.42
 _TIE_MARGIN = {"sky130": 0.125, "gf180mcu": 0.16, "sg13g2": 0.18}
 #: The well-tap request, as ``well_taps.suggested`` spells it.
 _TIE = {"block": "WELL", "port": "B"}
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space (test_pdk.py)."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 def _install(tmp_path, family):

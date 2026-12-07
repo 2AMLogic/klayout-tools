@@ -32,7 +32,10 @@ from helpers.metrics_regression import (
     flatten_metrics,
     load_golden_metrics,
 )
-from klayout_tools import drc, extract, gen, gen_compose, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import drc, extract, gen, gen_compose
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 GOLDEN_DIR = Path(__file__).parent / "golden_metrics"
 OTA_GOLDEN_PATH = GOLDEN_DIR / "sky130_5t_ota_gen_compose.json"
@@ -122,15 +125,6 @@ def build_5t_ota_metrics(tmp_path: Path, pdk_root: Path) -> dict[str, float | in
     )
     metrics.update(flatten_metrics(drc_report, prefix="drc"))
     return metrics
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars / host search space -- mirrors test_gen_compose.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

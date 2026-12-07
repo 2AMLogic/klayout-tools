@@ -4,9 +4,9 @@ import json
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import check_placement_overlap
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import _write_library_gds, _write_offset_origin_library_gds
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_compact import (
@@ -23,6 +23,8 @@ from test_gen_compose_compact import (
 from test_gen_compose_dbu import _write_place_and_route_style_gds
 from test_gen_compose_dbu import both_pdk_root as both_pdk_root
 from test_gen_compose_placement_gate import _gate_block
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 def _box(left, right):

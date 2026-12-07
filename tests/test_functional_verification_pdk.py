@@ -18,14 +18,18 @@ import json
 
 import pytest
 
-from helpers.pdk_install_fixtures import isolate_pdk_search_space
 from helpers.pdk_install_fixtures import make_install as _make_install
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import functional_verification as fv
 from klayout_tools.functional_verification_mutation import (
     _reject_pdk_with_mutations,
 )
 from klayout_tools.functional_verification_pdk import derive_pdk_defines
 from klayout_tools.functional_verification_run_inputs import resolve_run_inputs
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 NETLIST = b"module gcd(input a, output y); assign y = a; endmodule\n"
 
@@ -57,11 +61,6 @@ def _make_verilog_view(variant_dir, lib, *, primitives=True):
         f"`ifdef FUNCTIONAL\nmodule {lib}__and2; endmodule\n`endif\n", encoding="utf-8"
     )
     return view_dir
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
 
 
 @pytest.fixture

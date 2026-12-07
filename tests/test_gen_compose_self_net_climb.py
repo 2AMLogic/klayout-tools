@@ -23,6 +23,7 @@ from functools import partial
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import extract
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
@@ -34,17 +35,7 @@ from test_gen_compose import (
     _gen_block,
 )
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- test_gen_compose's
-    own autouse fixture, mirrored so this module is self-contained."""
-    from klayout_tools import pdk
-
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 _make_install = partial(make_install, assets=())

@@ -5,11 +5,13 @@ from collections import Counter
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_plane_climb import _climbable
-from test_gen_compose import _isolate as _isolate
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 MET1, LI1 = (68, 20), (67, 20)
 

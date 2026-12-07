@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import place_and_route
 from klayout_tools.place_and_route import PlaceAndRouteError
 from klayout_tools.place_and_route_request import _validate_library
 from test_place_and_route import (
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _setup_sg13g2_success_env,
     _stub_openroad_success,
