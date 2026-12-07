@@ -2142,7 +2142,7 @@ def convert_reference_netlist(
     out: list[str] = []
     unknown_subckts: list[_UnknownSubcircuitError] = []
     with _option_scale.bound(logical_lines):
-        for line in logical_lines:
+        for line in _option_scale.applied(logical_lines):
             stripped = line.strip()
             if not stripped or stripped.startswith("*"):
                 out.append(line)

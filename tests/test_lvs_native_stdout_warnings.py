@@ -2,11 +2,15 @@
 (issue #9083).
 
 ``kdb.NetlistSpiceReader`` writes the ``Warning: Control statement ignored:
-<card>`` lines it prints for analysis cards it skips (``.option``, ``.op``,
-``.temp``, ...) straight to file descriptor 1, where no ``sys.stdout``
+<card>`` lines it prints for analysis cards it skips (``.op``, ``.temp``,
+``.tran``, ...) straight to file descriptor 1, where no ``sys.stdout``
 redirect sees them, so ``klt lvs --format json`` put them ahead of the
 report. Every SPICE read on the ``klt lvs`` path now forwards fd 1 to
 stderr for the duration of the read.
+
+KLayout 0.30.13 skipped ``.option scale`` with that warning too; 0.30.14
+reads it and applies the scale, so the warned cards here are ``.temp`` and
+``.op``, and the scale directive has its own tests below.
 """
 
 from __future__ import annotations
@@ -30,15 +34,25 @@ from test_lvs import (
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
-_OPTION = ".option scale=1.0u"
+_SCALE = ".option scale=1.0u"
+_TEMP = ".temp 27"
 _OP = ".op"
 
-_WARNING_NAME = {_OPTION: "option", _OP: "op"}
+_WARNING_NAME = {_TEMP: "temp", _OP: "op"}
 
 _REFERENCE = {
     "plain-element": _INVERTER_SPICE,
     "subckt-call": _INVERTER_SUBCKT_CALL_SKY130,
 }
+
+# The inverter as a PDK library writes it: SI-scaled sizes that rely on an
+# ambient ``.option scale=1.0u`` (``w=650000u`` is 0.65 um under it).
+_INVERTER_SUBCKT_CALL_LIBRARY = """
+.subckt inv A Y VPWR VGND
+XM1 Y A VGND VGND sky130_fd_pr__nfet_01v8 L=150000u W=650000u
+XM2 Y A VPWR VPWR sky130_fd_pr__pfet_01v8 L=150000u W=1000000u
+.ends
+"""
 
 _SELF_COMPARE_COUNTS = {
     "nets": {"layout": 4, "reference": 4, "matched": 4},
@@ -84,10 +98,11 @@ def _run_lvs_json(request_path: str, capfd) -> tuple[int, dict, str]:
 @pytest.mark.parametrize(
     ("side", "form", "card"),
     [
-        ("reference", "plain-element", _OPTION),
+        ("reference", "plain-element", _TEMP),
         ("reference", "plain-element", _OP),
+        ("reference", "subckt-call", _TEMP),
         ("reference", "subckt-call", _OP),
-        ("layout", "plain-element", _OPTION),
+        ("layout", "plain-element", _TEMP),
         ("layout", "plain-element", _OP),
     ],
 )
@@ -117,20 +132,43 @@ def test_analysis_card_warning_is_forwarded_and_report_is_unchanged(
 
 def test_subckt_call_option_scale_keeps_stdout_parseable(tmp_path, capfd):
     """The reported case: a ``subckt-call`` reference carrying ``.option
-    scale=1.0u``. Only the streams are pinned here, because what a declared
-    scale does to the compare is issue #9069's, not this fix's."""
+    scale=1.0u``. KLayout 0.30.14 reads that card instead of skipping it, so
+    there is nothing to forward; stdout is still the report alone. The
+    converter has already applied the scale to the sizes and drops the card
+    from the text the reader sees, so the scale counts once and the compare
+    still matches (issue #9069)."""
     code, report, err = _run_lvs_json(
         _request_path(
             tmp_path,
             _INVERTER_SPICE,
-            _with_card(_OPTION, _REFERENCE["subckt-call"]),
+            _with_card(_SCALE, _INVERTER_SUBCKT_CALL_LIBRARY),
             "subckt-call",
         ),
         capfd,
     )
 
-    assert code == {"match": 0, "mismatch": 3}[report["status"]]
-    assert "Control statement ignored: option in" in err
+    assert code == 0
+    assert report["status"] == "match"
+    assert "Control statement ignored" not in err
+
+
+def test_plain_element_option_scale_is_read_not_warned(tmp_path, capfd):
+    """A plain-element netlist reaches the reader as written, so the reader
+    applies its ``.option scale``: with the card on both sides the compare is
+    unchanged and nothing is warned about."""
+    code, report, err = _run_lvs_json(
+        _request_path(
+            tmp_path,
+            _with_card(_SCALE, _INVERTER_SPICE),
+            _with_card(_SCALE, _INVERTER_SPICE),
+        ),
+        capfd,
+    )
+
+    assert code == 0
+    assert report["status"] == "match"
+    assert report["counts"] == _SELF_COMPARE_COUNTS
+    assert "Control statement ignored" not in err
 
 
 def test_layout_and_reference_warnings_are_both_forwarded(tmp_path, capfd):
@@ -139,7 +177,7 @@ def test_layout_and_reference_warnings_are_both_forwarded(tmp_path, capfd):
     code, report, err = _run_lvs_json(
         _request_path(
             tmp_path,
-            _with_card(_OPTION, _INVERTER_SPICE),
+            _with_card(_TEMP, _INVERTER_SPICE),
             _with_card(_OP, _INVERTER_SPICE),
         ),
         capfd,
@@ -148,7 +186,7 @@ def test_layout_and_reference_warnings_are_both_forwarded(tmp_path, capfd):
     assert code == 0
     assert report["status"] == "match"
     assert err.count("Control statement ignored") == 2
-    assert "Control statement ignored: option in" in err
+    assert "Control statement ignored: temp in" in err
     assert "Control statement ignored: op in" in err
 
 
@@ -233,13 +271,13 @@ def test_runset_empty_extraction_forwards_the_reference_read_warning(tmp_path, c
     l2n.extract_netlist()
     db_path = tmp_path / "empty.lvsdb"
     l2n.write(str(db_path))
-    reference_path = _write(tmp_path / "ref.spice", _with_card(_OPTION))
+    reference_path = _write(tmp_path / "ref.spice", _with_card(_TEMP))
 
     verdict = lvs_runset.read_lvsdb_verdict(str(db_path), reference_path)
 
     captured = capfd.readouterr()
     assert captured.out == ""
-    assert "Control statement ignored: option in" in captured.err
+    assert "Control statement ignored: temp in" in captured.err
     assert verdict["status"] == "mismatch"
     assert [entry["category"] for entry in verdict["mismatches"]] == [
         "device.unmatched",
@@ -259,13 +297,13 @@ def _runset_inputs(tmp_path, card: str) -> tuple[str, str]:
 def test_runset_reference_source_census_forwards_the_warning(tmp_path, capfd):
     """The ``klayout-runset`` engine re-reads the caller's reference for its
     ``device_census.reference_source`` on every verdict (issue #6902)."""
-    reference, deck = _runset_inputs(tmp_path, _OPTION)
+    reference, deck = _runset_inputs(tmp_path, _TEMP)
 
     counts = lvs_runset_census._reference_source_census(reference, deck)
 
     captured = capfd.readouterr()
     assert captured.out == ""
-    assert "Control statement ignored: option in" in captured.err
+    assert "Control statement ignored: temp in" in captured.err
     assert counts == {"NMOS": 1}
 
 

@@ -1717,9 +1717,11 @@ outside every section does not take precedence, so such an X card stays
 recoverable. The simulation-form and unresolved-call diagnostics scan the
 top-level text.
 
-Analysis cards a schematic export carries (`.option`, `.op`, `.temp`, `.tran`,
-`.save`, `.ic`, `.meas`) are ignored by KLayout's SPICE reader, which prints
-`Warning: Control statement ignored: <card> in <file>, line <n>` for each. The
+Analysis cards a schematic export carries (`.op`, `.temp`, `.tran`, `.save`,
+`.ic`, `.meas`) are ignored by KLayout's SPICE reader, which prints
+`Warning: Control statement ignored: <card> in <file>, line <n>` for each.
+(`.option` and `.options` are no longer among them: KLayout 0.30.14 reads those
+cards and applies a `scale=` on them; the abbreviation `.opt` is still ignored.) The
 reader writes that line to file descriptor 1, outside Python's `sys.stdout`, so
 `klt lvs` forwards it to **stderr** for the duration of every netlist read
 (issue #9083): under `--format json` stdout stays one JSON document, and the
@@ -2376,11 +2378,15 @@ that carries `.option scale=1u` **and** writes explicit micrometre suffixes
 spelling used to be accepted unchanged; drop the directive or write bare
 micrometres. A value that is not a positive SPICE number
 (`.option scale={s}`) or two declarations that disagree fail the conversion
-with an error naming the directive rather than being ignored. A directive
-inside an `.include`d or `.lib` file is not read, and the default
-`plain-element` form ignores it altogether: KLayout's own reader does not
-know the directive (`Control statement ignored: option`), so a bare `W=0.42`
-there stays 0.42 m.
+with an error naming the directive rather than being ignored. The converted
+netlist carries the scale in its sizes and drops the directive, so KLayout's
+reader (which applies `.option scale` itself since 0.30.14) scales once. A
+directive inside an `.include`d or `.lib` file is not read by `klt lvs`, but
+that reader does read it and applies it to the converted sizes: state the
+directive in the reference file itself. The default `plain-element` form is
+not converted: KLayout's own reader applies the directive as written (a bare
+`W=0.42` under `.option scale=1u` is 0.42 µm), so give both sides the same
+convention.
 
 #### SG13G2 poly resistor and MIM capacitor references
 

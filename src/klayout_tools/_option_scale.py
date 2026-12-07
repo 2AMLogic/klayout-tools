@@ -21,6 +21,10 @@ a later conversion. The netlist's own statement is the only source: a scale
 is never inferred from ``deck`` or from a value's magnitude, so a suffixed
 literal in a netlist that declares nothing stays absolute SI.
 
+The converted netlist carries the scale in its sizes, so :func:`applied`
+drops the directive from it: KLayout 0.30.14's own reader applies
+``.option scale`` too, and would otherwise scale every size twice.
+
 The directive is read from the netlist's own text, wherever in it the line
 appears. One inside an ``.include``d or ``.lib`` file is not seen. A value
 that is not a positive SPICE number, or two declarations that disagree, is
@@ -93,6 +97,36 @@ def declared(lines: Iterable[str]) -> float | None:
             + "); klt lvs applies one scale to the whole netlist"
         )
     return next(iter(seen))
+
+
+def _consume(line: str) -> str | None:
+    """``line`` rewritten for a netlist whose geometry already carries the
+    scale, or ``None`` when ``line`` is not an options card with one.
+
+    The converted netlist spells every size in absolute SI, so the directive
+    must not reach the reader: KLayout 0.30.14 honours ``.option(s) scale``
+    itself (0.30.13 skipped the card), which would scale every size a second
+    time. The card's other options stay; a card with nothing else left becomes
+    a comment, so the output's line numbering is unchanged."""
+    card = strip_spice_inline_comment(line.strip())
+    head = card.split(None, 1)[:1]
+    match = _SCALE_RE.search(card)
+    if match is None or not head or head[0].lower() not in _OPTION_CARDS:
+        return None
+    rest = _SCALE_RE.sub("", card.split(None, 1)[1])
+    rest = re.sub(r",\s*,", ",", rest).strip(" \t,")
+    rest = re.sub(r"[ \t]+", " ", rest)
+    if not rest:
+        return f"* klt: {head[0]} scale={match.group(1)} applied to the device sizes"
+    return f"{head[0]} {rest}"
+
+
+def applied(lines: Iterable[str]) -> Iterator[str]:
+    """``lines`` with the scale each options card declares consumed: the
+    lines the converter reads once the sizes carry the scale (see
+    :func:`_consume`)."""
+    for line in lines:
+        yield _consume(line) or line
 
 
 @contextmanager

@@ -68,6 +68,61 @@ def test_run_lvs_library_card_matches_a_layout_nfet_with_the_directive(tmp_path)
 
 
 # --------------------------------------------------------------------------- #
+# The scale counts once: the sizes carry it, so the reader must not see it.
+# KLayout 0.30.14 applies ``.option scale`` itself (0.30.13 skipped the card),
+# which scaled every converted size a second time.
+# --------------------------------------------------------------------------- #
+
+
+def _cards(text):
+    return [line for line in text.splitlines() if not line.startswith("*")]
+
+
+@pytest.mark.parametrize(
+    "directive, kept",
+    [
+        (".option scale=1u", None),
+        (".options scale=1u", None),
+        (".opt scale=1u", None),
+        (".OPTION SCALE = 1U", None),
+        (".option scale=1u $ microns", None),
+        (".option scale=1u temp=27", ".option temp=27"),
+        (".option temp=27 scale=1u", ".option temp=27"),
+        (".option temp=27, scale=1u, reltol=1e-3", ".option temp=27, reltol=1e-3"),
+    ],
+)
+def test_the_applied_directive_is_dropped_and_its_companions_kept(directive, kept):
+    cards = _cards(_converted(directive + "\n" + _nfet()))
+    assert not any("scale" in card.lower() for card in cards)
+    assert (kept in cards) if kept else not any(c.startswith(".opt") for c in cards)
+    assert _SCALED_NFET in cards
+
+
+def test_a_dropped_directive_leaves_a_comment_and_the_line_count():
+    text = _nfet(scale="1u")
+    out = _converted(text).splitlines()
+    assert len(out) == len(text.splitlines())
+    assert out[0].startswith("* ")
+
+
+def test_a_directive_without_scale_is_untouched():
+    text = ".option temp=27\n" + _NFET_CARD.format(geometry=_LIBRARY_GEOMETRY)
+    assert ".option temp=27" in _converted(text).splitlines()
+
+
+def test_run_lvs_directive_inside_the_subcircuit_counts_once(tmp_path):
+    reference = (
+        ".subckt top D G S B\n"
+        ".option scale=1u\n"
+        "X0 D G S B sky130_fd_pr__nfet_01v8 w=420000u l=150000u\n"
+        ".ends top\n"
+    )
+    report, warnings = _compare(tmp_path, reference)
+    assert report["status"] == "match", report
+    assert not warnings
+
+
+# --------------------------------------------------------------------------- #
 # Acceptance criterion 2: no directive, nothing changes.
 # --------------------------------------------------------------------------- #
 
