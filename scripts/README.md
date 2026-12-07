@@ -48,6 +48,10 @@ scripts/
   design_agent_benchmark.py      # design-agent benchmark harness: task set x PDK, S4->S6->S10 slice scored with pass@k (#1719)
   design_agent_benchmark_interactive.py  # multi-turn, tool-using agent provider for the benchmark harness (imported by the above, #1739)
   research/                      # measurement harnesses behind docs/design/ findings (SDF annotate #962, klt erc runtime profile #2229)
+  gf180_single_pin_live_verify.py  # Spot repo-script driver for the live gf180mcu single-pin marker compose check (#9202; record in docs/design/gf180-single-pin-markers-live-run.md)
+  _gf180_single_pin_checks.py     # its pure half: pinned reproducer inputs, 2x2-dbu marker scan, DEF single-pin reader, refusal parser
+  _gf180_single_pin_verdict.py    # its acceptance verdict: the three boxes, the control's grade, the job's exit code
+  _gf180_single_pin_job.py        # its job environment: the klt runner, the shipped wheel's venv, the ciel-provisioned gf180mcuD PDK, the CLI
   aws/build-remote-sim-ami.sh    # build/publish the remote-sim AMI (see docs/cli/sim.md)
 ```
 
