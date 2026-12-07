@@ -1624,6 +1624,53 @@ asserted well, so the weaker provenance is stated in the verdict of record
 rather than reachable only by re-opening the ERC envelope — see
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11.
 
+#### A substrate assertion beside a drawn well (issue #9344)
+
+An assertion can go stale without failing: a device added outside the boxes
+is never examined by `erc.missing_tie`, so the report also discloses, per
+asserted tie, how much of the drawn `tap_layer` lies outside the boxes —
+`erc_coverage.well_assertion_coverage` (issue #2427; see “Checked-work
+coverage”). **The fraction is a fraction of the substrate side of that
+layer**: the tap geometry outside every drawn well that another `ties[]`
+entry names. A block that declares its n-well tie beside its asserted native
+substrate draws the well's taps and PMOS diffusion on the same `tap_layer`
+as the substrate side, and no substrate box can ever cover them. Counted,
+they were a fixed offset a reader had to re-derive from the layout before
+the number meant anything.
+
+On a 10 × 10 µm block with an n-well at `(1,5)–(9,9)`, 1 µm² of well tap and
+2 µm² of PMOS diffusion inside it, and 1 µm² of substrate tap and 2 µm² of
+NMOS diffusion below it, all on `tap_layer` `22/0`:
+
+| `well_boxes` | `drawn_tap_area_um2` | `uncovered_tap_area_um2` | `uncovered_tap_fraction` | `extent_uncovered_fraction` |
+|---|---:|---:|---:|---:|
+| `[[0, 0, 10, 5]]` — the whole substrate | 3.0 | 0.0 | 0.0 | 0.5 |
+| `[[0, 0, 7, 5]]` — leaving 1 µm² of NMOS diffusion out | 3.0 | 1.0 | 0.333333 | 0.65 |
+
+Before issue #9344 the same two runs read `6.0` / `3.0` / `0.5` and `6.0` /
+`4.0` / `0.666667`: the well-side 3 µm² sat in every figure, hiding the 1 µm²
+the narrowed box really exposes.
+
+- **Whole drawn layers, collected from the full `ties[]` list.** The
+  subtracted wells are the merged layers named by every sibling entry's
+  `well_layer`, before any well-side class selector and whatever the
+  declaration order: a `well_requires` selector chooses which shapes a tie is
+  *checked* against, not where the well physically is. A sibling tie that is
+  itself skipped still bounds the measurement, and a layer the stream does
+  not draw contributes nothing. With no sibling drawn-well declaration the
+  denominator is the whole `tap_layer`, as before.
+- **Still before the tap qualifiers.** `tap_requires` / `tap_excludes` /
+  `tap_boxes` are not applied: they select physical tie sites and would drop
+  the substrate-side source/drain diffusion the measure exists to track,
+  which is why the NMOS diffusion above counts although it carries no `Pplus`.
+- **A polygon crossing a well edge is clipped**, neither kept nor dropped
+  whole. When nothing is left, both areas are `0.0` and
+  `uncovered_tap_fraction` is `null`. `extent_uncovered_fraction` is
+  unchanged: it is about the top-cell extent, not the tap layer.
+
+Reporting only, as before: no threshold, no finding, no effect on
+`erc_status`/`status`, and `klt signoff` quotes it without grading it.
+
 #### A row boundary that clips the substrate complement (issue #9176)
 
 `well_complement_of` subtracts the named layers from the **selected** top
@@ -3633,17 +3680,20 @@ any other checked, non-degenerate tie:
   `well_boxes`), sorted by `id`, `[]` when no tie used that form. Each entry:
   `id` (the tie's `erc.missing_tie` work identity), `tap_layer`
   (`"<layer>/<datatype>"`), `drawn_tap_area_um2` (merged drawn area of that
-  layer, before any `tap_requires`/`tap_boxes` narrowing),
-  `uncovered_tap_area_um2` (the part outside every asserted polygon),
-  `uncovered_tap_fraction` (their ratio, `null` when no tap geometry is
-  drawn) and `extent_uncovered_fraction` (the share of the top-cell extent the
-  assertion leaves out — the quantity the degeneracy test thresholds). It
+  layer outside every drawn well a sibling `ties[]` entry names — the
+  substrate side, issue #9344 — before any `tap_requires`/`tap_boxes`
+  narrowing), `uncovered_tap_area_um2` (the part of it outside every asserted
+  polygon), `uncovered_tap_fraction` (their ratio, `null` when no such tap
+  geometry is drawn) and `extent_uncovered_fraction` (the share of the
+  top-cell extent the assertion leaves out — the quantity the degeneracy test
+  thresholds; it is about the extent, not the tap layer). It
   makes an assertion that has gone *stale* — devices added outside it since it
   was written, which `erc.missing_tie` then never examines — visible as a
-  number trending upward across revisions instead of as silence. Pure
-  disclosure, like `layers_in_stream_without_declaration`: no threshold, no
-  skip, no finding, no effect on `erc_status`/`status`. Additive; absent from
-  evidence produced before it existed.
+  number trending upward across revisions instead of as silence. What the
+  fraction is a fraction *of* is "A substrate assertion beside a drawn well"
+  above. Pure disclosure, like `layers_in_stream_without_declaration`: no
+  threshold, no skip, no finding, no effect on `erc_status`/`status`.
+  Additive; absent from evidence produced before it existed.
 
 `status` is derived by applying the [common rollup rule](../coverage-contract.md)
 (#2109) to `coverage`, with any connectivity/antenna finding reported as
