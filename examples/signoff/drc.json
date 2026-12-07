@@ -1190,11 +1190,11 @@
     "klt_version": null,
     "klt_git_commit": null,
     "klt_reinstall_spec": null,
-    "klayout_version": "0.30.13",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:cd1b585b69182eb6f9c540b988208779842f9431589af6598e9f3cb8391e4135",
+      "content_hash": "sha256:4c9f613f8c991fb5bac882b4db0ee4a22cb6b8a6b8c93bc7e7869c2c8ceefc7a",
       "released": null
     },
     "input": {

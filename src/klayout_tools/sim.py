@@ -114,6 +114,7 @@ from . import (
     sim_form_signals,
     sim_homotopy,
     sim_injected,
+    sim_list_report,
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
@@ -525,7 +526,13 @@ from .sim_window import parse_tran_window as _parse_tran_window
 #: under the user's home directory, so that field leaked a home path into
 #: every committed report. Nothing is lost: the library is still pinned by
 #: identity via `environment.models_lib_sha256` and `provenance.deck`.
-SCHEMA_VERSION = 3
+#:
+#: Bumped 3 -> 4 (issue #9226): the deck-list and command-list reports'
+#: top-level `outdir` became the same `{path, scope}` shape, normalised
+#: by :mod:`klayout_tools.sim_list_report` against the checkout holding the
+#: request -- the absolute client artifacts directory it used to carry
+#: leaked into every committed copy of those reports.
+SCHEMA_VERSION = 4
 
 #: Per-corner wall-clock budget applied when the request omits
 #: ``options.timeout_s``.
@@ -1697,14 +1704,10 @@ def _dispatch_command_request(
         reason_ok=len(request.get(sim_commands.COMMANDS_FIELD) or ()) > 1,
     )
     request_dir = os.path.dirname(os.path.abspath(request_path))
+    outdir = sim_commands.resolve_outdir(artifacts_dir, request_dir)
     if _ownership is not None:
-        _own_persistent_roots(
-            _ownership,
-            sim_commands.resolve_outdir(artifacts_dir, request_dir),
-            None,
-            persistent=True,
-        )
-    return sim_commands.run_command_request(
+        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+    report = sim_commands.run_command_request(
         request,
         request_dir=request_dir,
         backend=resolved_backend,
@@ -1712,6 +1715,7 @@ def _dispatch_command_request(
         max_workers=max_workers,
         artifacts_dir=artifacts_dir,
     )
+    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
 
 
 def _dispatch_deck_request(
@@ -1815,13 +1819,9 @@ def _dispatch_deck_request(
     # unit trees under its outdir, so it owns that root unconditionally --
     # after the flag checks above, which must fail without locking anything.
     # A submit-only run collects nothing, so it owns no unit trees.
+    outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
     if _ownership is not None and not submit_only and not dry_run:
-        _own_persistent_roots(
-            _ownership,
-            sim_decks.resolve_deck_outdir(artifacts_dir, request_dir),
-            None,
-            persistent=True,
-        )
+        _own_persistent_roots(_ownership, outdir, None, persistent=True)
     report = run_deck_request(
         request,
         request_dir=request_dir,
@@ -1837,7 +1837,7 @@ def _dispatch_deck_request(
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only
     )
-    return report
+    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
 
 
 def _refuse_unsupported_submit_only(
