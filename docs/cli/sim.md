@@ -11630,7 +11630,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `code`             | Detected from                                                              |
 | ------------------ | --------------------------------------------------------------------------- |
 | `singular_matrix`  | A `Warning: singular matrix` line.                                          |
-| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger. |
+| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. |
 | `nonconvergence`   | Iteration-limit / gmin-stepping / source-stepping / time-step-too-small text (Xyce's `Time step too small`; ngspice's own `Timestep too small` abort is `timestep_too_small` above). |
 | `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). Its message lists the attempts since the previous completed method, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
 | `missing_include`  | ngspice's own `Error: Could not find include file ...` — a `.include`/`.inc` target that did not resolve. Everything downstream of it (missing devices, then `.meas` cards finding no vector) reads like a broken circuit, so it gets its own code rather than surfacing only as measurement failures ([#2485](https://github.com/2AMLogic/klayout-tools/issues/2485)). For an off-host backend this is now unreachable by construction — the include closure is staged, or the submit is refused (see "Off-host backends stage the netlist's `.include` closure" above). |
@@ -11813,6 +11813,54 @@ the per-cause split is already in the top-level `diagnostic_counts.by_code`
 number of units whose transient aborted, distinguishable from units whose
 measurement merely produced no value (`measurement` without
 `timestep_too_small`). No separate `statistics` counter is added for it.
+
+### Transient startup failure after source stepping ([#9182](https://github.com/2AMLogic/klayout-tools/issues/9182))
+
+`Timestep too small` ends two different failures: a transient that ran and
+then could not shrink its timestep any further, and a transient that never
+started because ngspice could not find its initial operating point. Both are
+`status: "error"` with `timestep_too_small` at `severity: "error"`; the
+`message` tells them apart. When the same analysis logs `Warning: source
+stepping failed` and then the terminal `Error: Transient op failed, timestep
+too small`, the message says ngspice aborted the transient *at startup*:
+source stepping failed, no initial operating point was found, and the
+analysis produced no result past `t = 0`. It asks you to compare the engine
+build in `environment.engine_build` (`version_banner` and `binary_sha256` of
+the ngspice that ran the unit; the worker's on an off-host report) with a run
+of the same deck known to start.
+
+Read it as the failure *phase*, not the fault. The log says where the solve
+gave up, not whether the circuit, its PDK or the simulator build is
+responsible — that takes an independent comparison, which is why the
+suggested next step is the build comparison rather than a deck change.
+
+Nothing else about the diagnostic changes. No code is added or removed:
+`nonconvergence` is still reported beside it for the stepping text and stays
+`severity: "error"`, exactly as for any aborted run; `time_s`, `timestep_s`
+and `node` are still present, each `null` here because ngspice's startup line
+carries no time, timestep or node; the corner is still `status: "error"`;
+and `diagnostic_counts` counts exactly what it did. The `trnoise()` note is
+not appended to this message: it describes an abort at a positive simulated
+time.
+
+What does *not* get the startup message:
+
+- an abort at positive simulated time (`Timestep too small; time = <t>,
+  timestep = <dt>: ...`), even when source stepping failed earlier in the
+  same analysis and the operating point was then found anyway;
+- `Transient op failed` in an analysis whose own log block holds no `source
+  stepping failed` — with `.options srcsteps=0`, for instance, which skips
+  source stepping. The message then stays the generic one, and narration
+  from an earlier analysis in the same log is never borrowed to explain it;
+- a run that recovered from stepping, including one that also prints a
+  model's thermal NaN warning: it has no `timestep_too_small` at all (see
+  the recovered-stepping rule above).
+
+The diagnostic describes the first `Timestep too small` line of the log, as
+before, so with `analysis_steps[]` it describes the first step that aborted;
+an earlier step's own results keep their values. It records the engine
+build; it does not judge it. For a batch run, "Transient convergence differs
+between local and batch" (above) lists the worker-side evidence to compare.
 
 ### Grading a recovered diagnostic as inconclusive (`options.fail_on_diagnostic`)
 

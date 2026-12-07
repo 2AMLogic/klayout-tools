@@ -173,6 +173,7 @@ from . import sim_save_diagnostic as sim_save_diagnostic
 from . import sim_staging as sim_staging
 from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_transient_noise as sim_tn
+from . import sim_transient_startup as sim_transient_startup
 from ._jsonnum import is_int, is_number
 from ._paths import (
     load_request_json,
@@ -7109,6 +7110,7 @@ def _timestep_too_small_diagnostic(
     with ``time_s``/``timestep_s``/``node`` carried as structured fields
     (``None`` when ngspice's line omitted that part) and repeated in
     ``message`` so the report names the abort without ``keep_artifacts``.
+    The message itself is :func:`sim_transient_startup.abort_message`.
     """
     match = _TIMESTEP_TOO_SMALL_RE.search(log_text)
     time_s: float | None = None
@@ -7130,10 +7132,8 @@ def _timestep_too_small_diagnostic(
             "ramp) this is a known ngspice limitation -- see docs/cli/sim.md "
             '"Known limitation: trnoise() with non-DC control sources".'
         )
-    message = (
-        f"ngspice aborted the transient: timestep too small{where}{culprit}; "
-        "no results exist past the abort, so measurements beyond it produce "
-        f"no value (engine log: {raw_line.strip()}).{hint}"
+    message = sim_transient_startup.abort_message(
+        log_text, match, raw_line, where=where, culprit=culprit, hint=hint
     )
     return {
         "severity": "error",
