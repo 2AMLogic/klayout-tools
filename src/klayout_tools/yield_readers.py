@@ -266,8 +266,8 @@ def _draw_from_mc_corners(
 def _is_distrusted(corner: dict[str, Any], measurement: dict[str, Any]) -> bool:
     """Whether `klt sim` declined to vouch for this sample's value (issue
     #2507) -- in which case it is set aside *before* it reaches this module's
-    population, mirroring what `klt sim`'s own Monte Carlo rollup already does
-    to the same draw (``sim_monte_carlo_rollup._monte_carlo_rollup._stats``).
+    population. The local ``_stats`` helper in
+    ``sim_monte_carlo_rollup._monte_carlo_rollup`` excludes the same draw.
     An untrusted number must not be allowed to move the mean/sigma, the Cpk,
     or the yield fraction a spec verdict rests on.
 

@@ -122,8 +122,8 @@ def via_cut_block_spacing_violation_um(
     block's own cuts on the same via layer without touching them (#5398).
 
     ``geometry`` is ``read_block_layer_geometry`` on the *cut* layer, in the
-    composed frame. ``insert_cuts`` is ``gen_compose_draw._insert_via_cuts`` -- called
-    with a ``kdb.Region`` so the compared footprint is exactly what
+    composed frame. ``insert_cuts`` is ``gen_compose_via_cuts._insert_via_cuts``.
+    It draws into a ``kdb.Region`` so the compared footprint is exactly what
     ``_write_composed_gds`` draws, array included. Cuts the new cuts overlap
     are exempt (they merge), mirroring
     ``_leg_block_spacing_violation_um``; only a near miss is reported.
