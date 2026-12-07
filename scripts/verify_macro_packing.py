@@ -3,7 +3,7 @@
 
 Replays a candidate placement of declared hard-macro footprints against a
 source-pinned case manifest and answers two questions for a designer: is the
-placement legal, and is its open area strictly below the target? The first
+placement legal, and does its open area meet the target? The first
 case is the GF180 cryogenic characterization chip -- 29 transmission-gate
 banks and four MIM macros saved by a MaxRects trial -- but nothing here is
 GF180-specific: the manifest carries the core, the reserved regions, the
@@ -47,8 +47,8 @@ IDs, strings with leading zeroes preserved), plus ``measured_nm`` and
 placed rectangles -- a complete hard macro is one rectangle whatever its
 internal hierarchy, never the wrapper expansion of ``economy_leaves.py`` --
 and ``enclosing_area_nm2`` is their tight box. ``target_met`` is decided as
-``denominator * open < numerator * enclosing`` in integers and is false for
-every illegal placement.
+an integer comparison of ``denominator * open`` and ``numerator * enclosing``.
+Strict targets require the first to be smaller. Inclusive targets allow equality.
 
 Exit codes: ``0`` legal; ``1`` rejected placement (the result, with
 ``geometry_legal`` false, is still on stdout); ``2`` no verdict -- an input
@@ -62,10 +62,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import operator
 import re
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fractions import Fraction
 from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any
@@ -108,6 +110,7 @@ class Footprint:
     kind: str
     width: int
     height: int
+    orientations: tuple[str, ...] = ("none",)
 
     def at(self, x: int, y: int) -> Rect:
         """The footprint's rectangle when its lower-left corner is ``(x, y)``."""
@@ -126,11 +129,14 @@ class Placement:
 @dataclass(frozen=True)
 class Case:
     case_id: str
-    core: Rect
+    core: Rect | None
     regions: dict[str, Rect]
     clearance: int
     target: tuple[int, int]
     footprints: dict[str, Footprint]
+    fixed: dict[str, tuple[int, int]] = field(default_factory=dict)
+    aspect: tuple[Fraction, Fraction] | None = None
+    inclusive: bool = False
 
 
 # --- inputs -------------------------------------------------------------------
@@ -169,8 +175,8 @@ def _target(doc: dict) -> tuple[int, int]:
     target = _need(doc, "target", "case")
     if not isinstance(target, dict):
         _fail("invalid_target", "target must be an object")
-    if target.get("comparison", "strict") != "strict":
-        _fail("invalid_target", "target.comparison must be 'strict'")
+    if target.get("comparison", "strict") not in ("strict", "inclusive"):
+        _fail("invalid_target", "target.comparison must be 'strict' or 'inclusive'")
     ratio = target.get("open_fraction_max")
     if not isinstance(ratio, list) or len(ratio) != 2:
         _fail("invalid_target", "target.open_fraction_max must be [num, den]")
@@ -194,8 +200,50 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
         if width <= 0 or height <= 0:
             _fail("invalid_footprints", f"{where} needs positive width and height")
         kind = _name(entry.get("kind"), f"{where}.kind")
-        out[footprint_id] = Footprint(footprint_id, kind, width, height)
+        orientations = entry.get("orientations", ["none"])
+        if not isinstance(orientations, list) or not orientations:
+            _fail(
+                "invalid_orientations", f"{where}.orientations needs a non-empty list"
+            )
+        out[footprint_id] = Footprint(
+            footprint_id,
+            kind,
+            width,
+            height,
+            tuple(_name(o, where) for o in orientations),
+        )
     return out
+
+
+def _fixed(doc: dict, footprints: dict[str, Footprint]) -> dict[str, tuple[int, int]]:
+    fixed = doc.get("fixed_nm", {})
+    if not isinstance(fixed, dict):
+        _fail("invalid_fixed", "fixed_nm must map footprint IDs to [x, y]")
+    result = {}
+    for name, xy in fixed.items():
+        if name not in footprints or not isinstance(xy, list) or len(xy) != 2:
+            _fail(
+                "invalid_fixed", f"expected a known ID and [x, y] for fixed_nm.{name}"
+            )
+        result[name] = (_integer(xy[0], name), _integer(xy[1], name))
+    return result
+
+
+def _aspect(doc: dict) -> tuple[Fraction, Fraction] | None:
+    if "aspect_ratio_range" not in doc:
+        return None
+    values = doc["aspect_ratio_range"]
+    if not isinstance(values, list) or len(values) != 2:
+        _fail("invalid_aspect", "aspect_ratio_range must be [min, max]")
+    try:
+        low, high = (Fraction(str(value)) for value in values)
+    except (ValueError, ZeroDivisionError) as exc:
+        raise InputError(
+            "invalid_aspect", "aspect bounds must be finite ratios"
+        ) from exc
+    if not 0 < low <= high:
+        _fail("invalid_aspect", "aspect bounds must satisfy 0 < min <= max")
+    return low, high
 
 
 def load_case(path: Path) -> Case:
@@ -217,16 +265,26 @@ def load_case(path: Path) -> Case:
     regions = doc.get("regions_nm", {})
     if not isinstance(regions, dict):
         _fail("invalid_regions", "regions_nm must be an object")
+    footprints = _footprints(doc)
+    aspect = _aspect(doc)
+    core = (
+        None
+        if aspect and "core_nm" not in doc
+        else _rectangle(_need(doc, "core_nm", "case"), "core_nm")
+    )
     return Case(
         case_id=_name(doc.get("case_id"), "case_id"),
-        core=_rectangle(_need(doc, "core_nm", "case"), "core_nm"),
+        core=core,
         regions={
             _name(n, "regions_nm key"): _rectangle(r, f"regions_nm['{n}']")
             for n, r in regions.items()
         },
         clearance=clearance,
         target=_target(doc),
-        footprints=_footprints(doc),
+        footprints=footprints,
+        fixed=_fixed(doc, footprints),
+        aspect=aspect,
+        inclusive=doc["target"].get("comparison") == "inclusive",
     )
 
 
@@ -391,7 +449,9 @@ def union_area(rects: list[Rect]) -> int:
     )
 
 
-def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, Any]:
+def score(
+    rects: list[Rect], target: tuple[int, int], legal: bool, inclusive: bool = False
+) -> dict[str, Any]:
     """Area block of the result; ``target_met`` is false for an illegal placement."""
     box = None
     if rects:
@@ -404,6 +464,7 @@ def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, 
     occupied = union_area(rects) if rects else 0
     open_area = box.area - occupied if box else 0
     numerator, denominator = target
+    compare = operator.le if inclusive else operator.lt
     return {
         "bbox_nm": [box.x0, box.y0, box.x1, box.y1] if box else None,
         "occupied_area_nm2": occupied,
@@ -412,7 +473,7 @@ def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, 
         "open_fraction": open_area / box.area if box else None,
         "target_met": legal
         and box is not None
-        and denominator * open_area < numerator * box.area,
+        and compare(denominator * open_area, numerator * box.area),
     }
 
 
@@ -438,8 +499,20 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         key=lambda item: item[0],
     )
     violations += _check_pairs(rects, case.clearance)
-    violations += _check_core(case.core, rects)
+    if case.core is not None:
+        violations += _check_core(case.core, rects)
     violations += _check_regions(case, rects)
+    violations += [
+        _violation("fixed_position", [name])
+        for name, xy in sorted(case.fixed.items())
+        if name in placed and (placed[name].x, placed[name].y) != xy
+    ]
+    metrics = score([r for _, r in rects], case.target, not violations, case.inclusive)
+    if case.aspect and metrics["bbox_nm"]:
+        x0, y0, x1, y1 = metrics["bbox_nm"]
+        if not case.aspect[0] <= Fraction(x1 - x0, y1 - y0) <= case.aspect[1]:
+            violations.append(_violation("aspect_ratio", []))
+            metrics["target_met"] = False
     legal = not violations
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -447,7 +520,7 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         "geometry_legal": legal,
         "violations": violations,
     }
-    result.update(score([rect for _, rect in rects], case.target, legal))
+    result.update(metrics)
     return result
 
 
