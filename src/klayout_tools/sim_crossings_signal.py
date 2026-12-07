@@ -1,10 +1,10 @@
-"""Render a crossings signal for ngspice control-language expressions."""
+"""Render measurement signals for ngspice control-language expressions."""
 
 from __future__ import annotations
 
 import re
 
-#: One voltage reference in a ``crossings.signal`` text, as
+#: One voltage reference in a measurement signal, as
 #: :func:`let_rhs` requotes it: ``v`` with one of ngspice's derivative
 #: suffixes (``vdb(out)``, ``vm(a,b)``), its opening parenthesis, the node
 #: arguments, and the closing parenthesis. The voltage branch of the token
@@ -20,31 +20,25 @@ _VOLTAGE_REF_RE = re.compile(r"(\bv[a-z]{0,2}\()([^()]*)(\))", re.IGNORECASE)
 _QUOTE_CHARS = "\"'"
 
 
-def _quote_bracketed_nodes(args: str) -> str:
-    """The comma-separated node arguments of one ``v(...)`` reference, each
-    stripped, with every bracket-bearing name that is not already wrapped in
-    quotes (``Q[0]`` -> ``"Q[0]"``); the others as they are."""
+def _requote(match: re.Match[str]) -> str:
+    """Keep the original voltage reference unless a node needs quotes."""
     quoted = []
-    for arg in args.split(","):
+    added_quotes = False
+    for arg in match.group(2).split(","):
         arg = arg.strip()
         if ("[" in arg or "]" in arg) and not (
             len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in _QUOTE_CHARS
         ):
             arg = f'"{arg}"'
+            added_quotes = True
         quoted.append(arg)
-    return ",".join(quoted)
-
-
-def _requote(match: re.Match[str]) -> str:
-    args = _quote_bracketed_nodes(match.group(2))
-    if args == match.group(2):
+    if not added_quotes:
         return match.group(0)
-    return f"{match.group(1)}{args}{match.group(3)}"
+    return f"{match.group(1)}{','.join(quoted)}{match.group(3)}"
 
 
 def let_rhs(signal: str) -> str:
-    """``crossings.signal`` as the right-hand side of the generated ``let``
-    (issue #9210).
+    """Render a measurement signal as the right-hand side of a generated ``let``.
 
     A node name may carry brackets -- ``Q[0]`` from a bus-indexed schematic
     -- and ``.meas tran q0 FIND v(Q[0])`` accepts it. The control language
