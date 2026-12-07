@@ -1928,6 +1928,21 @@ through unchanged, and without `reference.deck` nothing is rewritten. Under
 `form: "plain-element"` such a card fails to parse, and the error names
 `form: "subckt-call"` plus `deck` as the fix (issue #4670).
 
+The model token may also be the class's foundry model name. sky130's drawn
+metal resistors (`res_generic_m1`..`m5`) have no `.subckt`, so a schematic
+netlist instantiates one as a primitive `R` card carrying the PDK's `.model`
+name: `R1 a b sky130_fd_pr__res_generic_m1 W=0.14 L=1000 m=1`. That card now
+rewrites to `R1 a b 0 res_generic_m1 L=1000U W=0.14U`, exactly as the bare
+class name does (issue #9293). The `sky130_fd_pr__` prefix is read off the
+deck's own resistor bindings, never configured, so a deck whose bindings are
+the class names themselves (gf180mcu, sg13g2) accepts no other spelling. When
+`options.compare_parameters` names `R` for the class, the value is
+`rsh · L / W` from the class's sheet resistance instead of the placeholder,
+the same figure `klt extract` writes for the drawn resistor. If the request
+already carries `form: "subckt-call"` and `deck` and a valueless card still
+fails to parse, the error names that card's model and says it is not covered
+by the rewrite, rather than recommending settings the request already has.
+
 A foundry-style `C` card with no value token, such as
 `C_X1 n1 n2 cap_nmos_03v3 W=50u L=50u M=2`, is read the same way (issue
 #4729): when its model names one of the deck's curated capacitor classes it is

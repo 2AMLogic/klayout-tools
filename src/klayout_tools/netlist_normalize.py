@@ -143,6 +143,7 @@ from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
 from ._spice_text import fold_spice_continuations
+from .netlist_plain_r_cards import deck_plain_resistor_classes, is_r_value_token
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
@@ -1913,38 +1914,6 @@ def _rewrite_m_card_model(line: str, sim_model_classes: dict[str, str]) -> str:
     return " ".join(tokens)
 
 
-def _deck_plain_resistor_classes(deck: str | None) -> dict[str, str]:
-    """``deck``'s lower-cased resistor model name -> canonical device class,
-    used to give a valueless foundry-style ``R`` card its value token (issue
-    #4670). Empty without ``deck`` or for an unresolvable deck."""
-    if deck is None:
-        return {}
-    from .decks import (
-        InvalidDeckOptionError,
-        UnknownExtractionDeckError,
-        get_extraction_deck,
-    )
-    from .netlist_capacitor_recovery import resistor_classes_for_deck
-
-    try:
-        resolved = get_extraction_deck(deck)
-    except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return {}
-    return {
-        name.lower(): canonical
-        for name, canonical in resistor_classes_for_deck(resolved).items()
-    }
-
-
-def _is_r_value_token(token: str) -> bool:
-    """Whether ``token`` is an ``R`` card's value (a SPICE number or a
-    ``{expr}``/``'expr'`` expression) rather than a third terminal. The bare
-    ``0`` stays a node name: it is ground, a plausible bulk terminal."""
-    if token == "0":
-        return False
-    return token[:1] in "{'" or spice_number.parse(token) is not None
-
-
 def _convert_plain_r_card(
     line: str,
     resistor_classes: dict[str, str],
@@ -1962,7 +1931,7 @@ def _convert_plain_r_card(
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
         return line
-    if len(positional) == 5 and _is_r_value_token(positional[3]):
+    if len(positional) == 5 and is_r_value_token(positional[3]):
         # `R<name> n1 n2 <value> <model>`: a valued card, left byte-identical
         return line
     device_class = resistor_classes.get(positional[-1].lower())
@@ -2131,7 +2100,7 @@ def convert_reference_netlist(
     geometry_style = geometry_style_for_family(deck) if deck is not None else None
     custom_device_classes = _resolve_custom_device_classes(deck)
     model_classes = sim_model_classes(deck)
-    plain_resistor_classes = _deck_plain_resistor_classes(deck)
+    plain_resistor_classes = deck_plain_resistor_classes(deck)
     logical_lines = fold_spice_continuations(text.splitlines())
     param_scopes = _collect_param_scopes(logical_lines)
     call_overrides = _collect_call_overrides(logical_lines, param_scopes)

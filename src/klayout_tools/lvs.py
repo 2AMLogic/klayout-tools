@@ -336,6 +336,9 @@ from .lvs_power import (
 )
 from .lvs_power import _with_stub_power_connectivity_reason
 from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
+from .lvs_reference_parse_hint import (
+    reference_parse_message as _reference_parse_message,
+)
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
@@ -361,7 +364,7 @@ from .lvs_same_nets import resolve_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
-from .lvs_source_cards import SourceCard, prepare_reference_text, source_card_hint
+from .lvs_source_cards import SourceCard, prepare_reference_text
 from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
@@ -2669,23 +2672,6 @@ def _resolve_layout(
     return netlist, layout_spec["netlist"], layout_netlist_path, None, {}, None, [], {}
 
 
-def _reference_parse_message(
-    path: str, exc: Exception, source_cards: Mapping[str, str] | None = None
-) -> str:
-    """The "could not parse" message, plus a hint when KLayout rejected a
-    valueless foundry-style resistor card, or a source card the request did
-    not opt out of through ``reference.source_cards`` (issue #9183)."""
-    message = f"could not parse reference netlist '{path}': {exc}"
-    if "Can't find a value for a R, C or L device" in str(exc):
-        message += (
-            " (hint: a foundry-style resistor card with a model name and "
-            'W/L but no value token needs `reference.form: "subckt-call"` '
-            "together with `reference.deck`, which rewrites it for the "
-            "deck's resistor classes)"
-        )
-    return message + source_card_hint(str(exc), source_cards)
-
-
 def read_reference_netlist(
     path: str,
     *,
@@ -2919,7 +2905,9 @@ def read_reference_netlist(
     try:
         read_netlist(netlist, read_path, reader)
     except Exception as exc:
-        message = _reference_parse_message(path, exc, source_cards)
+        message = _reference_parse_message(
+            path, exc, source_cards, form=form, deck=deck, text=read_text
+        )
         raise _ReferenceNetlistParseError(message) from exc
     else:
         if subckt_headers is not None:
