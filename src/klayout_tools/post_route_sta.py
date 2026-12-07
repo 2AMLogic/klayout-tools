@@ -758,19 +758,18 @@ def run_sta(
     assert input_path is not None
     basename = os.path.splitext(os.path.basename(input_path))[0]
 
-    repo_root = env_provenance.find_repo_root(request_dir)
     report_paths = _ReportPaths.build(
         def_path=def_path,
         verilog_path=verilog_path,
         spef_path=spef_path,
         spef_map=spef_map,
-        repo_root=repo_root,
+        repo_root=env_provenance.find_repo_root(request_dir),
     )
     bindings = bind_macro_lefs(
         macros,
         output_dir,
         cell_key="cell",
-        repo_root=repo_root,
+        repo_root=env_provenance.find_repo_root(request_dir),
         error_cls=PostRouteStaError,
     )
     run = _StaRunConfig(
