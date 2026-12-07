@@ -298,15 +298,10 @@ def test_both_flat_with_no_missing_stub_pin_still_matches(tmp_path, leaf_pins, n
     ("options", "errors"),
     [
         ({"flatten_reference": ["LEAF"]}, {"pin.unmatched": 1}),
-        # The `pin.open` is #9194's, not this fix's: `main` without #9160
-        # reports the same pair. Flattening the layout inlines the pin-only
-        # abstracted `LEAF`, so `BUS` loses the subcircuit pins the reference
-        # (which keeps `LEAF`) still has -- an artifact of the flatten, not a
-        # cut wire; #9246 narrows that check and moves this back to topology 2.
-        (
-            {"flatten_layout": True, "flatten_reference": ["LEAF"]},
-            {"pin.open": 1, "topology": 2},
-        ),
+        # Flattening the layout inlines the pin-only `LEAF`. Issue #9246
+        # spares `BUS` from `pin.open` because it was wired to `LEAF` before
+        # the flatten. The retained reference stub still mismatches on topology.
+        ({"flatten_layout": True, "flatten_reference": ["LEAF"]}, {"topology": 2}),
         ({"flatten_reference": True}, {"topology": 5}),
     ],
     ids=["keep-list", "layout-flat-keep-list", "reference-flat"],

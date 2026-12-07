@@ -73,10 +73,10 @@ This boundary is enforced statically in CI by
 against the declarative policy in
 [`import-boundaries.json`](../import-boundaries.json): a cross-verb import of
 a private symbol, or an unclassified new module, fails the `lint` job.
-Existing violations are grandfathered as exact, reasoned
-`legacy_exceptions` so the check ratchets down rather than requiring a
-big-bang cleanup; see [`scripts/README.md`](../scripts/README.md) for
-maintenance and the analysis limits.
+A cross-verb private import fails outright unless it carries an exact,
+reviewed `shared_private_permissions` entry; see
+[`scripts/README.md`](../scripts/README.md) for maintenance and the
+analysis limits.
 
 **Wrap the proven engine.** The heavy lifting stays in an existing,
 battle-tested engine; the agent-native surface is ours. KLayout is the
