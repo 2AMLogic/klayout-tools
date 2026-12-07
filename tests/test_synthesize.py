@@ -3465,9 +3465,8 @@ def test_generated_script_maps_constants_to_tie_cells(tmp_path, monkeypatch):
 
 def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     """Ordering is load-bearing: `hilomap` can only see the constants ABC
-    left behind, so it must follow `abc`/`clean`, and the tie cells it
-    inserts are real instances, so it must precede `stat` (which populates
-    `instance_count`/`area_um2`) and `write_verilog`."""
+    left behind, so it follows `abc`/`clean`; the tie cells it inserts are real
+    instances, so it precedes `stat`/`write_verilog`; a `clean` (#9242) follows."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_yosys_success(monkeypatch)
 
@@ -3485,6 +3484,7 @@ def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     }
 
     assert index["clean"] < index["hilomap"] < index["stat"] < index["write_verilog"]
+    assert lines[index["hilomap"] + 1] == "clean" and lines.count("clean") == 2
 
 
 def test_generated_script_maps_constants_to_tie_cells_gf180mcu(tmp_path, monkeypatch):

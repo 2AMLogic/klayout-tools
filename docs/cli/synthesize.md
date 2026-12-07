@@ -190,9 +190,13 @@ tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <
 clean
 [setundef -zero]
 [hilomap -hicell <tie-hi cell> <port> -locell <tie-lo cell> <port>]
+[clean]
 tee -q -o <stats path> stat -liberty <liberty path> -json -top <hdl_toplevel>
 write_verilog -noattr <netlist path>
 ```
+
+The three bracketed lines are emitted together, or none of them: only when the
+resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
 
 `run_synthesize` then applies one post-`write_verilog` text rewrite to the
 emitted netlist, stripping any `signed` port/wire qualifier yosys left in
@@ -636,9 +640,9 @@ a power/ground-typed net —
 ties are ubiquitous in real RTL, so this made every design that needs one
 un-routable end to end (issue #854).
 
-The generated script therefore ends with a `hilomap` pass that replaces
-each constant driver with a real tie cell, whenever the resolved
-`pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
+The generated script therefore runs a `hilomap` pass, followed by one
+`clean`, that replaces each constant driver with a real tie cell whenever the
+resolved `pdk.cell_library` has an entry in `synthesize.py`'s own `_TIE_CELLS`
 table:
 
 | `cell_library` | tie-high | tie-low |
@@ -659,11 +663,26 @@ IHP's own LibreLane platform config's `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`
 verbatim, the same two-distinct-cells shape as gf180mcu. This mirrors where
 ORFS runs the same pass, at the end of its own `synth.tcl`.
 
-Two consequences worth knowing:
+Three consequences worth knowing:
 
 - **`hilomap` runs before `stat`**, so the tie cells it inserts are counted
   in `instance_count`, `instance_counts_by_type`, and `area_um2` — they are
   real instances that occupy real area, not bookkeeping.
+- **A `clean` follows `hilomap`** (issue #9242). `hilomap` gives every
+  constant driver its own tie cell without looking for a load. The front end
+  leaves public-named wires behind — an inlined `function`'s argument, local
+  and result wires, bus bits removed by width propagation — and
+  `setundef -zero` resolves their `x` to a constant, so without the `clean`
+  each such bit became a tie cell driving a net nothing reads, counted in
+  `instance_count` and `area_um2` like logic and reported with no warning
+  (measured: 201 of 518 instances in a 64-flop design; on a 27.6k-instance
+  design, 5,469 tie cells and 9.2% of the area). The `clean` removes exactly
+  those before `stat` runs; a tie cell that drives a pin is kept, one per
+  constant bit, and no `x` literal reappears. It also drops the private alias
+  wires those cells drove, so a tie cell that drives an output-port bit is
+  now written on the port bit itself (`.LO(uio_out[0])`) instead of through
+  an intermediate `_NN_` wire and one concatenated `assign` — the same
+  cells and connectivity in a different text shape.
 - **No `-singleton`.** ORFS collapses every constant onto one tie-hi and one
   tie-lo instance and splits that fanout back out at floorplan time with
   OpenROAD's `repair_tie_fanout` (which only duplicates tie cells that
@@ -694,9 +713,11 @@ placement and CTS had all already succeeded.
 
 The generated script therefore emits `setundef -zero` immediately **before**
 `hilomap`, resolving every `x` bit to a concrete `0` that `hilomap` then
-maps onto a tie cell exactly like an ordinary literal. The ordering is
-load-bearing in both directions: after `clean` (it can only rewrite what ABC
-and `clean` left behind) and before `hilomap` (a bit resolved *after*
+maps onto a tie cell exactly like an ordinary literal. Most of those `x` bits
+sit on wires nothing reads, so the tie cell drives no load; the `clean` that
+follows `hilomap` removes it (issue #9242 — see "Constant ties"). The ordering
+is load-bearing in both directions: after `clean` (it can only rewrite what
+ABC and `clean` left behind) and before `hilomap` (a bit resolved *after*
 `hilomap` would still reach the netlist as a bare `1'b0`). `setundef` is
 scoped to the same `_TIE_CELLS` condition as `hilomap` — with no tie cell to
 map the resolved bit onto, turning a bare `x` into a bare `0` would swap one
@@ -2584,10 +2605,11 @@ liberty (e.g. `volare enable --pdk gf180mcu`, `PDK_ROOT`/`PDK=gf180mcuD`) and
 
 Reading the baseline: the historical reference (46,939.96 um2, 2,407 cells, 99
 `dffq_1`) is *not* the assert target. The golden is today's `klt synthesize`
-result (50,968.15 um2, 2,686 cells, 99 `dffq_1`). It is ~9% above the upstream
+result (49,975.92 um2, 2,573 cells, 99 `dffq_1`). It is ~7% above the upstream
 script's plain `abc -liberty` result (46,766.54 um2, 2,381 cells) because klt
 adds the ABC driving-cell/load constraints for this library and the post-ABC
-`clean`/`setundef -zero`/`hilomap` passes; the flop count is unchanged. The
+tie-cell passes (`setundef -zero`/`hilomap`/`clean`, which on this design leave
+13 tie cells that each drive a real pin); the flop count is unchanged. The
 step-by-step measurements, tolerance rationale and the unexplained residual
 against the historical number are in that directory's `README.md`. Note that
 the RTL `$readmemh`s its ROM tables relative to the synthesis cwd, which
