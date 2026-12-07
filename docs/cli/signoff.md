@@ -5451,16 +5451,27 @@ markdown document cites it directly, with no JSON projection:
   invalid with `"json"`.
 - Ratification comes from the first `Status: <value>` line (case-insensitive;
   `**Status:** ratified` and list-item forms also match); it must be
-  `ratified`, else `not_applicable_spec_unratified`.
+  `ratified`, else `not_applicable_spec_unratified`. A spec with no such
+  line is `ratified` through a header line `Ratified by [decision record
+  N](<path>)` instead (issue #9257; list-item and emphasis forms match the
+  same way). Place the declaration before the first body heading, pipe
+  table, or code fence. The relative link destination can contain balanced
+  parentheses and must resolve from the spec's directory to a file inside
+  its Git checkout. For a source archive, use `--repo-root` to supply that
+  boundary. Invalid or missing targets give `invalid_evidence` naming the
+  path. An explicit `Status: ratified` satisfies the check on its own. A
+  different status paired with the header declaration gives
+  `invalid_evidence` (`detail.problem`).
 - Rows come from the first pipe table whose header has an `id_column` cell
   (followed by an alignment row such as `|---|:--:|`). Row ids are that
   column's cells (whitespace trimmed); each row is scanned like a JSON row
   with the header names as keys, so a non-empty `Offset`/`Sigma`/`Yield`
   column, or `3σ` in a cell, is `not_applicable_statistical_row`. `\|` is a
   literal pipe; CRLF files are handled.
-- A missing status line, missing table or `id_column`, an empty or duplicate
-  id is `invalid_evidence` (`detail.problem`); a table with no rows is
-  `not_applicable_statement_incomplete`. Only the first table is read.
+- A missing ratification line (neither form), missing table or `id_column`,
+  an empty or duplicate id is `invalid_evidence` (`detail.problem`); a
+  table with no rows is `not_applicable_statement_incomplete`. Only the
+  first table is read.
 - The granted `not_applicable.spec` block additionally carries `format` and
   `id_column` (additive; JSON-form output is unchanged).
 
