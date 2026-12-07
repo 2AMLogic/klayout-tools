@@ -239,6 +239,7 @@ from .lvs_combine import (
     _unmatched_combine_devices_per_circuit_warnings,  # noqa: F401
     _validate_combine_device_classes,
 )
+from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
@@ -342,6 +343,7 @@ from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
+    _combine_lineage_rerun_excludes,
     _compare_timeout_replay_options,
     _derive_net_anchors_replay_options,
     _hints_replay,
@@ -1368,6 +1370,7 @@ def run_lvs(
         family_findings,
         combine_warnings,
         combine_incomplete,
+        combine_lineage,
     ) = _select_resolve_and_combine(
         layout_netlist,
         reference_netlist,
@@ -1391,6 +1394,7 @@ def run_lvs(
             layout_deck_name=layout_deck_name,
             layout_deck=layout_deck,
             reference_deck_name=reference_spec.get("deck"),
+            combine_lineage=combine_lineage,
         )
     else:
         (
@@ -2031,7 +2035,9 @@ def rerun_lvs_report(
     a field a report never carried cannot itself have drifted, so such a
     report re-runs as before rather than reporting the current build's
     richer echo as drift (still only best-effort reconstructible -- use
-    cheap ``--check`` on such reports).
+    cheap ``--check`` on such reports). The same rule covers the fold-lineage
+    ``details`` issue #9208 added to ``mismatches[]``
+    (:func:`~klayout_tools.lvs_replay._combine_lineage_rerun_excludes`).
 
     ``layout_path`` (issue #2699, ``--layout``) / ``reference_path``
     (issue #5845, ``--reference``) override the recorded layout/reference
@@ -2109,6 +2115,7 @@ def rerun_lvs_report(
     ):
         if not isinstance(committed_options, dict) or option not in committed_options:
             exclude.add(("options", option))
+    exclude.update(_combine_lineage_rerun_excludes(committed, fresh))
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
@@ -3297,7 +3304,7 @@ def _select_resolve_and_combine(
     of #5144). Mutates both netlists and extends ``flatten_warnings`` in
     place, exactly as the inline code did; returns ``(layout_circuit,
     reference_circuit, power_connectivity, layout_deck_name, layout_deck,
-    family_findings, combine_warnings, combine_incomplete)``.
+    family_findings, combine_warnings, combine_incomplete, combine_lineage)``.
     """
     layout_circuit = select_circuit(layout_netlist, layout_spec.get("top"), "layout")
     reference_circuit = select_circuit(
@@ -3379,6 +3386,7 @@ def _select_resolve_and_combine(
 
     combine_warnings: list[dict[str, Any]] = []
     combine_incomplete = False
+    combine_lineage = FoldLineage()
     if opts.combine_devices_enabled:
         # Opt-in (issue #261): `Netlist.combine_devices()` merges devices
         # that a device class's own `combine_devices` logic recognises as
@@ -3399,29 +3407,17 @@ def _select_resolve_and_combine(
         # the already-combined device set.
         #
         # Wrapped per netlist (issue #466): KLayout's own `combine_devices()`
-        # can raise an unhandled internal-consistency `RuntimeError` on a
-        # partial-match device group -- N real (matching-relevant) instances
-        # plus M dummy instances that all share two of three terminals, but
-        # only the N real ones also share the third (e.g. a matched
-        # bipolar/MOS array's flanking dummies). That is a `klayout.db`
-        # behavior this module merely surfaces; letting it propagate as a
-        # bare traceback would violate this module's own JSON-envelope
-        # contract. `_combine_devices_safely` degrades gracefully instead:
-        # whatever `combine_devices()` already merged before hitting the
-        # error stays merged, the rest are left as individual devices, and a
-        # `device.combine_incomplete` warning is added to `mismatches[]`.
+        # can raise an internal-consistency `RuntimeError` on a partial-match
+        # device group (N real instances plus M dummies sharing two of three
+        # terminals). That is a `klayout.db` behavior this module merely
+        # surfaces; letting it propagate as a bare traceback would violate the
+        # JSON-envelope contract. `_combine_devices_safely` degrades instead:
+        # whatever was already merged stays merged, the rest stay individual,
+        # and a `device.combine_incomplete` warning is added to `mismatches[]`.
         #
-        # Issue #1185: `_combine_devices_safely` retries against independent
-        # `Netlist.dup()` copies to counter `combine_devices()`'s run-to-run
-        # nondeterminism (see its docstring and `_COMBINE_DEVICES_MAX_
-        # ATTEMPTS`'s), adopting a clean copy's result via `Netlist.assign()`
-        # the moment one succeeds. `assign()` replaces the netlist's circuits
-        # in place, which invalidates any `kdb.Circuit` object a caller took
-        # from it beforehand -- so `layout_circuit`/`reference_circuit`
-        # (selected above, before this block, at line ~515) must be
-        # re-fetched by name immediately after, before anything below uses
-        # them again. Captured here, before the calls that may invalidate
-        # them.
+        # Issue #1185: `_combine_devices_safely` retries against `Netlist.dup()`
+        # copies and adopts a clean copy via `Netlist.assign()`, which replaces
+        # the circuits in place -- so both circuits are re-fetched by name below.
         layout_circuit_name = layout_circuit.name
         reference_circuit_name = reference_circuit.name
 
@@ -3456,6 +3452,7 @@ def _select_resolve_and_combine(
             "layout",
             opts.combine_devices_max_attempts,
             device_classes=opts.combine_device_classes,
+            lineage=combine_lineage,
         )
         if layout_warning is not None:
             combine_warnings.append(layout_warning)
@@ -3464,6 +3461,7 @@ def _select_resolve_and_combine(
             "reference",
             opts.combine_devices_max_attempts,
             device_classes=opts.combine_device_classes,
+            lineage=combine_lineage,
         )
         if reference_warning is not None:
             combine_warnings.append(reference_warning)
@@ -3476,6 +3474,7 @@ def _select_resolve_and_combine(
             # carries a fold the other could not.
             layout_netlist.assign(layout_snapshot)
             reference_netlist.assign(reference_snapshot)
+            combine_lineage.discard()
 
         layout_circuit = layout_netlist.circuit_by_name(layout_circuit_name)
         reference_circuit = reference_netlist.circuit_by_name(reference_circuit_name)
@@ -3540,6 +3539,7 @@ def _select_resolve_and_combine(
         family_findings,
         combine_warnings,
         combine_incomplete,
+        combine_lineage,
     )
 
 

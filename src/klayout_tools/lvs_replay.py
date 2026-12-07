@@ -411,3 +411,69 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
             for index, entry in zip(positions, ordered, strict=True):
                 normalized[index] = entry
     return {**report, "mismatches": normalized}
+
+
+#: The ``details`` keys of the fold-lineage evidence issue #9208 attaches to a
+#: ``device.unmatched`` / ``device.property`` finding that involves an
+#: ``options.combine_devices`` fold.
+_COMBINE_LINEAGE_DETAILS = ("constituents", "combined_parameters")
+
+
+def _details_of(entry: Any) -> dict[str, Any] | None:
+    details = entry.get("details") if isinstance(entry, dict) else None
+    return details if isinstance(details, dict) else None
+
+
+def _carries_combine_lineage(mismatches: list[Any]) -> bool:
+    return any(
+        any(key in details for key in _COMBINE_LINEAGE_DETAILS)
+        for details in (_details_of(entry) for entry in mismatches)
+        if details is not None
+    )
+
+
+def _combine_lineage_rerun_excludes(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """The ``mismatches[i].details`` paths a rerun diff skips because the
+    committed report predates the fold-lineage evidence (issue #9208).
+
+    A report predates it when none of its mismatches carries a key of
+    :data:`_COMBINE_LINEAGE_DETAILS`. The fresh report then carries them on
+    the fold findings the committed one recorded bare, and comparing the two
+    would report the current build's richer ``details`` as drift on fields the
+    committed report never had -- the rule ``rerun_lvs_report`` already
+    applies to the request-echo fields it gained over time. A fresh entry
+    whose ``details`` holds nothing else is skipped whole, because the
+    committed entry's ``details`` there is ``null`` and the diff would
+    otherwise stop at that parent. The paths are concrete, one per fresh
+    entry, because the shared diff rejects list wildcards; a length mismatch
+    between the two lists drifts as a whole anyway and excludes nothing. A
+    committed report that carries the evidence on any entry excludes nothing,
+    so a changed constituent or combined parameter is compared like any
+    other field.
+    """
+    committed_mismatches = committed.get("mismatches")
+    fresh_mismatches = fresh.get("mismatches")
+    if not (
+        isinstance(committed_mismatches, list)
+        and isinstance(fresh_mismatches, list)
+        and len(committed_mismatches) == len(fresh_mismatches)
+    ):
+        return set()
+    if _carries_combine_lineage(committed_mismatches):
+        return set()
+    lineage_keys = set(_COMBINE_LINEAGE_DETAILS)
+    exclude: set[tuple[str, ...]] = set()
+    for index, (committed_entry, fresh_entry) in enumerate(
+        zip(committed_mismatches, fresh_mismatches, strict=True)
+    ):
+        details = _details_of(fresh_entry) or {}
+        keys = lineage_keys & set(details)
+        if not keys:
+            continue
+        if set(details) <= keys and _details_of(committed_entry) is None:
+            exclude.add(("mismatches", str(index), "details"))
+        else:
+            exclude.update(("mismatches", str(index), "details", key) for key in keys)
+    return exclude
