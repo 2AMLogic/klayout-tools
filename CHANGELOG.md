@@ -34,8 +34,9 @@ not `klt --version`, if you need to detect this kind of drift. See
   (30 µm → 0 hits too, but 14.9 µm, within 0.2 µm of the limit). A gf180mcu
   `request.power` run therefore places several times more `filltie`
   instances than before (222 vs 18 on that `gcd`).
-  `request.power.tapcell.distance_um` still overrides the pitch and an
-  override above 15 µm still adds the #7311 entry; sky130 (14 µm),
+  `power.tapcell.distance_um` overrides `library.tapcell.distance_um`,
+  which in turn overrides the built-in pitch. An effective pitch above
+  15 µm still adds the #7311 entry. The defaults for sky130 (14 µm),
   asap7 and sg13g2 are unchanged. A test pins each gf180mcu table pitch
   `<=` the deck's limit. See `docs/cli/place-and-route.md`, "Tapcell pitch".
 
