@@ -3,6 +3,7 @@
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.drc import run_drc
 from test_gen_compose import _isolate as _isolate
 from test_gen_compose_pad_block_contact import (
     LI1,
@@ -120,8 +121,22 @@ def test_derived_ladder_on_block_with_a_same_net_manual_port(
         assert "foreign port 'u1.B'" in _refusal(result)
         assert "B" not in _routed_labels(extracted)
     else:
-        assert result["nets"][0]["routed"]
         assert _routed_labels(extracted) == {"A", "Y"}
+        assert "B" not in _routed_labels(extracted)
+        if hand_xy == (0.5, 0.5):
+            # H's ladder pads sit 0.01um from A's on every metal of the
+            # stack: one net, so no foreign contact to refuse, but a real
+            # `met1..3.space.1` gap the leg that reaches H is declined for
+            # (#9156). H lies on A's own conductor, so the net is connected.
+            leg = next(
+                leg
+                for leg in result["nets"][0]["legs"]
+                if not leg["routed"] and "earlier leg of this same net" in leg["reason"]
+            )
+            assert "0.01um gap" in leg["reason"]
+            assert run_drc(request["options"]["output"], "sky130")["status"] == "clean"
+        else:
+            assert result["nets"][0]["routed"]
 
 
 def test_writer_grid_keeps_a_cut_separate_from_the_foreign_strip(tmp_path):

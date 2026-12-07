@@ -24,7 +24,6 @@ export {
   type RunPlaygroundOptions,
   type RunPlaygroundResult,
   type PerfSample,
-  EECIRCUIT_ENGINE_VERSION,
   EMBEDDED_NGSPICE_VERSION,
   EMBEDDED_NGSPICE_BUILD,
   loadSimulation,

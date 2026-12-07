@@ -367,13 +367,13 @@ cleanly.
   below) found no *problem they know how to look for*; it is not an
   exhaustive DRC pass, and every `klt gen-compose` release to date has fixed
   at least one class of violation that heuristic set previously missed (#453,
-  #1057, #1197, #1386, #1904). Two independently DRC-clean input blocks composed
-  together, or two individually-routed nets that each look fine in
-  isolation, are not guaranteed to stay DRC-clean together once placed
-  side by side — a caller pipeline that treats `routed: true` as "this leg
-  needs no further check" and skips the follow-up `klt drc` run is not
-  supported and will eventually compose a violation this command did not
-  catch.
+  #1057, #1197, #1386, #1904, #9156). Two independently DRC-clean input
+  blocks composed together, or two individually-routed nets that each look
+  fine in isolation, are not guaranteed to stay DRC-clean together once
+  placed side by side — a caller pipeline that treats `routed: true` as
+  "this leg needs no further check" and skips the follow-up `klt drc` run
+  is not supported and will eventually compose a violation this command did
+  not catch.
 - **`unrouted_nets: []` plus a clean `klt drc` is not a connectivity
   guarantee either — read this the other way round from the bullet above
   (issue #1527).** The bullet above is about *rule compliance*: a leg that
@@ -749,6 +749,9 @@ into the circuit.)
   candidate leg against an *already-committed, different* net's regions) —
   so two non-adjacent legs of one bundle net, even ones whose drawn
   footprints overlap, route cleanly with no pin-adjacency ordering required.
+  Overlap is the merge; a *sub-rule gap* between two legs of one net is a
+  separate check that does decline a leg ("Two legs of one net can no longer
+  leave a sub-rule notch between them" below, #9156).
   `waypoints_um` (top-level) and `legs[]` are mutually exclusive on one
   `connectivity[]` entry — an application error (exit `1`) if both are
   supplied; express a 2-pin net's own steered path as a single-entry
@@ -1307,6 +1310,33 @@ into the circuit.)
   that is not recessed between the block's own drawn metal. As with the
   checks above, this is an advisory heuristic against the block's own drawn
   shapes on the route layer, not a substitute for `klt drc`.
+- **Two legs of one net can no longer leave a sub-rule notch between them
+  (#9156, fixed).** The route-vs-route collision check above exempts a net's
+  own earlier legs on purpose: they are one conductor, so their overlap is
+  the merge, not a short. Nothing else compared them, so a *near miss*
+  between two legs of one net composed `routed: true` and left a real
+  same-layer `"space"` violation for `klt drc` to find. The reproduction
+  comes from `klt layout-plan execute` on gf180mcu: a group's body tie
+  (#5546) makes `TAP_PAD0` a pin of the group's bulk net, and two adjacent
+  groups' taps are joined by a backbone jogged one route width below the
+  row, finished at each pad with the pad-width stub-widen box (#496) that
+  ends at the jog's centreline. A later leg of the same net, a feed from a
+  pin far down the row, takes the under-row detour lane one route width
+  below that jog, and the stub's overhang then sits 0.115um over the lane's
+  top edge: a 0.095 x 0.115um notch against `metal1.space.1`'s 0.23um. The
+  same spacing-rule lookup #1386 introduced is now applied to a candidate's
+  whole drawn footprint against the metal its **own net's** earlier legs
+  drew on that layer, as the last check a leg passes. The gap it *adds*, a
+  notch of the merged outline or a gap between two of its islands (the same
+  `space_check` a `"space"` rule runs), declines it: `routed: false`, a
+  `legs[].reason` naming the measured gap and the rule, issue #9156. The
+  rejection is climbable, so a configured `routing.cross_block_layer_role`
+  and the automatic plane climb are tried before the leg is given up, and
+  `legs[].waypoints_um` can steer it clear by hand. Two consequences a
+  caller should expect: a net can now report legs declined where an earlier
+  release drew a notch, with their pins left in `unrouted_nets[]`; and
+  nothing changes for legs that touch or overlap, since merged metal has no
+  gap left to violate a rule, exactly as for every check above.
 - **Two inter-block nets sharing one row channel can now both route via a
   channel track retry (#1467), but only when their spans nest — a
   genuinely crossing pair is still a capability ceiling.** Before this

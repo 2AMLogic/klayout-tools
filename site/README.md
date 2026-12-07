@@ -354,18 +354,18 @@ MIT-licensed WASM build of ngspice (BSD-3 core) recommended by the spike
   `WaveformData` shape.
 
 **Engine version pinning** (spike open question): `eecircuit-engine` is pinned to
-an **exact** version in `package.json` (`1.8.0`); the ngspice version it embeds
-is recorded in `EMBEDDED_NGSPICE_VERSION` (`ngspice-45.2`, build
-`Sat Oct 24 23:49:49 UTC 2026`) and confirmed at runtime from each result
-header by `extractNgspiceVersion()` — the same way `klt sim`'s
-`environment.engine_version` records the server-side engine. The version token is
-the per-run value: every simulation reports its own from that run's header. The
-build timestamp (`EMBEDDED_NGSPICE_BUILD`) is only a snapshot of the header's
-`Build` date, taken by hand when the pin was last bumped — nothing parses it at
-runtime. To refresh it on the next bump, run `npm run playground-perf -- --json`
-and copy its `ngspice` field (the full `Command: ngspice-45.2, Build …` line)
-into `EMBEDDED_NGSPICE_BUILD`, the doc-comment example in `engine.ts`, and
-`FAKE_HEADER` in `engine.test.ts`.
+an **exact** version in `package.json`, the single source of truth — the wrapper
+exports no mirrored version constant, and `engine.test.ts` asserts the pin is
+exact. `EMBEDDED_NGSPICE_VERSION` records the embedded ngspice version
+(`ngspice-45.2`). Each run reports its version through `extractNgspiceVersion()`
+from the result header, just as `klt sim` records the server-side engine in
+`environment.engine_version`. `EMBEDDED_NGSPICE_BUILD` records the build
+timestamp at pin time (`Sat Oct 24 23:49:49 UTC 2026`).
+
+On the next engine bump, run `npm run playground-perf -- --json` from `site/`.
+Use the timestamp after `, Build ` in the report's `ngspice` field to update
+`EMBEDDED_NGSPICE_BUILD` and the date in this README. Copy the full `Command:`
+line into the header example in `engine.ts` and `FAKE_HEADER` in `engine.test.ts`.
 
 **Perf validation** (spike open question, "Real-browser perf validation"):
 `npm run playground-perf` reproduces the spike's Node methodology (one cold
