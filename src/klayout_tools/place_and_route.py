@@ -1354,6 +1354,7 @@ def _run_single_corner(
                     def_path=def_path,
                     cell_library=cell_library,
                     liberty_path=liberty_path,
+                    macro_liberty_paths=macro_liberty_paths,
                     clocks=clocks,
                     max_transition_ns=max_transition_ns,
                     max_capacitance_pf=max_capacitance_pf,
@@ -1727,14 +1728,13 @@ def _run_single_corner(
         # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
         # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
         "gds_dbu_um": gds_dbu_um,
-        # Additive field (issue #996): the `write_verilog`-produced,
-        # *as-built* gate-level netlist -- the design as CTS/timing repair/
-        # antenna repair actually left it, i.e. the netlist the routed
-        # `def_path`/`gds_path` above genuinely implement. `null` unless
-        # `stage_reached` is `"route"`, mirroring those two fields. This is
-        # the artifact a golden-reference digital LVS run should build its
-        # reference from; `klt synthesize`'s own netlist is pre-CTS and is
-        # *expected* to diverge from the routed layout.
+        # Additive field (issue #996): the `write_verilog`-produced, *as-built*
+        # gate-level netlist -- the design as CTS/timing repair/antenna repair
+        # actually left it, i.e. the netlist the routed `def_path`/`gds_path`
+        # above genuinely implement. `null` unless `stage_reached` is `"route"`,
+        # mirroring those two fields. This is the artifact a golden-reference
+        # digital LVS run should build its reference from; `klt synthesize`'s own
+        # netlist is pre-CTS and is *expected* to diverge from the routed layout.
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `request.post_route_spef`
         # was `true` *and* `stage_reached` is `"route"` -- the real-parasitics
