@@ -2906,7 +2906,13 @@ def read_reference_netlist(
         read_netlist(netlist, read_path, reader)
     except Exception as exc:
         message = _reference_parse_message(
-            path, exc, source_cards, form=form, deck=deck, text=read_text
+            path,
+            exc,
+            source_cards,
+            form=form,
+            deck=deck,
+            text=read_text,
+            read_path=read_path,
         )
         raise _ReferenceNetlistParseError(message) from exc
     else:

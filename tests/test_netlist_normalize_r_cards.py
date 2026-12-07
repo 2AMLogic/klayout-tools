@@ -181,6 +181,85 @@ def test_sg13g2_bare_class_card_converted():
     assert tokens[:5] == ["Rm2", "net3", "net4", "0", "res_metal1"]
 
 
+def _read_devices(tmp_path, text, **options):
+    from klayout_tools.lvs import read_reference_netlist
+
+    ref = tmp_path / "ref.spice"
+    ref.write_text(text)
+    netlist = read_reference_netlist(
+        str(ref), form="subckt-call", deck="sky130", **options
+    )
+    return [
+        (
+            device.device_class().name,
+            [t.name for t in device.device_class().terminal_definitions()],
+            device.parameter("R"),
+        )
+        for circuit in netlist.each_circuit()
+        for device in circuit.each_device()
+    ]
+
+
+def test_explicit_zero_on_a_two_terminal_metal_resistor_is_its_value(tmp_path):
+    # `R1 a b 0 <model> ..` is `n1 n2 <value> <model>` for a class with no bulk
+    # terminal: it stays two-terminal (issue #9293, regression of the alias).
+    for level in range(1, 6):
+        card = f"R1 a b 0 sky130_fd_pr__res_generic_m{level} W=1 L=6\n"
+        assert convert_reference_netlist(card, deck="sky130").text == card
+        [(_, terminals, resistance)] = _read_devices(
+            tmp_path, card, resistor_value_classes=[f"res_generic_m{level}"]
+        )
+        assert terminals == ["A", "B"]
+        assert resistance == 0.0
+
+
+def test_explicit_zero_on_a_two_terminal_class_is_valued_for_the_bare_name_too():
+    for deck, card in (
+        ("sky130", "R1 a b 0 res_generic_m2 L=6U W=1U\n"),
+        ("sg13g2", "Rm1 a b 0 res_metal1 l=1.5u w=5u\n"),
+        ("sg13g2", "Rm1 a b 0 sky130_fd_pr__res_metal1 l=1.5u w=5u\n"),
+    ):
+        assert convert_reference_netlist(card, deck=deck).text == card
+
+
+def test_grounded_bulk_pin_on_a_class_with_a_bulk_terminal_is_converted():
+    # The same `0` slot is a bulk pin on a class a `.subckt` can give one.
+    for model in ("res_high_po", "res_xhigh_po", "res_generic_po"):
+        for name in (model, "sky130_fd_pr__" + model):
+            tokens = convert_reference_netlist(
+                f"R1 a b 0 {name} W=1 L=5\n", deck="sky130"
+            ).text.split()
+            assert tokens[:6] == ["R1", "a", "b", "0", "0", model]
+    tokens = convert_reference_netlist(
+        "R1 a b 0 ppolyf_u_3k W=1u L=5u\n", deck="gf180mcu"
+    ).text.split()
+    assert tokens[:6] == ["R1", "a", "b", "0", "0", "ppolyf_u_3k"]
+
+
+def test_grounded_bulk_pin_reads_as_a_three_terminal_resistor(tmp_path):
+    [(name, terminals, _)] = _read_devices(
+        tmp_path, "R1 a b 0 sky130_fd_pr__res_high_po W=1 L=5\n"
+    )
+    assert name == "RES_HIGH_PO"
+    assert terminals == ["A", "B", "W"]
+
+
+def test_two_terminal_resistor_classes_come_from_the_deck_bindings():
+    from klayout_tools.netlist_plain_r_cards import deck_two_terminal_resistor_classes
+
+    assert deck_two_terminal_resistor_classes("sky130") == {
+        f"res_generic_m{level}" for level in range(1, 6)
+    }
+    assert deck_two_terminal_resistor_classes("sg13g2") == {
+        "res_metal1",
+        "res_metal2",
+    }
+    # every gf180mcu class is bound to a `.subckt` that can carry a bulk pin
+    assert deck_two_terminal_resistor_classes("gf180mcu") == frozenset()
+    assert deck_two_terminal_resistor_classes(None) == frozenset()
+    assert deck_two_terminal_resistor_classes("no-such-deck") == frozenset()
+
+
 def test_lvs_sky130_foundry_model_resistor_compares(tmp_path):
     # The issue's reproduction: a real `klt extract --deck sky130` netlist of
     # a marked Metal1 resistor against the schematic's model-only card.
@@ -235,24 +314,68 @@ def test_lvs_sky130_foundry_model_resistor_compares(tmp_path):
     ]
 
 
-def test_unvalued_card_models_reports_only_valueless_cards():
-    from klayout_tools.netlist_plain_r_cards import unvalued_card_models
+_READ_PATH = "/tmp/klt-read.spice"
+_REJECTED_TEXT = (
+    ".subckt t a b\n"
+    "R1 a b 0 res_generic_m1 L=6U W=1U\n"
+    "* a comment\n"
+    "R3 a b w sky130_fd_pr__res_generic_l1 W=1 L=1\n"
+    "C1 a b mycap W=1u L=5u\n"
+    "L1 a b myind\n"
+    ".ends\n"
+)
 
-    text = (
-        ".subckt t a b\n"
-        "R1 a b 0\n"
-        "R2 a b 1k mymodel W=1 L=1\n"
-        "R3 a b w sky130_fd_pr__res_generic_l1 W=1 L=1\n"
-        "C1 a b mycap W=1u L=5u\n"
-        "C2 a b 1f\n"
-        "* R9 a b fake\n"
-        ".model fake r\n"
-        ".ends\n"
+
+def _reader_error(line, file=_READ_PATH):
+    return (
+        "Can't find a value for a R, C or L device in "
+        f"{file}, line {line} in Netlist.read"
     )
-    assert unvalued_card_models(text) == {
-        "R": ["sky130_fd_pr__res_generic_l1"],
-        "C": ["mycap"],
-    }
+
+
+def test_rejected_card_is_the_card_at_the_readers_location():
+    from klayout_tools.lvs_reference_parse_hint import rejected_card
+
+    def found(line):
+        return rejected_card(_reader_error(line), _REJECTED_TEXT, _READ_PATH)
+
+    # The converter's own rewritten card (line 2, `0` placeholder) is never
+    # blamed unless the reader names it; the card at the location is.
+    assert found(4) == ("R", "sky130_fd_pr__res_generic_l1")
+    assert found(5) == ("C", "mycap")
+    assert found(6) == ("L", "myind")
+
+
+def test_rejected_card_is_none_when_the_location_is_not_trustworthy():
+    from klayout_tools.lvs_reference_parse_hint import rejected_card
+
+    text = _REJECTED_TEXT
+    assert (
+        rejected_card("Can't find a value for a R, C or L device", text, None) is None
+    )
+    assert rejected_card(_reader_error(4), None, _READ_PATH) is None
+    # a location in another file (an `.include`) is not a line of `text`
+    assert rejected_card(_reader_error(4, "/other.spice"), text, _READ_PATH) is None
+    # past the end, a comment, a directive: no card to blame
+    assert rejected_card(_reader_error(99), text, _READ_PATH) is None
+    assert rejected_card(_reader_error(3), text, _READ_PATH) is None
+    assert rejected_card(_reader_error(1), text, _READ_PATH) is None
+
+
+def test_parse_message_without_a_trustworthy_location_blames_no_model():
+    from klayout_tools.lvs_reference_parse_hint import reference_parse_message
+
+    message = reference_parse_message(
+        "ref.spice",
+        Exception(_reader_error(4, "/other.spice")),
+        form="subckt-call",
+        deck="sky130",
+        text=_REJECTED_TEXT,
+        read_path=_READ_PATH,
+    )
+    assert "its model is not covered" in message
+    assert "sky130_fd_pr__res_generic_l1" not in message
+    assert "`mycap`" not in message
 
 
 def test_uncovered_model_card_with_both_settings_names_the_class(tmp_path):
@@ -328,3 +451,50 @@ def test_uncovered_card_without_a_model_still_drops_the_settings_hint(tmp_path):
     assert "already carries" in message
     assert "is not covered" in message
     assert 'needs `reference.form: "subckt-call"`' not in message
+
+
+def _mixed_message(tmp_path, *cards):
+    import pytest
+
+    from klayout_tools.lvs import LvsError
+
+    with pytest.raises(LvsError) as exc_info:
+        _run(tmp_path, "\n".join(cards), form="subckt-call", deck="sky130")
+    return str(exc_info.value)
+
+
+REWRITTEN = "R1 a b sky130_fd_pr__res_generic_m1 W=1 L=6 m=1"
+
+
+def test_mixed_reference_blames_the_unsupported_resistor_not_the_rewritten_one(
+    tmp_path,
+):
+    # The rewritten card carries the `0` placeholder the old scan read as a
+    # bulk node, so it was listed -- and then called a covered class.
+    for cards in (
+        (REWRITTEN, "R2 a b unknown_model W=1 L=6"),
+        ("R2 a b unknown_model W=1 L=6", REWRITTEN),
+    ):
+        message = _mixed_message(tmp_path, *cards)
+        assert "model `unknown_model` is not covered" in message
+        assert "`res_generic_m1`" not in message
+        assert "sky130_fd_pr__res_generic_m1" not in message
+        assert "`unknown_model`, " not in message
+        # the covered classes it lists are still the deck's
+        assert "res_generic_m1, res_generic_m2" in message
+
+
+def test_mixed_reference_blames_the_unsupported_inductor_not_the_resistor(tmp_path):
+    message = _mixed_message(tmp_path, REWRITTEN, "L2 a b myind")
+    assert "its model is not covered" in message
+    assert "`res_generic_m1`" not in message
+    assert "sky130_fd_pr__res_generic_m1" not in message
+    assert "res_generic_m1, res_generic_m2" not in message
+
+
+def test_mixed_reference_blames_the_unsupported_capacitor_not_the_resistor(tmp_path):
+    message = _mixed_message(tmp_path, REWRITTEN, "C2 a b unknown_cap W=1u L=5u")
+    assert "model `unknown_cap` is not covered" in message
+    assert "`res_generic_m1`" not in message
+    assert "sky130_fd_pr__res_generic_m1" not in message
+    assert "sky130_fd_pr__cap_mim_m3_1" in message

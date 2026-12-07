@@ -1938,10 +1938,18 @@ deck's own resistor bindings, never configured, so a deck whose bindings are
 the class names themselves (gf180mcu, sg13g2) accepts no other spelling. When
 `options.compare_parameters` names `R` for the class, the value is
 `rsh · L / W` from the class's sheet resistance instead of the placeholder,
-the same figure `klt extract` writes for the drawn resistor. If the request
-already carries `form: "subckt-call"` and `deck` and a valueless card still
-fails to parse, the error names that card's model and says it is not covered
-by the rewrite, rather than recommending settings the request already has.
+the same figure `klt extract` writes for the drawn resistor. A bare `0` in the
+fourth slot, `R1 a b 0 sky130_fd_pr__res_generic_m1 W=1 L=6`, is the explicit
+value zero on a class with no bulk terminal (the metal resistors above, and
+sg13g2's `res_metal1`/`res_metal2`): the card is already valued and is read
+two-terminal, as written. On a class that a `.subckt` can give a bulk pin
+(`res_high_po`, every gf180mcu class) the same `0` is a grounded bulk node and
+the card is rewritten with three terminals. If the request already carries
+`form: "subckt-call"` and `deck` and a valueless card still fails to parse, the
+error names the model of the card KLayout rejected, located by the line the
+reader reports, and says it is not covered by the rewrite, rather than
+recommending settings the request already has. A card the rewrite already
+fixed is never named.
 
 A foundry-style `C` card with no value token, such as
 `C_X1 n1 n2 cap_nmos_03v3 W=50u L=50u M=2`, is read the same way (issue

@@ -143,7 +143,11 @@ from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
 from ._spice_text import fold_spice_continuations
-from .netlist_plain_r_cards import deck_plain_resistor_classes, is_r_value_token
+from .netlist_plain_r_cards import (
+    deck_plain_resistor_classes,
+    deck_two_terminal_resistor_classes,
+    is_r_value_token,
+)
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
@@ -1920,22 +1924,31 @@ def _convert_plain_r_card(
     geometry_style: str | None,
     resistor_values: dict[str, Callable[[float, float], float]],
     placeholder_value_classes: dict[str, str],
+    two_terminal_classes: frozenset[str],
 ) -> str:
     """Give a foundry-style ``R<name> n1 n2 [n3] <model> W=.. L=..`` card (no
     value token) the ``R... <value> <class> L= W=`` shape KLayout's reader
     needs, through the same value/placeholder logic as the ``X``-call route
     (issue #4670). A card with a value token, or whose model names no deck
-    resistor class, is returned unchanged."""
+    resistor class, is returned unchanged.
+
+    The bare ``0`` of ``R<name> n1 n2 0 <model>`` is a grounded bulk pin on a
+    class that has one and the explicit value zero on one that does not
+    (``two_terminal_classes``, issue #9293): the latter card is already valued
+    and stays byte-identical."""
     tokens = tokenize(line.strip())
     positional, params = split_params(tokens)
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
         return line
-    if len(positional) == 5 and is_r_value_token(positional[3]):
-        # `R<name> n1 n2 <value> <model>`: a valued card, left byte-identical
-        return line
     device_class = resistor_classes.get(positional[-1].lower())
     if device_class is None:
+        return line
+    if len(positional) == 5 and (
+        is_r_value_token(positional[3])
+        or (positional[3] == "0" and device_class.lower() in two_terminal_classes)
+    ):
+        # `R<name> n1 n2 <value> <model>`: a valued card, left byte-identical
         return line
     lookup = DeviceLookup("resistor", device_class, "l", "w")
     card, is_placeholder = _convert_geometry_card(
@@ -1999,6 +2012,7 @@ def _convert_plain_card(
     call_overrides,
     plain_resistor_classes,
     resistor_values,
+    two_terminal_classes,
 ) -> str:
     """Route one non-``X`` element card (plain ``M``/``C``/``R``) to its
     converter; any other card passes through unchanged."""
@@ -2022,6 +2036,7 @@ def _convert_plain_card(
             geometry_style,
             resistor_values,
             placeholder_value_classes,
+            two_terminal_classes,
         )
     return line
 
@@ -2101,6 +2116,7 @@ def convert_reference_netlist(
     custom_device_classes = _resolve_custom_device_classes(deck)
     model_classes = sim_model_classes(deck)
     plain_resistor_classes = deck_plain_resistor_classes(deck)
+    two_terminal_classes = deck_two_terminal_resistor_classes(deck)
     logical_lines = fold_spice_continuations(text.splitlines())
     param_scopes = _collect_param_scopes(logical_lines)
     call_overrides = _collect_call_overrides(logical_lines, param_scopes)
@@ -2157,6 +2173,7 @@ def convert_reference_netlist(
                         call_overrides,
                         plain_resistor_classes,
                         resistor_values,
+                        two_terminal_classes,
                     )
                 )
     if unknown_subckts:

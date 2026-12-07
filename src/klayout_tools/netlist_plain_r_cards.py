@@ -1,16 +1,16 @@
-"""Valueless foundry-style ``R`` cards (issue #4670): the model-name table
-the plain-card rewrite consults, and the scan naming the cards it left alone.
+"""Valueless foundry-style ``R`` cards (issue #4670): the model-name tables
+the plain-card rewrite consults.
 
 A card such as ``R_RCG NC GND_VCO GND_VCO ppolyf_u_3k W=1.0u L=5.6u`` carries
 a model name and geometry but no value token, which ``NetlistSpiceReader``
 rejects ("Can't find a value for a R, C or L device"). Under a reference
 ``form: "subckt-call"`` with a ``deck``, ``klt lvs`` rewrites it into the
 value-bearing shape (:func:`~klayout_tools.netlist_normalize._convert_plain_r_card`),
-and :func:`deck_plain_resistor_classes` decides which model tokens that
-rewrite accepts. A model the deck does not cover is left untouched, and
-:func:`unvalued_card_models` finds those cards again so the parse error can
-name them (issue #9293) instead of recommending settings the request already
-carries.
+:func:`deck_plain_resistor_classes` decides which model tokens that rewrite
+accepts, and :func:`deck_two_terminal_resistor_classes` which of those
+classes have no bulk terminal for a bare ``0`` to name (issue #9293). A model
+the deck does not cover is left untouched; the parse error then names the
+card the reader rejected (:mod:`~klayout_tools.lvs_reference_parse_hint`).
 
 Split out of :mod:`~klayout_tools.netlist_normalize` (file-size ratchet, the
 same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
@@ -19,7 +19,6 @@ same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
 from __future__ import annotations
 
 from . import _spice_number as spice_number
-from ._spice_text import fold_spice_continuations
 from .pdk_models import ModelBindingError, build_device_binding_map
 
 
@@ -32,7 +31,9 @@ def is_spice_value_token(token: str) -> bool:
 def is_r_value_token(token: str) -> bool:
     """Whether ``token`` is an ``R`` card's value (a SPICE number or a
     ``{expr}``/``'expr'`` expression) rather than a third terminal. The bare
-    ``0`` stays a node name: it is ground, a plausible bulk terminal."""
+    ``0`` stays a node name here: it is ground, a plausible bulk terminal. A
+    class with no bulk terminal (:func:`deck_two_terminal_resistor_classes`)
+    reads it as the value instead."""
     return token != "0" and is_spice_value_token(token)
 
 
@@ -93,49 +94,44 @@ def deck_plain_resistor_classes(deck: str | None) -> dict[str, str]:
     return aliases
 
 
-#: (element letter, positional-token count) -> (value index, "is a value"
-#: test) for the valueless-card shapes :func:`unvalued_card_models` scans:
-#: name + 2 terminals + model, and the 3-terminal ``R`` variant. That
-#: variant alone treats the bare ``0`` as ground rather than a value, exactly
-#: as the plain-``R`` rewrite does.
-_UNVALUED_CARD_SHAPES = {
-    ("R", 4): (3, is_spice_value_token),
-    ("R", 5): (3, is_r_value_token),
-    ("C", 4): (3, is_spice_value_token),
-}
+def deck_two_terminal_resistor_classes(deck: str | None) -> frozenset[str]:
+    """Lower-cased names of ``deck``'s resistor classes a card cannot give a
+    bulk terminal (issue #9293), so a bare ``0`` in the fourth slot of
+    ``R<name> n1 n2 0 <model>`` is the explicit value zero and not a grounded
+    bulk pin.
 
-
-def unvalued_card_models(text: str) -> dict[str, list[str]]:
-    """``{element letter: [model, ...]}`` for each valueless foundry-style
-    ``R``/``C`` card in a *converted* reference ``text``: the cards whose
-    model named no class the deck covered, so the #4670/#4729 rewrite left
-    them alone and ``NetlistSpiceReader`` then rejected them for their
-    missing value. ``klt lvs`` names them in that error (issue #9293), whose
-    own text otherwise points only at a line of a deleted temporary file.
-
-    Mirrors the reader's shape rules (:data:`_UNVALUED_CARD_SHAPES`): a
-    four-token ``R`` or ``C`` card (``<name> n1 n2 <model>``) is valueless
-    when its fourth token is not a value; a five-token ``R`` card when its
-    fourth is neither a value nor the bare ground node ``0`` (a third
-    terminal, leaving the fifth as the model). Models are listed in
-    first-seen order, once each.
+    A class has no bulk terminal when the deck does not extract it with one
+    (``bulk_to_substrate`` unset) *and* it has no curated ``.subckt`` binding
+    that could carry a bulk pin: sky130's drawn metal resistors
+    ``res_generic_m1``..``m5`` and sg13g2's ``res_metal1``/``res_metal2``,
+    which a netlist instantiates only as primitive two-terminal ``R`` cards.
+    sky130's ``res_generic_po`` and every gf180mcu class are bound to a
+    subcircuit, so for them ``0`` stays a possible bulk node. Empty without
+    ``deck``, for an unresolvable deck, or one with no curated bindings --
+    nothing is known to be two-terminal then.
     """
-    # Lazy: netlist_normalize imports this module, for the two tables above.
-    from .netlist_normalize import split_params, tokenize
+    if deck is None:
+        return frozenset()
+    from .decks import (
+        InvalidDeckOptionError,
+        UnknownExtractionDeckError,
+        get_extraction_deck,
+    )
 
-    found: dict[str, list[str]] = {}
-    for line in fold_spice_continuations(text.splitlines()):
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("*", ".")):
-            continue
-        positional, _ = split_params(tokenize(stripped))
-        shape = _UNVALUED_CARD_SHAPES.get((stripped[0].upper(), len(positional)))
-        if shape is None:
-            continue
-        value_index, is_value = shape
-        if is_value(positional[value_index]):
-            continue
-        models = found.setdefault(stripped[0].upper(), [])
-        if positional[-1] not in models:
-            models.append(positional[-1])
-    return found
+    try:
+        resolved = get_extraction_deck(deck)
+        bindings = build_device_binding_map(deck)
+    except (UnknownExtractionDeckError, InvalidDeckOptionError, ModelBindingError):
+        return frozenset()
+    bound = {
+        lookup.device_class.lower()
+        for lookup in bindings.values()
+        if lookup.kind == "resistor" and lookup.device_class
+    }
+    return frozenset(
+        name.lower()
+        for resistor in resolved.resistors
+        if not resistor.bulk_to_substrate
+        for name in (resistor.name, *(flavour.name for flavour in resistor.flavours))
+        if name.lower() not in bound
+    )
