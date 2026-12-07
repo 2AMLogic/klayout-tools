@@ -1500,8 +1500,12 @@ Lists the KLayout DRC deck files a variant ships under
 `libs.tech/klayout/drc/` (or the flat-install `tech/drc/`), and the LVS
 runsets under `libs.tech/klayout/lvs/` (or `tech/lvs/`), with the `-rd`
 globals each one consumes. `klt drc --engine klayout --pdk <variant>` runs
-exactly one DRC deck (`is_default`); the siblings (for sky130A,
-`sky130A_mr.drc`, the "maximal rules" runset) are otherwise invisible, and a
+exactly one DRC deck (`is_default`), whatever `--deck-var` a run passes; the
+siblings (for sky130A, `sky130A_mr.drc`, the "maximal rules" runset) are
+otherwise invisible — one opt-in selects one: `klt drc --deck-var feol=true`
+on sky130A runs `sky130A_mr.drc` with `beol`/`offgrid` defaulted on, and
+still leaves `is_default` on `sky130A.lydrc` (issue #9294, see
+[`drc.md`](drc.md#pinning-the-klayout-application)) — and a
 sibling passed via `--deck-file` without the globals it gates on silently
 runs zero rules (`coverage_unknown`, issue #1302).
 
