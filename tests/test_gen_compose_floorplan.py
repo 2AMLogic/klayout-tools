@@ -246,3 +246,58 @@ def test_pin_wirelength_uses_oriented_offsets_from_each_box(monkeypatch):
     nets = [[("a", 2, 3), ("b", 5, 1)]]
     assert hpwl_nm(nets, rows) == 55
     assert hpwl_nm(nets, rows, {"a": "rotate_180"}) == 43
+
+
+def test_floorplan_benchmark_scores_the_declared_orientations(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    import benchmark_macro_packing as bench
+
+    data = tmp_path / "cryochar"
+    data.mkdir()
+    pins = data / "core-pins.csv"
+    pins.write_text(
+        "net,id,pin,x_nm,y_nm\nn0,a,A0,2,3\nn0,b,B0,5,1\nn1,b,B1,9,8\nn1,c,C0,2,2\n"
+    )
+    for stem in ("carrier", "isolated-ring"):
+        (data / f"{stem}-case.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "case_id": f"oriented-{stem}",
+                    "units": "nm",
+                    "core_nm": [0, 0, 50, 50],
+                    "regions_nm": {},
+                    "clearance_nm": 1,
+                    "target": {"open_fraction_max": [4, 5], "comparison": "strict"},
+                    "footprints": {
+                        "a": {
+                            "kind": "macro",
+                            "width_nm": 30,
+                            "height_nm": 20,
+                            "orientations": ["mirror_x"],
+                        },
+                        "b": {"kind": "macro", "width_nm": 10, "height_nm": 10},
+                        "c": {
+                            "kind": "macro",
+                            "width_nm": 20,
+                            "height_nm": 10,
+                            "orientations": ["rotate_180"],
+                        },
+                    },
+                }
+            )
+        )
+        (data / f"{stem}-placement.csv").write_text(
+            "id,x_nm,y_nm,width_nm,height_nm\na,0,10,30,20\nb,40,0,10,10\nc,0,40,20,10\n"
+        )
+    monkeypatch.setattr(bench, "DATA", tmp_path)
+    rows = bench.floorplan_benchmark(seed=0, work_limit=0)["rows"]
+    case, witness = data / "carrier-case.json", data / "carrier-placement.csv"
+    cli = run(case, "--initial", witness, "--pins", pins, "--work-limit", 0)
+    unoriented = bench.hpwl_nm(bench.load_nets(pins), bench.replay(witness))
+    assert (cli["hpwl_nm"], unoriented) == (100, 136)
+    assert len(rows) == 12
+    for row in rows:
+        if row["initial"] == "witness":
+            assert row["outcome"] == "verified_geometry"
+            assert row["hpwl_nm"] == row["initial_hpwl_nm"] == cli["hpwl_nm"]
