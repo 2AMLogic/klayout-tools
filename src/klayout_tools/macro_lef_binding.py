@@ -4,39 +4,48 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from .env_provenance import repo_relative_path
 
+# LEF is a whitespace-separated token stream: statements may share a line, and
+# a keyword may be followed by its name on a later one. A comment runs to the
+# end of its line; a quoted string keeps its `#` and spaces.
+_TOKEN_RE = re.compile(rb'#[^\r\n]*|"[^"\r\n]*"|[^\s#"]+')
+
 
 def _rename_master(data: bytes, master: str, cell: str) -> bytes:
     """Replace the two master-name tokens, preserving all other input bytes."""
     # A pin may have the same name as the macro. Its END closes the pin,
     # while FOREIGN and any comments naming the original master stay intact.
-    old_name = master.encode()
-    lines = data.splitlines(keepends=True)
-    depth = 0
-    for index, line in enumerate(lines):
-        statement = line.partition(b"#")[0].rstrip()
-        words = statement.split()
-        if words == [b"MACRO", old_name]:
-            depth = 1
-        elif depth and words == [b"PIN", old_name]:
-            depth += 1
+    old_name, new_name = master.encode(), cell.encode()
+    start = depth = 0
+    previous = b""
+    for match in _TOKEN_RE.finditer(data):
+        word = match.group()
+        if word.startswith(b"#"):
             continue
-        elif depth and words == [b"END", old_name]:
-            depth -= 1
-            if depth:
-                continue
-        else:
-            continue
-        lines[index] = (
-            statement[: -len(old_name)] + cell.encode() + line[len(statement) :]
-        )
-        if depth == 0:
-            return b"".join(lines)
+        if word == old_name:
+            if depth == 0 and previous == b"MACRO":
+                start, depth = match.start(), 1
+            elif depth and previous == b"PIN":
+                depth += 1
+            elif depth and previous == b"END":
+                depth -= 1
+                if depth == 0:
+                    end = match.start()
+                    size = len(old_name)
+                    return (
+                        data[:start]
+                        + new_name
+                        + data[start + size : end]
+                        + new_name
+                        + data[end + size :]
+                    )
+        previous = word
     raise ValueError(f"could not locate MACRO {master} and its closing END {master}")
 
 

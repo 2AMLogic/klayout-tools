@@ -9,6 +9,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import place_and_route as pnr
 from klayout_tools import post_route_sta as sta
+from klayout_tools.macro_lef_binding import bind_macro_lefs
 from test_place_and_route import _setup_success_env as setup_pnr
 from test_place_and_route import _stage_script, _write_macro_lef_with_power_pins
 from test_place_and_route import _stub_openroad_success as stub_pnr
@@ -144,6 +145,93 @@ def test_instances_share_one_bound_master(tmp_path, monkeypatch):
     for binding in bindings:
         assert lines.count(f"read_lef {script.parent / binding['filename']}") == 1
     assert source.read_bytes() == LEF
+
+
+# LEF is a whitespace-separated token stream: statements may share a line and
+# a keyword may sit apart from its name. "@@" marks the two tokens naming the
+# master; every other byte, including the same-named `PIN X`, must survive.
+SPELLINGS = {
+    "pin-and-use-on-one-line": b"""MACRO @@
+  SIZE 5 BY 5 ;
+  PIN X USE POWER ;
+    PORT
+      LAYER met1 ;
+      RECT 0 0 1 1 ;
+    END
+  END X
+END @@
+""",
+    "port-end-and-pin-end-on-one-line": b"""MACRO @@
+  SIZE 5 BY 5 ;
+  PIN X
+    USE POWER ;
+    PORT
+      LAYER met1 ;
+      RECT 0 0 1 1 ;
+    END END X
+END @@
+""",
+    "whole-macro-on-one-line": (
+        b"MACRO @@ SIZE 5 BY 5 ; PIN X USE POWER ; PORT LAYER met1 ; "
+        b"RECT 0 0 1 1 ; END END X END @@ END LIBRARY\n"
+    ),
+    "keywords-apart-from-names": b"""MACRO
+\t@@
+  SIZE 5 BY 5 ;
+  PIN
+    X
+    USE POWER ;
+  END
+    X
+END
+@@
+""",
+    "comments-naming-the-master": b"""# MACRO X was exported from the vendor flow
+MACRO @@ # END X closes this macro
+  SIZE 5 BY 5 ;
+  PIN X USE POWER ; # PIN X
+  END X # END X
+END @@ # END X
+""",
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
+def test_rewrite_follows_lef_tokens_not_lines(tmp_path, spelling):
+    kdb = pytest.importorskip("klayout.db")
+    template = SPELLINGS[spelling]
+    source = tmp_path / "vendor.lef"
+    source.write_bytes(template.replace(b"@@", b"X"))
+    macros = [{"lef": str(source), "lef_master": "X", "cell_name": "Y"}]
+    bind_macro_lefs(
+        macros,
+        str(tmp_path),
+        cell_key="cell_name",
+        repo_root=None,
+        error_cls=ValueError,
+    )
+    derived = Path(macros[0]["lef"])
+    assert derived != source
+    assert source.read_bytes() == template.replace(b"@@", b"X")
+    assert derived.read_bytes() == template.replace(b"@@", b"Y")
+    # The engines read these files, so check the readers accept both.
+    for path, name in ((source, "X"), (derived, "Y")):
+        layout = kdb.Layout()
+        layout.read(str(path))
+        assert {cell.name for cell in layout.each_cell()} == {name}
+
+
+def test_unclosed_macro_is_a_request_error(tmp_path):
+    source = tmp_path / "vendor.lef"
+    source.write_bytes(b"MACRO X\n  PIN X USE POWER ;\n  END X\n")
+    with pytest.raises(ValueError, match="could not bind MACRO 'X' to 'Y'"):
+        bind_macro_lefs(
+            [{"lef": str(source), "lef_master": "X", "cell_name": "Y"}],
+            str(tmp_path),
+            cell_key="cell_name",
+            repo_root=None,
+            error_cls=ValueError,
+        )
 
 
 def test_alias_cannot_shadow_another_declared_lef_master(tmp_path):
