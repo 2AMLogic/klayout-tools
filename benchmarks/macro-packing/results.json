@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "runner_sha256": "8e495ccab178f62a7eaea23aada8a898eebea9fbddd43e489dd26013bc245aa6",
-  "verifier_sha256": "49deb624370d8c078241587afa57e10f4c198bf1d1fff29c8152d26f78d1c65d",
+  "verifier_sha256": "d54156bb57c6b33aaeb8ef77a48a5a29d1b95482b1a813f32899b6720a44ab97",
   "constraints": {
     "coordinate_frame": "absolute lower-left corners in nm",
     "order": "ascending string ID",
