@@ -64,7 +64,7 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .place_and_route_spef_macros import abstract_cell_args
+from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
 from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 
@@ -475,8 +475,7 @@ def _post_route_spef_metrics(
     engine_logs: list[dict[str, Any]] | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
     macros: list[dict[str, Any]] | None = None,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
+    pdk_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -593,28 +592,8 @@ def _post_route_spef_metrics(
     drives a net or the physical wire path to each load), only that they
     are the same net at its own lumped potential.
 
-    ``macros`` (issue #9312): a macro whose pins resolve (LEF ``PORT`` boxes or labels
-    on its GDS cell) is abstracted -- ``place_and_route_spef_macros`` has the contract.
-
-    ``pdk_variant``/``pdk_root`` (issue #9323): the PDK the caller already
-    resolved. ``_run_single_corner`` passes the install it pinned the liberty
-    and the LEFs to -- never the raw ``--pdk`` flags, whose ``None`` resolves
-    nothing here and whose default search can land on another PDK family.
-    They reach ``run_extract`` only when a macro's LEF is a pin source
-    (``abstract_cell_lef_paths`` non-empty -- the condition under which
-    ``run_extract`` builds its LEF layer-role lookup), and only for a deck
-    ``klt extract`` takes ``--pdk`` on. Given then, each ``PORT`` is probed on
-    its own declared ``LAYER`` (``lef_layer_probe_roles``, issue #2658) rather
-    than bottom-up, which on a macro whose ports sit on an upper metal over
-    its own interior wiring bound signal pins to synthesized nets in the
-    by-product deck. Withheld otherwise, because a resolved PDK is more than
-    that lookup: it also binds the deck's device models to PDK subcircuits
-    (the ``M`` cards of the same by-product deck become ``X`` cards, as ``klt
-    extract --pdk`` writes them; the SPEF and every field returned here are
-    unchanged), so a request with no macro keeps its extraction call exactly
-    as before. A FinFET deck (asap7) is refused ``--pdk`` by ``run_extract``
-    and never consults the lookup, so the PDK is withheld there rather than
-    failing the pass.
+    ``macros`` (#9312) and ``pdk_info`` (#9323, the PDK the caller resolved): a macro
+    whose pins resolve is abstracted -- ``abstract_cell_kwargs`` has the contract.
 
     The `*CONN`/`*RES` shape above was verified structurally when #961 landed and
     live later (`docs/cli/place-and-route.md`, "*CONN device-terminal pin correlation").
@@ -635,7 +614,6 @@ def _post_route_spef_metrics(
     # import): keeps `extract.py`'s own (heavier) import cost out of every
     # `place_and_route.py` import that never exercises this opt-in path.
     from .extract import ExtractError, def_net_instance_pins, run_extract
-    from .extract_finfet import is_finfet_deck_name
 
     spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")
@@ -654,18 +632,7 @@ def _post_route_spef_metrics(
     # matching `def_net_instance_pins`'s own "absence is not proof of zero" posture) for
     # a DEF with no parseable `NETS` section.
     net_instance_pins = def_net_instance_pins(def_path)
-    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, extract_deck)
-    # Issue #9323: the resolved PDK reaches `run_extract` only when a macro's
-    # LEF is a pin source (`abstract_cell_lef_paths` non-empty -- the condition
-    # under which `run_extract` builds its LEF layer-role lookup), and never on
-    # a FinFET deck, which `run_extract` refuses `--pdk` on. Anywhere else the
-    # call stays exactly as it was: a resolved PDK also binds device models, a
-    # cost that lookup does not need the request to pay.
-    pdk_kwargs = (
-        {"pdk_variant": pdk_variant, "pdk_root": pdk_root}
-        if lef_paths and not is_finfet_deck_name(extract_deck)
-        else {}
-    )
+    abstract = abstract_cell_kwargs(macros, gds_path, extract_deck, pdk_info)
     try:
         extraction = run_extract(
             gds_path,
@@ -689,9 +656,7 @@ def _post_route_spef_metrics(
             # Issue #961: real cell-instance `*CONN`/`*RES` correlation --
             # see this function's docstring, "def_net_connections" paragraph.
             def_net_connections=net_instance_pins,
-            abstract_cell_patterns=patterns,
-            abstract_cell_lef_paths=lef_paths,
-            **pdk_kwargs,
+            **abstract,
         )
     except ExtractError as exc:
         raise PlaceAndRouteError(
