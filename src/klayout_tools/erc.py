@@ -142,7 +142,10 @@ from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported fo
     _cells_region,
     _select_well_class,
     _tie_well_region,
+    _well_asserted_ties,
+    _well_assertion_coverage,
     _well_assertion_coverage_entry,
+    _well_selection_coverage,
 )
 from .evidence_canonicalize import rerun_result_for
 
@@ -333,6 +336,9 @@ from .evidence_canonicalize import rerun_result_for
 #: non-degenerate anchored tie is named in the already-shipped
 #: ``erc_coverage.checked_by_assertion`` list, beside ``tap_boxes`` ties. A
 #: spec that declares none is byte-identical. No bump.
+#: Issue #9357 adds one reporting-only ``erc_coverage`` key,
+#: ``well_selection_coverage`` (see ``_well_selection_coverage``), and makes
+#: a non-string ``ties[].net`` a spec error. No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -511,6 +517,7 @@ def _connectivity_coverage(
     well_asserted_ties: set[str] | None = None,
     undeclared_stream_layers: list[str] | None = None,
     well_assertion_coverage: list[dict[str, Any]] | None = None,
+    well_selection_coverage: list[dict[str, Any]] | None = None,
     compact: bool = False,
     excused_gates: frozenset[str] | set[str] = frozenset(),
     substrate: SubstrateOutcome | None = None,
@@ -654,7 +661,8 @@ def _connectivity_coverage(
     layout, which this function deliberately does not take) and carried
     here because it describes the same thing every other key here does:
     what this run's connectivity model actually covered. Reporting only --
-    it feeds no roll-up and moves no verdict.
+    it feeds no roll-up and moves no verdict, as does ``well_selection_coverage``
+    (issue #9357; see ``erc_well_regions._well_selection_coverage``).
     """
     degenerate = degenerate_ties or {}
     asserted = asserted_ties or set()
@@ -732,6 +740,7 @@ def _connectivity_coverage(
         "layers_in_stream_without_declaration": list(undeclared_stream_layers or []),
         # Issue #2427: reported, never graded -- see `_well_assertion_coverage`.
         "well_assertion_coverage": list(well_assertion_coverage or []),
+        "well_selection_coverage": list(well_selection_coverage or []),
     }
 
 
@@ -2577,23 +2586,13 @@ def run_erc(
     # assertion (`tap_boxes`) -- graded `checked_by_assertion`. Issue #9067
     # extends that to a tie whose net rests on one (`anchor`).
     asserted_ties = _asserted_ties(tie_layers, degenerate_ties)
-    # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
-    # region, or drawn shapes selected by literal boxes); its own
+    # Issues #2255/#2540: the well-side analogue, in its own
     # `checked_by_well_assertion` list, never folded into the tap-side one.
-    well_asserted_ties: set[str] = {
-        tie["name"]
-        for tie in tie_layers
-        if tie["well_asserted"] and tie["name"] not in degenerate_ties
-    }
-    well_assertion_coverage: list[dict[str, Any]] = sorted(
-        (
-            tie["well_assertion_entry"]
-            for tie in tie_layers
-            if tie["well_assertion_entry"] is not None
-            and tie["name"] not in degenerate_ties
-        ),
-        key=lambda entry: entry["id"],
-    )
+    well_asserted_ties = _well_asserted_ties(tie_layers, degenerate_ties)
+    well_assertion_coverage = _well_assertion_coverage(tie_layers, degenerate_ties)
+    # Issue #9357: the drawn well shapes no entry's selection claims -- the
+    # union gap the per-entry degeneracy test cannot see. Reported, never graded.
+    well_selection_coverage = _well_selection_coverage(layout, top_cell, tie_layers)
     erc_findings.sort(
         key=lambda f: (
             f["rule"],
@@ -2702,6 +2701,7 @@ def run_erc(
             deck_obj,
         ),
         well_assertion_coverage,
+        well_selection_coverage,
         compact,
         excused,
         substrate_outcome,
