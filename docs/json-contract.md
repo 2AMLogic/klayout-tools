@@ -1807,7 +1807,11 @@ stability statement, concrete precedents, and drift-detection guidance, and
     when no `--deck-var` was given. This path records **caller-passed keys
     only** and carries no `options_explicit`/`options_hash`: an external
     `.drc` file has no declared option surface klt can enumerate, so there
-    are no defaults to resolve and none are invented. See `docs/cli/drc.md`.
+    are no defaults to resolve and none are invented. The one exception is a
+    deck klt selected and defaulted on the caller's behalf, which records the
+    *effective* set: the gf180mcu family script's `variant`, and the
+    `beol`/`offgrid` values the sky130A `--deck-var feol=true` opt-in supplies
+    beside the caller's globals (issue #9294). See `docs/cli/drc.md`.
   A pinned `content_hash` can be turned back into the klayout-tools git
   tag/PyPI version that shipped it with `klt deck resolve --content-hash
   <hash>` (issue #623) — a resolve-only lookup against a generated

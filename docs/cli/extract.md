@@ -2066,13 +2066,9 @@ above reuse existing layers:
 | `sky130` | `sky130_fd_pr__model__cap_mim` | `capm.drawing` (89/44) | `met3.drawing` (70/20), unfiltered | **2.0 fF/µm²** | **0.19 fF/µm** |
 | `sky130` | `sky130_fd_pr__model__cap_mim_m4` | `capm2.drawing` (97/44) | `met4.drawing` (71/20), unfiltered | **2.0 fF/µm²** | **0.19 fF/µm** |
 
-KLayout computes `C = A * area_cap` (`area_cap_f_um2`) from the two plates'
-actual geometric overlap area and perimeter, corrected by `klt extract`
-itself (issue #512) to `C = A * area_cap + P * perim_cap`
-(`perim_cap_f_um`) once KLayout's own already-computed `A`/`P` device
-parameters are read back — so the two coefficients together *are* the
-accuracy of the extracted value — the capacitor analogue of a drawn
-resistor's sheet resistance. Both coefficients are transcribed from each
+`klt extract` reads the area `A` and perimeter `P` of the drawn plate
+overlap from KLayout and computes `C = A * area_cap_f_um2 + P * perim_cap_f_um`
+(issue #512). Both coefficients are transcribed from each
 PDK's own **simulation model** (a two-term area-plus-perimeter/fringe law
 every MiM device model publishes; a different source than the DRC rule
 tables the rest of each deck module cites, and than the official KLayout
@@ -2088,13 +2084,19 @@ routing, not a purpose-drawn cap layer the way sky130's `capm`/`capm2`
 are) — clipping the bottom conductor to the sized top-plate outline so an
 unrelated `Metal4` trace 1.06µm away from a real MiM cap is not swept in.
 
-The correction is applied to the extracted device itself (issue #521), not
-only to this command's JSON report: the `C` card in the written `.spice`
-netlist — the file `klt sim` consumes — carries the same corrected value
-`devices[].params.c_f` reports, and so does the netlist `klt lvs`'s
-inline-extraction path hands to its comparer. A deck that leaves
-`perim_cap_f_um` at its `0.0` default is unaffected in every one of those
-places.
+The extractor adds the perimeter contribution to the device itself (issue #521),
+so the written netlist consumed by `klt sim` and the inline extraction
+used by `klt lvs` carry the same capacitance as the JSON report. A deck that
+leaves `perim_cap_f_um` at its default of zero reports only the area term.
+
+For both sky130 stacks, the fixed-value SPICE `C` card and JSON
+`devices[].params.c_f` use typical-corner coefficients for the area and
+perimeter of the drawn overlap. The PDK models adjust both width and length
+before calculating area and perimeter, using `m3_dw + tol_m3` on met3 and
+`m4_dw + tol_m4` on met4. At the typical corner, each dimension shrinks by
+0.025 µm. For example,
+a drawn 2 µm × 2 µm met3 overlap extracts as 9.52 fF, while the model's
+1.975 µm × 1.975 µm effective plate gives about 9.30 fF.
 
 Two consequences worth knowing:
 
@@ -2139,10 +2141,9 @@ Two consequences worth knowing:
     — as met3/met4 now do — is not a conflict; see "Device-recognition-only
     layers" below for the reporting distinction this dual role motivated.)
 
-  In every case the *device* itself (a capacitor of the correct value
-  between two correctly-shaped plates) is recognised identically; only an
-  unwired plate's *net name/connectivity* carries the documented
-  approximation above. A layout with no MiM-cap marker anywhere extracts
+  Plate wiring determines terminal connectivity. The extractor recognises
+  the device and computes its capacitance from the same plate overlap
+  regardless of that wiring. A layout with no MiM-cap marker anywhere extracts
   bit-for-bit as it did before this feature existed — the capacitor
   extractor is never even invoked for an entry whose plate regions come out
   empty.
@@ -5441,16 +5442,32 @@ R$2 MID_A OUT_A 289.2 res_generic_po L=6U W=1U
   case-insensitively and would report a false `net.merged`. Pair it with
   `options.flatten_layout` in `klt lvs` — see
   [`klt lvs`](lvs.md) (`options.flatten_layout`).
-  A flat `--parasitics` run that would *write* such a netlist fails instead
-  (exit 1, issue #7091), naming each colliding group: ngspice folds case,
-  so the two nets would become one node and their net-derived parasitic
-  cards (`RN1_t0` / `Rn1_t0`) would be rejected as duplicate devices —
-  regardless of which nets `--parasitics-net` / `--critical-net` select.
-  Nothing is written and an existing output file (including the default
-  `<input>.spice`) is left untouched; `klt pex` reports it as
-  `extraction failed` before any simulation. `--parasitics --no-netlist`
-  still returns the report with the warning, and a device-only extraction
-  still writes its netlist with the warning. Several labels on *one* net
+- **Case-equivalent node names are refused, not written (issues #7091,
+  #9279).** Any run that would *write* a flat netlist in which two distinct
+  nets of one circuit differ only by case fails instead (exit 1), naming
+  each colliding group: ngspice folds case, so the two nets would become one
+  node — the deck would list the port twice in `.SUBCKT` and silently short
+  two nets the layout keeps separate. A `--parasitics` run (issue #7091)
+  refuses before anything is injected, regardless of which nets
+  `--parasitics-net` / `--critical-net` select, because their net-derived
+  parasitic cards (`RN1_t0` / `Rn1_t0`) would also be rejected as duplicate
+  devices. A device-only run (issue #9279) refuses before the output is
+  opened, comparing the spelling each net will have in the *finished* deck,
+  per circuit: the writer's own `$<n>` suffix for a repeated name (two
+  `Y` nets beside a drawn `y$1` collide as `Y$1` / `y$1`) and its
+  `\xHH` escapes (a literal `a|b` is written `a\x7cb`, so it does not meet
+  the merged `A,B` written `A|B`; non-ASCII labels such as `ß` and `SS` do
+  not meet either, because ngspice folds only ASCII), the ports
+  `--tie-declared-pins` adds, port aliases, and any `--safe-spice-names`
+  spellings (which can join names the default spelling keeps apart, such as
+  `A|B` and `a_b`). A deck can still be written when the writer disambiguates
+  an internal net (`vpwr` → `vpwr$1` beside a `VPWR` port) or when
+  `--hierarchical-cells` places the names in separate circuits. On refusal,
+  an existing output file, including the default `<input>.spice`, is left
+  untouched. `klt pex` reports `extraction failed` before any simulation.
+  `--no-netlist` still returns
+  the report — both `nets[]` entries and the warning — and is how to take a
+  census of such a layout without relabelling. Several labels on *one* net
   (`A|a`) are not a collision.
 
 ### Flat vs hierarchical
