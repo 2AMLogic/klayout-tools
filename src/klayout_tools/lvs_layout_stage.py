@@ -32,6 +32,7 @@ from .lvs_flatten import root_selected_circuit
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
+from .lvs_pin_interface import _subcircuit_wired_pin_names
 from .lvs_stack_normalise import (
     is_flat,
     normalise_stacks_pairs,
@@ -66,6 +67,9 @@ class _LayoutStage(NamedTuple):
     finfet_bulk_records: Any
     layout_known_limit_counts: dict[str, int]
     layout_short_nets_warnings: list[dict[str, Any]]
+    #: Issue #9246: the selected top's pin names whose net touched a
+    #: subcircuit pin before `flatten_layout`, or `None` when it does not run.
+    subcircuit_wired_pins: set[str] | None
 
 
 def _resolve_layout_stage(
@@ -256,6 +260,22 @@ def _resolve_layout_stage(
     layout_known_limit_counts = count_unsupported_asap7_instances(
         layout_netlist, layout_spec.get("top")
     )
+    # Issue #9246: the selected top's pins whose net touches a subcircuit
+    # pin, read before `flatten_layout` inlines those subcircuits and takes
+    # their pins off the top's nets -- else `pin.open` (#9194) reads a pin
+    # wired only through an abstracted cell as a cut wire. Read only when the
+    # layout will be flattened. With `options.normalize_stacks` the flatten
+    # is deferred to `_stack_normalise`, which runs once this stage has
+    # returned, so the names are read here as `layout_circuit_names` above
+    # is: nothing between here and that flatten wires a top pin to a
+    # subcircuit pin.
+    subcircuit_wired_pins = (
+        _subcircuit_wired_pin_names(
+            select_circuit(layout_netlist, layout_spec.get("top"), "layout")
+        )
+        if opts.flatten_layout
+        else None
+    )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # reference has been read, so the normalisation sees both sides' circuits
     # (`_normalise_stacks_and_flatten`, called by `run_lvs`).
@@ -281,6 +301,7 @@ def _resolve_layout_stage(
         finfet_bulk_records,
         layout_known_limit_counts,
         layout_short_nets_warnings,
+        subcircuit_wired_pins,
     )
 
 

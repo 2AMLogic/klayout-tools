@@ -321,7 +321,7 @@ from .lvs_pin_anchors import (
 from .lvs_pin_interface import (
     _abstract_cell_pin_findings,
     _declared_pin_short_mismatches,
-    _open_top_level_pin_findings,
+    _open_pin_findings,
     _strict_pin_count_check,
 )
 from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
@@ -1333,6 +1333,7 @@ def run_lvs(
         finfet_bulk_records,
         layout_known_limit_counts,
         layout_short_nets_warnings,
+        subcircuit_wired_pins,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1435,13 +1436,10 @@ def run_lvs(
     # and before the aggregation appends anything to `comparison.mismatches`
     # (the deduplication reads the comparer's own `hints.rejected` entries).
     # `"engine": "klayout"` only; `[]` after a `compare.timeout`, which the
-    # helper reads off the engine's own `status`.
-    open_pin_findings = (
-        _open_top_level_pin_findings(
-            layout_circuit, reference_circuit, comparison.status, comparison.mismatches
-        )
-        if engine == "klayout"
-        else []
+    # helper reads off the engine's own `status`. Issue #9246: a pin a layout
+    # flatten bared is spared by the names read before it.
+    open_pin_findings = _open_pin_findings(
+        engine, comparison, layout_circuit, reference_circuit, subcircuit_wired_pins
     )
     (
         status,
