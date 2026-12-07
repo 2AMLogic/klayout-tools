@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Loom Worktree Helper Script
+# loom:capability strict-builder-ownership
 # Safely creates and manages git worktrees for agent development
 #
 # Usage:
@@ -263,7 +264,10 @@ EOF
 # still possible — a claimant killed between its mkdir and its rename — so
 # acquire_worktree_lock also reclaims one by AGE, never before it is older
 # than LOOM_WORKTREE_LOCK_TIMEOUT, while a readable record naming a live
-# owner is never broken.
+# owner is never broken. That age verdict gets the same guard and re-check
+# (issue #16312): under the break guard the lock must still name nobody and
+# still be as old, so a waiter cannot remove one that another waiter broke
+# and re-took after its age read.
 #
 # Tunables (env vars, documented in show_help):
 #   LOOM_WORKTREE_LOCK_TIMEOUT       — seconds to wait (default 600 = 10min)
@@ -491,12 +495,36 @@ EOF
             local age
             age="$(_worktree_lock_age_secs "$lock")"
             if [[ "$age" -ge 0 ]] && [[ "$age" -ge "$LOOM_WORKTREE_LOCK_TIMEOUT" ]]; then
-                if [[ "$JSON_OUTPUT" != "true" ]]; then
-                    print_warning "Worktree lock with no readable owner, ${age}s old — cleaning up"
+                # That age was read a moment ago. Another waiter may have
+                # judged the same lock stale since, broken it and taken it
+                # (issue #16312), so act on the verdict only under the break
+                # guard, and only if the lock STILL names nobody AND is still
+                # this old: one taken since is fresh and records its new owner.
+                local guard="$lock.break" now_record="" now_pid="" now_age=""
+                if _worktree_lock_take_break_guard "$guard"; then
+                    now_record="$(cat "$lock/owner.json" 2>/dev/null || true)"
+                    now_pid="$(_worktree_lock_record_pid <<< "$now_record")"
+                    now_age="$(_worktree_lock_age_secs "$lock")"
+                    if ! [[ "$now_pid" =~ ^[1-9][0-9]*$ ]] \
+                        && [[ "$now_age" -ge 0 ]] \
+                        && [[ "$now_age" -ge "$LOOM_WORKTREE_LOCK_TIMEOUT" ]]; then
+                        if [[ "$JSON_OUTPUT" != "true" ]]; then
+                            print_warning "Worktree lock with no readable owner, ${age}s old — cleaning up"
+                        fi
+                        rm -rf "$lock" 2>/dev/null || true
+                        stale_retry_done=1
+                    else
+                        # The lock is somebody else's now: name them, should
+                        # this be the iteration that runs out of time.
+                        owner_pid="$now_pid"
+                    fi
+                    rm -rf "$guard" 2>/dev/null || true
+                    if [[ "$stale_retry_done" -eq 1 ]]; then
+                        continue
+                    fi
                 fi
-                rm -rf "$lock" 2>/dev/null || true
-                stale_retry_done=1
-                continue
+                # Another breaker holds the guard, or the lock changed hands:
+                # wait like any other waiter.
             fi
         fi
 
@@ -1083,6 +1111,10 @@ Usage:
   pnpm worktree <issue-number> --base <branch>          Branch off <branch> (stacked PR, #3729)
   pnpm worktree <issue-number> --sparse <paths...>      Cone-mode sparse checkout
   pnpm worktree <issue-number> --full                   Convert sparse worktree to full
+  pnpm worktree <issue-number> --require-ownership      Require native ownership for Builder setup, fresh or reused
+  pnpm worktree <issue-number> --force-claim            Send "forge check-claim --force-claim" on a fresh
+                                                        branch (never implied; #14376). A fresh Builder
+                                                        claim is refused (exit 1) when a peer holds the lease.
   pnpm worktree remove <N> [--keep-branch] [--force] [--dry-run]
                                                         Remove one managed worktree
                                                         (--dry-run: report the plan only)
@@ -1245,8 +1277,10 @@ Environment Variables:
   LOOM_PRESERVE_WORKTREE            Disable cleanup-on-merge for all worktrees
 
 Project-Specific Hooks:
-  Create .loom/hooks/post-worktree.sh to run custom setup after worktree creation.
-  This file is NOT overwritten by Loom upgrades.
+  Create .loom-project/hooks/post-worktree.sh to run custom setup after worktree
+  creation. This file is NOT overwritten by Loom upgrades. The older
+  .loom/hooks/post-worktree.sh location still works; when both exist the
+  .loom-project/ copy runs (#16396).
 
   Declaring a repo-owned file under .loom/hooks/: no manifest entry, naming
   convention, or sentinel is required. Every uninstall/reinstall path
@@ -1277,7 +1311,7 @@ Project-Specific Hooks:
       pr-*)    ;;  # \$3 is a PR number
     esac
 
-  Example hook (.loom/hooks/post-worktree.sh):
+  Example hook (.loom-project/hooks/post-worktree.sh):
     #!/bin/bash
     cd "\$1"
     pnpm install  # or: lake exe cache get, pip install -e ., etc.
@@ -1438,6 +1472,12 @@ while [[ $# -gt 0 ]]; do
         # Proceed even though another session's live issue claim-lock is
         # found below (#8553) — see the check itself for what it guards.
         --force) FORCE_CLAIM_LOCK=true; shift ;;
+        # Explicitly authorize a fresh-branch create past the forge claim
+        # probe's label/lease/branch legs (#14376). Never implied: a plain
+        # `worktree.sh N` no longer passes `--force-claim` on the caller's
+        # behalf. OPEN_PR/CLOSED/FROZEN/OPERATOR/TARGET_IS_PR still refuse.
+        --require-ownership) LOOM_BUILDER_CLAIM=1; shift ;;
+        --force-claim) FORCE_CLAIM_BYPASS=true; shift ;;
         --*)
             print_error "Unknown flag: $1"
             echo ""
@@ -1558,12 +1598,12 @@ fi
 # lives under the canonical git common dir so worktrees and the main
 # workspace agree on the lock namespace.
 #
-# Pre-cleanup runs *before* the lock so a crashed prior run's debris (which
-# would otherwise prevent us from making progress under the lock) is cleared
-# regardless of whether we ultimately acquire the lock.
-#
-# $_WT_DAEMON_BIN was resolved once, just after argument parsing (above).
-cleanup_partial_worktree_state "$ISSUE_NUMBER" || true
+# A strict Builder waits for the lock before deciding whether there is crash
+# debris. A concurrent creator can finish the checkout while we wait (#16759).
+_wt_builder_strict() { [[ "${LOOM_SWEEP_CLAIM_OWNED:-}" == "$ISSUE_NUMBER" || "${LOOM_BUILDER_CLAIM:-}" == "1" ]]; }
+if ! _wt_builder_strict; then
+    cleanup_partial_worktree_state "$ISSUE_NUMBER" || true
+fi
 
 if ! acquire_worktree_lock "$ISSUE_NUMBER"; then
     if [[ "$JSON_OUTPUT" == "true" ]]; then
@@ -1591,9 +1631,21 @@ fi
 # acquisition (or lack thereof) is current at that time.
 trap 'release_worktree_lock "$ISSUE_NUMBER" "$WORKTREE_LOCK_TOKEN"' EXIT INT TERM
 
-# Re-run cleanup under the lock so a crashed concurrent peer (one that died
-# between our pre-cleanup and our lock acquisition) is still handled.
-cleanup_partial_worktree_state "$ISSUE_NUMBER" || true
+# Resolve the same path for crash recovery and for admission below, including
+# when the caller configured an external worktree root.
+WORKTREE_REPO_ROOT="$(pwd)"
+WORKTREE_ROOT_DIR="$(loom_worktree_root "$WORKTREE_REPO_ROOT")"
+WORKTREE_PATH="$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
+
+# A live checkout's index.lock can belong to an in-progress git commit.
+# Strict reuse must leave it to its owner, including on a co-occupancy or
+# readiness refusal. Strict creation can still recover an interrupted add.
+if ! _wt_builder_strict || {
+    [[ ! -e "$WORKTREE_PATH/.loom-managed" && ! -e "$WORKTREE_PATH/.loom-unclaimed" ]] &&
+        ! git rev-parse --resolve-git-dir "$WORKTREE_PATH/.git" >/dev/null 2>&1
+}; then
+    cleanup_partial_worktree_state "$ISSUE_NUMBER" || true
+fi
 
 # Prune orphaned worktree references before any worktree operations
 # This cleans up stale references when worktree directories were deleted externally (e.g., rm -rf)
@@ -1700,17 +1752,9 @@ else
     BRANCH_NAME="feature/issue-$ISSUE_NUMBER"
 fi
 
-# Worktree path. At this point cwd is the main workspace root (the script
-# auto-navigates out of any worktree above), so REPO_ROOT is the current dir.
-# loom_worktree_root returns an absolute base; when no override is configured
-# it is "$REPO_ROOT/.loom/worktrees" — identical to the historical relative
-# ".loom/worktrees" resolved against this same cwd.
-WORKTREE_REPO_ROOT="$(pwd)"
-WORKTREE_ROOT_DIR="$(loom_worktree_root "$WORKTREE_REPO_ROOT")"
 # Ensure the base dir exists. `git worktree add` creates only the leaf, so an
 # external override root (e.g. /Volumes/Stripe/<repo>) needs its parents made.
 mkdir -p "$WORKTREE_ROOT_DIR" 2>/dev/null || true
-WORKTREE_PATH="$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
 
 # --- Lease this claim's liveness (#8193, #10204) -----------------------------
 # An in-session builder otherwise publishes no liveness record, and
@@ -1721,7 +1765,9 @@ WORKTREE_PATH="$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
 # never before a gate that can still refuse (claim-lock, co-occupancy,
 # `forge check-claim`, #8280 branch reuse, #7765/#9083 origin-branch reuse) or
 # an add that can still fail, so no nonzero exit before a real worktree exists
-# leaves a lease comment and renewer behind. `--watch-pid` is
+# leaves a lease comment and renewer behind. The one deliberate exception is a
+# strict Builder's existing-directory arm, which asks ownership BEFORE its own
+# operation (`_wt_reuse_ownership`, #16759). `--watch-pid` is
 # `${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}` (#10570: the same chain as the
 # CLAUDE.md claim recipe), NEVER `$$` (the one-shot tool-call subshell). stderr is
 # left attached: `lease ensure` prints exactly one outcome line there, and a
@@ -1731,6 +1777,165 @@ WORKTREE_PATH="$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
 # `3>&-` (#10203): fd 3 is the caller's saved stdout (`exec 3>&1`); the up-to-4h
 # renewer must not inherit it and hold a `worktree.sh N | tail` pipe open.
 _wt_lease_claim() { [[ -z "$_WT_DAEMON_BIN" ]] || "$_WT_DAEMON_BIN" lease ensure "$ISSUE_NUMBER" --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}" > /dev/null 3>&- || true; }
+
+# --- Builder admission: require NATIVE ownership (#14376) --------------------
+# A label write carries no owner, so a fresh Builder checkout is handed over only
+# on POSITIVE ownership: `lease ensure --require-ownership` must print `OWNED`.
+# `PEER_OWNED` (exit 4) is a definitive refusal; `INDETERMINATE`, an unreadable
+# answer or any failure is NOT ownership and is refused too (return 5).
+# A missing daemon or an unsupported strict argument is a separate refusal (return 6).
+# The generic standalone
+# `lease ensure` (no flag) and Doctor reuse keep their fail-open contract:
+# they never reach this function. Returns 0 only when owned.
+_wt_lease_claim_owned() {
+    [[ -n "$_WT_DAEMON_BIN" ]] || return 6
+    local _rc=0 _tok=""
+    _tok=$("$_WT_DAEMON_BIN" lease ensure "$ISSUE_NUMBER" --require-ownership --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}" 3>&-) || _rc=$?
+    # An older CLI rejects the unknown argument with usage status 2 and no
+    # stdout. A capable daemon reports INDETERMINATE on an inconclusive read.
+    [[ "$_rc" -ne 2 || -n "$_tok" ]] || return 6
+    [[ "$_rc" -ne 4 ]] || return 4
+    [[ "$_rc" -eq 0 && "$_tok" == "OWNED" ]] || return 5
+    return 0
+}
+
+# Print the refusal for a non-zero `_wt_lease_claim_owned` result and exit 1.
+_wt_ownership_refusal() {
+    local _own_rc="$1"
+    local _own_tok=PEER_OWNED
+    if [[ "$_own_rc" -eq 4 ]]; then
+        print_error "Issue #$ISSUE_NUMBER is owned by a peer (live lease held by another sweep); refusing to hand over a worktree. The peer's labels, lease and branch are untouched."
+    else
+        _own_tok=OWNERSHIP_UNVERIFIED
+        if [[ "$_own_rc" -eq 6 ]]; then
+            _own_tok=DAEMON_INCOMPATIBLE
+            print_error "Issue #$ISSUE_NUMBER: loom-daemon is missing or did not recognize lease ensure --require-ownership; refusing to hand over a worktree."
+            print_error "Update loom-daemon with .loom/scripts/cli/loom-daemon-update.sh --fetch and retry."
+        else
+            print_error "Issue #$ISSUE_NUMBER: ownership could not be positively verified (lease ensure --require-ownership did not report OWNED); refusing to hand over a worktree."
+        fi
+    fi
+    if [[ "$JSON_OUTPUT" == "true" ]]; then
+        echo '{"success": false, "error": "'"$_own_tok"'", "issueNumber": '"$ISSUE_NUMBER"'}' >&3
+    else
+        echo "$_own_tok" >&3
+    fi
+    exit 1
+}
+
+# The checkout this invocation JUST created for a refused Builder claim: it is at
+# BASE_REF with no commits and no `.loom-managed` sentinel, so removing it (and
+# its fresh branch) leaves the peer's state untouched. If git cannot remove it,
+# the handoff failed: the directory stays registered on the issue branch and the
+# marker records only that. It establishes no ownership and authorizes no
+# removal -- both Builder entry points refuse the checkout, and no cleanup path
+# (`worktree.sh remove`, `loom-clean`, the daemon's reaper) takes a marked or
+# sentinel-less directory. Only an operator frees it, per "Builder worktree
+# ownership is not ready" in defaults/docs/troubleshooting.md (#14438).
+_wt_discard_unclaimed() {
+    local _path="$1" _branch="$2" _keep_branch="${3:-}"
+    if git worktree remove --force "$_path" >/dev/null 2>&1; then
+        # A branch that existed before this invocation (local or origin reuse) is
+        # a peer's or a prior cycle's work: only the checkout is discarded.
+        [[ -n "$_keep_branch" ]] || git branch -D "$_branch" >/dev/null 2>&1 || true
+    else
+        echo "unclaimed: issue #$ISSUE_NUMBER Builder handoff failed (claim refused, checkout could not be discarded). Not an ownership record and not removal authorization; Builders refuse this checkout until an operator recovers it. See .loom/docs/troubleshooting.md, section \"Builder worktree ownership is not ready\" (#14438)." > "$_path/.loom-unclaimed" 2>/dev/null || true
+    fi
+}
+
+# Print the refusal for an existing issue checkout no Builder may be handed --
+# it lacks `.loom-managed`, or carries `.loom-unclaimed` -- and exit 1. Neither
+# fact says who owns the directory now, so it is left exactly as found; the
+# operator recovery procedure is the troubleshooting section named here, the
+# same one the native prelaunch refusal names (#14438).
+_wt_ownership_not_ready_refusal() {
+    local _why
+    if [[ -e "$WORKTREE_PATH/.loom-unclaimed" ]]; then
+        _why="carries a .loom-unclaimed marker (a refused Builder's checkout that could not be discarded)"
+    else
+        _why="has no .loom-managed sentinel (its creator may still be establishing ownership, or it is user-owned)"
+    fi
+    print_error "Builder worktree ownership is not ready: $WORKTREE_PATH $_why; refusing reuse"
+    print_error "Left in place: neither fact establishes current ownership or authorizes removal. Confirm abandonment, then recover per .loom/docs/troubleshooting.md, section \"Builder worktree ownership is not ready\" (#14438)."
+    exit 1
+}
+
+# --- Reuse admission: the same positive ownership for a REOPENED checkout ----
+# #14376 gated the two creation arms only. Both existing-directory exits used
+# to end in the fail-open `_wt_lease_claim`, AFTER `_worktree_sparse
+# reconfigure` / `_worktree_existing` had already run for whoever asked, so a
+# Builder was handed a managed checkout -- and a peer's cone or stale tree
+# changed -- on the strength of a label that carries no owner (#16759). Under
+# the predicate above this asks `_wt_lease_claim_owned` the question a fresh
+# Builder gets, and refuses the same way, before anything of the checkout's.
+# That ordering is the one exception to #10204's rule above: a reconfigure and
+# a stale-worktree reset are changes to the checkout, and neither may run for a
+# caller that turns out not to own it. OWNED has also ensured the lease
+# (published, re-attached to this session's own, or the daemon's), so the arm
+# skips its trailing fail-open call; the one an owner keeps when its
+# reconfigure then fails is its own, marking a worktree that does exist.
+# `_WT_REUSE_LEASED` says so. A non-strict caller (Doctor reuse, a standalone
+# `--sparse/--full`, no claim env) returns with it false and nothing asked.
+_wt_reuse_ownership() {
+    _WT_REUSE_LEASED=false
+    _wt_builder_strict || return 0
+    # Registration is read-only and comes first: a lease for a directory git
+    # will not treat as a worktree would be published before the Builder has a
+    # usable checkout, and the directory is left exactly as found.
+    _wt_reuse_registration_check
+    local _own_rc=0
+    _wt_lease_claim_owned || _own_rc=$?
+    [[ "$_own_rc" -eq 0 ]] || _wt_ownership_refusal "$_own_rc"
+    _WT_REUSE_LEASED=true
+    _wt_reuse_check_locks
+}
+
+# Print a strict-reuse refusal (human text, or the --json document) and exit 1.
+_wt_reuse_refusal() {
+    local _tok="$1" _msg="$2" _fix="$3"
+    print_error "$_msg"
+    print_error "$_fix"
+    if [[ "$JSON_OUTPUT" == "true" ]]; then
+        echo '{"success": false, "error": "'"$_tok"'", "issueNumber": '"$ISSUE_NUMBER"'}' >&3
+    else
+        echo "$_tok" >&3
+    fi
+    exit 1
+}
+
+# Refuse (no lease call, no change) when the existing directory is not a
+# registered git worktree. Runs from the main workspace, like `git worktree
+# prune` above; paths compare physically so a symlinked root cannot mismatch.
+_wt_reuse_registration_check() {
+    local _phys _line
+    _phys="$(cd "$WORKTREE_PATH" 2>/dev/null && pwd -P)" || _phys="$WORKTREE_PATH"
+    while IFS= read -r _line; do
+        [[ "$_line" == "worktree "* ]] || continue
+        [[ "$(cd "${_line#worktree }" 2>/dev/null && pwd -P)" == "$_phys" ]] && return 0
+    done < <(git worktree list --porcelain 2>/dev/null || true)
+    _wt_reuse_refusal WORKTREE_UNREGISTERED \
+        "Builder reuse refused: $WORKTREE_PATH is not a registered git worktree of this repository; no lease was taken." \
+        "The directory was left in place. Confirm it is abandoned, then recover per .loom/docs/troubleshooting.md, section \"Builder worktree ownership is not ready\" (#14438)."
+}
+
+# A Builder lease does not exclude Git writers. Even a lock that looks
+# abandoned can change hands between inspection and unlink. On strict reuse
+# leave Git's locks in place; crash cleanup is for an interrupted add.
+_wt_reuse_check_locks() {
+    local _admin _lock
+    if ! _admin="$(git -C "$WORKTREE_PATH" rev-parse --absolute-git-dir 2>/dev/null)" || [[ ! -x "$_admin" ]]; then
+        _wt_reuse_refusal WORKTREE_LOCK_UNRECOVERED \
+            "Builder reuse refused: cannot inspect Git locks for $WORKTREE_PATH." \
+            "Check that Git can access the worktree's administrative directory, then retry."
+    fi
+    for _lock in "$_admin/index.lock" "$_admin/HEAD.lock" "$_admin/gitdir.lock"; do
+        if [[ -e "$_lock" || -L "$_lock" ]]; then
+            _wt_reuse_refusal WORKTREE_LOCK_HELD \
+                "Builder reuse refused: found Git lock $_lock." \
+                "Let the running Git operation finish and retry. If the lock persists, stop Git writers for this checkout and clear the abandoned lock before retrying."
+        fi
+    done
+}
 
 # --- Issue claim-lock cross-check (#8553) ------------------------------------
 # Reads (never acquires) the daemon's per-issue sweep-claim lock before every
@@ -1742,16 +1947,26 @@ _wt_lease_claim() { [[ -z "$_WT_DAEMON_BIN" ]] || "$_WT_DAEMON_BIN" lease ensure
 
 # Check if worktree already exists
 if [[ -d "$WORKTREE_PATH" ]]; then
+    # A competing fresh creator can have materialized the directory without
+    # establishing ownership yet. Never back-fill its sentinel or hand that
+    # partial/refused checkout to a Builder through the existing-dir arm.
+    if _wt_builder_strict; then
+        if [[ ! -f "$WORKTREE_PATH/.loom-managed" || -e "$WORKTREE_PATH/.loom-unclaimed" ]]; then
+            _wt_ownership_not_ready_refusal
+        fi
+    fi
     # If caller passed --sparse / --full, apply the mode to the existing
     # worktree and exit. This is the idempotent path: same cone is a no-op,
     # different cone replaces the cone, --full disables sparse-checkout. The
     # registration check, the #3548 sentinel back-fill and the final lines /
     # JSON document are all `loom-daemon worktree-sparse --arm reconfigure`
     # (#8195 slice 10); a refusal or failure exits non-zero, which `set -e`
-    # propagates with its code intact.
+    # propagates with its code intact. A strict Builder's ownership is settled
+    # first (#16759): a refusal leaves the cone exactly as the owner left it.
     if [[ "$SPARSE_MODE" == "true" || "$FULL_MODE" == "true" ]]; then
+        _wt_reuse_ownership
         _worktree_sparse reconfigure "$WORKTREE_PATH" >&3
-        _wt_lease_claim; exit 0
+        [[ "$_WT_REUSE_LEASED" == "true" ]] || _wt_lease_claim; exit 0
     fi
 
     print_warning "Worktree already exists at: $WORKTREE_PATH"
@@ -1773,17 +1988,29 @@ if [[ -d "$WORKTREE_PATH" ]]; then
     # read failure, a timeout, or a daemon predating the subcommand (clap exit
     # 2) all fail OPEN, as #8553's check-issue call above does. The `.git`
     # probe keeps `git status` from walking up into the parent checkout.
+    # Suppress its optional index refresh while ownership is still unknown.
     # shellcheck disable=SC2086  # $_ljson is intentionally unquoted: omits the flag when empty
-    # requires-daemon: lease optional   kicad-tools#5783 fails open on a daemon predating `lease co-occupancy`
-    [[ -z "${_WT_DAEMON_BIN:-}" || ! -e "$WORKTREE_PATH/.git" || -z "$(git -C "$WORKTREE_PATH" status --porcelain 2>/dev/null)" ]] || { _ljson=""; _lrc=0; [[ "$JSON_OUTPUT" == "true" ]] && _ljson="--json"; "$_WT_DAEMON_BIN" lease co-occupancy "$ISSUE_NUMBER" --repo "$WORKTREE_REPO_ROOT" $_ljson >&3 || _lrc=$?; [[ "$_lrc" -eq 1 ]] && exit 1; }
+    # requires-daemon: lease optional   Generic reuse works without this probe; a Builder's reuse separately takes the strict ownership result just below.
+    [[ -z "${_WT_DAEMON_BIN:-}" || ! -e "$WORKTREE_PATH/.git" || -z "$(git --no-optional-locks -C "$WORKTREE_PATH" status --porcelain 2>/dev/null)" ]] || { _ljson=""; _lrc=0; [[ "$JSON_OUTPUT" == "true" ]] && _ljson="--json"; "$_WT_DAEMON_BIN" lease co-occupancy "$ISSUE_NUMBER" --repo "$WORKTREE_REPO_ROOT" $_ljson >&3 || _lrc=$?; [[ "$_lrc" -eq 1 ]] && exit 1; }
+    # #16759: a strict Builder's ownership BEFORE `_worktree_existing`, which
+    # may reset a stale tree and back-fill the sentinel. It follows the
+    # co-occupancy probe, a gate that still refuses without any lease (#10204).
+    _wt_reuse_ownership
     _worktree_existing || exit 1
     # #9111: under --json the port is --quiet, so the success document for the
     # preserve and both stale-reset outcomes is emitted here — the same key set
     # as the --sparse/--full fast path (sparse.rs JSON_TEMPLATE), which already
     # exited, so $SPARSE_MODE/$CONE_JSON are their not-sparse defaults.
     [[ "$JSON_OUTPUT" != "true" ]] || echo '{"success": true, "worktreePath": "'"$(cd "$WORKTREE_PATH" && pwd)"'", "branchName": "'"$BRANCH_NAME"'", "issueNumber": '"$ISSUE_NUMBER"', "sparse": '"$SPARSE_MODE"', "cone": '"$CONE_JSON"'}' >&3
-    _wt_lease_claim; exit 0
+    [[ "$_WT_REUSE_LEASED" == "true" ]] || _wt_lease_claim; exit 0
 fi
+
+# Set only on the fresh-branch Builder-claim arm below (#14376): origin/local branch
+# reuse (a Doctor continuing a PR) and standalone operations keep the fail-open lease.
+_WT_FRESH_BUILDER_CLAIM=false
+# Pre-existing LOCAL branch reused for a NEW checkout: strict admission still
+# applies to a Builder claim (#14376), but a refusal keeps the branch.
+_WT_PREEXISTING_BRANCH=false
 
 # Check if branch already exists
 if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
@@ -1797,6 +2024,8 @@ if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
     # loom-daemon/src/worktree_cli/branch_reuse.rs.
     _worktree_branch_reuse
 
+    _WT_PREEXISTING_BRANCH=true
+    ! _wt_builder_strict || _WT_FRESH_BUILDER_CLAIM=true
     CREATE_ARGS=("$WORKTREE_PATH" "$BRANCH_NAME")
 else
     # No local branch by this name. Before falling back to a fresh branch off
@@ -1825,6 +2054,9 @@ else
                 print_warning "origin/$BRANCH_NAME has diverged from $BASE_DISPLAY (does not contain all of its history) - tracking origin/$BRANCH_NAME as-is"
             fi
         fi
+        # The LOCAL branch is created by this invocation (origin's is untouched
+        # by a refusal), so a refusal may drop it with the checkout.
+        ! _wt_builder_strict || _WT_FRESH_BUILDER_CLAIM=true
         CREATE_ARGS=("$WORKTREE_PATH" "-b" "$BRANCH_NAME" "origin/$BRANCH_NAME")
     else
         # --- Pre-creation claim probe (#9453 Phase 1; fresh-branch only, #9828) ---
@@ -1833,16 +2065,51 @@ else
         # (#9828) -- so OPEN_PR there is expected, and the reuse resolver already
         # refuses to shadow a real PR. Here we would branch fresh off BASE_REF, so
         # an open linked PR (e.g. on another branch name) means a duplicate build.
-        # --force-claim: the caller has already claimed (builder.md), so its own
-        # `loom:building`/lease are expected; OPEN_PR, TARGET_IS_PR (#9929, the
-        # number is a PR), CLOSED (#11863, nothing left to build) and FROZEN
-        # (#11743, `loom:frozen`) are the legs it never overrides. Only exit 0
+        # The caller has already written its claim label (builder.md), so that label
+        # is expected -- but it carries no owner (#14376), so `--force-claim` is no
+        # longer passed on the caller's behalf (it also skipped the lease leg, i.e.
+        # a peer's fresh lease). A dispatcher-owned claim (LOOM_SWEEP_CLAIM_OWNED
+        # names this issue) is admitted by the daemon itself; an attended Builder
+        # passes `--attended-claim` (the label is expected, but any fresh lease
+        # is a blocker without dispatcher ownership). `--force-claim` is only
+        # sent when the caller asked for it explicitly. OPEN_PR, TARGET_IS_PR
+        # (#9929, the number is a PR), CLOSED (#11863, nothing left to build),
+        # FROZEN (#11743) and OPERATOR are never overridden. Only exit 0
         # (blocked; reason token to >&3, explanation to stderr) refuses; a read failure, an old daemon, or any other code fails
         # OPEN, like the #8553/#5783 guards. A refused caller adopts the existing
-        # PR (create-pr.sh) or stands down -- never a suffix branch.
+        # PR (create-pr.sh) or stands down -- never a suffix branch. Ownership
+        # itself is arbitrated after creation by `lease ensure --require-ownership`
+        # (`_wt_lease_claim_owned`), which closes the window after this probe.
+        _wt_claim_flags=()
+        if [[ "${FORCE_CLAIM_BYPASS:-}" == "true" ]]; then
+            _wt_claim_flags=(--force-claim)
+        elif [[ "${LOOM_SWEEP_CLAIM_OWNED:-}" != "$ISSUE_NUMBER" ]]; then
+            _wt_claim_flags=(--attended-claim)
+        fi
+        # Strict native ownership (#14376) applies to a Builder claim only: a
+        # dispatcher-owned claim (LOOM_SWEEP_CLAIM_OWNED names this issue) or an
+        # attended Builder that passed --require-ownership (builder.md).
+        # A standalone/operator `worktree.sh N` (no agent session, no daemon, a
+        # hermetic fixture) keeps the fail-open `_wt_lease_claim` contract.
+        if [[ "${LOOM_SWEEP_CLAIM_OWNED:-}" == "$ISSUE_NUMBER" || "${LOOM_BUILDER_CLAIM:-}" == "1" ]]; then
+            _WT_FRESH_BUILDER_CLAIM=true
+        fi
         # requires-daemon: forge optional   #9453 — `forge check-claim` at worktree creation; without it (absent or pre-#9453 binary) no pre-create OPEN_PR gate is performed and creation proceeds as before
         # shellcheck disable=SC2015  # the trailing `|| true` IS the fail-open path: only exit 0 (blocked) refuses
-        [[ -n "$_WT_DAEMON_BIN" ]] && "$_WT_DAEMON_BIN" forge check-claim "$ISSUE_NUMBER" --force-claim >&3 && exit 1 || true
+        _cc_rc=1
+        if [[ -n "$_WT_DAEMON_BIN" ]]; then
+            _cc_rc=0
+            "$_WT_DAEMON_BIN" forge check-claim "$ISSUE_NUMBER" ${_wt_claim_flags[@]+"${_wt_claim_flags[@]}"} >&3 || _cc_rc=$?
+            [[ "$_cc_rc" -ne 0 ]] || exit 1
+        fi
+        # Exit 3 = the probe declined (Gitea: legs 1-3 are GitHub-only). A strict
+        # Builder claim must not allocate a branch and checkout while a peer lease
+        # is already visible, so read ownership BEFORE `git worktree add` (#14376).
+        if [[ "$_cc_rc" -eq 3 && "$_WT_FRESH_BUILDER_CLAIM" == "true" ]]; then
+            _pre_rc=0
+            _wt_lease_claim_owned || _pre_rc=$?
+            [[ "$_pre_rc" -eq 0 ]] || _wt_ownership_refusal "$_pre_rc"
+        fi
         # Create new branch from the base ref (origin/$DEFAULT_BRANCH by default, or
         # the --base override for a stacked child — #3729).
         [[ "$JSON_OUTPUT" == "true" ]] || print_info "Creating new branch from $BASE_DISPLAY"
@@ -1966,8 +2233,24 @@ if _try_worktree_add; then
     # for other issues (issue #6014). release_worktree_lock clears
     # WORKTREE_LOCK_TOKEN itself, which makes the EXIT trap's later call a no-op.
     release_worktree_lock "$ISSUE_NUMBER" "$WORKTREE_LOCK_TOKEN"
-    # The worktree now exists, so every refusal gate is behind us (#10204).
-    _wt_lease_claim
+    # The worktree now exists, so every refusal gate is behind us (#10204) --
+    # except, for a fresh Builder claim, ownership itself (#14376): a peer may
+    # have published its lease after the probe above. Refuse BEFORE the sentinel,
+    # project hooks and the ready output, and discard the checkout we just made.
+    if [[ "$_WT_FRESH_BUILDER_CLAIM" == "true" ]]; then
+        _own_rc=0
+        _wt_lease_claim_owned || _own_rc=$?
+        if [[ "$_own_rc" -ne 0 ]]; then
+            if [[ "$_WT_PREEXISTING_BRANCH" == "true" ]]; then
+                _wt_discard_unclaimed "$WORKTREE_PATH" "$BRANCH_NAME" keep-branch
+            else
+                _wt_discard_unclaimed "$WORKTREE_PATH" "$BRANCH_NAME"
+            fi
+            _wt_ownership_refusal "$_own_rc"
+        fi
+    else
+        _wt_lease_claim
+    fi
 
     # Get absolute path to worktree
     ABS_WORKTREE_PATH=$(cd "$WORKTREE_PATH" && pwd)
@@ -2131,10 +2414,22 @@ if _try_worktree_add; then
 
     # Run project-specific post-worktree hook if it exists
     # This allows projects to add custom setup steps (e.g., pnpm install, lake exe cache get)
-    # The hook is stored in .loom/hooks/ which is NOT overwritten by Loom upgrades
+    # The hook lives in the consumer-owned .loom-project/hooks/ (#16396), a
+    # directory a linked install never replaces. The legacy .loom/hooks/ path
+    # is honoured second, so a repo that has not moved its hook yet keeps
+    # working; when both exist the .loom-project/ copy wins and the other is
+    # named, so a stray legacy copy can never take effect unannounced.
     # Note: MAIN_WORKSPACE_DIR is already set by the submodule section above
-    POST_WORKTREE_HOOK="$MAIN_WORKSPACE_DIR/.loom/hooks/post-worktree.sh"
-    if [[ -x "$POST_WORKTREE_HOOK" ]]; then
+    POST_WORKTREE_HOOK=""
+    if [[ -x "$MAIN_WORKSPACE_DIR/.loom-project/hooks/post-worktree.sh" ]]; then
+        POST_WORKTREE_HOOK="$MAIN_WORKSPACE_DIR/.loom-project/hooks/post-worktree.sh"
+        if [[ -e "$MAIN_WORKSPACE_DIR/.loom/hooks/post-worktree.sh" ]]; then
+            print_warning "Both .loom-project/hooks/post-worktree.sh and .loom/hooks/post-worktree.sh exist; running the .loom-project/ copy. Remove the .loom/hooks/ copy once you have confirmed which one is right."
+        fi
+    elif [[ -x "$MAIN_WORKSPACE_DIR/.loom/hooks/post-worktree.sh" ]]; then
+        POST_WORKTREE_HOOK="$MAIN_WORKSPACE_DIR/.loom/hooks/post-worktree.sh"
+    fi
+    if [[ -n "$POST_WORKTREE_HOOK" ]]; then
         if [[ "$JSON_OUTPUT" != "true" ]]; then
             print_info "Running project-specific post-worktree hook..."
         fi

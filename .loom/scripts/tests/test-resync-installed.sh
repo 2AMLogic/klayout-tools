@@ -168,6 +168,7 @@ make_fixture() {
              "$repo/.loom/bin" "$repo/.claude/commands/loom" \
              "$repo/.github"
     git -C "$repo" init -q
+    printf '%s\n' hooks/guard.sh roles/builder.md roles/_symlink-target.md roles/symlinked-role.md > "$repo/defaults/.loom-hook-role-files"
 
     printf 'A\n' > "$repo/defaults/hooks/guard.sh"
     printf 'S\n' > "$repo/defaults/scripts/foo.sh"
@@ -479,11 +480,16 @@ else
 fi
 
 # --- (j) local-only custom role survives -------------------------------------
-echo "Test group 8: local-only custom role is never touched"
-if [[ "$(cat "$REPO/.loom/roles/custom-role.md")" == "CUSTOM-ROLE" ]]; then
-    pass "(j) local-only custom-role.md left untouched"
+# #16396: a local-only role is still never MODIFIED, but it is no longer left
+# in the Loom-managed `.loom/roles/` -- resync moves it, intact, to the
+# consumer-owned `.loom-project/roles/`, which the role resolvers read first
+# and which a linked install never replaces.
+echo "Test group 8: local-only custom role is moved intact, never modified"
+if [[ "$(cat "$REPO/.loom-project/roles/custom-role.md" 2>/dev/null)" == "CUSTOM-ROLE" ]] \
+    && [[ ! -e "$REPO/.loom/roles/custom-role.md" ]]; then
+    pass "(j) local-only custom-role.md moved to .loom-project/roles/ byte-for-byte"
 else
-    fail "(j) local-only custom-role.md was modified/removed"
+    fail "(j) local-only custom-role.md was modified or lost (legacy=$(cat "$REPO/.loom/roles/custom-role.md" 2>/dev/null) new=$(cat "$REPO/.loom-project/roles/custom-role.md" 2>/dev/null))"
 fi
 
 # --- (k) resync-ignore pins a new-surface file -------------------------------

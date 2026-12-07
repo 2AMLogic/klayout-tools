@@ -1,10 +1,6 @@
 # Sweep
 
-Process an explicit list of issues — **or an explicit/NL-described set of open PRs** — through the appropriate lifecycle from the current Claude session, no external daemon required. Runs sequentially by default, or in **parallel waves** of up to `N` builders when `--builders-per-wave N` is supplied (issue-set modes only). Supports `--dry-run` to preview the candidate plan without mutating anything.
-
-> **Scope.** This skill accepts either an explicit list of issue numbers, a natural-language description of which issues to process, **or an explicit/NL-described list of open PRs** (Mode C, the "back half" of the lifecycle: Judge → Doctor → Merge per PR's current label). Runs the appropriate lifecycle in waves. Supports `--dry-run` to preview the plan without mutations. Other knobs sketched in #3298 are **deliberately deferred** — see "Limitations" below.
->
-> If you need multi-account autonomous dispatch across many issues, use `/loom:loom` (it drives the `loom-daemon`). `/loom:sweep` is itself the single-issue lifecycle, and also covers the in-between case: "I have these N issues (or PRs), run them in this session, without spinning up a daemon."
+Run the lifecycle for the requested issues or open PRs. Accept issue numbers or a natural-language selection, and use Mode C for PR sets. Only Builders in issue-set modes can run in parallel. `--dry-run` previews the plan. An operator-directed session can use `--no-daemon`; `/loom:loom` operates an existing daemon.
 
 ## ⚠️ `--body @path` Does NOT Expand — It Posts the Literal String
 
@@ -16,41 +12,24 @@ api -f body=@path`) posts the literal string `@path`, not the file's contents.
 
 ## How to use this skill (progressive disclosure)
 
-This file is a **dispatcher**. It carries only what every `/loom:sweep`
-invocation needs: the scope note above, the reference-file map below, the
-hard Constraints, and the pointer list. **Every procedure — argument parsing,
-backend detection, the dry-run gate, both wave lifecycles, the summary
-vocabulary — lives in a sibling `sweep-*.md` file in this same directory.**
-Read the files the run actually reaches, and only those.
-
-**Structure rules (do not violate when editing):**
-
-- **One level deep, always.** A `sweep-*.md` file never requires opening a
-  *third* file to follow its own procedure. Cross-references between siblings
-  are pointers into files this dispatcher has already told you to load, not a
-  chain.
-- **Nothing was dropped in the split (#7726).** Every sibling's body is
-  verbatim from the pre-split `sweep.md`. If a rule seems to be missing, it is
-  in another sibling — not deleted. Find it before re-deriving it.
-- **New sweep detail goes into the sibling that owns that phase**, not back
-  into this dispatcher.
+Read the references reached by this invocation. Keep details with the phase that owns them. The Claude worker launch and wait procedure is conditional on a daemon-owned Builder or Doctor phase; use the bounded extract in `sweep-execution-model.md` for that procedure.
 
 ### Reference file map
 
-| File | Lines | Load when |
-|------|-------|-----------|
-| [`sweep-arguments.md`](sweep-arguments.md) | ~377 | **Always, first.** Mode A / Mode B / Mode C classification, the `all` build-everything sentinel, every flag (`--builders-per-wave`, `--dry-run`, `--prs`, `--no-daemon`, `--yes`, `--claim-owned`, `--depends-on`, `--auto-stack`), edge cases, and validation rules. |
-| [`sweep-examples.md`](sweep-examples.md) | ~155 | Optional. Worked invocation examples per mode. Never required to execute a run. |
-| [`sweep-execution-model.md`](sweep-execution-model.md) | ~462 | **Always, before dispatching any subagent.** The three CRITICAL dispatch invariants, model selection + escalation ladder, credit/spend-limit fallbacks, the Doctor-cycle cap, experiment mode, the `gh-cached` wrapper. |
-| [`sweep-backend-detection.md`](sweep-backend-detection.md) | ~493 | **Always, at sweep start.** Step 0a (stable run id), Step 0b (peer-`/loom:sweep` detection), and Stage -1 (daemon-vs-subagent decision tree, the three probes, auto wave-size resolution, the daemon-dispatch path, smoke tests). |
-| [`sweep-scheduling-signals.md`](sweep-scheduling-signals.md) | ~161 | Before the confirmation gate / first wave. Overlap-aware wave partitioning (#4161), the capability-aware lane (#6893 — **also needed in Mode C**, C0 references it), and the operator-gate advisory scan (#5137/#6391). |
-| [`sweep-dry-run.md`](sweep-dry-run.md) | ~197 | `--dry-run` is present (any mode). The gate prints the plan and EXITs, so nothing after it is reached on that run. |
-| [`sweep-mode-c-lifecycle.md`](sweep-mode-c-lifecycle.md) | ~183 | **Mode C only.** C0 pre-flight → C1 per-PR routing → C2 merge → C3 advance, plus the Mode C summary format. |
-| [`sweep-wave-lifecycle.md`](sweep-wave-lifecycle.md) | ~662 | **Modes A and B only** (including the `all` sentinel). Baseline snapshot, checkpoint resume, steps 1-8b (pre-flight, Curator, approval gate, Builder, stacking, Judge, Doctor, Merge, wave boundary). |
-| [`sweep-doctor-glm-escalation.md`](sweep-doctor-glm-escalation.md) | ~60 | Only when a GLM tap can serve Doctor (#11359): bounded GLM rejections, then the Claude ladder. |
-| [`sweep-summary-output.md`](sweep-summary-output.md) | ~81 | Step 8b / C3 (#8110). Summary table format, the `merged`/`blocked`/`skipped`/`rate-limited`/`completed externally` outcome vocabulary, and the transcript-archival completion hook. |
-| [`sweep-run-hygiene.md`](sweep-run-hygiene.md) | ~199 | Stop conditions; the six advisory **pre-wave** checks (host sleep, main freshness, quarantine stashes, stale/undocumented `loom:blocked`, silent PR queues, missing hold/state labels); the sweep-child working-set contract; peer-sweep / legacy-daemon / role-runner coexistence. |
-| [`sweep-reference.md`](sweep-reference.md) | ~171 | Look-up only: the Limitations (deferred vs. implemented) status table, and the daemon event-bus wire contract — **required whenever the in-process `loom-daemon` is running**, since the sweep child must publish phase events onto its bus. |
+| File | Load when |
+|------|-----------|
+| [`sweep-arguments.md`](sweep-arguments.md) | **Always, first.** Mode A / Mode B / Mode C classification, the `all` build-everything sentinel, every flag (`--builders-per-wave`, `--dry-run`, `--prs`, `--no-daemon`, `--yes`, `--claim-owned`, `--depends-on`, `--auto-stack`), edge cases, and validation rules. |
+| [`sweep-examples.md`](sweep-examples.md) | Optional. Worked invocation examples per mode. Never required to execute a run. |
+| [`sweep-execution-model.md`](sweep-execution-model.md) | **Always, before dispatching any subagent.** The three CRITICAL dispatch invariants, model selection + escalation ladder, credit/spend-limit fallbacks, the Doctor-cycle cap, experiment mode, the `gh-cached` wrapper. |
+| [`sweep-backend-detection.md`](sweep-backend-detection.md) | **Always, at sweep start.** Step 0a (stable run id), Step 0b (peer-`/loom:sweep` detection), and Stage -1 (daemon-vs-subagent decision tree, the three probes, auto wave-size resolution, the daemon-dispatch path, smoke tests). |
+| [`sweep-scheduling-signals.md`](sweep-scheduling-signals.md) | Before the confirmation gate / first wave. Overlap-aware wave partitioning (#4161), the capability-aware lane (#6893 — **also needed in Mode C**, C0 references it), and the operator-gate advisory scan (#5137/#6391). |
+| [`sweep-dry-run.md`](sweep-dry-run.md) | `--dry-run` is present (any mode). The gate prints the plan and EXITs, so nothing after it is reached on that run. |
+| [`sweep-mode-c-lifecycle.md`](sweep-mode-c-lifecycle.md) | **Mode C only.** C0 pre-flight → C1 per-PR routing → C2 merge → C3 advance, plus the Mode C summary format. |
+| [`sweep-wave-lifecycle.md`](sweep-wave-lifecycle.md) | **Modes A and B only** (including the `all` sentinel). Baseline snapshot, checkpoint resume, steps 1-8b (pre-flight, Curator, approval gate, Builder, stacking, Judge, Doctor, Merge, wave boundary). |
+| [`sweep-doctor-glm-escalation.md`](sweep-doctor-glm-escalation.md) | Only when a GLM tap can serve Doctor (#11359): bounded GLM rejections, then the Claude ladder. |
+| [`sweep-summary-output.md`](sweep-summary-output.md) | Step 8b / C3 (#8110). Summary table format, the `merged`/`blocked`/`skipped`/`rate-limited`/`completed externally` outcome vocabulary, and the transcript-archival completion hook. |
+| [`sweep-run-hygiene.md`](sweep-run-hygiene.md) | Stop conditions; the six advisory **pre-wave** checks (host sleep, main freshness, quarantine stashes, stale/undocumented `loom:blocked`, silent PR queues, missing hold/state labels); the sweep-child working-set contract; peer-sweep / legacy-daemon / role-runner coexistence. |
+| [`sweep-reference.md`](sweep-reference.md) | Look-up only: the Limitations (deferred vs. implemented) status table, and the daemon event-bus wire contract — **required whenever the in-process `loom-daemon` is running**, since the sweep child must publish phase events onto its bus. |
 
 `sweep-mode-c-lifecycle.md` and `sweep-wave-lifecycle.md` are **mutually
 exclusive per run** — a run is either issue-set (Modes A/B) or PR-set (Mode C),
@@ -70,24 +49,11 @@ over from here.
    Mode C / the `all` sentinel, strip and store the flags, run the validation
    rules. Mode B/C candidate resolution (and its GraphQL→REST fallback) is
    here too.
-2. **`sweep-backend-detection.md`** — Step 0a, Step 0b, then Stage -1.
-   - `DECIDE = use_daemon` → dispatch each candidate via
-     `mcp__loom__dispatch_sweep` and **exit**; only
-     `sweep-run-hygiene.md`'s pre-dispatch advisory checks and
-     `sweep-summary-output.md`'s archival hook also apply on that path.
-   - `DECIDE = use_subagent` → continue below.
-3. **`sweep-execution-model.md`** — read before dispatching any subagent
-   (dispatch invariants, model resolution, Doctor-cycle cap).
-4. **`sweep-run-hygiene.md`** — the six advisory pre-wave checks, run before
-   the first wave (or before the first `mcp__loom__dispatch_sweep` call on the
-   daemon path). Advisory only: never block on them.
-5. **`sweep-scheduling-signals.md`** — overlap partitioning + operator-gate
-   advisory annotations feeding the confirmation gate; the capability lane.
-6. **`sweep-dry-run.md`** — only if `--dry-run`. Prints the plan and EXITs.
-7. **The lifecycle for the resolved mode** —
-   `sweep-wave-lifecycle.md` (Modes A/B) **or**
-   `sweep-mode-c-lifecycle.md` (Mode C).
-8. **`sweep-summary-output.md`** — transcript archival, then the summary table.
+2. **`sweep-backend-detection.md`** — establish the run identity and check peers (Steps 0a/0b), then resolve the backend and wave size. A backend decision alone never dispatches work.
+3. **When `--dry-run` is present, load `sweep-dry-run.md` and the applicable read-only wave partition, overlap and operator-gate procedures from `sweep-scheduling-signals.md`, print the plan and exit.** This holds even when the resolved mechanism is the daemon and even with `--yes`. Do not send a dispatch, launch a Task, claim an item or advance the lifecycle. Clean up this run’s own local registry entry on exit.
+4. **On an executing daemon path**, run the pre-dispatch advisories in `sweep-run-hygiene.md`, confirm when required, then follow the daemon dispatch and run-registry cleanup in `sweep-backend-detection.md`. Archive the transcript per `sweep-summary-output.md`. Exit after those handoffs.
+5. **On an executing in-session path**, load `sweep-execution-model.md` before role dispatch, `sweep-run-hygiene.md` for pre-wave checks and `sweep-scheduling-signals.md` for the applicable planning and confirmation gates.
+6. Run **`sweep-wave-lifecycle.md`** for Modes A/B or **`sweep-mode-c-lifecycle.md`** for Mode C. Finish with `sweep-summary-output.md` for transcript archival and the summary table.
 
 `sweep-reference.md` is loaded on demand: whenever the daemon is reachable (the
 event-bus publish contract) or whenever you need the deferred-feature status
@@ -116,7 +82,7 @@ the siblings below. Resolve a citation here, in one hop:
 
 ## Constraints
 
-- **Wave model, one level deep.** When `--builders-per-wave > 1` (Modes A/B only), dispatch `loom-builder` / `loom-judge` / `loom-doctor` subagents **directly from this orchestrator session** in a single tool-call block. In Mode C, dispatch `loom-judge` and `loom-doctor` as **single subagent Tasks** per PR (size-1 waves). **Never invoke `/loom:sweep`, `/loom:judge`, or `/loom:doctor` as a subagent from `/loom:sweep`** — that is the two-levels-deep pattern that triggers the #3289 stall. See "CRITICAL: One level deep" in the Execution Model.
+- **Wave model, one level deep.** When `--builders-per-wave > 1` (Modes A/B only), dispatch parallel Builders directly from this orchestrator. Dispatch each Judge or Doctor separately when its PR reaches that phase. In Mode C, dispatch `loom-judge` and `loom-doctor` as **single subagent Tasks** per PR (size-1 waves). **Never invoke `/loom:sweep`, `/loom:judge`, or `/loom:doctor` as a subagent from `/loom:sweep`** — that is the two-levels-deep pattern that triggers the #3289 stall. See "CRITICAL: One level deep" in the Execution Model.
 - **Per-PR Judge is sequential within a wave.** Builders parallelize (Modes A/B); judges do not. Mode C inherits this: PRs are processed one per size-1 wave. Don't parallelize judges or PRs without a separate design pass.
 - **Configurable Doctor→Judge cycle cap per PR (`sweep.max_doctor_cycles`, default 1).** Inline within the wave (Modes A/B issue-side and Mode C PR-side both enforce this). If Judge still requests changes after the configured number of Doctor passes, the PR is blocked — do not retry indefinitely. At the default cap of 1, the orchestrator may grant one extra bounded cycle when the second rejection is a demonstrably distinct defect (logged, single-use, never on an operator-raised cap) — see "Doctor-cycle cap".
 - **Mode C skips Curator, Approval gate, and Builder.** These phases already ran (the PR exists). Re-running them would be incorrect.

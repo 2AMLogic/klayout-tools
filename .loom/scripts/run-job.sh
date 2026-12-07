@@ -144,7 +144,9 @@ _resolve_workspace() {
         printf '%s\n' "$(dirname "$git_common_dir")"
         return
     fi
-    cd "$SCRIPT_DIR/../.." && pwd
+    # Not a git checkout: the cwd is the workspace. Never the script's own
+    # parent — in a linked install that is the Loom payload (#16397).
+    printf '%s\n' "$PWD"
 }
 WORKSPACE="$(_resolve_workspace)"
 

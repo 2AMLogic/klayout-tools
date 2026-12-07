@@ -559,6 +559,23 @@ receipt) and the PASS line live in a gated sibling (#15236):
 pass, is the only way to take the fast path. Never read `ELIGIBLE` from a
 marker, a Judge comment or the PR body.
 
+**Sibling absent (#16205).** When every line of `$FAST_PATH_FILES` is on the
+load condition above but the sibling is not found where the table points
+(this repo's installed tree — never a host-level command directory),
+`FAST_PATH_RESULT` keeps its fail-closed `NOT ELIGIBLE:` shape; only the
+reason string may change. Probe this repo's installed copy of this prompt for
+the pre-#15236 inlined definition, `docs_only_fast_path_check() {`:
+
+- **Present** — the installed surfaces predate #15236: the checks are still
+  inlined here; only the sibling's location is new. Set `FAST_PATH_RESULT="NOT ELIGIBLE: installed surfaces predate #15236 (fast path still inlined in this repo's prompt); run ./.loom/scripts/resync-installed.sh"`
+- **Absent too** — a genuinely missing file: keep the default,
+  `FAST_PATH_RESULT="NOT ELIGIBLE: docs-only fast path not run"`.
+
+Either way fall through to the standing-authorization check below. Never run
+the inlined checks from a revision this repo did not install, and never set
+`FAST_PATH_RESULT` to `ELIGIBLE` on the strength of the probe: it changes the
+reason string only.
+
 If `$FAST_PATH_RESULT` is anything other than `ELIGIBLE` (a non-allowlisted
 file, or a closing reference such as `Closes #N`, or a failed closing-reference
 read, or a WORK_PLAN plan-body region change without the matching
@@ -1387,7 +1404,9 @@ It is eligible only when **all** hold, each read live in this pass:
   renders (a `{{PLACEHOLDER}}` substituted on copy) never byte-matches and holds.
   `.claude/settings.json` has no upstream counterpart, so a bump that changes it holds, which
   keeps the rjwalters/repo#733 guard-wiring PRs held;
-- every changed file is under `.loom/`, `.claude/` or `.agents/skills/`. A merge-gate path (the
+- every changed file is under `.loom/`, `.claude/` or `.agents/skills/`, or is one of the two
+  co-owned files a resync rewrites through a managed block, `.github/labels.yml` and `.gitignore`,
+  which the next bullet proves on their diff instead (#16325). A merge-gate path (the
   daemon's `GATE` list: `champion*`, `judge*`, `merge-pr.sh`, `merge_pr*`, `verdict*`,
   comment-trust files, `config.json`) is no longer refused outright: it is byte-checked like any
   kept-set file, and when any gate path is among the changed files the tag must additionally be a
@@ -1400,6 +1419,20 @@ It is eligible only when **all** hold, each read live in this pass:
   gate). Both proofs — the daemon's strict landing and Champion's non-strict waiver — apply this
   same gate rule; they differ only in scope (strict byte-checks every changed file, not just the
   kept set);
+- `.github/labels.yml` and `.gitignore` (#16325) have no `defaults/` counterpart to byte-compare — a
+  consumer keeps its own labels and ignore rules in both — so each is proved instead to be exactly
+  the resync's own rewrite of the base, in both proofs: **`.github/labels.yml`** must carry one
+  well-formed `# BEGIN LOOM LABELS` / `# END LOOM LABELS` pair at the base, every byte outside it
+  unchanged at the head, and the head's block byte-identical to the block of
+  `defaults/.github/labels.yml` at the tag (`refresh_labels_block()`'s rule); **`.gitignore`** at the
+  head must be the base plus added lines only, each one a pattern of the running daemon's
+  `EPHEMERAL_PATTERNS` (`update-gitignore`'s rule), so a daemon older than the tag holds, unable to
+  vouch for a pattern it does not know. A change outside the labels block, a malformed or absent
+  marker pair at the base, a block that differs from the tag's, a dropped, moved or changed
+  `.gitignore` line, an added line that is not a Loom runtime pattern, a removal or rename of either
+  file, or an unreadable base, head or tag file holds, and the reason names the file. A first-time
+  block — the file added, or the block appended because the base had no markers — is not waived. The
+  Repo Skills variant is unchanged;
 - `.loom/install-metadata.json` at the PR head has `loom_version` equal to `<X.Y.Z>`, and
   `refs/tags/v<X.Y.Z>` exists in `2AMLogic/loom`;
 - the files read is complete (count equals `changed_files`) and at least one changed file is a
@@ -1465,8 +1498,9 @@ to a CI workflow is not red on blast radius *because it is a workflow* when
   YAML comments dropped, matches none of `PRIVILEGED_CONTENT_PATTERNS` (#12988):
   classification is by capability, never by file name, so `ci.yml` with a
   `secrets.CLOUDFLARE_API_TOKEN` deploy step is red for any edit and an offline
-  `claude-bot-deploy-plan.yml` is not. The list is the one #12954's
-  `privilegedContentPatterns` classes use; both tests read it from this block.
+  `claude-bot-deploy-plan.yml` is not. This check uses the list below.
+  Each standing-authorization class reads its regexes from its own
+  `privilegedContentPatterns` configuration (#12954).
   Secret use is classified structurally (#14915), not by line regex: a
   `secrets` context inside an evaluated `${{ … }}` expression other than
   `secrets.GITHUB_TOKEN`, or a `secrets: inherit` key, holds — while an
@@ -1502,7 +1536,7 @@ is red.
 # after `checkWorkflowSecrets: true`.
 PRIVILEGED_CONTENT_PATTERNS=(
   'secrets\.(?!GITHUB_TOKEN\b)' 'secrets:\s*inherit' '^\s*environment:'
-  ':\s*write\b' 'id-token' 'pull_request_target' 'workflow_run'
+  ':\s*write\b' 'id-token' 'pull_request_target' '\bworkflow_run\b'
   '^\s*release:' 'types:.*released' 'wrangler\s+deploy' 'npm\s+publish'
   'gh\s+release'
 )
@@ -1567,7 +1601,7 @@ ci_workflow_blast_eval() {
              or (test("^\\+.*\\bpermissions\\b"; "i") and (test("^\\+\\s*permissions:\\s*(\\{\\s*\\})?\\s*$") | not)))]
     | length' 2>/dev/null) || { WF_BLAST_REASON="workflow lines unparseable"; return 0; }
   [ "$PERM_HIT" = "0" ] || { WF_BLAST_REASON="a workflow line removes or changes permissions beyond a bare 'permissions:' header"; return 0; }
-  for rx in '\bsecrets\b' 'id-token' 'pull_request_target' 'workflow_run' \
+  for rx in '\bsecrets\b' 'id-token' 'pull_request_target' '\bworkflow_run\b' \
     'github\.token' 'github_token'; do
     printf '%s' "$LINES_JSON" | jq -e --arg rx "$rx" 'any(.[]; test($rx; "i"))' >/dev/null 2>&1
     rc=$?
@@ -1644,6 +1678,7 @@ Operator direction (2026-10-20): Champion makes the call itself when the answer 
 1. **Kept-set check, deterministic, no judgment.** If any changed file, or any `previous_filename` on a rename, matches `KEPT_SET_PATTERNS` (hardcoded above, so no config can narrow it), or the file list cannot be read, **stop: hold as today.** No confidence is formed, so a high-confidence misjudgment cannot reach a kept-set path. Unmatched but uncertain also holds (the confidence step below).
 2. **State the confidence** (0-1) that a human would release this PR, from the evidence only: revertability (does `git revert -m 1` undo it), blast radius, Judge review depth (named files, what was run), and cited operator rulings on the same kind of PR (PR or comment links, e.g. a `clear the hold —` comment). A ruling that cannot be linked is not evidence. Name the single axis that was red.
 3. **Compare with the threshold.** `champion.mergeRisk.selfReleaseConfidence`, a number in (0, 1], absent = 0.9, read below. At or above it: self-release. Below it, or when the key is `1.0`: hold exactly as today.
+4. **Validate the record before passing (#16697).** A complete record is a prerequisite: the block (and Step 2's final comment body) must carry `<!-- champion:merge-risk-self-release -->` on its own line plus `- **Confidence**: <0-1> (threshold <0-1>)` matching `calibration.rs::parse_confidence`, with the score clearing the recorded threshold (`self_release_record_valid`). Otherwise treat it as a hold (post nothing, merge nothing). Do not post a standalone self-release marker from any other path.
 
 ```bash
 PR_NUMBER=<number>
@@ -1665,6 +1700,11 @@ self_release_clears() {
   local t
   t=$(self_release_threshold)
   awk -v t="$t" -v c="$1" 'BEGIN { exit !(t < 1 && c ~ /^[0-9]*\.?[0-9]+$/ && c + 0 >= t + 0 && c + 0 <= 1) }'
+}
+
+# Check the decision block with the same writer rule Step 2 applies to the full comment.
+self_release_record_valid() {
+  jq -Rse -L ./.loom/scripts/lib 'include "champion-self-release-record"; release_record | complete' <<<"$1" >/dev/null
 }
 
 # Exit 0 (= HOLD) on any kept-set hit, an unreadable list or an empty one.
@@ -1692,30 +1732,38 @@ elif [ "$OPEN_CONDITION" = true ]; then
 else
   SELF_CONF=<0-1, stated from the evidence above>
   if self_release_clears "$SELF_CONF"; then
-    SELF_RELEASE=true
     SELF_AXIS="<the axis that was red>"
     SELF_EVIDENCE="<revertability; blast radius; Judge review depth; cited rulings as links>"
-    # Held PR: un-stick it for this pass; the reversal block names the release.
-    if [ "$PRIOR_HOLD" = true ] && [ -z "$RELEASE_REASON" ]; then
-      RELEASE_REASON="Champion self-release (confidence $SELF_CONF >= $(self_release_threshold))"
-      MERGE_BLOCKED_BY_HOLD=false
-      HOLD_REVERSAL_BLOCK="<!-- champion:merge-risk-hold-cleared -->
+    SELF_THR=$(self_release_threshold)
+    SELF_RELEASE_BLOCK="<!-- champion:merge-risk-self-release -->
+**Champion self-release** (head $(jq -r '.headRefOid' <<<"$PR_JSON")):
+
+- **Axis**: $SELF_AXIS
+- **Confidence**: $SELF_CONF (threshold $SELF_THR)
+- **Evidence**: $SELF_EVIDENCE
+"
+    if self_release_record_valid "$SELF_RELEASE_BLOCK"; then
+      SELF_RELEASE=true
+      # Held PR: un-stick it for this pass; the reversal block names the release.
+      if [ "$PRIOR_HOLD" = true ] && [ -z "$RELEASE_REASON" ]; then
+        RELEASE_REASON="Champion self-release (confidence $SELF_CONF >= $SELF_THR)"
+        MERGE_BLOCKED_BY_HOLD=false
+        HOLD_REVERSAL_BLOCK="<!-- champion:merge-risk-hold-cleared -->
 **Reversing a prior merge-risk hold** (held $HOLD_AT):
 
 - **What released it**: $RELEASE_REASON
 - **Axis that flipped**: $SELF_AXIS: <the concrete, falsifiable reason it is now clear>
 - **Original hold concern**: <QUOTE_THE_AXIS_AND_CONCERN_FROM_THE_HOLD_COMMENT>
 "
+      fi
+      loom-daemon park-record decision --pr "$PR_NUMBER" --outcome self-release --confidence "$SELF_CONF" >/dev/null 2>&1 || true
+      # PASS the `merge-risk` criterion and continue to `critical-files`. Step 2 posts the block(s) below.
+    else
+      SELF_RELEASE=false
+      SELF_RELEASE_BLOCK=""
+      loom-daemon park-record decision --pr "$PR_NUMBER" --outcome hold >/dev/null 2>&1 || true
+      : # incomplete self-release record (#16697): hold as today, never post marker
     fi
-    SELF_RELEASE_BLOCK="<!-- champion:merge-risk-self-release -->
-**Champion self-release** (head $(jq -r '.headRefOid' <<<"$PR_JSON")):
-
-- **Axis**: $SELF_AXIS
-- **Confidence**: $SELF_CONF (threshold $(self_release_threshold))
-- **Evidence**: $SELF_EVIDENCE
-"
-    loom-daemon park-record decision --pr "$PR_NUMBER" --outcome self-release --confidence "$SELF_CONF" >/dev/null 2>&1 || true
-    # PASS the `merge-risk` criterion and continue to `critical-files`. Step 2 posts the block(s) below.
   else
     loom-daemon park-record decision --pr "$PR_NUMBER" --outcome hold --confidence "$SELF_CONF" >/dev/null 2>&1 || true
     : # below threshold or disabled: hold as today
@@ -1727,6 +1775,7 @@ fi
 
 - **A high confidence never overrides the kept set**, because step 1 runs first and ends the attempt. A kept-set PR is never self-released at any confidence, including `1.0`.
 - **`champion.mergeRisk.selfReleaseConfidence=1.0` never self-releases.** `self_release_clears` returns false for any threshold of 1.0.
+- **A complete record is a prerequisite (#16697).** `<!-- champion:merge-risk-self-release -->` is posted only through Step 2's pre-merge comment when `SELF_RELEASE=true` and the shared record check accepts the final comment body (standalone marker plus `- **Confidence**: <0-1> (threshold <0-1>)` clearing its threshold). Without that record, hold instead of posting or merging; never post a standalone marker from any other path.
 - **Nothing is carried over.** The confidence is formed on this pass against this head SHA; a self-release comment on an earlier head is never read as a release (the sticky precheck does not look for it), so a push after a self-release gets a fresh decision. The comment is an audit record of a decision made in the same pass as the merge, in the same comment as the reversal block, so it creates no new trusted-marker input (`comment-trust.md`).
 - **Not the shadow score.** The confidence is not the #8545 pre-score, which never changes a verdict ([`champion-merge-risk-shadow.md`](champion-merge-risk-shadow.md)).
 - **Telemetry on every decision.** The `park-record decision` calls above (and the `pass` call in the all-green row of the decision rule: `--outcome pass --confidence 1`) export the outcome and confidence as `hold.transition` records (`loom.hold.confidence_pct`), so calibration can be checked against later reverts and operator overrides. Best-effort: a failed call changes nothing. The 7-day revert comparison is `loom-daemon champion-hold self-release-calibration` (#12952).
@@ -2530,7 +2579,7 @@ A FAIL skips Steps 2-3 for this PR this pass in **every** one of those states, i
 ### `ratification`: Ratification Hold (#12992)
 - [ ] No spec/decision file in the PR declares that merging it ratifies it
 
-Run [`champion-ratification-hold.md`](champion-ratification-hold.md)'s tick on every PR that reaches this point, whatever `merge-risk` and `critical-files` returned. It asks `loom-daemon champion-hold ratification --pr <N>` (a mechanical detector over the PR's head contents, never merge-risk judgment) and owns a **hard hold**: `loom:blocked` + a reason-only park record + its own markers, notice "merging ratifies; the operator approves". It is **never waived**: `standing_auth_eval` is not consulted for it, no `champion.standingAuthorizations` class clears it, `loom:auto-merge-ok` and `merge-risk`'s release phrases do not release it, and a hand-removed `loom:blocked` is put back. Only a trusted non-bot comment opening `clear the hold —` releases it. When the tick sets `SKIP_REMAINING=true` (`hold`, `stands`, `defer`) skip Steps 2-3 for this PR this pass.
+Run [`champion-ratification-hold.md`](champion-ratification-hold.md)'s tick on every PR that reaches this point, whatever `merge-risk` and `critical-files` returned. It asks `loom-daemon champion-hold ratification --pr <N>` (a mechanical detector over the PR's head contents, never merge-risk judgment) and owns a **hard hold**: `loom:blocked` + a reason-only park record + its own markers, with an “Awaiting ratification” notice. It is **never waived**: `standing_auth_eval` is not consulted for it, no `champion.standingAuthorizations` class clears it, `loom:auto-merge-ok` and `merge-risk`'s release phrases do not release it, and a hand-removed `loom:blocked` is put back. Only both trusted reviewer keys approving the current head (`action=keys`, #16711; no operator sign-off, 24 h post-merge veto) or a trusted non-bot comment opening `clear the hold —` releases it. When the tick sets `SKIP_REMAINING=true` (`hold`, `stands`, `defer`) skip Steps 2-3 for this PR this pass.
 
 ### `mergeable`: Merge Conflict Check
 - [ ] PR is mergeable (no conflicts with base branch)
@@ -3035,12 +3084,70 @@ echo "Merge-risk holds: $HELD_COUNT open PR(s) — $HELD_CONFLICTING conflicting
 # a LATEST `ratification-release-respected` marker (the one hold kind whose
 # design is "only a human releases this, then merges by hand"); a ratification
 # hold whose last family marker is `-cleared` was auto-cleared, not listed.
+# #16698: enumerate open `loom:pr` candidates via bounded, paginated REST pages
+# (filtering ordinary issues and blocked/operator/frozen PRs before reading any
+# comments), then read each surviving PR's trusted comments across all comment
+# pages via `loom-daemon forge trusted-comments --fetch N`. Replaces the bulk
+# GraphQL `pr list --json number,comments` query (HTTP 502 on 152+ PRs) and
+# evaluates release markers chronologically on trusted comments only. Any
+# failed candidate or comment page discards the partial list and raises
+# HELD_STRUCTURAL_UNAVAILABLE (#14011).
 RELEASED=""
-if ! RELEASED=$("$GH_READ" pr list --label "loom:pr" --search "-label:loom:blocked -label:loom:operator -label:loom:frozen" --state open --limit 500 --json number,comments \
-  --jq '"<!-- champion:critical-file-hold" as $cf | [.[] | select(any(.comments[].body; startswith("<!-- champion:merge-risk-hold -->")) or ([.comments[].body | select(startswith($cf))] | last // "" | startswith($cf + " -->")) or ([.comments[].body | select(startswith("<!-- champion:ratification-hold") or startswith("<!-- champion:ratification-release-respected"))] | last // "" | startswith("<!-- champion:ratification-release-respected -->")))
-    | "#\(.number)"] | join(" ")'); then
-  HELD_STRUCTURAL_UNAVAILABLE=1   # the released read stalled too (#14011) — "none" below may be an artifact, not a fact
-  RELEASED=""   # never echo a failed read's partial stdout
+RELEASED_OK=1
+RELEASED_CANDIDATES=""
+RELEASED_PAGE=1
+while :; do
+  # Count the full REST page for pagination, including loom:frozen PRs.
+  # RELEASED_PAGE_NUMS filters them out before any comment fetch.
+  if ! RELEASED_PAGE_JSON=$("$GH_READ" api "repos/{owner}/{repo}/issues?state=open&labels=loom:pr&per_page=100&page=$RELEASED_PAGE"); then
+    RELEASED_OK=0
+    break
+  fi
+  if ! RELEASED_PAGE_COUNT=$(printf '%s\n' "$RELEASED_PAGE_JSON" | jq -r 'if type == "array" then length else error("expected array") end' 2>/dev/null); then
+    RELEASED_OK=0
+    break
+  fi
+  case "$RELEASED_PAGE_COUNT" in
+    ''|*[!0-9]*) RELEASED_OK=0; break ;;
+  esac
+  if ! RELEASED_PAGE_NUMS=$(printf '%s\n' "$RELEASED_PAGE_JSON" | jq -r '.[] | select(.pull_request != null and (any(.labels[]?.name; . == "loom:blocked" or . == "loom:operator" or . == "loom:frozen") | not)) | .number | select(type == "number" and . == floor)' 2>/dev/null); then
+    RELEASED_OK=0
+    break
+  fi
+  if [ -n "$RELEASED_PAGE_NUMS" ]; then
+    RELEASED_CANDIDATES="${RELEASED_CANDIDATES}${RELEASED_PAGE_NUMS}
+"
+  fi
+  if [ "$RELEASED_PAGE_COUNT" -lt 100 ]; then break; fi
+  RELEASED_PAGE=$((RELEASED_PAGE + 1))
+done
+if [ "$RELEASED_OK" = 1 ]; then
+  RELEASED_CANDIDATES=$(printf '%s' "$RELEASED_CANDIDATES" | awk 'NF && !seen[$0]++')
+  for RELEASED_PR in $RELEASED_CANDIDATES; do
+    if ! RELEASED_COMMENTS=$(loom-daemon forge trusted-comments --fetch "$RELEASED_PR" </dev/null); then
+      RELEASED_OK=0
+      break
+    fi
+    if ! RELEASED_MATCH=$(printf '%s\n' "$RELEASED_COMMENTS" | jq -r '
+      if type != "array" then error("expected array") else
+        [.[].body // ""] | "<!-- champion:critical-file-hold" as $cf |
+        (any(.[]; startswith("<!-- champion:merge-risk-hold -->"))
+          or ([.[] | select(startswith($cf))] | last // "" | startswith($cf + " -->"))
+          or ([.[] | select(startswith("<!-- champion:ratification-hold") or startswith("<!-- champion:ratification-release-respected"))] | last // "" | startswith("<!-- champion:ratification-release-respected -->")))
+      end' 2>/dev/null); then
+      RELEASED_OK=0
+      break
+    fi
+    case "$RELEASED_MATCH" in
+      true)  RELEASED="${RELEASED:+$RELEASED }#$RELEASED_PR" ;;
+      false) ;;
+      *)     RELEASED_OK=0; break ;;
+    esac
+  done
+fi
+if [ "$RELEASED_OK" != 1 ]; then
+  HELD_STRUCTURAL_UNAVAILABLE=1   # a candidate or comment page failed (#14011, #16698) — "none" below may be an artifact, not a fact
+  RELEASED=""   # never echo a failed read's partial list
 fi
 echo "Released holds, not yet merged: ${RELEASED:-none}"
 ```
@@ -3437,6 +3544,13 @@ posts nothing naming an actor. The one durable signal is this comment. Therefore
   `merge-risk`'s sticky-hold precheck), this comment must additionally carry the
   `HOLD_REVERSAL_BLOCK` built there. That block is never suppressed by the
   hold-notice idempotency guard — see "Sticky holds" (#4742).
+- **If the PR cleared `merge-risk` via self-release** (`SELF_RELEASE=true`,
+  #12950/#16697), `SELF_RELEASE_BLOCK` must contain the standalone marker and
+  this decision’s score and threshold. Calibration reads the first confidence
+  line in `PRE_MERGE_BODY`, so put the current block before the reversal and
+  verify that the assembled comment reports the same line before posting.
+  A failed check holds the PR before posting or merging. Only a self-release
+  may post a standalone self-release marker.
 
 **Every bullet below is a claim about a specific criterion's result, not
 boilerplate praise — only write it if that criterion's check-loop actually ran
@@ -3503,7 +3617,7 @@ fi
 # held, mandatory when this merge reverses a prior hold (#4742).
 # $SELF_RELEASE_BLOCK (the `merge-risk` criterion's "Self-release", #12950): empty unless
 # Champion cleared the merge-risk judgment on its own confidence.
-./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$(cat <<EOF
+PRE_MERGE_BODY=$(cat <<EOF
 **Champion Auto-Merge**
 
 This PR meets all safety criteria for automatic merging:
@@ -3517,15 +3631,25 @@ ${RESYNC_BULLET:+$RESYNC_BULLET
 - Updated recently ($HOURS_AGO hours ago)
 - $CI_STATUS
 
-$HOLD_REVERSAL_BLOCK
 ${SELF_RELEASE_BLOCK:-}
+$HOLD_REVERSAL_BLOCK
 **Proceeding with merge...** If this was merged in error, you can revert with:
 \`git revert -m 1 <merge-sha>\`
 
 ---
 *Automated by Champion role*
 EOF
-)" || {
+)
+
+# A quoted prior assessment must never supply the current release record (#16697).
+if ! jq -Rse -L ./.loom/scripts/lib --arg self_release "${SELF_RELEASE:-false}" --arg block "${SELF_RELEASE_BLOCK:-}" \
+    'include "champion-self-release-record"; can_post($self_release; $block)' \
+    <<<"$PRE_MERGE_BODY" >/dev/null; then
+  echo "Self-release record incomplete or unauthorized for #$PR_NUMBER — holding, NOT posting or merging" >&2
+  exit 1
+fi
+
+./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$PRE_MERGE_BODY" || {
   # Provenance is a precondition, not a courtesy: no comment, no merge.
   # In a batch loop: `continue`. In a single-PR invocation: exit without merging.
   echo "Pre-merge comment failed for #$PR_NUMBER — NOT merging this pass"
@@ -3600,6 +3724,8 @@ esac
 case "$MERGE_RC ${QOUT%%$'\n'*}" in "0 "*) ;; # direct: merge-pr.sh below
   "7 LOOM-MERGE-QUEUE-"QUEUED*|"7 LOOM-MERGE-QUEUE-"DROPPED*|"7 LOOM-MERGE-QUEUE-"HANDED-OFF*|\
   "7 LOOM-MERGE-QUEUE-"MERGED*) echo "$QOUT (rc=$QRC)" ;; # queue protocol working: silent
+  # #16588: this session's checkout cannot resolve or probe the status broker the repository requires — a placement miss. Nothing was granted, posted or enqueued, and the PR is not the problem: no PR notice. Single-PR step: outcome=requeued reason=broker_unavailable.
+  "7 LOOM-MERGE-QUEUE-REFUSED pr=$PR_NUMBER reason=broker_unavailable") MERGE_RC=7; echo "CHAMPION-MERGE-QUEUE-BROKER-UNAVAILABLE pr=$PR_NUMBER: $(printf '%s' "$QOUT" | head -n2 | tr '\n' ' ')(rc=$QRC)" ;;
   *) QWHY="$(printf '%s' "$QOUT" | head -n2 | tr '\n' ' ')$QWHY (rc=$QRC)" # a stall: surface it, 1 notice/head+reason
      QH=$(printf '%s' "$QWHY" | cksum | cut -d' ' -f1) # a changed reason on the same head posts a new notice (#13357)
      echo "CHAMPION-MERGE-QUEUE-STALL pr=$PR_NUMBER: $QWHY"; QM="<!-- champion:merge-queue-stall pr=$PR_NUMBER sha=$HEAD_SHA why=$QH -->"
@@ -3840,6 +3966,41 @@ ordinary acceptance-criteria prose constantly, so a bare-substring vocabulary
 would flag essentially every issue and train its readers to ignore the gate —
 the same instruction-shaped-fragment discipline `warn-operator-gated.sh` applies
 to its own `PHRASES` (see `sweep.md` → "Operator-gate advisory scan").
+
+**One whole-item exemption: the `out-of-band: none` declaration (#16385, #16871).**
+An item whose *entire* text is the bare `out-of-band: none` or the sentence
+`out-of-band: none; all criteria are ci-checkable` **declares the absence of
+out-of-band checks and is classified CI-checkable** — it does not match the
+group-4 phrase `out-of-band`. Without the exemption Champion held the close on
+fully CI-verified issues that merely stated they needed no live check: the
+sentence form (kicad-tools #10971), and the bare form, which sent sixteen merged
+klayout-tools issues to `loom:operator`. The script applies it to the item
+after the task-list prefix is stripped, wrapped continuation lines are joined and
+whitespace-collapsed, the text is case-folded, and `` ` `` / `*` / `_` emphasis
+characters are removed; the matches themselves are the script's
+`OUT_OF_BAND_NONE_BARE_RE`, `^out-of-band:[[:space:]]*none[,.;]?$`, and
+`OUT_OF_BAND_NONE_RE`,
+`^out-of-band:[[:space:]]*none([,.;][[:space:]]*|[[:space:]]+)all[[:space:]]+criteria[[:space:]]+are[[:space:]]+ci-checkable\.?$`.
+The bare form is `out-of-band: none` with optional whitespace after the colon and
+one optional trailing `,` / `.` / `;` — `Out-of-band: none`, `Out-of-band: none.`
+and `**Out-of-band: none**` all match. The sentence form takes, after `none`, `,`
+/ `.` / `;` (optionally followed by whitespace) or plain whitespace, keeps
+`ci-checkable` hyphenated, and allows one trailing `.` —
+`Out-of-band: none; all criteria are CI-checkable.`,
+`Out-of-band: none, all criteria are CI-checkable`,
+`Out-of-band: none. All criteria are CI-checkable` and
+`**Out-of-band: none; all criteria are CI-checkable.**` all match. Both are
+anchored `^…$` and whole-item **on purpose**: any additional text in the same
+item (`Out-of-band: none; all criteria are CI-checkable, except as noted below`,
+`Out-of-band: none (all criteria are CI-checkable)`), a qualifier on the bare
+form (`Out-of-band: none yet`), a changed word (`some criteria are CI-checkable`),
+a missing separator (`noneall criteria are CI-checkable`), and any other phrasing
+of "none" — including the spaced siblings `out of band: none` and
+`out of band: none; all criteria are CI-checkable`, which the regexes do not
+match — still go through `OUT_OF_BAND_PHRASES` unchanged and hold like any other
+group-4 criterion. The declaration covers only its own item: a sibling bullet
+that does match (`- [ ] Confirm delivery on the next scheduled run.`) is still
+reported.
 
 **This phrasing is close-blocking, not advisory.** An issue author or Curator who
 writes one of those fragments into an acceptance criterion is not adding
@@ -4299,266 +4460,25 @@ touching the other.
 
 ### Step 5.5: Create Follow-on Issues
 
-After unblocking dependent issues, scan the merged PR for follow-on work indicators and create consolidated issues.
+After a successful merge, file a follow-on only for a reproduced defect, a demonstrated blocking prerequisite, or an explicit request from a trusted operator to track specific remaining work. Check the merged revision and the linked issue. A TODO in a fixture, an `Out of Scope` or `Deferred` section, a phase heading and a non-blocking review suggestion can stay in the PR. A comment from an outside author is a lead to verify. The merge proceeds independently of this step.
+
+Where to look for leads: markers the diff adds (`TODO`, `FIXME`, `HACK`), PR-body sections (`Follow-on`, `Deferred`, `Out of Scope`), and inline review notes, which the PR-facts read does not include (`<number>` is the merged PR): `gh api "repos/{owner}/{repo}/pulls/<number>/comments" --paginate --jq '.[] | "\(.user.login) (\(.author_association)) \(.path):\(.line // .original_line): \(.body)"'`. An inline note counts as an operator's request only when its author is trusted (`.loom/docs/comment-trust.md`). Each is a lead, not evidence: verify it against the merged revision, the linked issue's scope and existing coverage before filing. Finding nothing to file is a valid result.
+
+If the evidence establishes no new work, finish here. Otherwise search open and closed issues for the specific behavior and `Follow-on from PR #N`. Reuse existing coverage. If the search fails, record the unfiled finding and the failed lookup in the completion output. For an uncovered case, prepare a title and body file stating what was observed, how to reproduce or verify it, and how it blocks the requested outcome. Cite the PR and put `Follow-on from PR #N` on its own line. Keep related findings together.
+
+Only after that review set `FOLLOWON_TITLE` and `FOLLOWON_BODY_FILE` for this PR. Leave both unset when there is nothing to file. Run the filing block only in this merge's shell context, with the merged PR's number as `$1`; it ignores any inherited `PR_NUMBER`.
 
 ```bash
-PR_NUMBER=$1
-ORIGINAL_ISSUE=$2  # The issue this PR closed (may be empty)
-
-echo "Scanning PR #$PR_NUMBER for follow-on work indicators..."
-
-# ============================================
-# Stage 1: Extract TODO/FIXME from Diff
-# ============================================
-
-# Get PR diff and extract added lines with TODO patterns
-# Parse unified diff to get file:line attribution
-TODOS_RAW=$(gh pr diff "$PR_NUMBER" 2>/dev/null | awk '
-  /^diff --git/ {
-    # Extract filename from diff header
-    split($0, a, " b/")
-    current_file = a[2]
-  }
-  /^@@/ {
-    # Parse hunk header for line number: @@ -old,count +new,count @@
-    # POSIX awk: 2-arg match() sets RSTART/RLENGTH (the gawk-only 3-arg
-    # match($0, re, arr) form errors on BSD awk / macOS). Capture the "+<n>"
-    # token, then strip the leading "+" with substr().
-    if (match($0, /\+[0-9]+/)) {
-      line_num = substr($0, RSTART + 1, RLENGTH - 1)
-    }
-    in_hunk = 1
-  }
-  in_hunk && /^\+[^+]/ {
-    # Added line (not the +++ header)
-    # POSIX-portable word boundary: BSD awk (macOS) does NOT support the gawk-only
-    # \b escape, so `/\b(TODO...):/` silently matches nothing there. Anchor on
-    # start-of-string-or-non-word-char instead so this fires on BSD awk too.
-    if ($0 ~ /(^|[^A-Za-z0-9_])(TODO|FIXME|HACK|XXX|FUTURE):/) {
-      # Extract the comment text after the pattern
-      line = $0
-      sub(/^\+/, "", line)
-      gsub(/^[ \t]*/, "", line)
-      # Truncate to 200 chars
-      if (length(line) > 200) line = substr(line, 1, 197) "..."
-      print current_file ":" line_num ":" line
-    }
-    line_num++
-  }
-  in_hunk && !/^[+ -@]/ { in_hunk = 0 }
-' | head -20)
-
-# Categorize TODOs by severity
-CRITICAL_TODOS=""
-STANDARD_TODOS=""
-CRITICAL_COUNT=0
-STANDARD_COUNT=0
-
-while IFS= read -r todo_line; do
-  [ -z "$todo_line" ] && continue
-  if echo "$todo_line" | grep -qE '\b(FIXME|HACK|XXX):'; then
-    CRITICAL_TODOS="${CRITICAL_TODOS}${todo_line}"$'\n'
-    CRITICAL_COUNT=$((CRITICAL_COUNT + 1))
-  else
-    STANDARD_TODOS="${STANDARD_TODOS}${todo_line}"$'\n'
-    STANDARD_COUNT=$((STANDARD_COUNT + 1))
-  fi
-done <<< "$TODOS_RAW"
-
-TOTAL_TODOS=$((CRITICAL_COUNT + STANDARD_COUNT))
-echo "Found $TOTAL_TODOS TODOs ($CRITICAL_COUNT critical, $STANDARD_COUNT standard)"
-
-# ============================================
-# Stage 2: Parse PR Body Sections
-# ============================================
-
-PR_BODY=$(gh pr view "$PR_NUMBER" --json body --jq '.body // ""')
-
-# Extract follow-on sections (case-insensitive matching)
-FOLLOWON_SECTION=""
-for section_name in "Follow-on Work" "Follow-on" "Future Work" "Deferred" "Phase 2" "Phase II"; do
-  # Match section header and capture content until next ## or end
-  extracted=$(echo "$PR_BODY" | sed -n "/^## *${section_name}/I,/^## /p" | sed '1d;$d' | head -20)
-  if [ -n "$extracted" ]; then
-    FOLLOWON_SECTION="${FOLLOWON_SECTION}### ${section_name}"$'\n'"${extracted}"$'\n\n'
-  fi
-done
-
-HAS_FOLLOWON_SECTION=false
-[ -n "$FOLLOWON_SECTION" ] && HAS_FOLLOWON_SECTION=true
-echo "Has explicit follow-on section: $HAS_FOLLOWON_SECTION"
-
-# ============================================
-# Stage 3: Parse Review Comments
-# ============================================
-
-# Get review comments containing deferred work indicators
-REVIEW_NOTES=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/comments" --jq '
-  .[] |
-  select(.body | test("not blocking|consider for future|technical debt|would be nice|future enhancement|could be improved"; "i")) |
-  "- \(.body | split("\n")[0] | .[0:200])"
-' 2>/dev/null | head -10)
-
-HAS_REVIEW_NOTES=false
-[ -n "$REVIEW_NOTES" ] && HAS_REVIEW_NOTES=true
-echo "Has deferred review notes: $HAS_REVIEW_NOTES"
-
-# ============================================
-# Stage 4: Apply Threshold Logic
-# ============================================
-
-SHOULD_CREATE_ISSUE=false
-
-# Always create if:
-# - 1+ critical patterns (FIXME, HACK, XXX)
-# - Explicit follow-on section in PR
-# - 3+ TODOs total
-
-if [ "$CRITICAL_COUNT" -gt 0 ]; then
-  SHOULD_CREATE_ISSUE=true
-  echo "Creating issue: found $CRITICAL_COUNT critical TODOs"
-elif [ "$HAS_FOLLOWON_SECTION" = true ]; then
-  SHOULD_CREATE_ISSUE=true
-  echo "Creating issue: found explicit follow-on section"
-elif [ "$TOTAL_TODOS" -ge 3 ]; then
-  SHOULD_CREATE_ISSUE=true
-  echo "Creating issue: found $TOTAL_TODOS TODOs (>= 3 threshold)"
-fi
-
-if [ "$SHOULD_CREATE_ISSUE" = false ]; then
-  echo "No follow-on issue needed (below threshold)"
-  exit 0
-fi
-
-# ============================================
-# Stage 5: Duplicate Detection
-# ============================================
-
-# Search for existing follow-on issues from this PR
-# Cached ("$GH_READ") — duplicate search, not a merge gate.
-EXISTING_ISSUE=$("$GH_READ" issue list --state open --search "Follow-on from PR #$PR_NUMBER" --limit 500 --json number --jq '.[0].number // empty')
-
-if [ -n "$EXISTING_ISSUE" ]; then
-  echo "Follow-on issue already exists: #$EXISTING_ISSUE - skipping creation"
-  exit 0
-fi
-
-# ============================================
-# Stage 6: Create Follow-on Issue
-# ============================================
-
-# Get original issue title if available
-if [ -n "$ORIGINAL_ISSUE" ]; then
-  ORIGINAL_TITLE=$(gh issue view "$ORIGINAL_ISSUE" --json title --jq '.title' 2>/dev/null || echo "")
-  PARENT_REF="Follow-on from PR #$PR_NUMBER which closed #$ORIGINAL_ISSUE"
-  CONTEXT_LINE="**$ORIGINAL_TITLE** was implemented in PR #$PR_NUMBER."
-else
-  PR_TITLE=$(gh pr view "$PR_NUMBER" --json title --jq '.title')
-  PARENT_REF="Follow-on from PR #$PR_NUMBER"
-  CONTEXT_LINE="**$PR_TITLE** was merged in PR #$PR_NUMBER."
-fi
-
-# Build issue body
-ISSUE_BODY="## Parent PR
-
-$PARENT_REF
-
-## Context
-
-$CONTEXT_LINE During implementation/review, the following follow-on work was identified:
-
-"
-
-# Add Code TODOs section if present
-if [ -n "$TODOS_RAW" ]; then
-  ISSUE_BODY="${ISSUE_BODY}## Code TODOs
-
-"
-  # Format each TODO as a checkbox item
-  while IFS= read -r todo_line; do
-    [ -z "$todo_line" ] && continue
-    file_line=$(echo "$todo_line" | cut -d: -f1-2)
-    comment=$(echo "$todo_line" | cut -d: -f3-)
-    ISSUE_BODY="${ISSUE_BODY}- [ ] \`$file_line\` - $comment
-"
-  done <<< "$TODOS_RAW"
-  ISSUE_BODY="${ISSUE_BODY}
-"
-fi
-
-# Add Follow-on sections if present
-if [ -n "$FOLLOWON_SECTION" ]; then
-  ISSUE_BODY="${ISSUE_BODY}## Deferred Scope
-
-$FOLLOWON_SECTION"
-fi
-
-# Add Review Notes if present
-if [ -n "$REVIEW_NOTES" ]; then
-  ISSUE_BODY="${ISSUE_BODY}## Review Notes
-
-$REVIEW_NOTES
-
-"
-fi
-
-# Add acceptance criteria
-ISSUE_BODY="${ISSUE_BODY}## Acceptance Criteria
-
-- [ ] All identified TODOs addressed or converted to separate issues
-- [ ] Deferred scope items implemented or explicitly deferred again
-- [ ] Review suggestions addressed
-
----
-*Auto-generated by Champion from PR #$PR_NUMBER*"
-
-# Follow-on issues enter at intake (#11820).
-ISSUE_LABEL="loom:triage"
-
-# Create the issue with ./.loom/scripts/create-issue.sh, never a bare
-# `gh issue create` (#5047/#5077) -- it falls back to a REST POST (labels
-# applied atomically) if the shared GraphQL pool is exhausted. On success it
-# prints the new issue's URL to stdout (e.g.
-# https://github.com/<owner>/<repo>/issues/<N>); parse the trailing number
-# from that URL.
-ISSUE_TITLE="Follow-on: Work identified in PR #$PR_NUMBER"
-NEW_ISSUE_URL=$(./.loom/scripts/create-issue.sh \
-  --title "$ISSUE_TITLE" \
-  --body "$ISSUE_BODY" \
-  --label "$ISSUE_LABEL")
-NEW_ISSUE=$(echo "$NEW_ISSUE_URL" | grep -oE '[0-9]+$')
-
-if [ -n "$NEW_ISSUE" ]; then
-  echo "Created follow-on issue #$NEW_ISSUE with label $ISSUE_LABEL"
-
-  # Add comment to original PR linking to the follow-on issue
-  ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "**Champion: Follow-on Issue Created**
-
-Identified follow-on work during merge:
-- **TODOs**: $TOTAL_TODOS ($CRITICAL_COUNT critical)
-- **Deferred sections**: $HAS_FOLLOWON_SECTION
-- **Review notes**: $HAS_REVIEW_NOTES
-
-Created issue #$NEW_ISSUE to track this work.
-
----
-*Automated by Champion role*"
-else
-  echo "Failed to create follow-on issue"
-fi
+(
+  PR_NUMBER=$1
+  [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || exit 1
+  [ -n "${FOLLOWON_TITLE:-}" ] && [ -s "${FOLLOWON_BODY_FILE:-}" ] || exit 0
+  grep -Fxq "Follow-on from PR #$PR_NUMBER" "$FOLLOWON_BODY_FILE" || exit 1
+  url=$(./.loom/scripts/create-issue.sh --title "$FOLLOWON_TITLE" \
+    --body-file "$FOLLOWON_BODY_FILE" --label loom:triage) || exit 1
+  ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "Follow-on filed for the verified remaining work: $url"
+)
 ```
-
-**Threshold Logic Summary**:
-
-| Indicator | Threshold | Action |
-|-----------|-----------|--------|
-| Critical patterns (FIXME, HACK, XXX) | 1+ | Always create |
-| Explicit follow-on section | Any | Always create |
-| Standard TODOs | 3+ | Create consolidated |
-| TODOs with review notes | < 3 TODOs, has notes | Skip (too noisy) |
-| Minimal indicators | < 3 TODOs, no sections | Skip |
-
-**Follow-on Issue Labeling**: Follow-on issues are created with `loom:triage` (Curator admission first, #11820).
 
 ---
 
@@ -5139,6 +5059,12 @@ Never the failure exit **1**; each means "the merge did not happen":
   MERGED is the queue working; anything else (UNDETERMINED, REFUSED, bad mode,
   a too-old `loom-daemon`) is a **stall** Step 3 already surfaced
   (`CHAMPION-MERGE-QUEUE-STALL`, #10628): name it in the summary, no error.
+  One REFUSED result is not a stall: `reason=broker_unavailable` (#16588),
+  which Step 3 surfaces as `CHAMPION-MERGE-QUEUE-BROKER-UNAVAILABLE` — this
+  session's checkout cannot resolve or probe the status broker the repository
+  requires, so nothing was granted, posted or enqueued and no PR notice is
+  posted. The step ends `requeued` with `reason=broker_unavailable`
+  (`champion-targeted.md`), never an unspecified skip.
 - **9** — Step 3's `CHAMPION-PIN-MISSING` (`--pr N`, #11859, #11861): the block
   lacked the `EXPECTED_HEAD` its live pin names, so nothing ran. The pin was
   lost, not the merge.

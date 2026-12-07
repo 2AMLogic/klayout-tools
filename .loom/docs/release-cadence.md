@@ -411,6 +411,14 @@ it, never at release time:
   a tag: releases skip versions (above), so `v<REQUIRES_DAEMON>` may never be
   published, and CI proves the claim against the oldest published release at
   or above it.
+- Raise `REQUIRES_DAEMON` too when shipped shell starts leaving a consumer's
+  own files where only a newer daemon reads them (#16935). No verb or marker
+  expresses that: `resync-installed.sh` moving a custom role to
+  `.loom-project/roles/` (#16396) calls nothing new, yet a daemon of 0.20.92
+  resolves that role to no model and to no prompt. Direction B runs that
+  migration for real and asks the floor daemon for the role before and after
+  the move. When it fails, raise the value to the first release that reads
+  the new location, or leave the file where the floor daemon reads it.
 - Raise `SUPPORTS_INSTALLED` when the daemon stops working with older
   installed files: it starts executing an installed file that older releases
   do not ship, or relies on a changed argument contract. Add any newly
@@ -433,13 +441,16 @@ uploading is skipped). The installed files are the shell and the shipped
 prompts: every `loom-daemon <verb>` a prompt calls, in a code block or inline,
 is resolved against the new daemon's command tree and its full path must exist
 in that release, so a prompt that adopts a new verb fails the step until
-`REQUIRES_DAEMON` covers it. While no such release is published, which is the
-PR that raises the value and `main` until the next release, the new daemon
-stands in for it. It fails when a claim is violated. To try a proposed value
-before changing the constant, run it locally with `--requires-daemon <v>` /
-`--supports-installed <v>` and `--fetch-old-daemon` (or `--old-daemon <that
-release's binary>`). `loom-daemon install-compat show --repo <clone>` prints
-both sides for one repo and how they classify.
+`REQUIRES_DAEMON` covers it. Direction B also runs the new
+`resync-installed.sh` on a consumer holding one custom role and asks the
+floor daemon for that role before and after the move (#16935). While no such
+release is published, which is the PR that raises the value and `main` until
+the next release, the new daemon stands in for it. It fails when a claim is
+violated. To try a proposed value before changing the constant, run it
+locally with `--requires-daemon <v>` / `--supports-installed <v>` and
+`--fetch-old-daemon` (or `--old-daemon <that release's binary>`).
+`loom-daemon install-compat show --repo <clone>` prints both sides for one
+repo and how they classify.
 
 Three things about that step's verdict (#10868):
 

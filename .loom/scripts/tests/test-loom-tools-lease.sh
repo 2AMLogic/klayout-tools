@@ -327,7 +327,8 @@ OUT2="$(ensure)"
 assert_eq 1 "$(posts)" "(b) the repeat posted no second lease"
 wait_for 5 sole_renewer_is "$FIRST_LOOP"
 assert_eq "$FIRST_LOOP" "$(renewer_pids)" "(b) the repeat left the original renewer as the only loop root"
-OWNERS="$(find "$LOOM_LEASE_RENEW_STATE_DIR" -type f ! -name '.lock' ! -name '*.tmp*' 2> /dev/null | wc -l | tr -d ' ')"
+# #16969: the directory also carries the renewer's heartbeat/ subdir, so count the owner records by name.
+OWNERS="$(find "$LOOM_LEASE_RENEW_STATE_DIR" -type f -name '*.owner' 2> /dev/null | wc -l | tr -d ' ')"
 assert_eq 1 "$OWNERS" "(b) exactly one owner record exists"
 assert_match "renewal loop $FIRST_LOOP is running" "$OUT2" "(b) the repeat re-attached to the same renewal loop ($FIRST_LOOP)"
 wait_for 10 has_patch

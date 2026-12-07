@@ -53,7 +53,101 @@ or deferral. A denial or deferral in a numbered list also keeps the hold. The
 period in `1.` can introduce a list item governed by a condition above it.
 Each changed file is evaluated independently.
 
-A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the operator then ratifies a clean head.
+A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the keys (or the operator) then ratify the clean head.
+
+## The keys ratify; the operator vetoes after (#16711)
+
+Operator ruling 2026-12-03 (#16708): "I feel like we are overbuilding operator
+gates. … The system has to scale without so much involvement from the
+operator." The EE and market reviewer keys are now enough to ratify by merge.
+When both trusted keys approve the PR's **current head**, the verb answers
+`action=keys` (`keys=pass`) and the tick posts the ordinary
+`ratification-release-respected` marker with a
+`<!-- champion:ratification-keys-pass head=<sha> -->` line, then continues to
+the other criteria — for a new PR and one already held alike. The release
+reuses the existing marker on purpose: every reader of the released state
+(`standing_hold`, `merge-pr.sh`, the merge-queue clear gate, Doctor's and the
+digest's selectors) already honours it, so nothing else had to learn a new
+marker. While the PR is open, Champion rechecks a release bearing the keys
+line against the effective reviews. A later eligible EE rejection routes the
+same head to Doctor. A later market `escalate` or `uncompetitive` restores
+the operator hold. An explicit operator release covers the head it names.
+
+What still holds: a missing, negative, untrusted or stale key (a push moves
+the head off the keys), an unreadable candidate file, and any **other**
+standing hold on the same PR — a merge-risk or critical-file hold (a
+permission increase, a kept-set change) is not waived by the keys. The
+operator's control moves after the merge: a 24-hour veto from the forge's
+merge timestamp, exercised by revert or by reopening the decision
+([`ratification-lane.md` § The post-merge veto](ratification-lane.md#the-post-merge-veto)).
+
+## The ee key's rejection goes to Doctor (#16715)
+
+Two gaps in how a held ratification PR reached the operator, both in the
+`hold` notice of `champion-ratification-hold.md`. It said the PR was held
+because merging ratifies, and how to release it, but not **what the two keys
+found**: an operator had to open the `RATIFY-KEY` markers by hand, and a PR
+whose ee key said `request-changes` looked exactly like one whose keys both
+approved. The downstream release command (`scripts/ratify-key.sh release`)
+could route an ee `request-changes` to Doctor by adding `loom:changes-requested`,
+removing `loom:pr` and `loom:blocked`, and posting one comment linking the ee
+review. Champion never invoked it. Such a PR stayed held for an operator who
+could not release it (the keys do not approve), in a queue Doctor never lists.
+
+### What changed
+
+- **The notice shows the verdicts.** The verb
+  (`loom-daemon champion-hold ratification`) already read the trusted
+  comments to decide `keys=pass`; it now reports each key's effective verdict
+  and review link at the head (`ee=`, `market=`, `ee_url=`, `market_url=`)
+  from the same `resolve_status` the `ratification-lane status` report
+  prints. The notice displays both reviews and records a fingerprint of their
+  comment IDs, verdicts and reviewers. Dispatch compares it with the current
+  effective reviews, including a review posted while Champion wrote the notice.
+  `-` means the review is pending. A `legacy` marker omits the verdict.
+  `unreadable` means a trusted record lacks the identity needed to select a review.
+- **An ee `request-changes` is routed, on the tick that sees it.** The verb
+  answers `action=doctor` when the ee key's effective trusted marker at the
+  **current head** says `request-changes` — instead of `hold` on a first
+  tick and, crucially, instead of `stands` on a repeat one: a review can
+  land after the hold notice, and the `stands` branch would have re-parked
+  the PR forever. The tick makes one `gh pr edit` (`loom:changes-requested`
+  on, `loom:pr` off, `loom:blocked` off only when the other-holds read
+  succeeded and said none stands) and posts one comment linking the ee
+  review.
+- **Idempotent per head.** The routing notice opens with the ordinary
+  `ratification-release-respected` marker and carries
+  `<!-- champion:ratification-doctor head=<sha> -->` on a line of its own —
+  the #16711 shape, for the same reason: every reader of the released state
+  (`standing_hold`, the merge-queue clear gate, Doctor's and the digest's
+  selectors) already ends the hold's episode on that marker, so none had to
+  learn a new one. Only `episode` reads the doctor line, to answer `routed`
+  — quiet, but **not** `none` — on a repeat tick at that head: nothing may
+  merge a head the ee key rejected. A moved head re-arms with a fresh hold
+  for the keys to review. If the routing comment fails, Champion restores
+  the verdict labels and attempts a pending notice. During a total comment
+  outage it restores an existing Champion hold with `park-record apply`. A
+  first handoff stays on the ordinary Champion queue until a notice can be posted.
+- **The release decision's gates are kept.** 2am's `release` never routes on
+  a key that does not count, and neither does the verb: a reviewer session in
+  the PR's author set (2am#388 — the PR author, `Design-Author:` trailers,
+  commit authors and committers, `Co-authored-by:` noreply logins, the
+  authors of the issues the body closes or ratifies) or two keys from one
+  session (2am#378) withholds the routing (`gate=self-author`,
+  `gate=same-session`): the PR stays held for the operator and the notice
+  says why. Champion reads the author set only when it would otherwise hand
+  the PR to Doctor. If that read fails, the verb exits 3 and the tick retries — 2am's
+  "refusing to certify non-authorship".
+- **Another hold sharing the label is protected.** A merge-risk or
+  critical-file hold on the same PR keeps `loom:blocked`: the comment still
+  links the ee review and says the findings are fixed under that hold, which
+  Doctor's held-PR rule (#11861) admits. An unreadable other-holds check or a
+  failed verdict-label edit leaves the handoff pending. Champion posts one retry notice per head and keeps the
+  PR parked. The notice lets the next tick retry even at the same head.
+
+A market `escalate` / `uncompetitive` under an approving ee key stays with
+the operator. The handoff preserves `loom:operator` and the park record in
+the PR body. Every reader checks `loom:blocked` before it reads the body.
 
 ## Why it is distinct from the critical-file hold
 
@@ -65,16 +159,17 @@ need no change), two deliberate differences:
    this hold is evaluated outside it, so no `champion.standingAuthorizations`
    class (any flag combination) applies. The #12950 self-release path skips it
    because it keys on the merge-risk hold's marker, not this one.
-2. **Release is a person's comment, not label absence.** The critical-file hold
-   treats a hand-removed `loom:blocked` as the release (#9016). Here the
-   operator must *act*, so a removed label is re-asserted by the next tick, and
-   only a trusted non-bot, non-Champion comment opening with `clear the hold —`
+2. **Release is the keys or a person's comment, not label absence.** The
+   critical-file hold treats a hand-removed `loom:blocked` as the release
+   (#9016). Here a removed label is re-asserted by the next tick, and only the
+   two approving keys at the head (#16711) or a trusted non-bot, non-Champion
+   comment opening with `clear the hold —`
    (the #12599 trusted-person rule; narrower than `merge-risk`'s phrases:
    `merge anyway` / `ok to merge` do not release a ratification) ends it.
 
 A release is scoped to a head. A later push that still declares ratification
-re-arms the hold: the text the operator released may not be the text now on the
-PR. The re-arm is a fresh hold notice recording the new head (#14833) — the
+re-arms the hold: the text the keys or the operator released may not be the
+text now on the PR. The re-arm is a fresh hold notice recording the new head (#14833) — the
 quiet `stands` answer is given only at the head the standing notice records —
 so the `champion:hold-state` marker that `merge-pr.sh --release-hold` reads
 never names a head the hold has moved off.

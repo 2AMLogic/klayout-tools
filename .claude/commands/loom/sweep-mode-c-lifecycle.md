@@ -32,6 +32,17 @@ If Mode C was selected, the wave lifecycle is the **back half** of the issue-sid
 
 For each PR `P` in the candidate list, processed sequentially one PR per wave (size-1 waves):
 
+**Once, before the first PR's C0 — the backlog snapshot (#16379).** Mode C never loads the issue-set lifecycle, so take the same snapshot here that `sweep-wave-lifecycle.md` step 0 takes before wave 1: a start timestamp, the open-issue count, and a running `FILED_THIS_RUN` list. Plain `gh api` (a baseline must not be a cached read); PRs excluded; paginated so nothing truncates at 100. C3 reports against it.
+
+```bash
+SWEEP_START_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+OPEN_ISSUES_START=$(gh api --paginate "repos/{owner}/{repo}/issues?state=open&per_page=100" \
+  --jq '[.[] | select(.pull_request == null)] | length' | awk '{s+=$1} END {print s+0}')
+echo "open issues at sweep start: ${OPEN_ISSUES_START} (${SWEEP_START_TS})"
+```
+
+Carry both forward like `RUN_ID`, and append `role=#M` to `FILED_THIS_RUN` (`judge` / `doctor` / `orchestrator`) whenever a Judge or Doctor subagent's result reports an issue it created (`Filed: #M`) or you file one yourself — a Judge's follow-up still files under its own role's bar (`judge.md` → "Creating Follow-up Issues"), a Doctor's under `doctor.md`, and a PR opened during the run is not appended to this candidate list (the set is frozen: `sweep-arguments.md` → "Frozen candidate set"). If the read fails, proceed with `OPEN_ISSUES_START` empty; C3 then prints the end count without the delta.
+
 ### C0. Per-PR pre-flight (before any role dispatch)
 
 ```bash
@@ -101,6 +112,7 @@ If the PR entered the wave already labeled `loom:changes-requested` (e.g., from 
 - Dispatch `loom-doctor` as a **single subagent Task** from this orchestrator session. Do **NOT** invoke `/loom:sweep` or `/loom:doctor` slash-commands as subagents — see "CRITICAL: One level deep".
 - If a previous Doctor attempt for this PR died mid-flight without a fresh `doctor-done` checkpoint (rate limit, crash), re-verify forge state (pushed commit? already re-labeled `loom:review-requested`?) and complete only the missing steps rather than duplicating the pushed fix — see "Mid-phase-death recovery" in the Wave Lifecycle (inherited here, same as the Doctor-cycle cap).
 - **Model escalation (#3481)**: Mode C inherits the issue-side rule unchanged — this Doctor is dispatched because of a `loom:changes-requested` rejection, so resolve its model per "Model escalation on Judge rejection" in the Execution Model: pass `ladder[1]` from `sweep.escalation` via the Task tool's `model` parameter, **unless** a tier-1/tier-2 pin applies (pins win) or escalation is disabled (`[]`/`false`). Run a pinned ID through `resolve-model.sh --task-alias` (#4282).
+- Include this attended Doctor Task's literal co-author line from “Commit attribution for attended Builder and Doctor Tasks” in the Execution Model.
 - **GLM Doctor rejections (#11359)**: same rule as the Wave Lifecycle §6 — when a GLM tap can serve Doctor, run the record/route steps of `sweep-doctor-glm-escalation.md` around each Doctor; K never extends the cap.
 - Doctor addresses the judge feedback, commits the fixes, pushes, and re-labels the PR `loom:review-requested`.
 - If a closing-issue checkpoint is in scope, write `doctor-done` (with the attempt counter and the model the Doctor actually ran on — escalated or pinned, #3482) **before** the follow-up Judge:
@@ -174,6 +186,8 @@ Mode C waves are size-1, so "wave settled" is synonymous with "this PR reached a
 ./.loom/scripts/archive-transcripts.sh
 ```
 
+Then run the end half of the backlog accounting once ([`sweep-summary-output.md`](sweep-summary-output.md) → "Backlog accounting", #16379): the live `OPEN_ISSUES_END` read and `FILED_SINCE_START`, joined against the `FILED_THIS_RUN` list you have kept since the snapshot above. Two REST reads and a join; if one fails, say so in place of its line rather than dropping it.
+
 ### Mode C summary output
 
 When the entire PR list has been processed, print a per-PR summary:
@@ -190,7 +204,12 @@ When the entire PR list has been processed, print a per-PR summary:
   PR #204  → skipped (PR already merged)                                             [pre-flight skip]
 
 Total: 3 merged, 1 blocked, 2 skipped, 1 rate-limited (unresumable).
+
+Issues filed this run: 1 (judge 1)
+Open issues: 10 -> 8 (-2)
 ```
+
+The last two lines are the backlog accounting (C0's snapshot, computed at C3 — `sweep-summary-output.md` → "Backlog accounting", #16379); with no filings the first is exactly `Issues filed this run: 0`.
 
 `rate-limited (...)` here carries the same meaning as in the issue-set Summary Output (see "`rate-limited` vs `blocked`" there): the reason reuses `TOKEN_EXPIRED` / `TOKEN_EXHAUSTED` / `MODEL_CREDITS_EXHAUSTED` from `.loom/scripts/lib/classify-error.sh`, a `resumed:` or `downgraded:` outcome already succeeded, and only an `unresumable:` outcome needs a human — distinct from `blocked (...)`, which means the work itself failed or, as `blocked (rebase budget exhausted …)`, that `main` kept moving under an approved PR. Mode C inherits the credit-exhaustion and spend-limit fallbacks unchanged: a Judge or Doctor killed at C1a/C1b by `MODEL_CREDITS_EXHAUSTED` is re-dispatched one rung down, and one killed by the `"spend limit"` signature with the `model` param omitted first (see "Spend-limit fallback" above) — same PR, same attempt, without consuming a Doctor cycle.
 
