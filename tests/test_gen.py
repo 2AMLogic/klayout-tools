@@ -1586,7 +1586,8 @@ def test_mos_array_below_default_gate_length_note_no_longer_claims_spacing_risk(
     assert not any("S/D metal minimum-spacing rule" in n for n in notes)
 
 
-#: gf180mcu's `Dualgate` layer (see `klayout_tools.gen._PDK_VOLTAGE_FLAVOR_LAYERS`'s
+#: gf180mcu's `Dualgate` layer (see
+#: `klayout_tools.gen_layer_params._PDK_VOLTAGE_FLAVOR_LAYERS`'s
 #: `"medium_voltage"` entry) -- the same citation `esd_device`'s own `esd_mark`
 #: role reuses (issue #1054).
 _GF180_VOLTAGE_FLAVOR_MARK_LAYER = (55, 0)
@@ -4149,7 +4150,7 @@ def test_res_array_extracts_as_resistor_not_a_short(
 # sky130 masks that distinguish the three recognised poly-resistor flavours --
 # the same `requires`/`excludes` layers `klayout_tools.decks.sky130`'s
 # extraction deck keys `res_high_po`/`res_xhigh_po` off (see
-# `klayout_tools.gen._PDK_RES_FLAVOR_LAYERS`).
+# `klayout_tools.gen_layer_params._PDK_RES_FLAVOR_LAYERS`).
 _SKY130_PSDM_LAYER = (94, 20)  # P+ implant, shared by res_high_po/res_xhigh_po
 _SKY130_RPM_LAYER = (86, 20)  # 300 ohm precision-resistor mask -> res_high_po
 _SKY130_URPM_LAYER = (79, 20)  # 2 kohm precision-resistor mask -> res_xhigh_po
@@ -6785,7 +6786,7 @@ _SG13G2_CAP_TOP_VIA_METAL_LAYER = (126, 0)  # TopMetal1.drawing
 #: sg13g2's poly-resistor marker plus the `requires` masks its three
 #: recognised poly-resistor classes are keyed off in
 #: `klayout_tools.decks.sg13g2.EXTRACTION_DECK.resistors` -- the same layer
-#: numbers `gen._PDK_RES_FLAVOR_LAYERS`'s own `"sg13g2"` entry draws
+#: numbers `gen_layer_params._PDK_RES_FLAVOR_LAYERS`'s own `"sg13g2"` entry draws
 #: (issue #1451).
 _SG13G2_RES_MARK_LAYER = (128, 0)  # PolyRes -- every flavour's marker
 _SG13G2_EXTBLOCK_LAYER = (111, 0)  # EXTBlock -- every flavour's head term
@@ -7964,7 +7965,7 @@ _SG13CMOS5L_GENERATORS = ("res_array", "mos_array")
 #: cmos5l's poly-resistor marker plus the `requires` masks its three
 #: recognised poly-resistor classes are keyed off in
 #: `klayout_tools.decks.sg13cmos5l.EXTRACTION_DECK.resistors` -- the same
-#: numbers `gen._PDK_RES_FLAVOR_LAYERS`'s own `"sg13cmos5l"` entry draws
+#: numbers `gen_layer_params._PDK_RES_FLAVOR_LAYERS`'s own `"sg13cmos5l"` entry draws
 #: (issue #1462), byte-identical to sg13g2's own citations (issue #1451).
 _SG13CMOS5L_RES_MARK_LAYER = (128, 0)  # PolyRes -- every flavour's marker
 _SG13CMOS5L_EXTBLOCK_LAYER = (111, 0)  # EXTBlock -- every flavour's head term

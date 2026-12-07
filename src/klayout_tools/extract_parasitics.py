@@ -1512,7 +1512,8 @@ def _inject_parasitics(
     capacitance rounds to ``0.0`` because every bit of it moved to coupling
     (issue #760: the hub still needs to exist for a coupling ``C`` card to
     attach to). Each leg's resistance is the net's total computed resistance
-    distributed across its terminals by :func:`_terminal_star_weights` -- a
+    distributed across its terminals by
+    :func:`~klayout_tools.extract_terminal_topology._terminal_star_weights` -- a
     terminal farther from the net's other connections gets more of the
     total, and the weights always sum to ``1.0`` so a net's leg resistances
     sum back to its total. A net with no device terminal at all (real

@@ -332,7 +332,7 @@ def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[st
     candidate way). So:
 
     - relative to the **evidence file's own directory** first
-      (:func:`~klayout_tools.signoff._resolve_relative_to_report`), the way
+      (:func:`~klayout_tools.signoff_store_pin._resolve_relative_to_report`), the way
       a reader who opened the
       ERC report and followed its reference would. This is the ordinary `klt
       erc supply.gds erc_supply_spec.json` run made from the layout
@@ -347,7 +347,7 @@ def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[st
       root could follow. Discovered per report, so a fleet's blocks each
       resolve against their own.
     - relative to the directory the producing run itself used
-      (:func:`~klayout_tools.signoff._resolve_relative_to_spec`:
+      (:func:`~klayout_tools.signoff_store_pin._resolve_relative_to_spec`:
       ``spec["cwd"]`` for a
       command-backed entry, this process's own cwd otherwise) last -- the
       pre-#2608 behaviour, kept as the compatibility fallback for a spec

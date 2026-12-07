@@ -316,7 +316,7 @@ def _fake_openroad_run(cmd, **kwargs) -> subprocess.CompletedProcess:
     script_path = cmd[-1]
     if script_path.endswith("_route_corners.tcl"):
         # The post-route corner-sweep invocation (issue #949,
-        # `place_and_route._corner_sweep_script_lines`) -- a second,
+        # `place_and_route_sta._corner_sweep_script_lines`) -- a second,
         # standalone OpenROAD call that never reaches `STAGE_ORDER`'s own
         # `_stage_from_script_path` lookup below; see
         # `tests/test_place_and_route.py`'s own identically-shaped stub

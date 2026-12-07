@@ -4017,7 +4017,8 @@ def _nodeset_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]
 # see :func:`_sample_statistics` (mean/sigma/quantiles) and
 # :func:`_evaluate_sigma_window` (the optional `mean +/- k*sigma` inside
 # `measurements[].limits` check), both reached from
-# :func:`_monte_carlo_rollup`. What stays here is the runner glue around
+# :func:`~klayout_tools.sim_monte_carlo_rollup._monte_carlo_rollup`.
+# What stays here is the runner glue around
 # them: instance gating, netlist subckt overrides, spec-row and
 # plausibility-range validation, and the injected / per-family mismatch
 # report.
