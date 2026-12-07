@@ -19,7 +19,10 @@
   a class one side of a declared pair names is scoped on both sides of the pair,
   and the pair's parameters are otherwise still compared, so a reference carrying
   a real value still has it checked and `options.parameter_tolerance` still
-  applies. The `reference.form: "subckt-call"` placeholder exclusion of issue
+  applies — on a minimal cell too, where the issue #282 recovery of a
+  `device.property` finding from the unmatched cascade and the tolerance snap
+  honour a declared pair as if the two classes shared a name. The
+  `reference.form: "subckt-call"` placeholder exclusion of issue
   #1907 now also covers a `layout.form: "subckt-call"` conversion: a `0` the
   layout conversion wrote into a resistor/capacitor card's value slot is
   excluded from the compare when every layout instance of the class reads `0`,

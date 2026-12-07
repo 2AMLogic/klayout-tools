@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .lvs_comparer_setup import _setup_comparer
 from .lvs_device_class_pairs import (
     device_class_pair_disclosures,
+    equivalent_class_names,
     resolve_device_class_pairs,
 )
 from .lvs_placeholder_values import _apply_layout_placeholder_values
@@ -143,6 +144,10 @@ def _run_klayout_compare(
     class_pairs = resolve_device_class_pairs(
         opts.device_class_pairs, layout_netlist, reference_netlist
     )
+    # The same declarations as bare lower-cased name pairs: what the
+    # report-side recovery of a device pair the comparer never made (issue
+    # #282) reads, so it pairs classes exactly as the comparer just did.
+    equivalent_classes = equivalent_class_names(class_pairs)
 
     # Issues #1928, #4312: same placement rationale -- `enable_parameter` has
     # to run before the comparer is built, after `combine_devices()`. The
@@ -223,7 +228,10 @@ def _run_klayout_compare(
         # byte-identical to before.
         for _pass in range(lvs._MAX_TOLERANCE_PASSES):
             snaps = lvs._collect_tolerance_snaps(
-                logger, opts.parameter_tolerance, excluded_parameters
+                logger,
+                opts.parameter_tolerance,
+                excluded_parameters,
+                equivalent_classes,
             )
             if not snaps:
                 break
@@ -313,6 +321,7 @@ def _run_klayout_compare(
         derived_pairs=None if derived is None else derived.pairs,
         excluded_parameters=excluded_parameters,
         combine_lineage=combine_lineage,
+        equivalent_classes=equivalent_classes,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.

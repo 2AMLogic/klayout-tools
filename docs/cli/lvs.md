@@ -3713,9 +3713,10 @@ each side, plus one unmatched net for every net only those two devices
 touched, and no parameter event at all.
 
 `klt lvs` recovers the intended signal from that stream (issue #282). When
-exactly one device per side is unmatched, the two share a device class and
-terminal set, every terminal lands on the same net on both sides, and a
-parameter actually differs, the report gets the `device.property` entry the
+exactly one device per side is unmatched, the two share a device class (by
+name, or as an `options.device_class_pairs` pair — issue #9361) and terminal
+set, every terminal lands on the same net on both sides, and a parameter
+actually differs, the report gets the `device.property` entry the
 negative control is looking for — with the `property: {name, layout,
 reference}` naming the wrong parameter — and the collateral
 `device.unmatched`/`net.unmatched` entries are downgraded to `severity:
@@ -5715,8 +5716,12 @@ Notes on the semantics:
   compared as usual, so a reference carrying a real value still has it
   checked (a genuine difference is a `device.property` error, a small one
   within `options.parameter_tolerance` a `device.parameter_tolerated` snap).
-  Leave a parameter out with `options.compare_parameters`, which follows the
-  pair (see "`device.parameter_excluded`" above).
+  That holds on a minimal cell too, where the comparer pairs nothing on its
+  own: the issue #282 recovery (see "Negative controls") and the tolerance
+  snap both read the declared pair the way the comparer does, so the report
+  is the one a same-named class gets. Leave a parameter out with
+  `options.compare_parameters`, which follows the pair (see
+  "`device.parameter_excluded`" above).
 - **The declaration cannot force a match.** It only lets the comparer
   *consider* the two classes; devices whose terminals or connectivity do not
   correspond are still unmatched, and a structural defect on the pair is

@@ -16,7 +16,11 @@ and the resolved mapping is echoed and replayed like ``options.
 compare_parameters``. Parameter comparison across the pair is unchanged: the
 two classes' primary parameters are still compared, so a genuine value
 difference is still reported -- scope it with ``options.compare_parameters``
-when the schematic's ideal value should not be compared at all.
+when the schematic's ideal value should not be compared at all. The
+report-side recovery of a device pair the comparer never made (a minimal
+cell) honours the declared pair too (:func:`equivalent_class_names`), so that
+comparison and ``options.parameter_tolerance`` reach it as they do for
+same-named classes.
 
 Split out of :mod:`klayout_tools.lvs`, which is size-ratcheted. Every
 dependency is a sibling ``lvs_*.py`` leaf module, so this module imports
@@ -121,6 +125,27 @@ def resolve_device_class_pairs(
             f"{_class_names(reference_netlist)}"
         )
     return resolved
+
+
+def equivalent_class_names(
+    pairs: Sequence[tuple[Any, Any]],
+) -> frozenset[tuple[str, str]]:
+    """``{(layout class name, reference class name)}``, both lower-cased, of
+    every resolved ``pairs`` -- the name-only form
+    :func:`~klayout_tools.lvs_mismatch._degraded_param_pair` matches a
+    device pair's two classes on.
+
+    ``NetlistComparer`` pairs classes by name and by these declarations and
+    nothing else, so the report-side recovery of a pair the comparer never
+    made (a minimal cell whose only difference is a value) has to honour
+    both to agree with it -- otherwise the cascade it is meant to explain
+    stands exactly where the pairing was asked for, and the value difference
+    is out of reach of ``options.parameter_tolerance``.
+    """
+    return frozenset(
+        (layout_class.name.lower(), reference_class.name.lower())
+        for layout_class, reference_class in pairs or ()
+    )
 
 
 def apply_device_class_pairs(comparer: Any, pairs: Sequence[tuple[Any, Any]]) -> None:

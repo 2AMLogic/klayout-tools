@@ -21,6 +21,7 @@ import lvs_tmp_repo
 from helpers.lvs_ideal_passive_fixtures import (
     DECK_CAP,
     DECK_RES,
+    IDEAL_CAP_REFERENCE,
     IDEAL_RESISTOR_PAIR_REFERENCE,
     RESISTOR_PAIR_LAYOUT,
 )
@@ -167,6 +168,94 @@ def test_parameter_tolerance_applies_across_a_pair(tmp_path):
         "relative_delta": pytest.approx(0.5 / 60.5),
         "tolerance": 0.01,
     }
+
+
+def test_a_minimal_cell_value_difference_is_a_property_error_across_a_pair(
+    tmp_path,
+):
+    """One resistor between two pins -- a cell too small for the comparer to
+    pair the devices on structure -- against a reference carrying a real,
+    different value. The comparer reports an unmatched cascade; the issue
+    #282 recovery must read the declared pair the way the comparer did and
+    name the number that differs, exactly as it does for same-named classes."""
+    layout = {
+        "netlist": f".subckt res_net A B\nR1 A B 120000 {DECK_RES}\n.ends\n",
+        "top": "res_net",
+    }
+
+    report = _run(
+        tmp_path,
+        layout,
+        {"netlist": ".subckt res_net A B\nR1 A B 121k\n.ends\n", "top": "res_net"},
+        device_class_pairs={DECK_RES: "RES"},
+    )
+
+    assert report["status"] == "mismatch"
+    [entry] = _entries(report, "device.property")
+    assert entry["severity"] == "error"
+    assert entry["device"] == {
+        "layout": "1",
+        "reference": "1",
+        "class": DECK_RES.upper(),
+    }
+    assert entry["property"] == {"name": "r", "layout": 120000.0, "reference": 121000.0}
+    # The cascade is collateral now, not an independent connectivity defect.
+    assert all(e["severity"] == "warning" for e in _entries(report, "device.unmatched"))
+    assert report["error_count"] == 1
+
+
+def test_parameter_tolerance_reaches_a_minimal_cell_across_a_pair(tmp_path):
+    """The issue's Case A exactly: the deck's capacitance sits 0.75 % off the
+    schematic's card, and the caller whose reference carries that real value
+    asks for a 1 % tolerance. The same single-device request absorbs it for
+    same-named classes; across a declared pair it must too."""
+    report = run_lvs(
+        _cap_request(
+            tmp_path,
+            device_class_pairs={DECK_CAP: "CAP"},
+            parameter_tolerance=0.01,
+        )
+    )
+
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
+    [tolerated] = _entries(report, "device.parameter_tolerated")
+    assert tolerated["device"]["class"] == DECK_CAP
+    assert tolerated["property"]["name"] == "c"
+
+    # The same shape and numbers under same-named classes: the same verdict
+    # and the same absorbed difference.
+    control = _run(
+        tmp_path,
+        {
+            "netlist": ".subckt cap_net A VSS\nC$1 A VSS 1.007478e-13\n.ends\n",
+            "top": "cap_net",
+        },
+        {"netlist": IDEAL_CAP_REFERENCE, "top": "cap_net"},
+        parameter_tolerance=0.01,
+    )
+    assert control["status"] == "match", control["mismatches"]
+    [control_tolerated] = _entries(control, "device.parameter_tolerated")
+    assert (control_tolerated["property"], control_tolerated["details"]) == (
+        tolerated["property"],
+        tolerated["details"],
+    )
+    assert tolerated["details"] == {
+        "relative_delta": pytest.approx(0.7478 / 100.7478),
+        "tolerance": 0.01,
+    }
+
+    # A tolerance too tight to cover the difference still reports it.
+    tight = run_lvs(
+        _cap_request(
+            tmp_path,
+            device_class_pairs={DECK_CAP: "CAP"},
+            parameter_tolerance=0.001,
+        )
+    )
+    assert tight["status"] == "mismatch"
+    assert tight["error_count"] > 0
+    assert not _entries(tight, "device.parameter_tolerated")
 
 
 def test_pair_names_are_resolved_case_insensitively(tmp_path):

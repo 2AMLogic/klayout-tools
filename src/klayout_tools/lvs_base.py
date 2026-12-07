@@ -1,6 +1,7 @@
 """Stable LVS mismatch categories, report constants, request errors, and the
 shared case-insensitive device-class lookup."""
 
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
@@ -434,3 +435,27 @@ def find_device_class(netlist: Any, name: str) -> Any:
         if candidate.name.lower() == lowered:
             return candidate
     return None
+
+
+def same_device_class(
+    class_a: Any,
+    class_b: Any,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
+) -> bool:
+    """Whether ``class_a`` (the layout side) and ``class_b`` (the reference
+    side) are one device class to the compare (issue #9361): the same name,
+    or a pair ``options.device_class_pairs`` declared -- the two ways
+    ``NetlistComparer`` itself pairs classes, by name and through
+    ``same_device_classes``. ``equivalent_classes`` is
+    ``{(layout class name, reference class name)}``, both lower-cased.
+
+    The name test is case-folded (issue #2317): the inline-extraction request
+    shape keeps the deck's registered class name (e.g. ``nfet``) verbatim
+    while the SPICE-read reference side carries the reader's upper-cased
+    spelling (``NFET``), and an exact-name check silently declined every
+    inline-shape pair. The report-side recovery of a device pair the
+    comparer never made (``lvs_mismatch._degraded_param_pair``) matches on
+    this, so it pairs classes exactly as the compare just did."""
+    name_a = class_a.name.lower()
+    name_b = class_b.name.lower()
+    return name_a == name_b or (name_a, name_b) in (equivalent_classes or ())
