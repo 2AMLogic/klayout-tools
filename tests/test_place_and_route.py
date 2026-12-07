@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.place_and_route_merge import (
     _skipped_m4_grid_repair,
     _skipped_power_stack_repair,
@@ -274,19 +275,6 @@ def _base_request(**overrides) -> dict:
     }
     request.update(overrides)
     return request
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Scrub PDK env vars and empty `pdk.py`'s search-space constants, so
-    `find_pdk()` only ever resolves what a test explicitly points it at
-    (mirrors `tests/test_synthesize.py`'s own fixture)."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(

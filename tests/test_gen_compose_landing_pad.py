@@ -1,8 +1,6 @@
 """Request-level landing-pad size override and pad-vs-pitch rejection (#5803),
 plus the opt-in minimal-ladder mode (#6058).
 
-Covers the three mechanisms:
-
 * ``routing.landing_pad_size_um`` -- a request-level pad side replacing the
   fixed ``_VIA_LANDING_SIZE_UM`` baseline, validated against each drawn
   ``(landing, via)`` pair's deck floor (a below-floor override is an
@@ -21,6 +19,7 @@ Covers the three mechanisms:
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools import gen_compose_layer_rules as layer_rules
 from klayout_tools.gen_compose import (
@@ -31,8 +30,9 @@ from klayout_tools.gen_compose import (
 )
 from klayout_tools.gen_compose_via_cuts import via_drop_cut_side_um
 from test_gen_compose import _gen_block
-from test_gen_compose import _isolate as _isolate
 from test_gen_compose import pdk_root as pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _LI1 = (67, 20)
 _MET1 = (68, 20)

@@ -10,10 +10,13 @@ same fabricated library. The missing-tech-LEF fallback (0.001) is covered by
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import pdk
 from klayout_tools.pdk_pcell import generate_pdk_pcell
 from test_gen_output_dbu import _write_gen_dbu_tech_lef
 from test_gen_pdk_pcell import _toy_pdk
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 #: The `libs.ref/<library>` each fabricated variant's tech LEF lives under --
 #: the family's real standard-cell library name, as `test_gen_output_dbu.py`
@@ -22,15 +25,6 @@ _CELL_LIBRARY = {
     "gf180mcuD": "gf180mcu_fd_sc_mcu9t5v0",
     "sky130A": "sky130_fd_sc_hd",
 }
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_pdk.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 def _generate_and_reopen(tmp_path, variant, database_microns):
