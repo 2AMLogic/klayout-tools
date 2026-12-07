@@ -3819,12 +3819,11 @@ def _yield_samples_content_hash(
     path is tried relative to the report file's own directory first (the way
     a reader opening the report and following its reference would --
     :func:`~klayout_tools.signoff_store_pin._resolve_relative_to_report`),
-    then, if that does not exist,
-    relative to the report's own checkout root (issue #8822: a run invoked
-    from the root records that spelling, which a caller outside the checkout
-    could not follow), then relative to this process's own cwd (the previous,
-    pre-#2197 behaviour, kept as a compatibility fallback for a samples
-    document that genuinely lives elsewhere) -- :func:`_companion_candidates`
+    then, if that does not exist, relative to the report's own checkout root (issue
+    #8822: a run invoked from the root records that spelling, which a caller outside the
+    checkout could not follow), then relative to this process's own cwd (the previous,
+    pre-#2197 behaviour, kept as a compatibility fallback for a samples document that
+    genuinely lives elsewhere) -- :func:`_companion_candidates`
     holds that order. For a **command-backed** entry, the path is resolved
     relative to ``spec["cwd"]``, the directory the subprocess that produced
     ``samples`` ran in, so a relative path in the report resolves exactly as

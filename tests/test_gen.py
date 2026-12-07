@@ -1587,9 +1587,8 @@ def test_mos_array_below_default_gate_length_note_no_longer_claims_spacing_risk(
 
 
 #: gf180mcu's `Dualgate` layer (see
-#: `klayout_tools.gen_layer_params._PDK_VOLTAGE_FLAVOR_LAYERS`'s
-#: `"medium_voltage"` entry) -- the same citation `esd_device`'s own `esd_mark`
-#: role reuses (issue #1054).
+#: `klayout_tools.gen_layer_params._PDK_VOLTAGE_FLAVOR_LAYERS`'s `"medium_voltage"`
+#: entry) -- the same citation `esd_device`'s own `esd_mark` role reuses (issue #1054).
 _GF180_VOLTAGE_FLAVOR_MARK_LAYER = (55, 0)
 
 

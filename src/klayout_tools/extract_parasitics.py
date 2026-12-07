@@ -1514,12 +1514,11 @@ def _inject_parasitics(
     attach to). Each leg's resistance is the net's total computed resistance
     distributed across its terminals by
     :func:`~klayout_tools.extract_terminal_topology._terminal_star_weights` -- a
-    terminal farther from the net's other connections gets more of the
-    total, and the weights always sum to ``1.0`` so a net's leg resistances
-    sum back to its total. A net with no device terminal at all (real
-    geometry with nothing electrically attached) falls back to exactly the
-    pre-#592 Gamma-shunt: one resistor from the net to a fresh internal
-    node, with the capacitor on that node.
+    terminal farther from the net's other connections gets more of the total, and the
+    weights always sum to ``1.0`` so a net's leg resistances sum back to its total. A
+    net with no device terminal at all (real geometry with nothing electrically
+    attached) falls back to exactly the pre-#592 Gamma-shunt: one resistor from the net
+    to a fresh internal node, with the capacitor on that node.
 
     **Distributed (multi-segment) RC ladder (``--distributed-rc``, issue
     #977, Epic #709 Phase 2b):** for a ``parasitic_nets`` entry named in
