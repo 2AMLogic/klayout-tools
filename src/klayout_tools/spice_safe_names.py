@@ -44,7 +44,7 @@ _UNSAFE_CHAR_RE = re.compile(r"[^A-Za-z0-9_]")
 #: write raw: ``\xHH`` for ``|``, ``-``, ``=``, a space and every non-ASCII
 #: byte, with a further backslash in front when such an escape opens the
 #: name (``-EN`` is written ``\\x2dEN``); and a backslash before a leading
-#: ``!``, ``[``, `]``, ``/``, ``#``, ``$``, ``+``, ``.`` or ``\``.
+#: ``!``, ``[``, ``]``, ``/``, ``#``, ``$``, ``+``, ``.`` or ``\``.
 _WRITER_HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
 _WRITER_DIRECT_ESCAPE_RE = re.compile(r"\\(.)")
 _WRITER_BACKSLASH_PAIR_RE = re.compile(r"\\\\")
