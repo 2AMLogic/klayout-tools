@@ -240,6 +240,7 @@ def _spef_sta_script_lines(
     input_delay_ns: float | None = None,
     output_delay_ns: float | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    macro_liberty_paths: list[str] | None = None,
 ) -> list[str]:
     """Build the Tcl script for the second, ``post_route_spef``-only
     ``openroad`` invocation (issue #948, Epic #700 Phase 3) -- a fresh
@@ -297,11 +298,17 @@ def _spef_sta_script_lines(
       in ``docs/design/sdf-annotate-feasibility-spike.md`` §3.5), so a
       triplet written with an empty typ member -- OpenSTA's default -- would
       leave the *default* Icarus corner selecting nothing.
+
+    ``macro_liberty_paths`` (issue #9322): ``request.macros[].lib`` for the
+    run's corner, read right after the standard-cell ``read_liberty`` as every
+    stage script reloads them after its own ``read_db`` (issue #2635) -- else a
+    hard macro is an untimed black box: no arc in ``spef_sta``, no SDF ``CELL``.
     """
 
-    lines = [
-        f"read_db {_tcl_literal(checkpoint_in)}",
-        f"read_liberty {_tcl_literal(liberty_path)}",
+    lines = [f"read_db {_tcl_literal(checkpoint_in)}"]
+    lines += [
+        f"read_liberty {_tcl_literal(path)}"
+        for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     lines += clocks.declaration_lines()
@@ -471,6 +478,7 @@ def _post_route_spef_metrics(
     input_delay_ns: float | None = None,
     output_delay_ns: float | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    macro_liberty_paths: list[str] | None = None,
     threads: int = 1,
     engine_logs: list[dict[str, Any]] | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
@@ -616,20 +624,11 @@ def _post_route_spef_metrics(
 
     spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")
-    # Issue #961 defect 1: the DEF's own `PINS` section is the ground truth for which
-    # nets are genuine top-level design ports, independent of the `def_net_names=True`
-    # renaming below (which gives *every* routed net a real name, and would otherwise
-    # get all of them promoted to `*PORTS`). `None` (no parseable `PINS` section -- not
-    # expected for a real routed DEF) falls back to not passing `declared_pins` at all,
-    # never to declaring zero ports.
+    # Issue #961: the DEF's own `PINS` section is the ground truth for real ports
+    # (`None` = no parseable `PINS`, so no `declared_pins` restriction is passed), and
+    # its `NETS` section names each net's real `(instance, pin)` connections (`{}` =
+    # no parseable `NETS`, never `None`) -- the docstring's paragraphs say why.
     declared_pins = _def_pin_net_names(def_path)
-    # Issue #961's own remaining scope (device-terminal `*CONN` pin correlation): the
-    # DEF's own `NETS` section names each net's real `(instance, pin)` connections, in
-    # the same instance/pin spelling the linked gate-level design uses -- see
-    # `def_net_instance_pins`'s own docstring for the exact `*I`/`*RES` shape this
-    # produces and the duplicate-net-name guard that skips it. `{}` (never `None`,
-    # matching `def_net_instance_pins`'s own "absence is not proof of zero" posture) for
-    # a DEF with no parseable `NETS` section.
     net_instance_pins = def_net_instance_pins(def_path)
     patterns, lef_paths = abstract_cell_args(macros or (), gds_path, extract_deck)
     try:
@@ -675,6 +674,7 @@ def _post_route_spef_metrics(
     lines = _spef_sta_script_lines(
         checkpoint_in=checkpoint_in,
         liberty_path=liberty_path,
+        macro_liberty_paths=macro_liberty_paths,
         clocks=clocks,
         spef_path=spef_path,
         net_names=net_names,

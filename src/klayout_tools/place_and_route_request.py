@@ -460,9 +460,9 @@ def _validate_macros(
     ``lib`` (alias ``liberty``)
         The macro's per-corner liberty map, exactly as ``klt synthesize``/
         ``klt sta`` take it. Read alongside the standard-cell liberty in
-        every stage, so this verb's own timing-driven steps and ``-metrics``
-        report see the macro's real arcs instead of an untimed blackbox.
-        Omitted leaves every stage script byte-identical to before.
+        every stage and in the ``post_route_spef`` session (issue #9322), so
+        this verb's timing-driven steps, ``-metrics`` and ``spef_sta`` see the
+        macro's real arcs, not an untimed blackbox. Omitted adds no `read_liberty` line.
 
     ``cell`` is also accepted (and cross-checked against the LEF's own
     ``MACRO`` name) for shape-compatibility with the other two verbs;
