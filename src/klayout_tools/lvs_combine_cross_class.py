@@ -124,3 +124,31 @@ def _cross_class_membership_fold(
         f"{circuit_name!r} (devices per class before -> after: "
         f"{', '.join(moved)}; {len(moved_by_circuit)} circuit(s) affected)"
     )
+
+
+def _cross_class_rejection(
+    pre_combine: Mapping[tuple[Any, ...], set[str]],
+    post_combine: Mapping[tuple[Any, ...], set[str]],
+    membership_before: Mapping[tuple[str, str], int],
+    candidate: kdb.Netlist,
+) -> str | None:
+    """Why ``candidate``'s combine must be discarded as a cross-class fold, or
+    ``None`` when neither check fires.
+
+    The net-signature check (:func:`_cross_class_folds`, issue #3019) runs
+    first; only when it finds nothing is ``candidate``'s own devices-per-class
+    total (:func:`_device_class_membership`) compared with ``membership_before``
+    (:func:`_cross_class_membership_fold`, issue #9223). Either finding is
+    treated like KLayout's partial-match ``RuntimeError``.
+    """
+    folds = _cross_class_folds(pre_combine, post_combine)
+    if folds:
+        circuit_name, _nets, lost = folds[0]
+        return (
+            f"device class(es) {', '.join(lost)} were folded into a "
+            f"different device class in circuit {circuit_name!r} "
+            f"({len(folds)} net group(s) affected)"
+        )
+    return _cross_class_membership_fold(
+        membership_before, _device_class_membership(candidate)
+    )
