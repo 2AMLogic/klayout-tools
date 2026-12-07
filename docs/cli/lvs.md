@@ -335,10 +335,12 @@ Several selected pins on one physical net share a single binding.
 A pattern matching no instance keeps the stock path
 (`comparison_mode: "foundry_runset"`).
 
-`hints`, `parameter_tolerance`, `layout.deck`/`layout.netlist` and any
-`reference.form` are refused (the runset does its own extraction and the
-reference must already be in the runset's SPICE dialect); no field is silently
-ignored.
+`hints`, `parameter_tolerance` and `layout.deck`/`layout.netlist` are refused
+(the runset does its own extraction and the reference must be in the runset's
+SPICE dialect). `reference.form` accepts `plain-element` (the default) and
+`subckt-call`, which converts the reference into that dialect first (issue
+#4805), and refuses any other value, `gate-level-verilog` included; no field is
+silently ignored.
 
 The application runs with its working directory set to klt's temporary work
 dir, so runset side files (e.g. `<top>_extracted.cir`) never land in the
