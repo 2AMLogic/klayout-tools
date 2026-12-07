@@ -298,7 +298,15 @@ def test_both_flat_with_no_missing_stub_pin_still_matches(tmp_path, leaf_pins, n
     ("options", "errors"),
     [
         ({"flatten_reference": ["LEAF"]}, {"pin.unmatched": 1}),
-        ({"flatten_layout": True, "flatten_reference": ["LEAF"]}, {"topology": 2}),
+        # The `pin.open` is #9194's, not this fix's: `main` without #9160
+        # reports the same pair. Flattening the layout inlines the pin-only
+        # abstracted `LEAF`, so `BUS` loses the subcircuit pins the reference
+        # (which keeps `LEAF`) still has -- an artifact of the flatten, not a
+        # cut wire; #9246 narrows that check and moves this back to topology 2.
+        (
+            {"flatten_layout": True, "flatten_reference": ["LEAF"]},
+            {"pin.open": 1, "topology": 2},
+        ),
         ({"flatten_reference": True}, {"topology": 5}),
     ],
     ids=["keep-list", "layout-flat-keep-list", "reference-flat"],
@@ -307,9 +315,10 @@ def test_a_stub_the_compare_still_sees_is_left_to_the_comparer(
     tmp_path, options, errors
 ):
     """Flattening one side alone already mismatches on hierarchy. Those
-    requests keep their findings: only a cell both flattens removed is read
-    from the snapshots, so a stub a keep list spares, or a cell one side
-    flattened alone, is reported by the comparer and not twice."""
+    requests keep the findings `main` gives them: only a cell both flattens
+    removed is read from the snapshots, so a stub a keep list spares, or a
+    cell one side flattened alone, is reported by the comparer and not
+    twice."""
     report = _array_lvs(tmp_path, *_EXTRA, options)
 
     assert report["status"] == "mismatch"
