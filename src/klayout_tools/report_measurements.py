@@ -7,7 +7,7 @@ entry allowed (issue #5839): only the ``_classify`` branch and the
 the section renders.
 
 One structural kind covers **both** measurement producers -- ``klt sim``
-(``schema_version=3``; ``measurements[]`` + ``corner_count``) and
+(``schema_version=4``; ``measurements[]`` + ``corner_count``) and
 ``klt yield`` (``schema_version=1``; ``measurements[]`` + ``campaign``) --
 because a top-level ``measurements`` list is the single structural marker
 they share, the rendered table is the same shape, and keying on

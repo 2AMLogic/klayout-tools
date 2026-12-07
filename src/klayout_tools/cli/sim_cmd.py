@@ -38,9 +38,12 @@ Its exit codes keep the sweep's meanings (see ``docs/cli/sim.md``'s
 """
 
 import argparse
+import os
 import sys
+from functools import partial
 from typing import Any
 
+from .. import sim_commands, sim_decks
 from ..env_provenance import render_path_field
 from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
@@ -193,12 +196,28 @@ def _run_sweep(args: argparse.Namespace) -> int:
 
     deck_mode = report.get("mode") in ("decks", "commands")
     printer = _print_text
-    if report.get("mode") == "decks":
-        printer = _print_deck_text
-    elif report.get("mode") == "commands":
-        printer = _print_commands_text
+    if deck_mode:
+        renderer = (
+            _print_deck_text if report["mode"] == "decks" else _print_commands_text
+        )
+        printer = partial(renderer, outdir=_list_outdir(args, report["mode"]))
     emit_success(report, args.format, printer)
     return _exit_code_for(report, deck_mode)
+
+
+def _list_outdir(args: argparse.Namespace, mode: str) -> str:
+    """The real artifacts directory a deck- or command-list run wrote to,
+    resolved exactly as ``run_sim`` resolves ``--outdir`` (issue #9226). The
+    JSON report's ``outdir`` is the committable ``{path, scope}`` field and
+    names no directory outside the request's checkout, so the text
+    rendering takes the location from the invocation instead."""
+    resolve = (
+        sim_commands.resolve_outdir
+        if mode == "commands"
+        else sim_decks.resolve_deck_outdir
+    )
+    request_dir = os.path.dirname(os.path.abspath(args.request))
+    return os.path.abspath(resolve(args.outdir, request_dir))
 
 
 def _exit_code_for(report: dict, deck_mode: bool) -> int:
@@ -312,15 +331,17 @@ def _run_op_lint(args: argparse.Namespace) -> int:
     return EXIT_PASS
 
 
-def _print_commands_text(report: dict) -> None:
-    """Text courtesy rendering for a command-list report (issue #4443)."""
+def _print_commands_text(report: dict, *, outdir: str) -> None:
+    """Text courtesy rendering for a command-list report (issue #4443).
+    ``outdir`` is the real artifacts directory (issue #9226): the report's
+    own `outdir` is the committable `{path, scope}` field."""
     print(f"mode: {report['mode']}")
     print(f"status: {report['status']}")
     print(
         f"units: {report['unit_count']}  passed: {report['passed']}  "
         f"errored: {report['errored']}  timed_out: {report['timed_out']}"
     )
-    print(f"outdir: {report['outdir']}")
+    print(f"outdir: {outdir}")
     remote = report["environment"].get("remote")
     if remote:
         print(
@@ -339,12 +360,14 @@ def _print_commands_text(report: dict) -> None:
             print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
 
 
-def _print_deck_text(report: dict) -> None:
+def _print_deck_text(report: dict, *, outdir: str) -> None:
     """Text courtesy rendering for a deck-list report (issue #2804): one
     line per unit -- id, status, exit code, and where its streams landed --
     after the same summary shape the corner renderer opens with. Stream and
-    output paths in the report are relative to `outdir`; the absolute
-    directory is printed once so a reader can compose them."""
+    output paths in the report are relative to `outdir`; the real absolute
+    directory (``outdir``, issue #9226 -- the report's own field is the
+    committable `{path, scope}` shape) is printed once so a reader can
+    compose them."""
     print(f"mode: {report['mode']}")
     print(f"status: {report['status']}")
     print(
@@ -355,7 +378,7 @@ def _print_deck_text(report: dict) -> None:
     )
     env = report["environment"]
     print(f"engine: {env['engine']} {env['engine_version'] or '-'}")
-    print(f"outdir: {report['outdir']}")
+    print(f"outdir: {outdir}")
     if env.get("resume"):
         print(f"resume: skipped {env['resume']['resumed_units']} complete unit(s)")
     if env.get("remote"):
