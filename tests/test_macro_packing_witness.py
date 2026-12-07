@@ -33,7 +33,9 @@ HEADER = "id,x_nm,y_nm,width_nm,height_nm"
 _spec = importlib.util.spec_from_file_location("verify_macro_packing", SCRIPT)
 verifier = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = verifier  # dataclasses resolve annotations via sys.modules
-_spec.loader.exec_module(verifier)
+with pytest.MonkeyPatch.context() as _mp:  # the sibling loader, as when run directly
+    _mp.syspath_prepend(str(SCRIPT.parent))
+    _spec.loader.exec_module(verifier)
 
 _ROW_00 = "00,490000,4569200,292000,87000"
 _ROW_09 = "09,3055800,4097000,202000,101000"
@@ -480,12 +482,15 @@ def test_wrong_argument_count_exits_two():
     assert (usage.returncode, usage.stdout) == (2, "")
 
 
+def _imported(path: Path) -> set[str]:
+    nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+    names = [a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)]
+    return {name.split(".")[0] for name in names}
+
+
 def test_script_imports_only_the_standard_library():
-    """The documented ``python3 scripts/...`` entry point needs no install."""
-    imported = set()
-    for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
-    assert imported <= sys.stdlib_module_names
+    """No install needed: the script and its one sibling loader are stdlib-only."""
+    loader = SCRIPT.with_name("macro_packing_case.py")
+    assert _imported(SCRIPT) <= sys.stdlib_module_names | {loader.stem}
+    assert _imported(loader) <= sys.stdlib_module_names
