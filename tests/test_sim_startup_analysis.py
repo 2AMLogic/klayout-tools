@@ -42,7 +42,10 @@ def test_partial_log_without_an_analysis_explains_the_operating_point_failure():
     timestep, _ = sim.classify_diagnostics(_REPORTED_LOG)
     assert "could not find the initial operating point" in timestep["message"]
     assert "for a transient this means no result past t = 0" in timestep["message"]
-    assert "environment.engine_build" in timestep["message"]
+    assert "ngspice build that ran this deck" in timestep["message"]
+    # `classify_diagnostics` also feeds `op-lint` / `op-sanity` reports, whose
+    # `environment` has no `engine_build`: the message must not name a report key.
+    assert "environment." not in timestep["message"]
 
 
 @pytest.mark.parametrize("index,kind", [(0, "op"), (1, "tran")])

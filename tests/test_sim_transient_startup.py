@@ -229,8 +229,11 @@ def test_classify_diagnostics_names_the_transient_startup_failure(log, analysis)
         "(engine log: Warning: source stepping failed; Error: Transient op "
         "failed, timestep too small)" in timestep["message"]
     )
-    assert "`environment.engine_build`" in timestep["message"]
+    assert "ngspice build that ran this deck" in timestep["message"]
     assert "known to start" in timestep["message"]
+    # Shared with `op-lint` / `op-sanity`, whose `environment` has no
+    # `engine_build`: the message must not point at a `klt sim`-only key.
+    assert "environment." not in timestep["message"]
     # The structured evidence stays in place: `null` on each part, since
     # ngspice's startup line carries no time, timestep or node.
     assert (timestep["time_s"], timestep["timestep_s"], timestep["node"]) == (

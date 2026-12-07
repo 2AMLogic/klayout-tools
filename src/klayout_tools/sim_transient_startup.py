@@ -88,8 +88,8 @@ def _startup_message(kind: str | None, stepping: str, raw: str, detail: str) -> 
     return (
         f"{phase} (engine log: {stepping}; {raw}). The log establishes the failure "
         "phase, not the fault: before changing the circuit, compare the "
-        "engine build reported in `environment.engine_build` (version banner "
-        "and binary hash) with a run of the same deck known to start."
+        "ngspice build that ran this deck (version banner and binary hash) "
+        "with a run of the same deck known to start."
     )
 
 

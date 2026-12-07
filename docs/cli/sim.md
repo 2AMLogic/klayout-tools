@@ -11894,10 +11894,13 @@ started because ngspice could not find its initial operating point. Both are
 stepping failed` and then the terminal `Error: Transient op failed, timestep
 too small`, the message says ngspice aborted the transient *at startup*:
 source stepping failed, no initial operating point was found, and the
-analysis produced no result past `t = 0`. It asks you to compare the engine
-build in `environment.engine_build` (`version_banner` and `binary_sha256` of
-the ngspice that ran the unit; the worker's on an off-host report) with a run
-of the same deck known to start.
+analysis produced no result past `t = 0`. It asks you to compare the ngspice
+build that ran the deck (version banner and binary hash) with a run of the
+same deck known to start. The message names no report field, because the same
+classifier text also reaches `op-lint` and `op-sanity` reports, whose
+`environment` has no `engine_build`. On a `klt sim` report that build is in
+`environment.engine_build` (`version_banner` and `binary_sha256` of the
+ngspice that ran the unit; the worker's on an off-host report).
 
 Read it as the failure *phase*, not the fault. The log says where the solve
 gave up, not whether the circuit, its PDK or the simulator build is
