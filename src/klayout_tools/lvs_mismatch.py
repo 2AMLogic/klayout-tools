@@ -53,6 +53,7 @@ from .lvs_base import (
     CATEGORY_PIN_UNMATCHED,
     CATEGORY_TOPOLOGY,
     CATEGORY_TOPOLOGY_DANGLING_OUTPUT_AMBIGUOUS,
+    same_device_class,
 )
 from .lvs_mismatch_tolerance import (  # noqa: F401  (re-exported)
     _apply_tolerance_snaps,
@@ -826,6 +827,7 @@ def _build_mismatches(
     derived_pairs: Sequence[tuple[str, str]] | None = None,
     excluded_parameters: ExcludedParameters | None = None,
     combine_lineage: Any = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
     from .lvs_combine_evidence import combine_evidence
@@ -842,7 +844,7 @@ def _build_mismatches(
     # reporting `device_mismatch` on each side (plus collateral net
     # mismatches) instead of the `match_devices_with_different_parameters`
     # event that yields `device.property`. Recover that here.
-    degraded = _degraded_param_pair(logger, excluded_parameters)
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
 
     # Issue #499/#1484: how the comparer answered each declared
     # `hints.same_nets` assertion -- needed twice below (to decide which
@@ -1292,6 +1294,7 @@ def _terminal_net_correspondence(
 def _degraded_param_pair(
     logger: Any,
     excluded_parameters: ExcludedParameters | None = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
     exact_differences: bool = False,
 ) -> _DegradedParamPair | None:
     """Detect the minimal-circuit degradation issue #282 describes and return
@@ -1313,8 +1316,9 @@ def _degraded_param_pair(
     connectivity defect. All of the following must hold:
 
     * exactly one unmatched device on each side and no other device mismatch;
-    * identical device class name, terminal definitions and parameter
-      definitions;
+    * the same device class -- by name, or as an ``options.device_class_pairs``
+      pair (``equivalent_classes``, issue #9361) -- with identical terminal
+      definitions and parameter definitions;
     * every terminal of the layout device lands on the net the reference
       device's same terminal lands on -- either a net the comparer explicitly
       paired, or a net left unpaired on *both* sides with the same top-level
@@ -1372,13 +1376,8 @@ def _degraded_param_pair(
 
     class_a = a.device_class()
     class_b = b.device_class()
-    # Issue #2317: case-folded -- see the docstring. The inline-extraction
-    # request shape keeps the deck's registered class name (e.g. ``nfet``)
-    # verbatim while the SPICE-read reference side carries the reader's
-    # upper-cased spelling (``NFET``); an exact-name check silently declined
-    # every inline-shape pair and the report degraded to a bare
-    # device/net-unmatched cascade there.
-    if class_a.name.lower() != class_b.name.lower():
+    # Case-folded by name (issue #2317) or a declared pair (issue #9361).
+    if not same_device_class(class_a, class_b, equivalent_classes):
         return None
     if not hasattr(class_a, "terminal_definitions") or not hasattr(
         class_b, "terminal_definitions"

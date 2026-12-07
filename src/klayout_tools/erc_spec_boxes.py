@@ -1,6 +1,6 @@
 """Micrometre-box parsers and small tie-key validators for ``ties[]`` /
 ``nets[]`` spec entries (split out of ``erc_spec.py`` to keep that file
-under its size ceiling, issues #5343 and #9067).
+under its size ceiling, issues #5343, #9067 and #9357).
 """
 
 from __future__ import annotations
@@ -214,6 +214,31 @@ def _tie_through(
             "in its between roles"
         )
     return name
+
+
+def _parse_tie_net(entry: dict[str, Any], spec_path: str, index: int) -> str:
+    """``ties[].net`` (issue #9357): a JSON string naming **one** net,
+    stripped.
+
+    The natural spelling of "each well of this class may reach one of these
+    nets" -- ``"net": ["VA", "VB"]`` -- is a spec error rather than a
+    coerced label. Before that issue ``str(entry["net"])`` turned it into a
+    search for a label literally named ``"['VA', 'VB']"``: the spec
+    validated and the run reported ``erc.missing_tie`` on every well, with
+    that string as the finding's ``net``. Each bias class is its own entry;
+    a set-valued ``net`` is deliberately not supported.
+    """
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    net = entry["net"]
+    if not isinstance(net, str):
+        raise ErcError(
+            f"spec '{spec_path}': ties[{index}].net must be a string naming "
+            f"one net (got {type(net).__name__})"
+        )
+    if not net.strip():
+        raise ErcError(f"spec '{spec_path}': ties[{index}].net must be non-empty")
+    return net.strip()
 
 
 def validate_common_native_substrate(

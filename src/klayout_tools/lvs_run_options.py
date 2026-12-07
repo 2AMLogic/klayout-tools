@@ -28,6 +28,7 @@ from .lvs_combine import (
 )
 from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_derived_anchors import parse_derive_net_anchors
+from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
@@ -68,6 +69,7 @@ class _LvsRunOptions:
     combine_devices_per_circuit: Any
     parameter_tolerance: Any
     compare_parameters: Any
+    device_class_pairs: Any
     power_connectivity_enabled: Any
     power_connectivity_expected_nets: Any
     power_connectivity_domains: Any
@@ -229,6 +231,10 @@ def _parse_lvs_run_options(
     # each netlist is resolved (`apply_compare_parameters`, further down),
     # the same two-stage split `options.combine_devices`'s list shape uses.
     compare_parameters = parse_compare_parameters(options)
+    # Issue #9361: the resolved `{<layout class>: <reference class>}` mapping,
+    # or `None` when omitted. Class names are validated once each netlist is
+    # resolved (`resolve_device_class_pairs`), the same two-stage split.
+    device_class_pairs = parse_device_class_pairs(options, engine)
     # Issue #1952: the per-cell-instance power/ground pin-to-net check that
     # pairs with a signal-only `reference.form: "gate-level-verilog"`
     # compare -- see `_power_connectivity_report`. Parsed unconditionally
@@ -312,6 +318,7 @@ def _parse_lvs_run_options(
         combine_devices_per_circuit=combine_devices_per_circuit,
         parameter_tolerance=parameter_tolerance,
         compare_parameters=compare_parameters,
+        device_class_pairs=device_class_pairs,
         power_connectivity_enabled=power_connectivity_enabled,
         power_connectivity_expected_nets=power_connectivity_expected_nets,
         power_connectivity_domains=power_connectivity_domains,

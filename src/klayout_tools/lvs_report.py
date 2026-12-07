@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .lvs_derived_anchors import derived_net_anchors_block
+from .lvs_device_class_pairs import device_class_pairs_option
 from .lvs_netgen_sources import (
     tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
 )
@@ -307,6 +308,9 @@ def assemble_lvs_report(
             # same always-present-but-nullable convention
             # `combine_devices_per_circuit`/`netgen_setup` already follow.
             "compare_parameters": opts.compare_parameters,
+            # Issue #9361: present only when the caller declared a pair, so a
+            # request without the option produces a byte-identical report.
+            **device_class_pairs_option(opts.device_class_pairs),
             # Issue #1952: `null` when the option was omitted (the check
             # still runs -- omitting it is the default-on case), else the
             # caller's own `true`/`false`/`{"expected_nets": {...}}` value

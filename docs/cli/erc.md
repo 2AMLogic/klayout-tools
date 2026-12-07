@@ -827,7 +827,15 @@ draws that the spec never declared" below.
     untied. Omitting `through` connects this tie to overlapping `connect_to`
     geometry directly.
   - `net` (string, required) — the net name (matched the same way as
-    `nets[].name` above) the tap must ultimately reach.
+    `nets[].name` above) the tap must ultimately reach. **One net per
+    entry**: anything but a string — the natural spelling of "any of these
+    nets", `"net": ["VA", "VB"]`, as well as a number, `null` or an object —
+    is a spec error naming `ties[i].net` (issue #9357), for `--validate-spec`
+    and for a run alike. Before that issue such a value was stringified and
+    the run searched for a label literally named `"['VA', 'VB']"`, reporting
+    `erc.missing_tie` on every well. A second bias class on one layer is a
+    second `ties[]` entry with its own selectors (see "One well layer, two
+    bias classes").
   - `anchor` (optional object, issue #9067) — names the tie's `net` by a
     **conductor** instead of by label text, for a bias net no text in the
     stream names: `{"role": "<stackup name>", "box": [left, bottom, right,
@@ -1950,6 +1958,27 @@ class owns:
 The two entries are complementary by construction in exactly the way the
 marker-layer pair is: whatever the boxes touch belongs to one, everything else
 to the other, and every well on the layer is graded exactly once.
+
+**The partition is the caller's, and nothing grades its completeness.** That
+"every well is graded exactly once" holds only when the entries really do
+partition the layer — one *excluding* what the other *requires*. Two entries
+that each *require* their own box, the shape a stream of more than two bias
+classes takes, say nothing about the rest of the layer: a merged well shape
+that no box touches — a sub-block added after the boxes were written, a
+placement that moved out of its box, a stale coordinate — is selected by no
+entry, so no per-well loop visits it, and an untied well there never reaches
+`erc_findings`. `degenerate_well_selection` does not catch it: that test is
+measured per entry (did *this* selection keep every shape, or none), never on
+the union, so the verdict stays `erc_status: "clean"` with every declared
+entry in `checked`. What makes it visible is
+`erc_coverage.well_selection_coverage` (issue #9357, "Checked-work coverage"
+below): per drawn `well_layer` that at least one entry selects on, the area
+and merged-shape count outside the union of every entry's selection. It is
+reporting only, like `well_assertion_coverage` — no threshold, no skip, no
+finding — so the report of record for a box partition has to be read for
+`uncovered_shape_count` (zero, or a number the caller can account for), not
+for `erc_status` alone. The same holds for a marker-layer selection whose
+markers do not reach every well on the layer.
 
 **This selects whole drawn shapes too.** Everything the previous section says
 about selection-vs-intersection applies unchanged, and matters more here: a
@@ -3694,6 +3723,25 @@ any other checked, non-degenerate tie:
   above. Pure disclosure, like `layers_in_stream_without_declaration`: no
   threshold, no skip, no finding, no effect on `erc_status`/`status`.
   Additive; absent from evidence produced before it existed.
+- `well_selection_coverage` (array\<object\>, issue #9357) — one entry per
+  drawn `"<layer>/<datatype>"` that at least one `ties[]` entry selects on
+  (`well_requires`/`well_excludes`, `well_requires_boxes`/
+  `well_excludes_boxes`, `well_requires_cells`/`well_excludes_cells`), sorted
+  by `(layer, datatype)`, `[]` when no tie declares a selection. Each entry:
+  `well_layer`, `drawn_area_um2` (the merged drawn area of that layer),
+  `uncovered_area_um2` and `uncovered_shape_count` (the area and merged-polygon
+  count outside the union of **every** entry's selected well region on that
+  layer — selected or not, since an unselected entry claims every shape, and
+  graded or skipped, since a skipped entry still runs the per-well loop) and
+  `uncovered_fraction` (their ratio, `null` when the layer draws nothing). A
+  non-zero count is drawn well geometry that no `erc.missing_tie` per-well
+  loop visited: an incomplete box or marker partition, which the per-entry
+  `degenerate_well_selection` test cannot see and `erc_status` does not
+  reflect. A tie asserting its region (`well_layer: null`) has no layer to
+  measure and emits no entry. Pure disclosure, exactly like
+  `well_assertion_coverage`: no threshold, no skip, no finding, no effect on
+  `erc_status`/`status`. Additive; absent from evidence produced before it
+  existed. See "A two-class tub with no marker layer to separate them" above.
 
 `status` is derived by applying the [common rollup rule](../coverage-contract.md)
 (#2109) to `coverage`, with any connectivity/antenna finding reported as

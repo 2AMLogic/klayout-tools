@@ -17,4 +17,6 @@ options:
   --labels draw text labels (the default, unchanged)
   --no-labels hide text labels so pad and cell names cannot overprint each other or spill past the die outline; display only, layer counts are unaffected
   --fit {layout,geometry} viewport when --bbox is omitted: 'layout' (default, unchanged) fits KLayout's whole-layout extent, which includes every text anchor; 'geometry' fits only the shapes that are not text, padded to --width/--height's aspect ratio. Ignored with --bbox
+  --oversampling {1,2,3,4} supersampling factor for each output pixel, 1-4 (default: 1, unchanged). The image stays --width x --height; higher values average more samples per pixel, so sub-micron routes and sealrings stay legible on a full-die render, at a run-time cost
+  --margin-um MARGIN_UM micrometres of empty frame added on all four sides of the fitted or --bbox viewport before it is padded to --width/--height's aspect ratio (default: 0, unchanged; must be >= 0)
   --format {text,json} output format (default: text)
