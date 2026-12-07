@@ -231,9 +231,6 @@ from .place_and_route_request import (
     _validate_power as _validate_power,
 )
 from .place_and_route_request import (
-    _validate_target_stage as _validate_target_stage,
-)
-from .place_and_route_request import (
     blank_verilog_comments as blank_verilog_comments,
 )
 from .place_and_route_request import (
@@ -244,9 +241,6 @@ from .place_and_route_request_checks import (
 )
 
 # Keep the split script emitters importable here for existing callers (#3904).
-from .place_and_route_script import (
-    _antenna_check_lines as _antenna_check_lines,
-)
 from .place_and_route_script import (
     _clock_lines as _clock_lines,
 )
@@ -298,9 +292,6 @@ from .place_and_route_script import (
 # this split). The redundant `X as X` aliases mark them as intentional
 # re-exports (mirrors `gen_compose.py`'s own re-export block for
 # `gen_compose_routing.py`'s names).
-from .place_and_route_sta import (
-    _corner_sweep_script_lines as _corner_sweep_script_lines,
-)
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep

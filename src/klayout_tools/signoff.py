@@ -319,20 +319,13 @@ from .signoff_sta_geometry import (
 
 # The store-pin companion resolution (issue #5963): a `klt yield` citation
 # whose samples document lives in the artifact store, pinned offline through
-# a committed store manifest -- plus the report-relative path resolvers the
-# envelope-companion lookups share (issues #2197, #2608, #8822), moved here for
-# this file's size-ratchet ceiling and re-imported by name so
-# `signoff.<name>` keeps resolving exactly as it did before the move.
+# a committed store manifest, moved here for this file's size-ratchet ceiling
+# and re-imported by name so `signoff.<name>` keeps resolving exactly as it
+# did before the move.
 from .signoff_store_pin import (
     CONTENT_HASH_BASIS_ARTIFACT_MANIFEST as CONTENT_HASH_BASIS_ARTIFACT_MANIFEST,
 )
 from .signoff_store_pin import _companion_candidates, store_pin_samples_entry
-from .signoff_store_pin import (
-    _resolve_relative_to_report as _resolve_relative_to_report,
-)
-from .signoff_store_pin import (
-    _resolve_relative_to_spec as _resolve_relative_to_spec,
-)
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.

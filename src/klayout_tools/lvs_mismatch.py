@@ -825,8 +825,10 @@ def _build_mismatches(
     constant_bindings: Sequence[tuple[str, str, str]] | None = None,
     derived_pairs: Sequence[tuple[str, str]] | None = None,
     excluded_parameters: ExcludedParameters | None = None,
+    combine_lineage: Any = None,
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
+    from .lvs_combine_evidence import combine_evidence
     from .lvs_same_nets_rejections import (
         _same_nets_assertion_pairs,
         _same_nets_hint_outcomes,
@@ -911,13 +913,10 @@ def _build_mismatches(
             continue
         arity_mismatch = _device_class_arity_mismatch(a, b)
         if arity_mismatch is not None:
-            # Issue #504: both `a`/`b` are present here (the comparer found
-            # a same-named class on each side, it just could not reconcile
-            # the terminal count) -- report the dedicated, terminal-list-
-            # naming category instead of falling into the generic
-            # one-sided-counterpart wording below, which would misdescribe
-            # a same-named-but-different-arity class pair as having "no
-            # counterpart on the other side" at all.
+            # Issue #504: both `a`/`b` are present (a same-named class on each
+            # side whose terminal counts the comparer could not reconcile) --
+            # report the dedicated category instead of the generic one-sided
+            # wording below, which would misdescribe this pair as unmatched.
             mismatches.append(arity_mismatch)
             continue
         side = "layout" if b is None else "reference"
@@ -945,22 +944,24 @@ def _build_mismatches(
                     "reference": _name_or_none(b),
                     "class": class_name,
                 },
+                details=combine_evidence(combine_lineage, a, b),
             )
+        )
+
+    def _property_entries(a: Any, b: Any) -> list[dict[str, Any]]:
+        return _classify_param_mismatch(
+            a, b, excluded_parameters, combine_evidence(combine_lineage, a, b)
         )
 
     if degraded is not None:
         mismatches.extend(
-            _classify_param_mismatch(
-                degraded.layout_device,
-                degraded.reference_device,
-                excluded_parameters,
-            )
+            _property_entries(degraded.layout_device, degraded.reference_device)
         )
 
     for a, b in logger.param_mismatches:
         if id(a) in unmerged.consumed:
             continue
-        mismatches.extend(_classify_param_mismatch(a, b, excluded_parameters))
+        mismatches.extend(_property_entries(a, b))
 
     for a, b in logger.class_mismatches:
         a_class = a.device_class().name
@@ -1479,6 +1480,7 @@ def _classify_param_mismatch(
     a: Any,
     b: Any,
     excluded_parameters: ExcludedParameters | None = None,
+    details: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Turn one ``match_devices_with_different_parameters`` event into one
     ``device.property`` mismatch entry per parameter that actually differs
@@ -1489,10 +1491,16 @@ def _classify_param_mismatch(
     (``excluded_parameters``, issue #2461) is skipped: it is already
     disclosed as ``device.placeholder_value``/``device.parameter_excluded``,
     and the engine never compared it, so an error-severity finding on it
-    would contradict the same report's own disclosure."""
+    would contradict the same report's own disclosure. ``details`` is
+    attached to every entry (the fold-lineage evidence, issue #9208)."""
     from .lvs import _name_or_none
 
     class_name = a.device_class().name
+    device = {
+        "layout": _name_or_none(a),
+        "reference": _name_or_none(b),
+        "class": class_name,
+    }
     entries: list[dict[str, Any]] = []
     for param in a.device_class().parameter_definitions():
         a_value = a.parameter(param.id())
@@ -1513,36 +1521,28 @@ def _classify_param_mismatch(
                     "error",
                     f"matched device parameter '{display_name}' differs",
                     "both",
-                    device={
-                        "layout": _name_or_none(a),
-                        "reference": _name_or_none(b),
-                        "class": class_name,
-                    },
+                    device=device,
                     property_={
                         "name": display_name,
                         "layout": a_value,
                         "reference": b_value,
                     },
+                    details=details,
                 )
             )
     entries = _fold_derived_param_entries(entries)
     if not entries:
         # The comparer's own (stricter) tolerance flagged a difference this
-        # module's parameter-by-parameter epsilon didn't reproduce -- report
-        # the device pair generically rather than silently dropping a real
-        # finding (same safety-net principle as `run_lvs`'s empty-mismatches
-        # guard).
+        # module's epsilon didn't reproduce -- report the device pair generically
+        # (the `run_lvs` empty-mismatches guard's safety-net principle).
         entries.append(
             _mismatch(
                 CATEGORY_DEVICE_PROPERTY,
                 "error",
                 "matched device parameters differ",
                 "both",
-                device={
-                    "layout": _name_or_none(a),
-                    "reference": _name_or_none(b),
-                    "class": class_name,
-                },
+                device=device,
+                details=details,
             )
         )
     return entries
