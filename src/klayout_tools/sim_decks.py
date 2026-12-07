@@ -98,7 +98,7 @@ from . import (
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER, RemoteLauncher
-from .sim_errors import SimError, request_options
+from .sim_errors import SimError, ensure_outdir, request_options
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -1290,7 +1290,7 @@ def _run_decks_local(
     each unit's fresh directory is its isolation, so pool width changes
     nothing about the evidence). ``ngspice_init`` (issue #5738) is
     materialized per unit by :func:`run_deck_unit`."""
-    os.makedirs(outdir, exist_ok=True)
+    ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
@@ -1350,7 +1350,7 @@ def _install_unit_trees(
             continue
         source = os.path.join(source_root, unit["id"])
         if os.path.isdir(source):
-            os.makedirs(outdir, exist_ok=True)
+            ensure_outdir(outdir)
             shutil.copytree(source, target)
 
 
@@ -1508,7 +1508,7 @@ def _recover_failed_remote_deck_job(
         _pull_unit_trees(
             worker_request[DECKS_FIELD], job=job, transport=transport, outdir=outdir
         )
-    except (remote_transport.RemoteTransportError, OSError) as pull_exc:
+    except (remote_transport.RemoteTransportError, OSError, SimError) as pull_exc:
         message += f" [artifact recovery failed: {pull_exc}]"
     report = _synthesized_deck_report(
         worker_request,
