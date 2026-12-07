@@ -41,6 +41,25 @@ never falls back to a local copy or a direct store path.
 `{"kind": "evidence", "repo": "owner/name", "sha256": "<hex>", "size": N}`.
 `size` is sent for `put` only. `delete` takes the `stat` body.
 
+Every such `POST`, each 429 retry included, also carries three
+caller-reported run headers, read from the environment (2AMLogic/2am#9181):
+
+- `X-Loom-Artifact-Kind: evidence` — always.
+- `X-Loom-Sweep-Id` — `LOOM_SWEEP_ID`, when it fully matches
+  `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`.
+- `X-Loom-Run-Repo` — `LOOM_REPO`, when a valid sweep ID is sent and it
+  fully matches `[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}`, with neither
+  component `.` nor `..`.
+
+An unset or malformed value leaves its header off and never fails the
+request. A malformed sweep ID takes the run repo header with it; a malformed
+repo costs only itself. The body's `repo` is still the object's repo, and
+`X-Loom-Run-Repo` is the **calling run's** repo: the two can differ. The
+presigned `PUT` and `GET` carry none of these headers. On the broker side an
+absent or malformed header is recorded as `unreported` on the request's span
+and costs nothing else (2AMLogic/2am `infra/artifact-store/README.md` §
+"Correlation headers").
+
 - **put** answers `{key, url, method, headers, expires_at, exists: false}`.
   `klt` uploads the file with exactly those `headers`, plus `Content-Length`
   if the broker did not list it. It sends nothing else: no implicit

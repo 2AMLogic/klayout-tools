@@ -551,10 +551,11 @@ version of the same shape (one macro, one inverter, two top-level ports;
 `tests/test_place_and_route_spef_macro_extraction.py`) and asserts the SDF's
 `INTERCONNECT` endpoints: the top-level port and both macro pins appear in
 the three driver-to-load connections. The run also showed two things #9312
-does not change: the session reads no `macros[].lib`, so `u_sram` has no `CELL`
-block in the SDF (#9322), and the by-product SPICE black box binds about 15
-of the macro's pins to synthesized nets because the pass's `run_extract`
-call carries no PDK layer map (#9323).
+does not change: the session read no `macros[].lib`, so `u_sram` had no `CELL`
+block in the SDF — this run predates the fix in #9322, which has the step-2
+session read every `macros[].lib` ("Post-route SPEF STA" below) — and the
+by-product SPICE black box binds about 15 of the macro's pins to synthesized
+nets because the pass's `run_extract` call carries no PDK layer map (#9323).
 
 **Standard cells abstracted too (issue #9324).** Re-run 2026-12-07 on the
 same shape — a fresh hand-mapped `top` of 120 `sky130_fd_sc_hd` instances
@@ -2190,9 +2191,10 @@ What this does **not** change:
   with every standard cell abstracted too, 93% of it in `parasitics_compute`
   over the kept routing stack ("Hard macro with `post_route_spef`" under
   "Live verification"). That remaining cost is tracked in #9372.
-- The session in step 2 still reads only the standard-cell liberty, never
-  `macros[].lib`: the macro instance is untimed there, so the SDF carries no
-  timing arc through the macro itself.
+- The session in step 2 links the same libraries either way: the abstraction
+  alters only what `klt extract` sees, and that session reads every
+  `macros[].lib` for the run's corner, so a hard macro is timed there too, in
+  `spef_sta` and in the SDF (issue #9322; step 2 above has the contract).
 
 ### Net-name correlation: measured, and it is now complete
 
