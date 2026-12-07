@@ -2653,6 +2653,22 @@ model.
   `SDF WARNING` and `vvp` still exits `0`
   ([`docs/design/sdf-annotate-feasibility-spike.md`](../design/sdf-annotate-feasibility-spike.md)
   §3.3).
+- **A hard macro has a `CELL` block only when its `lib` is read** (issue
+  #9322): `write_sdf` emits arcs only for instances whose liberty the
+  session loaded. The session reads every `macros[].lib` for the run's
+  corner right after the standard-cell liberty (step 2 above), so a macro
+  that declares one gets its `IOPATH`s, and one that declares none stays an
+  untimed black box that appears only as `INTERCONNECT` endpoints. Measured
+  live on 2026-12-07 (OpenROAD `26Q3-1510-g6cb3f2b704`, the pinned
+  `openroad/orfs` image): the pass's own session over a real ODB with one
+  `sky130_sram_1kbyte_1rw1r_32x256_8` and one inverter wrote no `CELL` for
+  `u_sram` without the macro's liberty (878 bytes), and a `CELL` block with
+  64 `IOPATH` arcs (`clk0 → dout0[*]`, `clk1 → dout1[*]`) with
+  `sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib` read (10,577 bytes).
+  That is the session alone, on a hand-written DEF and a fixture SPEF; the
+  full flow's extraction over the SRAM's own GDS was not run. The one-arc
+  form of the same A/B is the `live_openroad` test in
+  `tests/test_place_and_route_spef_macro_lib_live.py`.
 
 The artifact's consumer is [`klt functional-verification`](functional-verification.md)'s
 own `options.sdf` block — hand it `spef_sta.sdf_path` and the design's

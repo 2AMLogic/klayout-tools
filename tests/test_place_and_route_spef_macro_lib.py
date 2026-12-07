@@ -19,7 +19,8 @@ Two tiers:
 
 The OpenSTA session that turns the script into an SDF is stubbed, exactly as
 in `tests/test_place_and_route.py`: these tests assert the script text the
-real session is handed, not the SDF it would write.
+real session is handed, not the SDF it would write. The real session is
+`tests/test_place_and_route_spef_macro_lib_live.py`.
 """
 
 from __future__ import annotations
