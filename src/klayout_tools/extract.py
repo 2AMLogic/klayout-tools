@@ -243,7 +243,7 @@ from .extract_bipolar import extract_bipolars
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
-from .extract_detect_block import build_detection_findings, refuse_case_fold_nets
+from .extract_detect_block import build_detection_findings
 
 # The layout-geometry device-recognition diagnostics (diode near-miss,
 # unmodelled poly / flavour-marker / unsupported-device / voltage-domain
@@ -301,6 +301,12 @@ from .extract_mom_crosscheck import (
     _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
 )
 from .extract_mos_capacitor import _resolve_mos_capacitors
+from .extract_net_renames import (
+    LvsNetNames,
+    _dotted_rename_warnings,
+    apply_lvs_net_names,
+    load_lvs_net_names,
+)
 from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_target
 from .extract_netlist_target import (
     _validate_no_netlist_flags as _validate_no_netlist_flags,
@@ -768,6 +774,7 @@ def run_extract(
     device_params: Mapping[str, Mapping[str, tuple[str, str]]] | None = None,
     runset_timeout: float | None = None,
     klayout_binary: str | None = None,
+    lvs_report: str | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -808,6 +815,19 @@ def run_extract(
     block. Incompatible with ``no_netlist``, the ``--subcircuit`` family and
     the runset engine (each refused by name). ``False`` (the default) is
     byte-identical to before this parameter existed.
+
+    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a
+    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the
+    layout net to reference net pairing the compare *proved* -- is replayed
+    onto this extraction: every top-circuit net it covers takes its
+    reference name, every other net keeps its own. Applied after every other
+    net-rename pass, so ``nets[]``, the parasitics passes, the SPEF writer
+    and the written netlist all see one spelling. Fail-closed -- a report
+    that does not describe this extraction raises before any net is renamed;
+    see :mod:`klayout_tools.extract_net_renames` for the contract, the
+    ``error.code`` values and the additive ``net_names_from_lvs`` block.
+    ``None`` (the default) is byte-identical to before this parameter
+    existed; refused by name under the runset engine.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``). ``output`` overrides the written
@@ -2209,6 +2229,13 @@ def run_extract(
         parasitics=parasitics,
     )
 
+    # Issue #9334: vet the LVS report before any geometry is evaluated, so a
+    # missing, unparseable or non-matching report fails fast. The loader owns
+    # its own `None` test, so the default adds no branch here; the pass
+    # below fills `lvs_net_names` with its report block.
+    lvs_net_names: dict[str, Any] = {}
+    lvs_net_names_source = load_lvs_net_names(lvs_report)
+
     # `--subcircuit` (issue #2245): validated up front, before the extraction
     # engine runs, for the two combinations that can never work regardless of
     # what the layout contains. The layout-dependent checks (cell placed
@@ -2297,6 +2324,8 @@ def run_extract(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames,
+        lvs_net_names=lvs_net_names_source,
+        lvs_net_names_out=lvs_net_names,
     )
 
     dead_metal_summary = _dead_metal.summarize_dead_metal(dead_metal)
@@ -2353,7 +2382,6 @@ def run_extract(
     else:
         devices, device_counts, nets = [], {}, []
     device_census = finfet_device_census(deck, circuit)  # before parasitic injection
-    refuse_case_fold_nets(nets, parasitics and not no_netlist)
 
     # Snapshotted *here* -- before `_inject_parasitics` below can add a single
     # R/C/L -- so `--subcircuit` (issue #2245) can tell a real device from an
@@ -2475,6 +2503,7 @@ def run_extract(
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
+        physical_nets=nets,
         netlist_path=netlist_path,
         scratch_dir=scratch_dir,
         pin_renames=pin_renames,
@@ -2554,6 +2583,7 @@ def run_extract(
         unsupported_devices=unsupported_devices,
         voltage_domain_warnings=voltage_domain_warnings,
         warnings=warnings,
+        lvs_net_names=lvs_net_names,
     )
 
     result.update(device_census)
@@ -2980,7 +3010,8 @@ def rerun_extract_report(
     --check``'s ``rerun_lvs_report()`` (``lvs.py``): every *other* optional
     ``klt extract`` flag (``--parasitics``, ``--mom-net``, ``--spef``,
     ``--critical-net``, ``--distributed-rc``, ``--def-net-names``,
-    ``--def-net-connections``, ``--mom-rlc-*``, ``--top-cell-pins``,
+    ``--def-net-connections``, ``--net-names-from-lvs``, ``--mom-rlc-*``,
+    ``--top-cell-pins``,
     ``--defer-resistor-fixed-offset``, ``--abstract-cells``,
     ``--abstract-cell-lef``, ``--matched-group``, ``--subcircuit``/
     ``--subcircuit-output``, ``--pdk``/``--pdk-root``)
@@ -3172,6 +3203,8 @@ def extract_netlist_from_layout(
     layout_coverage: dict[str, Any] | None = None,
     join_same_named_nets: bool = False,
     detect_dead_metal: bool = True,
+    lvs_net_names: LvsNetNames | None = None,
+    lvs_net_names_out: dict[str, Any] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3278,6 +3311,15 @@ def extract_netlist_from_layout(
     left on their geometry as GDS shape property
     :data:`DEF_NET_NAME_PROPERTY_ID`, rather than from text labels. Off by
     default (unchanged behavior).
+
+    ``lvs_net_names`` (issue #9334): the parsed ``klt lvs`` report
+    ``klt extract --net-names-from-lvs`` names, forwarded to
+    ``_extract_netlist`` so every net its ``net_correspondence[]`` covers
+    takes its reference name before anything reads a net name. ``None`` (the
+    default, and every ``klt lvs`` caller) renames nothing. When
+    ``lvs_net_names_out`` is a dict, the pass fills it with its report block
+    (the ``subcircuit_info`` out-parameter idiom, so this function's return
+    tuple stays unchanged).
 
     ``parasitics_top_cell_only`` (issue #1704): forwarded to
     ``_extract_netlist``/:func:`_compute_parasitics` -- ``True`` additionally
@@ -3580,6 +3622,8 @@ def extract_netlist_from_layout(
         probe_results=probe_results,
         dotted_renames_out=dotted_renames_out,
         detect_dead_metal=detect_dead_metal,
+        lvs_net_names=lvs_net_names,
+        lvs_net_names_out=lvs_net_names_out,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -4610,69 +4654,6 @@ def _recognised_capacitor_top_regions(
     return regions
 
 
-def _dotted_rename_display(name: str) -> str:
-    """:func:`spice_safe_net_name`'s reporting spelling with its ``.`` ->
-    ``_`` rewrite (issue #2145) deliberately *left out* -- the only correct
-    way to show the "before" side of a :func:`_rewrite_dotted_net_names`
-    rename in a ``warnings[]`` message.
-
-    Passing the pre-rename name through ``spice_safe_net_name`` itself would
-    apply the very rewrite the message is reporting, printing a useless
-    ``X_y -> X_y``; printing the raw ``Net.expanded_name()`` instead would
-    show a comma-joined (``X.y,Z``) or bare-``$`` spelling that appears in no
-    other artifact. This keeps the other two rewrites so both sides of the
-    arrow read in the same namespace as ``nets[].name``.
-    """
-    shown = name.replace(",", "|")
-    return "\\" + shown if shown.startswith("$") else shown
-
-
-#: How many `before -> after` examples a `_dotted_rename_warnings` entry
-#: spells out before collapsing the rest into a `+<n> more` tail -- the same
-#: "show a handful, count the rest" shape `--def-net-names`' own unresolved
-#: -name warning already uses.
-_DOTTED_RENAME_WARNING_EXAMPLES = 5
-
-
-def _dotted_rename_warnings(renames: list[tuple[str, str, str]]) -> list[str]:
-    """Zero or one ``warnings[]`` entry disclosing what
-    :func:`_rewrite_dotted_net_names` renamed (issue #2145).
-
-    Returns a list (empty when nothing was renamed, which is the usual case)
-    so the call site in :func:`_extract_netlist` stays a single unconditional
-    ``warnings.extend(...)`` rather than another branch in an already very
-    long function.
-
-    The rename is deliberately loud rather than silent: a caller holding a
-    net name from *outside* this run -- a DEF, a schematic, a previous
-    report, a hand-written ``--critical-net`` argument -- needs to know its
-    dotted spelling no longer appears in any artifact.
-    """
-    if not renames:
-        return []
-    shown = renames[:_DOTTED_RENAME_WARNING_EXAMPLES]
-    examples = ", ".join(
-        f"{_dotted_rename_display(before)} -> {spice_safe_net_name(after)}"
-        for _circuit, before, after in shown
-    )
-    more = len(renames) - len(shown)
-    count_phrase = (
-        "1 net carried a hierarchical name"
-        if len(renames) == 1
-        else f"{len(renames)} nets carried hierarchical names"
-    )
-    verb = "was" if len(renames) == 1 else "were"
-    return [
-        f"{count_phrase} containing '.' (ngspice's own hierarchy separator, "
-        f"which makes the node unaddressable by its written name) and "
-        f"{verb} renamed with '_' instead ({examples}"
-        + (f", +{more} more" if more > 0 else "")
-        + ") -- nets[], the written netlist, the SPEF and any `klt lvs` "
-        "output all use the renamed spelling, and so must "
-        "--critical-net/--distributed-rc/--mom-net/--mom-rlc-net"
-    ]
-
-
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
     """Rename every net whose name contains ngspice's hierarchy separator
     (``.``) to the SPICE-addressable ``_`` spelling
@@ -5162,6 +5143,8 @@ def _extract_netlist(
     join_same_named_nets: bool = False,
     detect_dead_metal: bool = True,
     label_scope: str | None = None,
+    lvs_net_names: LvsNetNames | None = None,
+    lvs_net_names_out: dict[str, Any] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5295,6 +5278,16 @@ def _extract_netlist(
     mask the metal regions) and applied straight after ``extract_netlist()``,
     before pin promotion and the purge passes read any net name -- see
     :func:`_def_net_name_probes` / :func:`_apply_def_net_name_overrides`.
+
+    ``lvs_net_names`` (issue #9334): when given, every top-circuit net the
+    LVS report's ``net_correspondence[]`` covers is renamed to its reference
+    name right after the hierarchical-name rewrite below -- *after* every
+    other rename pass, because ``klt lvs`` read its layout names off the end
+    of those same passes -- and, like it, before anything reads a net name.
+    The call is unconditional: the pass is a no-op on ``None``, so it adds no
+    branch to this complexity-baselined function. A report that does not
+    describe this extraction raises before any net is renamed; see
+    :mod:`klayout_tools.extract_net_renames`.
 
     ``def_pins`` (issue #1390): the design's genuine top-level port net
     names, parsed off a routed DEF's own ``PINS`` section
@@ -7233,6 +7226,11 @@ def _extract_netlist(
         # `--def-net-connections` keys can follow the rename.
         dotted_renames_out.extend(dotted_renames)
     warnings.extend(_dotted_rename_warnings(dotted_renames))
+
+    # Issue #9334: reference net names from a verified LVS correspondence,
+    # after the dotted-name rewrite (the last pass `klt lvs` saw) and before
+    # anything reads a net name. Inert unless the caller opted in.
+    apply_lvs_net_names(netlist, top_cell.name, lvs_net_names, lvs_net_names_out)
 
     # Post-extraction device-parameter corrections (issues #512, #518, #521):
     # applied to the live `kdb.Device` objects here -- *before* the netlist is

@@ -304,6 +304,8 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2473): a no-op unless --def-pins was given and its
     # declared-vs-promoted reconciliation raised an error-severity finding.
     _print_def_pin_promotion_text(report.get("def_pin_promotion"))
+    # Additive (issue #9334): a no-op unless --net-names-from-lvs was given.
+    _print_lvs_net_names_text(report.get("net_names_from_lvs"))
 
     warnings = report["warnings"]
     if warnings:
@@ -333,6 +335,27 @@ def _print_def_pin_promotion_text(promotion: dict | None) -> None:
             f"{finding['datatype']} (outside this deck's connectivity "
             f"graph): {', '.join(finding['pins'])}"
         )
+
+
+def _print_lvs_net_names_text(block: dict | None) -> None:
+    """Render the `net_names_from_lvs` block (issue #9334) -- nothing at all
+    when `--net-names-from-lvs` was never given."""
+    if block is None:
+        return
+    print()
+    print(
+        f"net_names_from_lvs: {block['renamed_count']} net(s) renamed to "
+        "their LVS reference name(s)"
+    )
+    for entry in block["renamed_sample"]:
+        print(f"  {entry['from']} -> {entry['to']}")
+    more = block["renamed_count"] - len(block["renamed_sample"])
+    if more > 0:
+        print(f"  +{more} more")
+    unapplied = block["unapplied"]
+    for reason, count in sorted(unapplied.items()):
+        if count:
+            print(f"  unapplied ({reason}): {count} row(s)")
 
 
 def _print_hierarchy_text(hierarchy: dict | None) -> None:

@@ -1364,6 +1364,7 @@ def _run_single_corner(
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
                     macros=macros,
+                    pdk_info=pdk_info,  # issue #9323
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
@@ -1372,21 +1373,20 @@ def _run_single_corner(
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when
-    # `target_stage` itself is `"place"` or `"cts"` -- the same "only when
-    # this is the actual, final target" convention `def_path` above follows
-    # (never populated "along the way" to a later stage a caller didn't
-    # actually ask for). Points at the deterministic `write_def` path each
-    # of those two stages' own Tcl already writes unconditionally (`"place"`
-    # since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to
-    # recompute here rather than threaded back out, exactly like `def_path`/
-    # the DRC report path above already do. `null` at `"floorplan"` (no DEF
-    # exists yet) and at `"route"` (the routed `def_path` above is the right artifact
-    # there; this field never doubles up with it). This is gap 1's "smaller" resolution
-    # from issue #1826's own discussion -- reusing the DEF `_stage_script_lines` already
-    # produces internally, rather than giving `klt sta` a from-scratch netlist-input
-    # mode (the alternative shape #1825 proposes for the same underlying gap).
+    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
+    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
+    # target" convention `def_path` above follows (never populated "along the way" to a
+    # later stage a caller didn't actually ask for). Points at the deterministic
+    # `write_def` path each of those two stages' own Tcl already writes unconditionally
+    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
+    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
+    # here rather than threaded back out, exactly like `def_path`/the DRC report path
+    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
+    # (the routed `def_path` above is the right artifact there; this field never doubles
+    # up with it). This is gap 1's "smaller" resolution from issue #1826's own
+    # discussion -- reusing the DEF `_stage_script_lines` already produces internally,
+    # rather than giving `klt sta` a from-scratch netlist-input mode (the alternative
+    # shape #1825 proposes for the same underlying gap).
     unrouted_def_path = (
         os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
         if target_stage in ("place", "cts")

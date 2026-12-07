@@ -1,0 +1,286 @@
+"""``klt extract --net-names-from-lvs``: the report reader and the rename
+pass (issue #9334), on hand-built ``kdb.Netlist`` objects and report files.
+
+End-to-end coverage over real layouts lives in
+``tests/test_extract_lvs_net_names.py``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools import extract_net_renames
+from klayout_tools._digest import sha256_file
+from klayout_tools.extract import ExtractError
+
+# --------------------------------------------------------------------------- #
+# Reading the report
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("document", "code", "message"),
+    [
+        ('{"status": "match"}', "lvs_report_unreadable", "no 'net_correspondence'"),
+        ('{"net_correspondence": []}', "lvs_report_unreadable", "no 'status'"),
+        (
+            '{"status": "mismatch", "net_correspondence": []}',
+            "lvs_report_not_matched",
+            "status 'mismatch'",
+        ),
+        (
+            '{"status": "match", "net_correspondence": [{"layout": "A"}]}',
+            "lvs_report_unreadable",
+            "'layout' and 'reference' keys",
+        ),
+        (
+            '{"status": "match", "net_correspondence": ["A"]}',
+            "lvs_report_unreadable",
+            "(got str)",
+        ),
+        ("[]", "lvs_report_unreadable", "must be a JSON object"),
+        ("not json", "lvs_report_unreadable", "could not be read as JSON"),
+        (
+            '{"status": "match", "net_correspondence": [}',
+            "lvs_report_unreadable",
+            "could not be read as JSON",
+        ),
+    ],
+    ids=[
+        "no-correspondence",
+        "no-status",
+        "not-matched",
+        "row-missing-reference",
+        "row-not-an-object",
+        "not-an-object",
+        "invalid-json",
+        "truncated-json",
+    ],
+)
+def test_an_unusable_report_is_refused_by_code(tmp_path, document, code, message):
+    path = tmp_path / "lvs.json"
+    path.write_text(document)
+    with pytest.raises(ExtractError) as exc:
+        extract_net_renames.load_lvs_net_names(str(path))
+    assert exc.value.code == code
+    assert message in str(exc.value)
+    assert "--net-names-from-lvs" in str(exc.value)
+
+
+def test_a_netgen_report_records_no_correspondence(tmp_path):
+    """``engine: "netgen"`` always writes ``net_correspondence: []``, so a
+    rename would silently do nothing; the report is refused instead."""
+    path = tmp_path / "lvs.json"
+    path.write_text(
+        json.dumps({"engine": "netgen", "status": "match", "net_correspondence": []})
+    )
+    with pytest.raises(ExtractError) as exc:
+        extract_net_renames.load_lvs_net_names(str(path))
+    assert exc.value.code == "lvs_report_unreadable"
+    assert "netgen" in str(exc.value)
+
+
+def test_a_missing_report_and_a_directory_are_unreadable(tmp_path):
+    with pytest.raises(ExtractError) as exc:
+        extract_net_renames.load_lvs_net_names(str(tmp_path / "absent.json"))
+    assert exc.value.code == "lvs_report_unreadable"
+    assert "was not found" in str(exc.value)
+    with pytest.raises(ExtractError) as exc:
+        extract_net_renames.load_lvs_net_names(str(tmp_path))
+    assert exc.value.code == "lvs_report_unreadable"
+    assert "is not a file" in str(exc.value)
+
+
+def test_no_report_path_loads_nothing():
+    assert extract_net_renames.load_lvs_net_names(None) is None
+
+
+def test_a_matched_report_is_read_with_its_digest(tmp_path):
+    path = tmp_path / "lvs.json"
+    path.write_text(
+        json.dumps(
+            {
+                "status": "match",
+                "net_correspondence": [{"layout": "\\$4", "reference": "N1"}],
+            }
+        )
+    )
+    loaded = extract_net_renames.load_lvs_net_names(str(path))
+    assert loaded is not None
+    assert [row["reference"] for row in loaded.rows] == ["N1"]
+    assert loaded.report_sha256 == sha256_file(str(path))
+
+
+# --------------------------------------------------------------------------- #
+# Applying the correspondence
+# --------------------------------------------------------------------------- #
+
+
+def _rows(*pairs: tuple[str | None, str | None]) -> list[dict]:
+    """``net_correspondence`` rows, with an anonymous layout name spelled the
+    way ``klt lvs`` writes it: a leading ``$``, backslash-escaped (#1162)."""
+
+    def spelled(name: str | None) -> str | None:
+        return "\\" + name if name and name.startswith("$") else name
+
+    return [
+        {"layout": spelled(layout), "reference": reference}
+        for layout, reference in pairs
+    ]
+
+
+def _netlist(top: list[str], stub: list[str] = (), pins: tuple[str, ...] = ()):
+    """``TOP`` with nets named ``top`` (``pins`` of them promoted), plus an
+    optional pin-only ``STUB`` circuit as ``--abstract-cells`` leaves behind."""
+    netlist = kdb.Netlist()
+    circuit = kdb.Circuit()
+    circuit.name = "TOP"
+    netlist.add(circuit)
+    for name in top:
+        circuit.create_net(name)
+    for name in pins:
+        pin = circuit.create_pin(name)
+        circuit.connect_pin(pin.id(), circuit.net_by_name(name))
+    if stub:
+        other = kdb.Circuit()
+        other.name = "STUB"
+        netlist.add(other)
+        for name in stub:
+            other.create_net(name)
+    return netlist
+
+
+def _apply(netlist, rows) -> dict:
+    out: dict = {}
+    source = extract_net_renames.LvsNetNames(rows=tuple(rows), report_sha256=None)
+    extract_net_renames.apply_lvs_net_names(netlist, "TOP", source, out)
+    return out
+
+
+def _names(netlist, circuit="TOP") -> list[str]:
+    return sorted(
+        net.expanded_name() for net in netlist.circuit_by_name(circuit).each_net()
+    )
+
+
+def test_covered_nets_take_their_reference_name_and_others_keep_theirs():
+    netlist = _netlist(["$1", "$2", "A"], pins=("A",))
+    out = _apply(netlist, _rows(("$1", "N1"), ("A", "A"), ("$2", None)))
+    assert _names(netlist) == ["$2", "A", "N1"]
+    assert out == {
+        "renamed_count": 1,
+        "renamed_sample": [{"from": "\\$1", "to": "N1"}],
+        "unapplied": {"no_reference": 1, "heuristic": 0, "other_circuit": 0},
+        "report_sha256": None,
+    }
+    # A pin net renamed under it takes its pin's cosmetic name along.
+    netlist = _netlist(["$1"], pins=("$1",))
+    _apply(netlist, _rows(("$1", "IN")))
+    assert [pin.name() for pin in netlist.circuit_by_name("TOP").each_pin()] == ["IN"]
+
+
+def test_a_swap_shaped_correspondence_applies_cleanly():
+    """``OUT`` moves to ``Y`` and ``$2`` takes the vacated ``OUT``: names
+    are resolved before any is written, so neither collides with the other."""
+    netlist = _netlist(["OUT", "$2"])
+    out = _apply(netlist, _rows(("OUT", "Y"), ("$2", "OUT")))
+    assert _names(netlist) == ["OUT", "Y"]
+    assert out["renamed_count"] == 2
+
+
+def test_the_sample_is_capped_and_the_count_is_not():
+    top = [f"${index}" for index in range(1, 8)]
+    netlist = _netlist(top)
+    out = _apply(netlist, _rows(*[(name, f"R{name}") for name in top]))
+    assert out["renamed_count"] == 7
+    assert [entry["from"] for entry in out["renamed_sample"]] == [
+        f"\\${index}" for index in range(1, 6)
+    ]
+
+
+def test_stub_circuit_rows_and_heuristic_rows_are_counted_not_applied():
+    """A row naming only an abstract-cell stub's net, one with no reference
+    name, and one the comparer flagged as a guess each name no verified
+    top-circuit rename; they are tallied, not applied."""
+    netlist = _netlist(["$1", "A"], stub=["A", "Y"])
+    out = _apply(
+        netlist,
+        [
+            {"layout": "\\$1", "reference": "N1"},
+            {"layout": "Y", "reference": "OUT"},
+            {"layout": "A", "reference": "A"},
+            {"layout": "\\$2", "reference": "X", "heuristic": True},
+        ],
+    )
+    assert _names(netlist) == ["A", "N1"]
+    assert _names(netlist, "STUB") == ["A", "Y"]
+    assert out["unapplied"] == {"no_reference": 0, "heuristic": 1, "other_circuit": 1}
+
+
+def test_an_unknown_layout_net_is_refused_untouched():
+    netlist = _netlist(["$1", "A"])
+    with pytest.raises(ExtractError) as exc:
+        _apply(netlist, _rows(("$1", "N1"), ("$9", "N9")))
+    assert exc.value.code == "lvs_report_net_unknown"
+    assert "'\\\\$9'" in str(exc.value)
+    assert "no net was renamed" in str(exc.value)
+    assert _names(netlist) == ["$1", "A"]
+
+
+@pytest.mark.parametrize(
+    ("top", "rows", "message"),
+    [
+        (["$1", "A"], [("$1", "N1"), ("$1", "N2")], "with both 'N1' and 'N2'"),
+        (["$1", "A", "A"], [("A", "IN")], "2 nets of 'TOP' are named 'A'"),
+    ],
+    ids=["two-references", "same-named-siblings"],
+)
+def test_an_ambiguous_layout_net_is_refused_untouched(top, rows, message):
+    """``net_correspondence[]`` identifies a layout net by display name only.
+    Two rows naming one net differently, or one row whose name two nets share,
+    cannot be attributed -- the case of sibling sub-circuit copies whose
+    outputs all read ``q|y`` -- and are refused rather than guessed."""
+    netlist = _netlist(top)
+    with pytest.raises(ExtractError) as exc:
+        _apply(netlist, _rows(*rows))
+    assert exc.value.code == "lvs_report_net_ambiguous"
+    assert message in str(exc.value)
+    assert "no net was renamed" in str(exc.value)
+    assert _names(netlist) == sorted(top)
+
+
+@pytest.mark.parametrize(
+    ("top", "rows", "message"),
+    [
+        (["$1", "$2"], [("$1", "N"), ("$2", "N")], "paired with two layout nets"),
+        (["$1", "N"], [("$1", "N")], "already the name of another net"),
+        (["$1"], [("$1", "a.b")], "ngspice's hierarchy separator"),
+    ],
+    ids=["two-nets-one-name", "name-still-occupied", "dotted-reference"],
+)
+def test_a_rename_that_would_duplicate_a_name_is_refused_untouched(top, rows, message):
+    netlist = _netlist(top)
+    with pytest.raises(ExtractError) as exc:
+        _apply(netlist, _rows(*rows))
+    assert exc.value.code == "lvs_report_net_conflict"
+    assert message in str(exc.value)
+    assert "no net was renamed" in str(exc.value)
+    assert _names(netlist) == sorted(top)
+
+
+def test_a_row_whose_names_already_agree_renames_nothing():
+    netlist = _netlist(["A", "$1"], pins=("A",))
+    out = _apply(netlist, _rows(("A", "A")))
+    assert _names(netlist) == ["$1", "A"]
+    assert out["renamed_count"] == 0 and out["renamed_sample"] == []
+
+
+def test_no_source_leaves_the_netlist_and_the_block_alone():
+    netlist = _netlist(["$1"])
+    out: dict = {}
+    extract_net_renames.apply_lvs_net_names(netlist, "TOP", None, out)
+    assert out == {}
+    assert _names(netlist) == ["$1"]

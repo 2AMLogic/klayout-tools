@@ -42,13 +42,15 @@ def _write_macro_lef_with_ports(
     *,
     shape: str = "RECT",
     directions: dict | None = None,
+    layers: dict | None = None,
 ) -> Path:
     """A macro LEF whose every ``PIN`` carries a ``PORT`` on ``li1`` -- the
     pin source ``klt extract --abstract-cell-lef`` resolves a black box's
     pins from, in macro-local micrometres. ``shape="PATH"`` draws each port as
     a centre-line ``PATH`` instead of a ``RECT``: a legal ``PORT`` the LEF
     reader ``run_extract`` shares reads no box from. ``directions`` maps a pin
-    to its ``DIRECTION`` (default ``INOUT``)."""
+    to its ``DIRECTION`` (default ``INOUT``). ``layers`` maps a pin to the
+    ``LAYER`` its ``PORT`` is drawn on (default ``li1``)."""
 
     def geometry(x0, y0, x1, y1) -> str:
         if shape == "PATH":
@@ -60,7 +62,7 @@ def _write_macro_lef_with_ports(
         f"  PIN {name}\n"
         f"    DIRECTION {(directions or {}).get(name, 'INOUT')} ;\n"
         "    PORT\n"
-        "      LAYER li1 ;\n"
+        f"      LAYER {(layers or {}).get(name, 'li1')} ;\n"
         f"{geometry(x0, y0, x1, y1)}"
         "    END\n"
         f"  END {name}\n"
@@ -137,6 +139,11 @@ def test_post_route_spef_passes_every_macro_as_an_abstract_cell(tmp_path, monkey
     # Every pre-existing argument of the pass's extraction call is unchanged.
     assert call["parasitics"] is True
     assert call["def_net_names"] is True
+    # Issue #9323: plus the PDK the flow itself resolved -- the install its
+    # liberty and LEFs came from, never a re-search -- so each macro's LEF
+    # `PORT` is probed on its own declared layer.
+    assert call["pdk_variant"] == "sky130A"
+    assert call["pdk_root"] == str(tmp_path / "install")
 
 
 def test_post_route_spef_without_macros_passes_no_abstract_cells(tmp_path, monkeypatch):
@@ -147,6 +154,10 @@ def test_post_route_spef_without_macros_passes_no_abstract_cells(tmp_path, monke
 
     assert extract_calls[0]["abstract_cell_patterns"] == ()
     assert extract_calls[0]["abstract_cell_lef_paths"] == ()
+    # Issue #9323: no LEF `PORT` to place, so the resolved PDK is not offered
+    # either -- exactly the pre-#9323 call as well.
+    assert "pdk_variant" not in extract_calls[0]
+    assert "pdk_root" not in extract_calls[0]
 
 
 def test_post_route_spef_leaves_a_macro_without_lef_ports_flat(tmp_path, monkeypatch):
@@ -173,6 +184,8 @@ def test_post_route_spef_leaves_a_macro_without_lef_ports_flat(tmp_path, monkeyp
 
     assert extract_calls[0]["abstract_cell_patterns"] == ()
     assert extract_calls[0]["abstract_cell_lef_paths"] == ()
+    assert "pdk_variant" not in extract_calls[0]
+    assert "pdk_root" not in extract_calls[0]
 
 
 def test_abstract_cell_args_escape_glob_metacharacters(tmp_path):

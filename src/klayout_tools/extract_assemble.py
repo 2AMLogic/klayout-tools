@@ -84,6 +84,7 @@ def assemble_extract_report(
     unsupported_devices: Any,
     voltage_domain_warnings: Any,
     warnings: Any,
+    lvs_net_names: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the ``run_extract`` result dict (byte-identical to the inline code)."""
     # Issue #2659: `file` -- the input layout `provenance.input.content_hash`
@@ -250,6 +251,10 @@ def assemble_extract_report(
     # `Rtie_*` resistor in the written `.SUBCKT`.
     result.update(_pin_ties_field(tie_declared_pins, pin_ties))
 
+    # Additive field (issue #9334): present only under
+    # `--net-names-from-lvs`, so an unflagged report is byte-identical.
+    result.update(_lvs_net_names_fields(lvs_net_names))
+
     # Additive fields (issue #9207), present only under `--safe-spice-names`
     # so an unflagged report is byte-identical: each `nets[]`/`devices[]`
     # entry gains `spice_name` beside its unchanged `name`, and the
@@ -386,6 +391,12 @@ def _pin_ties_field(tie_declared_pins: bool, pin_ties: list[Any]) -> dict[str, A
     """The ``pin_ties`` key of the extract report (issue #4383), present only
     under ``--tie-declared-pins``."""
     return {"pin_ties": pin_ties} if tie_declared_pins else {}
+
+
+def _lvs_net_names_fields(block: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The ``net_names_from_lvs`` key of the extract report (issue #9334),
+    present only under ``--net-names-from-lvs``."""
+    return {"net_names_from_lvs": dict(block)} if block else {}
 
 
 def _with_spice_names(
