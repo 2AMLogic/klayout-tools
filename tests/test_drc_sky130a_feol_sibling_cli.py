@@ -310,44 +310,48 @@ def test_cli_list_rule_categories_without_a_sibling_fails_the_same_way(
 # --------------------------------------------------------------------------- #
 
 
-def _live_sibling() -> str | None:
-    """The installed ``sky130A_mr.drc``, or ``None`` when the live tier
-    cannot run; never raises."""
+def _live_install() -> tuple[str, str] | None:
+    """``(pdk_root, sibling_deck)`` of the installed sky130A
+    ``sky130A_mr.drc``, or ``None`` when the live tier cannot run; never
+    raises.
+
+    The probe finds the install through whatever this host provides
+    (``$PDK_ROOT``, a ciel store, a conventional prefix), but the autouse
+    fixture above clears ``$PDK_ROOT`` for every test. A live CLI call that
+    discovered its install the same way would search different places than
+    this probe did, so the live tests pass the root found here as
+    ``--pdk-root``: the install they run against is the one they probed.
+    """
     if shutil.which("klayout") is None:
         return None
     try:
-        return native_drc_sibling_deck("sky130A_mr.drc", variant="sky130A")
+        root = pdk.find_pdk(variant="sky130A")["root"]
+        deck = native_drc_sibling_deck("sky130A_mr.drc", variant="sky130A", root=root)
     except pdk.PdkNotFoundError:
         return None
+    return None if deck is None else (root, deck)
 
 
-_LIVE_SIBLING = _live_sibling()
-_SKIP_NOT_LIVE = pytest.mark.skipif(
-    _LIVE_SIBLING is None, reason="no klayout binary and/or sky130A install"
-)
+_LIVE_INSTALL = _live_install()
 
 
-@_SKIP_NOT_LIVE
-def test_live_undersized_mim_is_flagged_only_through_the_opt_in(tmp_path, capsys):
+@pytest.fixture
+def live_install() -> tuple[str, str]:
+    """``(pdk_root, sibling_deck)``; skips without klayout or an install."""
+    if _LIVE_INSTALL is None:
+        pytest.skip("no klayout binary and/or sky130A install")
+    return _LIVE_INSTALL
+
+
+def test_live_undersized_mim_is_flagged_only_through_the_opt_in(
+    tmp_path, capsys, live_install
+):
+    root, _sibling = live_install
     gds = _mim_gds(tmp_path)
     exits = {}
 
     def run(label: str, *extra: str) -> dict:
-        exits[label] = main(
-            [
-                "drc",
-                gds,
-                "--engine",
-                "klayout",
-                "--pdk",
-                "sky130A",
-                "--top",
-                "TOP",
-                "--format",
-                "json",
-                *extra,
-            ]
-        )
+        exits[label] = main(_run_args(gds, root, "--top", "TOP", *extra))
         return json.loads(capsys.readouterr().out)
 
     default = run("unset")
@@ -368,32 +372,18 @@ def test_live_undersized_mim_is_flagged_only_through_the_opt_in(tmp_path, capsys
     assert "capm.1" in opt_in["coverage"]["checked"]
 
 
-@_SKIP_NOT_LIVE
-def test_live_opt_in_matches_an_explicit_sibling_run(tmp_path, capsys):
+def test_live_opt_in_matches_an_explicit_sibling_run(tmp_path, capsys, live_install):
+    root, sibling = live_install
     gds = _mim_gds(tmp_path)
 
     def run(*extra: str) -> tuple[int, dict]:
-        code = main(
-            [
-                "drc",
-                gds,
-                "--engine",
-                "klayout",
-                "--pdk",
-                "sky130A",
-                "--top",
-                "TOP",
-                "--format",
-                "json",
-                *extra,
-            ]
-        )
+        code = main(_run_args(gds, root, "--top", "TOP", *extra))
         return code, json.loads(capsys.readouterr().out)
 
     opt_in_code, opt_in = run("--deck-var", "feol=true")
     explicit_code, explicit = run(
         "--deck-file",
-        _LIVE_SIBLING,
+        sibling,
         "--deck-var",
         "feol=true",
         "--deck-var",

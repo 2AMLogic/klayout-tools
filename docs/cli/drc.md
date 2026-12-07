@@ -1397,8 +1397,9 @@ klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format 
   `sky130A.lydrc`: on the pinned ciel install, the empty-layout listing
   declares 256 categories under the opt-in against 145 under the default deck,
   and `capm.*` appears only in the former. That is why the switch is opt-in,
-  never automatic. `klt pdk decks` keeps marking `sky130A.lydrc` as the
-  default (`is_default`) whatever a run passes.
+  never automatic. `klt pdk decks` keeps marking `sky130A.lydrc` as
+  `is_default`, the deck for a zero-option run, including for a run where the
+  opt-in selects `sky130A_mr.drc`.
 - When the resolved install ships no readable `sky130A_mr.drc`, the opt-in
   fails with exit 1, naming the deck and the `--deck-file` override, for a
   run and for `--list-rule-categories` alike; nothing is launched.

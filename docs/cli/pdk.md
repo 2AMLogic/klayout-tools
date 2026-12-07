@@ -1499,15 +1499,16 @@ library's) to extract from the way `klt pdk cells` extracts from
 Lists the KLayout DRC deck files a variant ships under
 `libs.tech/klayout/drc/` (or the flat-install `tech/drc/`), and the LVS
 runsets under `libs.tech/klayout/lvs/` (or `tech/lvs/`), with the `-rd`
-globals each one consumes. `klt drc --engine klayout --pdk <variant>` runs
-exactly one DRC deck (`is_default`), whatever `--deck-var` a run passes; the
-siblings (for sky130A, `sky130A_mr.drc`, the "maximal rules" runset) are
-otherwise invisible — one opt-in selects one: `klt drc --deck-var feol=true`
-on sky130A runs `sky130A_mr.drc` with `beol`/`offgrid` defaulted on, and
-still leaves `is_default` on `sky130A.lydrc` (issue #9294, see
-[`drc.md`](drc.md#pinning-the-klayout-application)) — and a
-sibling passed via `--deck-file` without the globals it gates on silently
-runs zero rules (`coverage_unknown`, issue #1302).
+globals each one consumes. `is_default` marks the DRC deck
+`klt drc --engine klayout --pdk <variant>` runs for a zero-option run (no
+`--deck-var`); the siblings (for sky130A, `sky130A_mr.drc`, the "maximal
+rules" runset) are otherwise invisible. One opt-in selects one for an
+individual run: `klt drc --deck-var feol=true` on sky130A runs
+`sky130A_mr.drc` with `beol`/`offgrid` defaulted on (issue #9294, see
+[`drc.md`](drc.md#pinning-the-klayout-application)). `is_default` stays on
+`sky130A.lydrc` for that run, because it names the zero-option deck, not the
+deck every run uses. A sibling passed via `--deck-file` without the globals it
+gates on silently runs zero rules (`coverage_unknown`, issue #1302).
 
 ```
 $ klt pdk decks --pdk sky130A
