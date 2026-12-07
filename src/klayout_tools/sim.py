@@ -6065,13 +6065,13 @@ def _harvest_measurement_value(
       ...`` / ``print Vmid`` prints ``vmid = 2.000000e+00``, verified against
       ngspice 46) -- issue #2546 fixed the ``.meas`` case by folding the
       lookup, and an ``expr`` name needs the identical fold or a mixed-case
-      one that :data:`_EXPR_MEAS_NAME_RE` accepts could never be harvested.
-      So the verbatim lookup is tried first (the common case where the
-      request already spelled the name lower-case, byte-identical to
+      one that :data:`~klayout_tools.sim_validate._EXPR_MEAS_NAME_RE` accepts could
+      never be harvested. So the verbatim lookup is tried first (the common case
+      where the request already spelled the name lower-case, byte-identical to
       before either fix) and a miss falls back to the lower-cased name for
       both measurement forms. Safe against picking up the wrong measurement
-      because :func:`_validate_expr_names_unique` rejects an ``expr`` whose
-      name collides case-insensitively with any other entry's.
+      because :func:`~klayout_tools.sim_validate._validate_expr_names_unique` rejects an
+      ``expr`` whose name collides case-insensitively with any other entry's.
     """
     name = spec["name"]
     if is_xyce:

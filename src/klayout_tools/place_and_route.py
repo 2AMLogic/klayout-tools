@@ -939,9 +939,8 @@ def _run_single_corner(
     ``corner_override`` stands in for ``request.pdk.corner`` and ``output_subdir``
     names a directory under ``.klt/place-and-route/`` to write into instead of
     the stage root itself. Both default to ``None``, which is the original
-    single-run behaviour. The caller owns the output directory lock; this
-    function is pure of CLI and transport so a remote dispatcher can call it
-    per corner too.
+    single-run behaviour. The caller owns the output directory lock; this function is
+    pure of CLI and transport so a remote dispatcher can call it per corner too.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
@@ -1381,12 +1380,11 @@ def _run_single_corner(
     # `_stage_script_lines`'s own comments for why those paths are safe to
     # recompute here rather than threaded back out, exactly like `def_path`/
     # the DRC report path above already do. `null` at `"floorplan"` (no DEF
-    # exists yet) and at `"route"` (the routed `def_path` above is the
-    # right artifact there; this field never doubles up with it). This is
-    # gap 1's "smaller" resolution from issue #1826's own discussion --
-    # reusing the DEF `_stage_script_lines` already produces internally,
-    # rather than giving `klt sta` a from-scratch netlist-input mode (the
-    # alternative shape #1825 proposes for the same underlying gap).
+    # exists yet) and at `"route"` (the routed `def_path` above is the right artifact
+    # there; this field never doubles up with it). This is gap 1's "smaller" resolution
+    # from issue #1826's own discussion -- reusing the DEF `_stage_script_lines` already
+    # produces internally, rather than giving `klt sta` a from-scratch netlist-input
+    # mode (the alternative shape #1825 proposes for the same underlying gap).
     unrouted_def_path = (
         os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
         if target_stage in ("place", "cts")
@@ -1425,16 +1423,18 @@ def _run_single_corner(
     # (`None` for a hand-supplied block, and for a `request.power`-less run). Because
     # `straps`/`connects` are echoed identically either way -- a preset resolves into
     # the *same* validated values an explicit request produces, before any Tcl is
-    # emitted (:func:`_resolve_pdn_preset`) -- this field is what tells a reader *which*
-    # of the two a given response describes, keeping a preset auditable rather than
-    # opaque. `row_rail` (issue #1442): reports the separate, `request.power`-
-    # independent fallback :func:`_row_rail_lines` may have emitted at the start of the
-    # `"route"` stage -- why it exists and why it is never active when `power is not
-    # None` is in its own and :data:`_ROW_RAIL_STRAP`'s docstrings. `emitted` is `True`
-    # only once a run both omitted `request.power` *and* reached the `"route"` stage
-    # on a `cell_library` with a verified :data:`_ROW_RAIL_STRAP` entry; its
-    # `filler_masters` mirror `power.filler_masters` (the fallback drives that
-    # `"route"`-only `filler_placement`, safe: its obstruction precedes `global_route`).
+    # emitted (:func:`~klayout_tools.place_and_route_power_request._resolve_pdn_preset`)
+    # -- this field is what tells a reader *which* of the two a given
+    # response describes, keeping a preset auditable rather than opaque.
+    # `row_rail` (issue #1442): reports the separate, `request.power`-
+    # independent fallback :func:`~klayout_tools.place_and_route_script._row_rail_lines`
+    # may have emitted at the start of the `"route"` stage -- why it exists
+    # and why it is never active when `power is not None` is in its own and
+    # :data:`_ROW_RAIL_STRAP`'s docstrings. `emitted` is `True` only once a run both
+    # omitted `request.power` *and* reached the `"route"` stage on a `cell_library`
+    # with a verified :data:`_ROW_RAIL_STRAP` entry; its `filler_masters`
+    # mirror `power.filler_masters` (the fallback drives that `"route"`-only
+    # `filler_placement`, safe: its obstruction precedes `global_route`).
     row_rail_emitted = (
         power is None and target_stage == "route" and cell_library in _ROW_RAIL_STRAP
     )
