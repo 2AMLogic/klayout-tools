@@ -66,6 +66,7 @@ from ._report_verify import (
 from .env_provenance import find_repo_root, repo_relative_path
 from .evidence_canonicalize import rerun_result_for
 from .lef_header import read_lef_header as read_lef_header
+from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
@@ -936,11 +937,8 @@ def _run_single_corner(
     ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
     or once per ``pdk.rebuild_corners`` entry).
 
-    ``corner_override`` stands in for ``request.pdk.corner`` and ``output_subdir``
-    names a directory under ``.klt/place-and-route/`` to write into instead of
-    the stage root itself. Both default to ``None``, which is the original
-    single-run behaviour. The caller owns the output directory lock; this function is
-    pure of CLI and transport so a remote dispatcher can call it per corner too.
+    The caller owns the output lock. Each rebuild corner gets its own
+    ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
@@ -1007,9 +1005,25 @@ def _run_single_corner(
     ]
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
-    # Issue #2170: the joint floorplan/PDN pre-flight -- see
-    # `_validate_pdn_core_fit`'s own docstring for why it lives outside this
-    # function and why it runs here, after `_resolve_lef`.
+    output_dir = _stage_root(request_dir, request)
+    if output_subdir is not None:
+        output_dir = os.path.join(output_dir, output_subdir)
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        raise PlaceAndRouteError(
+            f"could not create output directory '{output_dir}': {exc}"
+        ) from exc
+
+    bindings = bind_macro_lefs(
+        macros,
+        output_dir,
+        cell_key="cell_name",
+        repo_root=repo_root,
+        error_cls=PlaceAndRouteError,
+    )
+
+    # Size the floorplan using the same masters that OpenROAD will load.
     _validate_pdn_core_fit(
         floorplan=floorplan,
         power=power,
@@ -1032,16 +1046,6 @@ def _run_single_corner(
         library=library,
         tech_lef=tech_lef,
     )
-
-    output_dir = _stage_root(request_dir, request)
-    if output_subdir is not None:
-        output_dir = os.path.join(output_dir, output_subdir)
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
@@ -1155,6 +1159,7 @@ def _run_single_corner(
                         stage,
                         completed,
                         pdk_info=pdk_info,
+                        macros=macros,
                         pin_constraints=(io_spec or {}).get("pin_constraints"),
                         top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
                     )
@@ -1575,7 +1580,6 @@ def _run_single_corner(
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
     engine_version = openroad_version()
-    # Input naming follows the resolved Liberty corner.
     deck_name = f"{cell_library}__{corner}"
     provenance = build_provenance(
         deck_name=deck_name,
@@ -1638,14 +1642,10 @@ def _run_single_corner(
         "macros": [
             {
                 "instance": macro["instance"],
-                "lef": macro["lef"],
+                "lef": macro.get("source_lef", macro["lef"]),
                 "x_um": macro["x_um"],
                 "y_um": macro["y_um"],
                 "orientation": macro["orientation"],
-                # Additive per-entry fields (issues #2635, #5313): master
-                # name (as `klt synthesize`/`klt sta` `macros[].cell`), the
-                # resolved per-corner liberty map, and the halo / keep-out
-                # honored -- `null` when the request declared none.
                 "cell": macro["cell_name"],
                 "lib": macro["lib"],
                 "halo": macro["halo"],
@@ -1756,7 +1756,7 @@ def _run_single_corner(
         # optional (a floorplan-exploration run has no reason to build a
         # PDN), so `status`/exit codes are unchanged.
         "warnings": warnings,
-        "provenance": provenance,
+        "provenance": {**provenance, **bindings},
     }
     _resume.annotate_response(response, resume, resumed_stages)
     return _finish_response(

@@ -35,6 +35,7 @@ from . import place_and_route_groups as groups_spec
 from ._dont_use import validate_patterns
 from ._jsonnum import is_finite_number, is_int, is_number
 from .lef_header import read_lef_header, read_lef_macro_pin_ports
+from .macro_lef_binding import check_instance_bindings
 from .netlist_construct_scan import (
     _NETLIST_BEHAVIOURAL_RE,
     _NETLIST_SIGNED_DECL_RE,
@@ -436,9 +437,7 @@ def _validate_macros(
     concept across ``klt synthesize``/``klt sta``/``klt place-and-route``
     (:mod:`klayout_tools.macros`), and this function now composes that
     module's helpers for ``lef``/``cell``/``gds`` rather than keeping a
-    fourth private copy of the same checks -- every pre-existing error
-    message is preserved verbatim. It also adds the two fields that issue
-    identified as genuinely missing here:
+    separate implementation. Placement adds the fields below.
 
     ``halo``
         A keep-out margin around the macro, in microns: either one
@@ -464,10 +463,8 @@ def _validate_macros(
         report see the macro's real arcs instead of an untimed blackbox.
         Omitted leaves every stage script byte-identical to before.
 
-    ``cell`` is also accepted (and cross-checked against the LEF's own
-    ``MACRO`` name) for shape-compatibility with the other two verbs;
-    ``instance`` remains required and is a different thing -- the instance
-    *path* to fix, versus ``cell``, the *master* name."""
+    ``cell`` names the netlist module, defaulting to the LEF master.
+    ``instance`` names the instance to place."""
     if macros is None:
         return []
     if not isinstance(macros, list):
@@ -482,6 +479,7 @@ def _validate_macros(
     if len(instances) != len(set(instances)):
         raise PlaceAndRouteError("request.macros[].instance values must be unique")
 
+    check_instance_bindings(validated, PlaceAndRouteError)
     return validated
 
 
@@ -514,6 +512,7 @@ def _validate_macro_entry(
         macro,
         label=label,
         lef_cell_name=macro_record["name"],
+        allow_lef_binding=True,
         error_cls=PlaceAndRouteError,
     )
 
@@ -545,6 +544,7 @@ def _validate_macro_entry(
         "instance": instance,
         "lef": lef_path,
         "cell_name": macro_cell_name,
+        "lef_master": macro_record["name"],
         "x_um": float(macro["x_um"]),
         "y_um": float(macro["y_um"]),
         "orientation": orientation,
@@ -575,7 +575,7 @@ def _validate_macro_entry(
         "width_um": macro_record.get("width_um"),
         "height_um": macro_record.get("height_um"),
         "power_ground_layers": _macro_power_ground_layers(
-            lef_path, macro_cell_name, macro_record["pins"]
+            lef_path, macro_record["name"], macro_record["pins"]
         ),
     }
 

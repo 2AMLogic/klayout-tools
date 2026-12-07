@@ -345,6 +345,7 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
+from .macro_lef_binding import bind_macro_lefs
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
@@ -757,18 +758,21 @@ def run_sta(
     assert input_path is not None
     basename = os.path.splitext(os.path.basename(input_path))[0]
 
-    # Build the report's path envelopes once. Hashing and OpenROAD use the
-    # original absolute paths, including when the report redacts them.
+    repo_root = env_provenance.find_repo_root(request_dir)
     report_paths = _ReportPaths.build(
         def_path=def_path,
         verilog_path=verilog_path,
         spef_path=spef_path,
         spef_map=spef_map,
-        repo_root=env_provenance.find_repo_root(request_dir),
+        repo_root=repo_root,
     )
-    # Issue #7712: everything below that does not vary per corner travels
-    # together as one record; only the per-corner/dispatch-varying values
-    # (corner selection, clock period/extras, SPEF choice) stay explicit.
+    bindings = bind_macro_lefs(
+        macros,
+        output_dir,
+        cell_key="cell",
+        repo_root=repo_root,
+        error_cls=PostRouteStaError,
+    )
     run = _StaRunConfig(
         report_paths=report_paths,
         cell_library=cell_library,
@@ -809,6 +813,7 @@ def run_sta(
             spef_map=spef_map,
             clock_extras=clock_extras,
         )
+        response["provenance"].update(bindings)
         _sta_spef_inputs.attach_hashes(response, spef_hashes)
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
@@ -1375,7 +1380,9 @@ def _run_corner_session(
         _check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
-                _engine_error_message(completed, pdk_info, verilog_mode=not has_def)
+                _engine_error_message(
+                    completed, pdk_info, verilog_mode=not has_def, macros=macros
+                )
             )
 
         metrics = read_metrics(metrics_path, label="sta", error_cls=PostRouteStaError)
@@ -2450,19 +2457,15 @@ def _validate_wire_load_estimate(
 def _validate_macros(
     macros: Any, request_dir: str, *, has_def: bool = False
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``request.macros`` array (issue #2635) -- the
-    same shared hard-macro declaration ``klt synthesize`` accepts, field for
-    field, documented once in :mod:`klayout_tools.macros`. Returns ``[]``
-    when the field is omitted, so every request written before this field
-    existed analyses exactly as it did. A thin wrapper rather than a second
-    validator: only the exception class differs per verb. Issue #5707: a
-    LEF-less entry is a verilog-mode-only untimed black box (see
-    :mod:`klayout_tools._macros_blackbox`); ``def`` mode rejects it.
-    """
+    """Bind physical macro views and permit LEF-less black boxes in Verilog mode."""
     if has_def:
         macro_blackbox.reject_lefless_in_def(macros, error_cls=PostRouteStaError)
     return macro_spec.validate_macros(
-        macros, request_dir, error_cls=PostRouteStaError, allow_blackbox=not has_def
+        macros,
+        request_dir,
+        error_cls=PostRouteStaError,
+        allow_blackbox=not has_def,
+        allow_lef_binding=True,
     )
 
 
@@ -3102,6 +3105,7 @@ def _engine_error_message(
     pdk_info: dict[str, Any] | None = None,
     *,
     verilog_mode: bool = False,
+    macros: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build an actionable error message from a failed OpenROAD run.
 
@@ -3118,14 +3122,10 @@ def _engine_error_message(
         hints=(
             container_runtime_hint(completed),
             mount_namespace_hint(completed, pdk_info),
-            # Issue #2635: `ORD-2013` names the instance and the LEF master
-            # but nothing about which request field would have supplied it --
-            # the one failure mode a caller with a hard macro and no
-            # `request.macros` entry hits first. Appended as a further `--`
-            # clause, the same recognized-hint structure the hints above use.
             macro_spec.missing_lef_master_hint(
                 (completed.stdout or "") + "\n" + (completed.stderr or ""),
                 blackbox_form=verilog_mode,
+                macros=macros,
             ),
         ),
     )
