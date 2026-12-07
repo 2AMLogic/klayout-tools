@@ -1789,14 +1789,14 @@ def _extract_connectivity(
 
     tie_layers: list[dict[str, Any]] = []
     for tie in ties:
-        # Drawn `well_layer`, or -- for a native-substrate block that draws
-        # none -- the caller's asserted `well_boxes` region plus whether
-        # that assertion is degenerate (issue #2255). Everything below is
-        # identical either way: the well is the well, however it was named.
+        # Drawn `well_layer` or asserted `well_boxes`, plus its degeneracy (#2255).
         well_region, well_degenerate = _tie_well_region(kdb, layout, top_cell, tie)
-        # Issue #2427: disclosure-only staleness measure for `well_boxes`.
+        # Issue #2427: disclosure-only staleness measure for `well_boxes`
+        # against the tap geometry outside every sibling drawn well (#9344).
         well_assertion_entry = (
-            _well_assertion_coverage_entry(kdb, layout, top_cell, tie, well_region)
+            _well_assertion_coverage_entry(
+                kdb, layout, top_cell, ties, tie, well_region
+            )
             if tie["well_boxes"]
             else None
         )
