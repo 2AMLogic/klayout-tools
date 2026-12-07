@@ -678,6 +678,7 @@
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_derived_anchors",
+        "klayout_tools.lvs_device_bulk_replay",
         "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
