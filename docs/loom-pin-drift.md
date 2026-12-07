@@ -81,7 +81,7 @@ not rewrite: it never regenerates either root file (it only deletes a
 leftover Loom version header from `CLAUDE.md`), and `docs/` is not a
 Loom-installed surface. The installed Builder prompt is resynced, so the same
 guidance added there would not survive. That is the rule in its
-[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
+[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder-worktree.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
 section: upstream the change to Loom, or pin the file. The matching change to
 the Builder prompt belongs upstream, not in the installed copy.
 
@@ -314,10 +314,11 @@ against the upstream script.
 > on upstream unchanged. That grep now accepts either call shape and the suite
 > is 14/14 on the upstream file. The suite is repo-owned (Loom never ships it)
 > and is now declared so in `.loom/resync-ignore`. v0.20.103 differs from
-> v0.20.65 only by the #16396 project-first hook lookup. Accepted changes that
-> come with upstream: hook output goes to stderr so stdout's last line stays
-> the worktree path, and a failed refresh no longer re-runs the hook. The rest
-> of this section is kept as the historical record.
+> v0.20.65 only by the #16396 project-first hook lookup. The v0.20.108 resync
+> moves this repository's hook to `.loom-project/hooks/post-worktree.sh`.
+> Upstream sends hook output to stderr so stdout's last line stays the worktree
+> path. A failed refresh no longer re-runs the hook. The rest of this section
+> is kept as the historical record.
 
 Checked **2026-11-17** against `rjwalters/loom` @
 `92556a147b18e43d0763c94f396e1aa68f81a5e2`. Re-ported in #6009: the installed

@@ -2,7 +2,7 @@
 # test-pr-worktree-post-hook.sh - Regression test for issue #2020
 #
 # Problem: worktree.sh already re-runs a project-specific post-worktree hook
-# (.loom/hooks/post-worktree.sh, invoked automatically after every issue
+# (.loom-project/hooks/post-worktree.sh, invoked automatically after every issue
 # worktree is created) but pr-worktree.sh never did — so a PR review worktree
 # created via pr-worktree.sh could silently `import` the MAIN CHECKOUT's
 # src/klayout_tools (via a stale editable install recorded elsewhere) instead
@@ -10,7 +10,7 @@
 # bug (old code still runs) and a more dangerous false positive on a PR that
 # introduces one (the broken code is never actually exercised).
 #
-# This is klayout-tools-local (this repo's `.loom/hooks/post-worktree.sh`
+# This is klayout-tools-local (this repo's `.loom-project/hooks/post-worktree.sh`
 # runs `uv sync --extra dev`; upstream Loom's own pr-worktree.sh template has
 # no Python-specific setup step at all) — per
 # .loom/docs/local-test-suite-wiring.md this suite has no automated CI runner
@@ -21,7 +21,7 @@
 #   1. pr-worktree.sh's run_post_worktree_hook helper is defined and called
 #      from BOTH the "reuse an existing PR worktree" path and the "freshly
 #      created PR worktree" path.
-#   2. .loom/hooks/post-worktree.sh exists, is executable, and runs `uv sync`.
+#   2. The project hook exists, is executable, and runs `uv sync`.
 #   3. The hook itself, run standalone against a scratch directory with a
 #      stubbed `uv`, invokes `uv sync --extra dev` and exits 0; skips
 #      cleanly (exit 0, no `uv` call) when there's no pyproject.toml; and
@@ -37,7 +37,8 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 PR_WORKTREE_SH="$SCRIPTS_DIR/pr-worktree.sh"
-POST_WORKTREE_HOOK="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+PROJECT_HOOK_PATH=".loom-project/hooks/post-worktree.sh"
+POST_WORKTREE_HOOK="$REPO_ROOT/$PROJECT_HOOK_PATH"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -64,8 +65,8 @@ fi
 echo "Test 1: pr-worktree.sh wires up run_post_worktree_hook"
 assert_grep "run_post_worktree_hook\(\)" "$PR_WORKTREE_SH" \
     "pr-worktree.sh defines a run_post_worktree_hook helper"
-assert_grep '\.loom/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
-    "pr-worktree.sh references .loom/hooks/post-worktree.sh"
+assert_grep '\.loom-project/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
+    "pr-worktree.sh references $PROJECT_HOOK_PATH"
 HOOK_CALL_COUNT="$(grep -cE '^[[:space:]]*run_post_worktree_hook([[:space:]]|$)' "$PR_WORKTREE_SH" || true)"
 if [[ "$HOOK_CALL_COUNT" -ge 2 ]]; then
     pass "run_post_worktree_hook is called at least twice (reuse path + fresh-creation path)"
@@ -73,9 +74,9 @@ else
     fail "expected run_post_worktree_hook to be called at least twice, found $HOOK_CALL_COUNT"
 fi
 
-# --- Test 2: .loom/hooks/post-worktree.sh exists and syncs uv ---
+# --- Test 2: the project hook exists and syncs uv ---
 echo ""
-echo "Test 2: .loom/hooks/post-worktree.sh exists and runs uv sync"
+echo "Test 2: $PROJECT_HOOK_PATH exists and runs uv sync"
 if [[ -x "$POST_WORKTREE_HOOK" ]]; then
     pass "post-worktree.sh exists and is executable"
 else
@@ -88,8 +89,8 @@ assert_grep 'uv sync --extra dev' "$POST_WORKTREE_HOOK" \
 echo ""
 echo "Test 3: post-worktree.sh standalone behavior"
 
-HOOK_TMP=$(mktemp -d /tmp/loom-post-hook-test.XXXXXX)
-MOCKBIN=$(mktemp -d /tmp/loom-post-hook-mockbin.XXXXXX)
+HOOK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/loom-post-hook-test.XXXXXX")
+MOCKBIN=$(mktemp -d "${TMPDIR:-/tmp}/loom-post-hook-mockbin.XXXXXX")
 cleanup_hook_test() { rm -rf "$HOOK_TMP" "$MOCKBIN"; }
 trap cleanup_hook_test EXIT
 
@@ -140,9 +141,8 @@ else
 fi
 
 # 3c: pyproject.toml present, uv NOT on PATH -> fails loudly but exits cleanly (1)
-STRIPPED_PATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -v "^$MOCKBIN\$" | paste -sd: -)"
 set +e
-HOOK_OUT_C=$(PATH="$STRIPPED_PATH" "$POST_WORKTREE_HOOK" "$HOOK_TMP/with-pyproject" "some-branch" "" 2>&1)
+HOOK_OUT_C=$(PATH="$HOOK_TMP/no-pyproject" "$POST_WORKTREE_HOOK" "$HOOK_TMP/with-pyproject" "some-branch" "" 2>&1)
 HOOK_RC_C=$?
 set -e
 
@@ -164,8 +164,8 @@ trap - EXIT
 echo ""
 echo "Test 4: pr-worktree.sh's happy path invokes the post-worktree hook"
 
-TMP=$(mktemp -d /tmp/loom-pr-posthook-test.XXXXXX)
-MOCKBIN2=$(mktemp -d /tmp/loom-pr-posthook-mockbin.XXXXXX)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/loom-pr-posthook-test.XXXXXX")
+MOCKBIN2=$(mktemp -d "${TMPDIR:-/tmp}/loom-pr-posthook-mockbin.XXXXXX")
 trap 'rm -rf "$TMP" "$MOCKBIN2"; cd "$REPO_ROOT" 2>/dev/null || true' EXIT
 
 git init -q -b main "$TMP/origin.git" --bare
@@ -177,14 +177,12 @@ git commit --allow-empty -q -m init
 git remote add origin "$TMP/origin.git"
 git push -q origin main
 
-# Scratch repo gets its own copy of the real hook, so the full pr-worktree.sh
-# run resolves $REPO_ROOT/.loom/hooks/post-worktree.sh to THIS file, not the
-# real repo's.
-mkdir -p ".loom/hooks"
-cp "$POST_WORKTREE_HOOK" ".loom/hooks/post-worktree.sh"
-chmod +x ".loom/hooks/post-worktree.sh"
+# Install the real hook at the project path in the scratch repository.
+mkdir -p "$(dirname "$PROJECT_HOOK_PATH")"
+cp "$POST_WORKTREE_HOOK" "$PROJECT_HOOK_PATH"
+chmod +x "$PROJECT_HOOK_PATH"
 echo '[project]' > pyproject.toml
-git add pyproject.toml .loom/hooks/post-worktree.sh
+git add pyproject.toml "$PROJECT_HOOK_PATH"
 git commit -q -m "scratch fixture"
 git push -q origin main
 
