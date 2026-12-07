@@ -22,16 +22,26 @@ into the two ``run_extract`` arguments that switch on
   ``klt extract``-style pin labels, a generated one may draw them but declare
   its LEF ports as ``PATH`` geometry the LEF parser does not read).
 
+The platform's standard cells are abstracted the same way (issue #9324).
+The pass never wants what a standard cell's interior yields -- it times the
+top-level routing, and a standard cell's internal nodes never annotate -- so
+every ``MACRO`` the platform's own cell LEF declares is a pattern too, with
+that LEF as the pin source, always on: there is no request knob, because
+this pass has one right answer. That is a statement about what is extracted,
+not a runtime one: measured on a 120-cell top with one SRAM, device
+recognition over the flat standard cells and fillers costs about 20 s, and
+the pass's time is in the parasitics computation over the routing metal an
+abstracted cell keeps.
+
 What the mode does to the layout is ``klt extract``'s own contract (see
 :func:`klayout_tools.extract.run_extract`'s ``abstract_cell_patterns``
 paragraph): a matched cell's device-recognition layers are erased and its
 instances become pin-only ``kdb.SubCircuit`` objects, while its routing,
 via and label layers stay so a parent's connection to a pin still reaches
 through. Everything not matched is extracted exactly as it is without the
-mode, so the standard cells around the macro stay flat. The macro's pins
-reach the written SPEF's ``*CONN`` entries through the routed DEF's own
-``NETS`` section (``def_net_connections``, issue #961) like any other
-instance's, independently of the abstraction.
+mode. A macro's pins reach the written SPEF's ``*CONN`` entries through the
+routed DEF's own ``NETS`` section (``def_net_connections``, issue #961) like
+any other instance's, independently of the abstraction.
 
 Headless invariant: ``klayout.db`` is imported lazily and only on the one
 path that has to read the routed GDS (see :func:`abstract_cell_args`); no
@@ -51,14 +61,16 @@ def abstract_cell_args(
     macros: Sequence[Mapping[str, Any]],
     gds_path: str | None = None,
     deck_name: str | None = None,
+    cell_lef: str | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(abstract_cell_patterns, abstract_cell_lef_paths)`` for the
-    ``request.macros`` records ``macros``: every macro the extraction can
-    resolve a black box's pins for, as ``(glob.escape(<master name>), <LEF
-    path>)`` pairs in request order. Empty tuples when there is nothing to
-    abstract.
+    ``request.macros`` records ``macros`` and the platform's cell LEF
+    ``cell_lef``: every macro the extraction can resolve a black box's pins
+    for, as ``(glob.escape(<master name>), <LEF path>)`` pairs in request
+    order, then every ``MACRO`` the cell LEF declares (issue #9324) and that
+    LEF. Empty tuples when there is nothing to abstract.
 
-    Each record carries ``cell_name`` and ``lef`` as
+    Each macro record carries ``cell_name`` and ``lef`` as
     :func:`~klayout_tools.place_and_route._validate_macros` resolved them:
     the master name is cross-checked against the LEF's own ``MACRO`` name
     and the path is absolute, so the two lists stay index-aligned and a
@@ -94,6 +106,20 @@ def abstract_cell_args(
 
     The common case -- a LEF that declares readable ``PORT`` boxes -- never
     reads the GDS.
+
+    A standard cell is held to the opposite rule. Every ``MACRO`` of
+    ``cell_lef`` -- the merged library LEF the flow already linked and merged
+    against, so the set is exactly the platform's standard cells, whatever
+    their naming convention -- becomes a pattern whether or not its LEF
+    settles it, and none is ever left flat on this function's say-so: a cell
+    the extractor cannot resolve fails the pass by name
+    (:func:`~klayout_tools.place_and_route_sta._post_route_spef_metrics`).
+    The extractor refuses to abstract such a cell, and leaving it flat would
+    quietly put one cell's internal devices back into a SPEF whose nets are
+    meant to carry none. Most of a library draws its own pin labels anyway,
+    which the extractor reads first. A cell LEF that declares no ``MACRO``
+    adds no LEF path either: ``run_extract`` refuses a ``--abstract-cell-lef``
+    with no ``--abstract-cells`` to apply it to.
     """
     patterns: list[str] = []
     lef_paths: list[str] = []
@@ -111,6 +137,13 @@ def abstract_cell_args(
                 continue
         patterns.append(glob.escape(cell_name))
         lef_paths.append(lef_path)
+    if cell_lef is not None:
+        library = tuple(
+            glob.escape(name) for name in read_lef_macro_pin_ports(cell_lef)
+        )
+        if library:
+            patterns.extend(library)
+            lef_paths.append(cell_lef)
     return tuple(patterns), tuple(lef_paths)
 
 

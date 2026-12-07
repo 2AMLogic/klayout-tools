@@ -483,6 +483,7 @@ def _post_route_spef_metrics(
     engine_logs: list[dict[str, Any]] | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
     macros: list[dict[str, Any]] | None = None,
+    cell_lef: str | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -570,14 +571,11 @@ def _post_route_spef_metrics(
     behavior rather than wrongly declaring zero ports.
 
     Measured on the committed routed corpus fixture
-    (``tests/corpus/place_and_route/gcd.gds.gz``, extracted with
-    ``def_net_names=True`` exactly as below): ``*PORTS`` entries drop from
-    **463 to 54** (`gcd`'s 52 real I/O plus `VPWR`/`VGND`), while the written
-    SPEF's ``*D_NET`` set is **bit-for-bit the same 1392 blocks** -- the
-    demotion changes which nets are *declared ports*, never which nets carry
-    parasitics, so the net-name annotation ratio issue #951 closed is
-    untouched. Asserted by
-    ``tests/test_extract.py::test_declared_pins_restricts_spef_ports_on_the_routed_corpus``.
+    (``tests/corpus/place_and_route/gcd.gds.gz``): ``*PORTS`` entries drop
+    from **463 to 54** while the ``*D_NET`` set stays **bit-for-bit the same
+    1392 blocks** -- the demotion changes which nets are *declared ports*,
+    never which carry parasitics. Asserted by ``tests/test_extract.py::
+    test_declared_pins_restricts_spef_ports_on_the_routed_corpus``.
 
     ``def_net_connections`` (issue #961's own root defect: device-terminal
     ``*I <inst>:<pin>`` connectivity): :func:`~klayout_tools.extract.
@@ -597,23 +595,23 @@ def _post_route_spef_metrics(
     as unconnected -- it does **not** model resistance *between* DEF-level
     pins (this repo's own extracted parasitics have no notion of which pin
     drives a net or the physical wire path to each load), only that they
-    are the same net at its own lumped potential.
+    are the same net at its own lumped potential (verified structurally when
+    #961 landed and live later: `docs/cli/place-and-route.md`, "*CONN
+    device-terminal pin correlation").
 
-    ``macros`` (issue #9312): a macro whose pins resolve (LEF ``PORT`` boxes or labels
-    on its GDS cell) is abstracted -- ``place_and_route_spef_macros`` has the contract.
-
-    The `*CONN`/`*RES` shape above was verified structurally when #961 landed and
-    live later (`docs/cli/place-and-route.md`, "*CONN device-terminal pin correlation").
+    ``macros`` (issue #9312) and ``cell_lef``'s standard cells (issue #9324)
+    are abstracted: a macro whose pins resolve (LEF ``PORT`` boxes or labels
+    on its GDS cell), every ``MACRO`` the cell LEF declares --
+    ``place_and_route_spef_macros`` has the contract.
 
     Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` for an
     unsupported ``cell_library`` (no known `klt extract --deck`, see
     :data:`~klayout_tools.place_and_route._EXTRACT_DECK_FOR_CELL_LIBRARY`), a
-    `klt extract --parasitics` failure on the merged GDS, or a failed second
-    `openroad` invocation -- the same "fail loud, never silently skip"
-    posture this module's other per-cell-library reference tables already
-    follow (see
-    :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS` and its call
-    sites).
+    `klt extract --parasitics` failure on the merged GDS (an abstracted
+    standard cell with no resolvable pin included), or a failed second
+    `openroad` invocation -- the "fail loud, never silently skip" posture
+    `place_and_route`'s per-cell-library tables (e.g.
+    :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS`) already follow.
     """
     extract_deck = _require_extract_deck_for_cell_library(cell_library)
 
@@ -630,7 +628,9 @@ def _post_route_spef_metrics(
     # no parseable `NETS`, never `None`) -- the docstring's paragraphs say why.
     declared_pins = _def_pin_net_names(def_path)
     net_instance_pins = def_net_instance_pins(def_path)
-    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, extract_deck)
+    patterns, lef_paths = abstract_cell_args(
+        macros or (), gds_path, extract_deck, cell_lef=cell_lef
+    )
     try:
         extraction = run_extract(
             gds_path,

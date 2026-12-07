@@ -429,11 +429,16 @@ def test_live_sdf_carries_the_top_level_port_and_macro_pin_interconnects(
         checkpoint_in=str(checkpoint),
         write_sdf=True,
         macros=[{"cell_name": "macro_block", "lef": str(macro_lef)}],
+        cell_lef=lefs["cell_lef"],
     )
 
     # The SDF below was written from the abstracted extraction's SPEF, and
-    # that SPEF annotated every net of the linked design.
-    assert [cell["cell"] for cell in abstracted] == ["macro_block"]
+    # that SPEF annotated every net of the linked design. The inverter is
+    # abstracted too, from the real sky130 library LEF (issue #9324).
+    assert [cell["cell"] for cell in abstracted] == [
+        "macro_block",
+        "sky130_fd_sc_hd__inv_1",
+    ]
     assert spef_sta["annotation_complete"], spef_sta["annotation_warning"]
     assert spef_sta["design_nets_annotated"] == spef_sta["design_nets_total"] == 3
 
