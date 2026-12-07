@@ -13,7 +13,12 @@ from pathlib import Path
 
 import search_macro_packing as floorplan
 import verify_macro_packing as verifier
-from search_macro_packing import compact_column, hpwl_nm, load_nets
+from search_macro_packing import (
+    case_orientations,
+    compact_column,
+    hpwl_nm,
+    load_nets,
+)
 
 from klayout_tools import gen_compose_compact
 
@@ -127,12 +132,12 @@ def floorplan_benchmark(seed: int, work_limit: int) -> dict:
     directory = DATA / "cryochar"
     pins = directory / "core-pins.csv"
     nets = load_nets(pins)
-    scorer = partial(hpwl_nm, nets)
     rows = []
     for stem in ("carrier", "isolated-ring"):
         manifest = directory / f"{stem}-case.json"
         witness = directory / f"{stem}-placement.csv"
         case = verifier.load_case(manifest)
+        scorer = partial(hpwl_nm, nets, orientations=case_orientations(case))
         for engine, start, attempts in [
             ("compact_column", "column", 0),
             ("explicit_replay", "witness", 0),
