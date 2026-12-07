@@ -9,14 +9,16 @@ from klayout_tools.synthesize_abc_timing import (
 )
 from klayout_tools.synthesize_arithmetic import _EngineOptions, _measure_candidate
 from test_synthesize import _ABC_STIME_LINE
-from test_synthesize_abc_stime_capture import (
-    _MULTI_REGION_DUMP,
-    _SINGLE_REGION_BANNER,
-    _SINGLE_REGION_DUMP,
+from test_synthesize_abc_capture_cwd import (
     _capture_stub_yosys,
     _mapping_cwd,
     _native_stub_yosys,
     _record_spawns,
+)
+from test_synthesize_abc_stime_capture import (
+    _MULTI_REGION_DUMP,
+    _SINGLE_REGION_BANNER,
+    _SINGLE_REGION_DUMP,
 )
 
 
