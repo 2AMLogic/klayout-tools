@@ -32,7 +32,7 @@ from .lvs_runset_findings import (
     _classify,
     _device_label,
     _net_correspondence,
-    _paired_ok,
+    _pair_counts,
 )
 from .lvs_runset_name_binding import (
     NAME_BINDING_OPTION,
@@ -53,6 +53,7 @@ from .lvs_runset_power import (
 from .lvs_runset_power import (
     POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
 )
+from .lvs_source_cards import open_source_card_disclosures
 from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
@@ -141,25 +142,6 @@ def _validate_request(
         _parse_deck_vars(request.get("deck_vars")),
         _parse_options(request.get("options"), request["layout"]),
     )
-
-
-def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
-    counts = {
-        k: {"layout": 0, "reference": 0, "matched": 0}
-        for k in ("nets", "devices", "pins")
-    }
-    for cp in xref.each_circuit_pair():
-        for key, pairs in (
-            ("nets", xref.each_net_pair(cp)),
-            ("devices", xref.each_device_pair(cp)),
-            ("pins", xref.each_pin_pair(cp)),
-        ):
-            bucket = counts[key]
-            for pair in pairs:
-                bucket["layout"] += pair.first() is not None
-                bucket["reference"] += pair.second() is not None
-                bucket["matched"] += _paired_ok(pair)
-    return counts
 
 
 def _empty_extraction_verdict(
@@ -404,7 +386,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
-        ref_sp, scan_top, source_top, passthrough = prepare_reference(
+        ref_sp, scan_top, source_top, passthrough, source_cards = prepare_reference(
             reference, request, work_dir, deck_file
         )
         pin_reference_path = (
@@ -469,7 +451,13 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    mismatches = verdict["mismatches"] + unresolved
+    # Issue #9316: the source-card disclosures ride the report, never the
+    # status decision -- a warning per removed card, nothing more.
+    mismatches = (
+        verdict["mismatches"]
+        + unresolved
+        + open_source_card_disclosures(source_cards.removed)
+    )
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
     category_counts: dict[str, int] = {}
@@ -506,7 +494,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "schema_version": SCHEMA_VERSION,
         "engine": RUNSET_ENGINE,
         **abstract_echo,
-        **reference_conversion_echo(request["reference"], passthrough),
+        **reference_conversion_echo(
+            request["reference"], passthrough, source_cards.policy
+        ),
         "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
         "reference": request["reference"]["netlist"],
         "top": top or verdict["top"],

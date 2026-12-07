@@ -70,30 +70,45 @@ def _missing_enclosures(kdb, cut, source, dbu):
 
 
 def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected):
+    """``(added metal or ``None``, whether local M1 spacing refused a candidate
+    that met every other guard)``."""
     # A bare via pad carries no evidence of attached cell or route metal.
     if source.count() != 1 or (source - kdb.Region(pad)).is_empty():
-        return None
+        return None, False
     # Include both ends of every possible spacing pair; retain complete
     # polygons because M1 spacing depends on the length of the facing edges.
     window = kdb.Region(cut.enlarged(_nm_to_dbu_ceil(75, dbu)))
     search = window.bbox().enlarged(_nm_to_dbu_ceil(40, dbu))
     nearby = kdb.Region([s.polygon for s in metal.each_touching(search)])
+    spacing = False
     for box, extra in candidates:
         trial = kdb.Region(box)
         if nearby.interacting(trial).count() != 1 or protected(cut, extra):
             continue
         if _m1_spacing_clear(kdb, (nearby + trial).merged(), dbu, window):
-            return extra
-    return None
+            return extra, False
+        spacing = True
+    return None, spacing
 
 
-def repair_m1_v1_enclosures(kdb, layout, top, lef_to_gds) -> tuple[int, int]:
-    """Add only top-cell M1, preserving the shared masters and non-target cuts."""
+def repair_m1_v1_enclosures(
+    kdb, layout, top, lef_to_gds
+) -> tuple[int, int, list[tuple]]:
+    """Add only top-cell M1, preserving the shared masters and non-target cuts.
+
+    Returns ``(repaired, remaining, blocked)``: the first two are the counts
+    the ``via_pad_trim`` report carries, and ``blocked`` lists the
+    ``(cut, pad)`` boxes still short of the enclosure after an addition that
+    met every other guard was refused by the local M1 spacing -- the
+    refusals a tip marker in the window can cause, which
+    :func:`~klayout_tools.place_and_route_via_tip_repair.repair_m1_landing_wire_tips`
+    revisits.
+    """
     if lef_to_gds.get("M1") != (19, 0) or lef_to_gds.get("V1", (21, 0)) != (21, 0):
-        return 0, 0
+        return 0, 0, []
     metal_index, cut_index = layout.find_layer(19, 0), layout.find_layer(21, 0)
     if metal_index is None or cut_index is None:
-        return 0, 0
+        return 0, 0, []
     other_masks = [
         index
         for layer in (18, 112, 113)
@@ -109,18 +124,20 @@ def repair_m1_v1_enclosures(kdb, layout, top, lef_to_gds) -> tuple[int, int]:
     repaired = 0
     pending = list(_placed_landings(kdb, top, metal_index, cut_index))
     while True:
-        refused = []
+        refused, spacing = [], []
         progress = False
         for cut, pad in pending:
             source = _source(kdb, metal, cut)
             candidates = _missing_enclosures(kdb, cut, source, layout.dbu)
             if not candidates:
                 continue
-            extra = _extension(
+            extra, spacing_refused = _extension(
                 kdb, cut, pad, source, candidates, metal, layout.dbu, protected
             )
             if extra is None:
                 refused.append((cut, pad))
+                if spacing_refused:
+                    spacing.append((cut, pad))
                 continue
             top.shapes(metal_index).insert(extra)
             _merge_repair(kdb, metal, extra)
@@ -130,5 +147,5 @@ def repair_m1_v1_enclosures(kdb, layout, top, lef_to_gds) -> tuple[int, int]:
         # earlier landing unrepairable, so the result must not depend on
         # placement order: revisit refusals until a pass repairs nothing.
         if not (progress and refused):
-            return repaired, len(refused)
+            return repaired, len(refused), spacing
         pending = refused

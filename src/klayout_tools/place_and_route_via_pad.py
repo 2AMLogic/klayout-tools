@@ -65,7 +65,10 @@ from .pdk_families import pdk_variant_family
 from .place_and_route_def_drcfill import scan_def_drcfill
 from .place_and_route_via_enclosure import repair_m1_v1_enclosures
 from .place_and_route_via_tip import check_via_pad_tips
-from .place_and_route_via_tip_repair import repair_m1_landing_pairs
+from .place_and_route_via_tip_repair import (
+    repair_m1_landing_pairs,
+    repair_m1_landing_wire_tips,
+)
 
 _ASAP7_FAMILY = "asap7"
 
@@ -328,23 +331,38 @@ def _drcfill_regions(
 
 
 def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
-    """Recheck spacing and enclosure proposals after either changes a facing edge."""
-    total_pads = total_wires = total_enclosures = 0
+    """Recheck spacing and enclosure proposals after either changes a facing edge.
+
+    Only once both add-only repairs refuse does the retracting pass run
+    (issue #9335): a free wire tip facing a landing whose enclosure those
+    same tip markers keep blocking is cut back, and the loop then lets the
+    enclosure repair extend the landing.
+    """
+    total_pads = total_wires = total_enclosures = total_tips = 0
     while True:
-        counts = {}
-        pads = repair_m1_landing_pairs(kdb, layout, top, lef_to_gds, report=counts)
+        counts, refused = {}, []
+        pads = repair_m1_landing_pairs(
+            kdb, layout, top, lef_to_gds, report=counts, refused=refused
+        )
         wires = counts["m1_landing_pad_wire_pairs_extended"]
-        enclosures, remaining = repair_m1_v1_enclosures(kdb, layout, top, lef_to_gds)
+        enclosures, remaining, blocked = repair_m1_v1_enclosures(
+            kdb, layout, top, lef_to_gds
+        )
         total_pads += pads
         total_wires += wires
         total_enclosures += enclosures
-        if not (pads or wires or enclosures):
+        if pads or wires or enclosures:
+            continue
+        tips = repair_m1_landing_wire_tips(kdb, layout, top, refused, blocked)
+        total_tips += tips
+        if not tips:
             break
     report.update(
         m1_landing_pairs_extended=total_pads,
         m1_landing_pad_wire_pairs_extended=total_wires,
         m1_v1_enclosures_repaired=total_enclosures,
         m1_v1_enclosures_remaining=remaining,
+        m1_landing_wire_tips_retracted=total_tips,
     )
 
 
