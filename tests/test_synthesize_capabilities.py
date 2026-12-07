@@ -78,6 +78,7 @@ def test_gf180_7t_activates_constraints_and_constant_mapping(tmp_path, monkeypat
     assert (
         "clean\nsetundef -zero\n"
         f"hilomap -hicell {_LIBRARY}__tieh Z -locell {_LIBRARY}__tiel ZN\n"
+        "clean\n"
         "tee -q -o "
     ) in script
     constr = Path(_abs_path(report["script_path"], tmp_path)).with_name(

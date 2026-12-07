@@ -322,6 +322,16 @@ def _write_script_lines(
         # load-bearing.
         tail.append("setundef -zero")
         tail.append(f"hilomap -hicell {hi_cell} {hi_port} -locell {lo_cell} {lo_port}")
+        # Issue #9242: `hilomap` gives every constant driver a tie cell
+        # without looking for a load, so the `x` bits `setundef` resolved on
+        # front-end leftovers (an inlined `function`'s argument, local and
+        # result wires -- public-named, so the earlier `clean` keeps them)
+        # each became a tie cell driving a net nothing reads, counted in
+        # `instance_count`/`area_um2` like logic (measured: 201 of 518
+        # instances in a 64-flop repro). `clean` removes exactly those,
+        # before `stat` counts them; a tie cell that drives a pin is kept,
+        # and the `setundef -zero` -> `hilomap` ordering is untouched.
+        tail.append("clean")
     tail += [
         f"tee -q -o {path(stats_path)} "
         f"stat -liberty {liberty_text} -json -top {hdl_toplevel}",
