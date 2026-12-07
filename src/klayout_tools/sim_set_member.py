@@ -20,9 +20,9 @@ import sys
 from typing import Any
 
 from .output_lock import OutputLockError
-from .sim import SimError
 from .sim_batch import BATCH_JOB_INTERRUPTED_CODE, BATCH_SHARDS_FILENAME
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
+from .sim_errors import SimError
 
 
 def client_interrupted(report: dict[str, Any]) -> bool:
