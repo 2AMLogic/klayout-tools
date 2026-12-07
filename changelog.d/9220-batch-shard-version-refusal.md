@@ -1,0 +1,1 @@
+- Synchronous batch corner and Monte Carlo runs hold back queued shards and capacity retries after a runner version refusal. In-flight shards finish, and `--resume` retries outstanding units after the runner is corrected (#9220).
