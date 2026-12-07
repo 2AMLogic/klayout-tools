@@ -716,6 +716,7 @@
         "klayout_tools.lvs_same_nets",
         "klayout_tools.lvs_same_nets_rejections",
         "klayout_tools.lvs_short_nets",
+        "klayout_tools.lvs_source_cards",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
         "klayout_tools.lvs_substrate",

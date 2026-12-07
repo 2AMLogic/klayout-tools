@@ -245,9 +245,14 @@ def assemble_lvs_report(
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
-        # reports stay byte-identical to before.
+        # reports stay byte-identical to before -- except (issue #9183) a
+        # `reference.source_cards` policy, which rides the same block so
+        # `--rerun` replays it.
         **_reference_conversion_echo(
-            reference_form, reference_spec, reference_pin_order_files
+            reference_form,
+            reference_spec,
+            reference_pin_order_files,
+            source_cards=opts.source_cards,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
         # consumer reading only the response can tell whether a `"match"` was
