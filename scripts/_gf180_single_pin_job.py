@@ -44,7 +44,11 @@ def keep(path: Path | str | None, name: str) -> None:
 def collect_evidence(record_dir: Path) -> list[dict[str, Any]]:
     """Copy every kept file under ``record_dir/evidence/`` -- inside the
     job's declared output, so the streams travel with the record -- and
-    return ``name``, ``sha256`` and ``size`` for each, sorted by name."""
+    return ``name``, ``sha256`` and ``size`` for each, sorted by name. The
+    directory is this driver's own: it is emptied first, so a file an earlier
+    run left there (a route leg this run did not request) is not shipped as
+    this run's evidence beside a manifest that does not list it."""
+    shutil.rmtree(record_dir / "evidence", ignore_errors=True)
     manifest = []
     for source, name in EVIDENCE:
         target = record_dir / "evidence" / name
@@ -67,6 +71,7 @@ def run_klt(
     cwd: Path,
     timeout: float | None = None,
     save: Path | None = None,
+    outputs: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """``klt <args> --format json``: the exit code, the stdout payload, the
     stderr error envelope, and the wall time. ``save`` writes the whole
@@ -74,7 +79,14 @@ def run_klt(
     evidence is klt's own document rather than a summary of it. On a timeout
     the whole process group is killed -- ``klt place-and-route`` shells out to
     ``openroad``, which must not outlive the step -- and ``timeout`` is set in
-    place of a code."""
+    place of a code.
+
+    ``outputs`` are the files the step is expected to write. They and ``save``
+    are removed before the run, so a file that exists afterwards was written
+    by this step: an output left by an earlier run cannot be registered as
+    evidence when this step fails or times out and writes nothing."""
+    for stale in (*outputs, *([save] if save is not None else [])):
+        Path(stale).unlink(missing_ok=True)
     started = time.monotonic()
     proc = subprocess.Popen(
         [klt, *args, "--format", "json"],

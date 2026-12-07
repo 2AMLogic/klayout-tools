@@ -4,7 +4,8 @@ The driver itself runs only as a Spot `repo-script` job on a real gf180mcuD
 install (`docs/design/gf180-single-pin-markers-live-run.md`); what runs
 here is its pure half on a tiny synthetic GDS: the 2 x 2 dbu marker scan,
 the coarsened-marker check, the DEF single-pin net reader, the input pin
-check, the refusal parser and the acceptance verdict.
+check and the refusal parser. The acceptance verdict and the job's exit code
+are in `tests/test_gf180_single_pin_job_verdict.py`.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def _load(name: str):
 
 
 live = _load("_gf180_single_pin_checks")
+verdict = _load("_gf180_single_pin_verdict")
 
 #: The refusal gf180-trng#1075 reported, verbatim.
 _REPORTED_REFUSAL = (
@@ -73,13 +75,15 @@ def test_driver_shares_the_checks_and_never_imports_klayout_tools():
         "gf180_single_pin_live_verify",
         "_gf180_single_pin_checks",
         "_gf180_single_pin_job",
+        "_gf180_single_pin_verdict",
     ):
         source = (SCRIPTS_DIR / f"{name}.py").read_text()
         assert re.search(r"^\s*(?:from|import)\s+klayout_tools", source, re.M) is None
 
     driver = _load("gf180_single_pin_live_verify")
 
-    assert driver.evaluate_leg is live.evaluate_leg
+    assert driver.evaluate_leg is verdict.evaluate_leg
+    assert driver.job_verdict is verdict.job_verdict
     assert driver.scan_single_pin_markers is live.scan_single_pin_markers
     job = _load("_gf180_single_pin_job")
 
@@ -224,6 +228,17 @@ def test_parse_refusal_names_what_the_composer_refused():
     assert not live.is_dbu_refusal(live.parse_refusal("request.blocks: required"))
 
 
+def test_a_refusal_over_another_dbu_is_not_the_required_dbu_refusal():
+    """The block's refusal at any other stream dbu is a different failure."""
+    other = live.parse_refusal(_REPORTED_REFUSAL.replace("dbu=0.001", "dbu=0.002"))
+
+    assert other["required_dbu_um"] == 0.002
+    assert not live.is_dbu_refusal(other)
+    assert live.is_required_dbu(0.001)
+    assert not live.is_required_dbu(0.0005)
+    assert not live.is_required_dbu(None)
+
+
 def test_refusal_names_a_marker_only_on_its_layer_and_corner():
     markers = [{"net": "odd", "layer": "34/0", "box_dbu": list(_ODD)}]
     refusal = live.parse_refusal(_REPORTED_REFUSAL)
@@ -234,6 +249,11 @@ def test_refusal_names_a_marker_only_on_its_layer_and_corner():
     )
     assert not live.refusal_names_a_marker({**refusal, "layer": "34/20"}, markers)
     assert not live.refusal_names_a_marker({**refusal, "coordinate": None}, markers)
+    # the same layer and coordinate in another cell is another shape
+    assert not live.refusal_names_a_marker({**refusal, "cell": "other_top"}, markers)
+    assert live.refusal_names_a_marker(
+        {**refusal, "cell": "other_top"}, markers, "other_top"
+    )
 
 
 def test_compose_request_is_the_refused_ring_fit_shape():
@@ -253,63 +273,3 @@ def test_compose_request_is_the_refused_ring_fit_shape():
     }
     assert request["pdk"] == {"variant": "gf180mcuD"}
     assert request["options"] == {"cell_name": "fp_block", "output": "out.gds"}
-
-
-def _passing_leg() -> dict:
-    return {
-        "scan": {
-            "markers": [
-                {
-                    "net": "tie",
-                    "layer": "34/0",
-                    "box_dbu": list(_EVEN),
-                    "edges_even": True,
-                }
-            ]
-        },
-        "merge": {
-            "payload": {
-                "def_net_names": {
-                    "single_pin_markers": 1,
-                    "unresolved_single_pin_nets": [],
-                }
-            }
-        },
-        "compose": {"exit_code": 0},
-        "extract": {"exit_code": 0, "net_count": 1, "nets": [{"name": "tie"}]},
-    }
-
-
-def test_evaluate_leg_passes_only_when_all_three_boxes_hold():
-    leg = _passing_leg()
-    assert live.evaluate_leg(leg, ["tie"])["all_passed"] is True
-
-
-@pytest.mark.parametrize(
-    ("breaks", "box"),
-    [
-        ("odd_marker", "markers_even_edged"),
-        ("unreported_marker", "markers_even_edged"),
-        ("no_markers", "markers_even_edged"),
-        ("compose_refused", "compose_accepts"),
-        ("name_lost", "extract_keeps_names"),
-    ],
-)
-def test_evaluate_leg_fails_the_box_that_broke(breaks, box):
-    leg = _passing_leg()
-    marker = leg["scan"]["markers"][0]
-    if breaks == "odd_marker":
-        marker["edges_even"] = False
-    elif breaks == "unreported_marker":
-        leg["merge"]["payload"]["def_net_names"]["single_pin_markers"] = 2
-    elif breaks == "no_markers":
-        leg["scan"]["markers"] = []
-    elif breaks == "compose_refused":
-        leg["compose"]["exit_code"] = 1
-    else:
-        leg["extract"]["nets"] = [{"name": "$1"}]
-
-    boxes = live.evaluate_leg(leg, ["tie"])
-
-    assert boxes[box]["passed"] is False
-    assert boxes["all_passed"] is False

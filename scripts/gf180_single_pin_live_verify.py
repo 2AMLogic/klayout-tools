@@ -20,17 +20,21 @@ from the commit under test and records the three acceptance boxes of #9202:
 3. `klt extract --def-net-names` still gives each single-pin net its DEF name.
 
 A control composes the *committed* stream, whose six markers are known to
-be odd-edged, and must still be refused over the required dbu -- or the
-composer under test is not the enforcing one and a pass proves nothing.
+be odd-edged, and must still be refused -- over the required dbu, in the top
+cell, at a corner of one of those markers -- or the composer under test is
+not the enforcing one and a pass proves nothing.
 
 The tarball carries, beside this tree, ``dist/<wheel>`` and the
 reproducer's inputs under ``inputs/gf180-trng/``; every input is re-hashed
 against its pin before anything is installed, and the running ``klt`` must
-report the submitted commit. Exit 0 only when every box holds for the
-`from-def` leg and the control was refused; ``--with-route`` adds a bounded
-fresh route of the same netlist whose odd-edged marker fails the run. The
-record (``out/gf180-single-pin-live-run.json``) and the re-run commands are
-kept in ``docs/design/gf180-single-pin-markers-live-run.md``.
+report the submitted commit (a fleet submit must pass ``--commit``). Exit 0
+only when every box holds for the `from-def` leg -- the composed stream
+having been read back, one exact box per marker -- and the control was
+refused as above. ``--with-route`` adds a bounded fresh route of the same
+netlist that must also complete with all three boxes: a route that times
+out, is skipped or fails a box fails the run. The record
+(``out/gf180-single-pin-live-run.json``) and the re-run commands are kept in
+``docs/design/gf180-single-pin-markers-live-run.md``.
 """
 
 from __future__ import annotations
@@ -67,7 +71,6 @@ from _gf180_single_pin_checks import (
     check_klt_identity,
     compose_request,
     def_single_pin_nets,
-    evaluate_leg,
     is_dbu_refusal,
     markers_taken_exactly,
     parse_refusal,
@@ -86,6 +89,7 @@ from _gf180_single_pin_job import (
     parse_args,
     run_klt,
 )
+from _gf180_single_pin_verdict import control_acceptance, evaluate_leg, job_verdict
 
 _VENV_READY_ENV = "GF180_SINGLE_PIN_VERIFY_VENV_READY"
 
@@ -105,6 +109,7 @@ def _compose(
         ["gen-compose", str(request_path)],
         cwd=work,
         save=work / f"{name}_gen_compose.json",
+        outputs=(output,),
     )
     keep(output, f"{keep_as}/composed.gds")
     keep(work / f"{name}_gen_compose.json", f"{keep_as}/gen_compose.json")
@@ -156,6 +161,7 @@ def _extract(
         ],
         cwd=work,
         save=work / f"{name}_extract.json",
+        outputs=(work / f"{name}.spice",),
     )
     keep(work / f"{name}.spice", f"{keep_as}/extracted.spice")
     keep(work / f"{name}_extract.json", f"{keep_as}/extract.json")
@@ -414,7 +420,6 @@ def main(argv: list[str] | None = None) -> int:
         "venv_log": [],
     }
     failure: str | None = None
-    control_refused = False
     try:
         record["block"]["inputs"] = verify_inputs(args.inputs_dir, INPUTS)
         def_text = (args.inputs_dir / "layout/digital/trng_top.def").read_text(
@@ -451,8 +456,11 @@ def main(argv: list[str] | None = None) -> int:
         control_compose["refusal"]["names_a_marker"] = refusal_names_a_marker(
             control_compose["refusal"], control_scan["markers"]
         )
-        control_refused = is_dbu_refusal(control_compose["refusal"])
-        record["control"] = {"scan": control_scan, "compose": control_compose}
+        record["control"] = {
+            "scan": control_scan,
+            "compose": control_compose,
+            "acceptance": control_acceptance(control_scan, control_compose),
+        }
 
         if args.with_route:
             _maybe_route_leg(args, started, record, netlist, klt, work)
@@ -463,24 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         record["failure"] = failure
         record["failure_traceback_tail"] = traceback.format_exc()[-4000:]
 
-    from_def = (record["legs"].get("from_def") or {}).get("acceptance") or {}
-    route_boxes = (record["legs"].get("route") or {}).get("acceptance") or {}
-    primary_passed = bool(from_def) and from_def["all_passed"]
-    route_marker_failure = (
-        bool(route_boxes) and not route_boxes["markers_even_edged"]["passed"]
-    )
-    passed = (
-        primary_passed
-        and control_refused
-        and not route_marker_failure
-        and failure is None
-    )
-    record["verdict"] = {
-        "from_def_all_boxes_passed": primary_passed,
-        "control_refused": control_refused,
-        "route_odd_edged_marker": route_marker_failure,
-        "exit_code": 0 if passed else 1,
-    }
+    record["verdict"] = job_verdict(record, with_route=args.with_route, failure=failure)
     record["wall_s"] = round(time.monotonic() - started, 1)
     record["evidence"] = collect_evidence(args.record.parent)
     write_json(args.record, record)

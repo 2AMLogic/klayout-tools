@@ -243,18 +243,27 @@ the same arguments (`infra/aws/repo-script-submit.py` is in `2AMLogic/2am`):
 ```sh
 klt artifact get "$M#gf180-single-pin-markers-live-run/source.tar.gz" -o source.tar.gz
 infra/aws/repo-script-submit.py --tarball "$PWD/source.tar.gz" \
+  --commit b7e01df9d2791c8f2543951057e14d31d2128eb9 \
   --script scripts/gf180_single_pin_live_verify.py --shard="--with-route" \
   --output out --repo 2AMLogic/klayout-tools --issue 9202 --requirements '' \
   --image-profile heavy --timeout 7000 --wait-for-capacity 600 --out ./run
 ```
 
-A rerun needs a `dist/<wheel>` built from the commit it is submitted with
-(`uv build --wheel`), because the driver refuses a `klt` that does not
-report the submitted commit. The driver, its two companion modules and
-their offline tests are `scripts/gf180_single_pin_live_verify.py`,
+`--commit` is not optional. With `--tarball` the submitter resolves nothing
+on the submit host, so without it the job sees an empty `RS_COMMIT` and has
+no commit to hold the wheel's `klt` to. Pass the commit the wheel was built
+from -- above, the run's own, the `git_commit` of §2. The driver refuses a
+fleet job submitted without one, and refuses a `klt` that does not report it.
+
+A rerun of a different tree needs a `dist/<wheel>` built from the commit it
+is submitted with (`uv build --wheel`) and that commit as `--commit`. The
+driver, its three companion modules and their offline tests are
+`scripts/gf180_single_pin_live_verify.py`,
 `scripts/_gf180_single_pin_checks.py`,
-`scripts/_gf180_single_pin_job.py` and
-`tests/test_gf180_single_pin_live_verify.py`.
+`scripts/_gf180_single_pin_verdict.py`,
+`scripts/_gf180_single_pin_job.py`,
+`tests/test_gf180_single_pin_live_verify.py` and
+`tests/test_gf180_single_pin_job_verdict.py`.
 
 **What it took to run.** Four submits led to this run. `rs-klt9202-34c8495c`
 stopped after 7 s at `klt pdk find` (the image has no PDK, §3) and is why
@@ -268,6 +277,23 @@ above.
 
 ## 8. What this record does not establish
 
+- **A rerun under the driver as it now stands.** The job above executed the
+  driver as committed at `b7e01df9d`. Review of this PR then tightened what
+  makes it exit 0: a `--with-route` run must complete its route with all
+  three boxes (a timeout, a skip or a failed box now fails the run); the
+  control must be refused over `0.001` um at a corner of an odd-edged marker
+  on its layer in `trng_top`, not merely over any off-grid shape; and the
+  compose box requires the composed stream's `0.001` um dbu and one exact
+  read-back per source marker. The facts this record states for those three
+  steps meet the tightened conditions -- the control's refusal is at
+  `(472089, 763279)` on `34/0` in `trng_top`, the lower-left corner of the
+  committed `u_interface/_0529_` marker (§5); the six markers read back as
+  1 x 1 boxes (§5) from a compose at `dbu_um` `0.001` (the table above); the
+  `route` leg completed (§4, §6). Two further changes concern how a run is
+  produced, not what it found: a step that fails no longer registers a file
+  an earlier run left at its output path, and a fleet submit needs
+  `--commit`. The Spot job was not repeated under the tightened driver, and
+  its offline tests exercise the exit code, not a fleet run.
 - **The #9269 min-area patch parity, on this PDK.** gf180mcuD's curated
   deck carries no plain minimum-area rule on any routed-net layer, so both
   merges report `min_area_repair` `skipped`. #9269 was a prerequisite of

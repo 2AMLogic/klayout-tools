@@ -3,9 +3,10 @@
 Companion of ``scripts/gf180_single_pin_live_verify.py``: everything that
 needs no ``klt`` run and no PDK -- the pinned reproducer inputs, the 2 x 2
 dbu marker scan, the coarsened-marker check, the DEF single-pin net reader,
-the refusal parser, the acceptance verdict and the shipped wheel's venv --
-so the driver stays under the per-file size ratchet and the checks are
-unit-tested offline in ``tests/test_gf180_single_pin_live_verify.py``.
+the refusal parser and the wheel's identity check -- so the driver stays under
+the per-file size ratchet and the checks are unit-tested offline in
+``tests/test_gf180_single_pin_live_verify.py``. The acceptance verdict built
+on them is ``_gf180_single_pin_verdict.py``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ DEF_NET_NAME_PROPERTY_ID = 1
 #: Edge length, in source dbu, of the single-pin marker
 #: (`place_and_route_single_pin_nets._SINGLE_PIN_NET_MARKER_HALF_DBU == 1`).
 MARKER_EDGES_DBU = 2
+
+#: The stream dbu, in um, gf180mcu requires of a composed block (the
+#: ``required dbu=0.001`` of gf180-trng#1075); a 0.0005 um source stream
+#: reaches it only if every coordinate halves exactly.
+REQUIRED_STREAM_DBU_UM = 0.001
 
 BLOCK_ID = "ring"
 HDL_TOPLEVEL = "trng_top"
@@ -314,24 +320,33 @@ def parse_refusal(message: str | None) -> dict[str, Any]:
     }
 
 
+def is_required_dbu(value: Any) -> bool:
+    """Whether ``value`` (um) is the stream dbu gf180mcu requires."""
+    return (
+        isinstance(value, (int, float)) and abs(value - REQUIRED_STREAM_DBU_UM) < 1e-9
+    )
+
+
 def is_dbu_refusal(refusal: dict[str, Any]) -> bool:
-    """Whether a refusal is the exact-grid dbu refusal over ``BLOCK_ID`` --
-    the one gf180-trng#1075 reported -- rather than any other failure."""
+    """Whether a refusal is the exact-grid dbu refusal over ``BLOCK_ID`` at the
+    required stream dbu -- the one gf180-trng#1075 reported -- rather than any
+    other failure."""
     return bool(
         refusal.get("refused")
         and refusal.get("block") == BLOCK_ID
-        and refusal.get("required_dbu_um") is not None
+        and is_required_dbu(refusal.get("required_dbu_um"))
     )
 
 
 def refusal_names_a_marker(
-    refusal: dict[str, Any], markers: list[dict[str, Any]]
+    refusal: dict[str, Any], markers: list[dict[str, Any]], cell: str = HDL_TOPLEVEL
 ) -> bool:
-    """Whether a refusal's coordinate is a corner of a listed marker on the
-    same layer -- the failure #9197 fixed -- rather than of another shape,
-    which would be a separate finding to report by layer and coordinate."""
+    """Whether a refusal's coordinate is a corner of a listed marker, on the
+    same layer and in the same cell -- the failure #9197 fixed -- rather than
+    of another shape, which would be a separate finding to report by layer,
+    cell and coordinate."""
     coordinate = refusal.get("coordinate")
-    if coordinate is None:
+    if coordinate is None or refusal.get("cell") != cell:
         return False
     x, y = coordinate
     return any(
@@ -340,41 +355,6 @@ def refusal_names_a_marker(
         and y in (marker["box_dbu"][1], marker["box_dbu"][3])
         for marker in markers
     )
-
-
-def evaluate_leg(leg: dict[str, Any], expected_nets: list[str]) -> dict[str, Any]:
-    """The three acceptance boxes of #9202 over one leg's recorded steps."""
-    markers = (leg.get("scan") or {}).get("markers", [])
-    reported = ((leg.get("merge") or {}).get("payload") or {}).get(
-        "def_net_names"
-    ) or {}
-    compose = leg.get("compose") or {}
-    extract = leg.get("extract") or {}
-    names = {net.get("name") for net in extract.get("nets", [])}
-    even = bool(markers) and all(marker["edges_even"] for marker in markers)
-    boxes = {
-        "markers_even_edged": {
-            "markers_found": len(markers),
-            "reported_by_merge": reported.get("single_pin_markers"),
-            "unresolved_by_merge": reported.get("unresolved_single_pin_nets"),
-            "odd_edged": [marker for marker in markers if not marker["edges_even"]],
-            "passed": even and len(markers) == reported.get("single_pin_markers"),
-        },
-        "compose_accepts": {
-            "exit_code": compose.get("exit_code"),
-            "refusal": compose.get("refusal"),
-            "passed": compose.get("exit_code") == 0,
-        },
-        "extract_keeps_names": {
-            "exit_code": extract.get("exit_code"),
-            "net_count": extract.get("net_count"),
-            "found": {net: net in names for net in expected_nets},
-            "passed": extract.get("exit_code") == 0
-            and all(net in names for net in expected_nets),
-        },
-    }
-    boxes["all_passed"] = all(box["passed"] for box in boxes.values())
-    return boxes
 
 
 def compose_request(gds_path: Path, output: Path, cell_name: str) -> dict[str, Any]:
@@ -458,9 +438,19 @@ def wheel_expected_klayout(wheel: Path) -> str | None:
 
 def check_klt_identity(record: dict[str, Any]) -> None:
     """The running ``klt`` must be the commit the job was submitted for, so
-    the image's own baked ``klt`` is never the one verified."""
+    the image's own baked ``klt`` is never the one verified. On the fleet
+    (the runner always exports ``RS_SRC_SHA256``) the submitted commit is
+    required: ``repo-script-submit.py --tarball`` resolves nothing on the
+    submit host, so a submit without ``--commit`` reaches the job as an empty
+    ``RS_COMMIT`` and would otherwise skip this check."""
     commit = (record["klt"].get("version") or {}).get("git_commit")
     submitted = record["job"]["rs_commit"]
+    if record["job"].get("rs_src_sha256") and not submitted:
+        raise RuntimeError(
+            "the job was submitted without --commit, so RS_COMMIT is empty and "
+            f"the running klt (built from {commit}) cannot be checked; resubmit "
+            "with --commit <the commit the shipped wheel was built from>"
+        )
     if submitted and commit != submitted:
         raise RuntimeError(
             f"running klt is built from {commit}, not the submitted commit {submitted}"
