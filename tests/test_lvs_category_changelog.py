@@ -1,10 +1,8 @@
 """Every ``CATEGORY_*`` value in ``src/klayout_tools/lvs*.py`` is documented.
 
-``CHANGELOG.md``'s own header and ``docs/json-contract.md``'s pre-1.0 caveat
-designate it the source of truth for which categories exist as of a given
-date. Pending entries live in ``changelog.d/`` until release prep folds
-them into ``CHANGELOG.md``. Check both stages and the category row in the
-CLI response-field table.
+The changelog and its archive document which categories exist as of a given
+date. New entries live in ``changelog.d/``. Check all three sources and the
+category row in the CLI response-field table.
 
 The glob (issue #5927, widening issue #5864's single-file scope) covers the
 full "every ``mismatches[].category`` value ``klt lvs`` can emit" invariant
@@ -38,6 +36,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _LVS_SOURCES = sorted((_REPO_ROOT / "src" / "klayout_tools").glob("lvs*.py"))
 _CORE_SOURCE = _REPO_ROOT / "src" / "klayout_tools" / "lvs.py"
 _CHANGELOG = _REPO_ROOT / "CHANGELOG.md"
+_ARCHIVE = _REPO_ROOT / "CHANGELOG-archive.md"
 
 _CATEGORY_DEF_RE = re.compile(r'^(CATEGORY_[A-Z_]+)\s*=\s*"([^"]+)"', re.MULTILINE)
 
@@ -72,12 +71,12 @@ def test_every_category_value_appears_in_changelog():
         if path.is_file() and path.name != "README.md"
     )
     changelog = "\n".join(
-        path.read_text(encoding="utf-8") for path in (_CHANGELOG, *fragments)
+        path.read_text(encoding="utf-8") for path in (_CHANGELOG, _ARCHIVE, *fragments)
     )
     missing = sorted(value for value in _category_values() if value not in changelog)
     assert not missing, (
-        "CATEGORY_* values emitted by klt lvs are missing from CHANGELOG.md "
-        "and pending changelog.d entries. Record each new category in a "
+        "CATEGORY_* values emitted by klt lvs are missing from the changelog, "
+        "its archive and changelog.d entries. Record each new category in a "
         "release fragment: " + ", ".join(missing)
     )
 
