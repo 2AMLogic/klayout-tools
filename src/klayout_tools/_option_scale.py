@@ -41,13 +41,14 @@ from contextlib import contextmanager
 
 from . import _spice_number as spice_number
 from ._spice_text import strip_spice_inline_comment
+from ._spice_tokens import split_spice_tokens
 
 #: The dot-cards ngspice reads as ``.options``: the word and the
 #: abbreviations that are not another card's (``.op`` is the operating point).
 _OPTION_CARDS = frozenset({".opt", ".opti", ".option", ".options"})
 
 #: ``scale=<value>`` among the card's other options.
-_SCALE_RE = re.compile(r"(?<![\w.])scale\s*=\s*([^\s,;]+)", re.IGNORECASE)
+_SCALE_RE = re.compile(r"(?<![^\s,])scale\s*=\s*([^\s,;]*)", re.IGNORECASE)
 
 _SCALE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "klt_spice_option_scale", default=None
@@ -72,22 +73,18 @@ def declared(lines: Iterable[str]) -> float | None:
     for line in lines:
         card = strip_spice_inline_comment(line.strip())
         head = card.split(None, 1)[:1]
-        match = (
-            _SCALE_RE.search(card)
-            if head and head[0].lower() in _OPTION_CARDS
-            else None
-        )
-        if match is None:
+        if not head or head[0].lower() not in _OPTION_CARDS:
             continue
-        raw = match.group(1)
-        value = _scale_value(raw)
-        if value is None:
-            raise NormalizeError(
-                f"'.option scale={raw}' is not a positive SPICE number "
-                "(e.g. 1.0u or 1e-6), so the device geometry of this "
-                "netlist cannot be read -- write a plain value"
-            )
-        seen.setdefault(value, raw)
+        for match in _SCALE_RE.finditer(card):
+            raw = match.group(1)
+            value = _scale_value(raw)
+            if value is None:
+                raise NormalizeError(
+                    f"'.option scale={raw}' is not a positive SPICE number "
+                    "(e.g. 1.0u or 1e-6), so the device geometry of this "
+                    "netlist cannot be read -- write a plain value"
+                )
+            seen.setdefault(value, raw)
     if not seen:
         return None
     if len(seen) > 1:
@@ -114,7 +111,7 @@ def _consume(line: str) -> str | None:
     if match is None or not head or head[0].lower() not in _OPTION_CARDS:
         return None
     rest = _SCALE_RE.sub("", card.split(None, 1)[1])
-    rest = re.sub(r",\s*,", ",", rest).strip(" \t,")
+    rest = re.sub(r",(?:\s*,)+", ",", rest).strip(" \t,")
     rest = re.sub(r"[ \t]+", " ", rest)
     if not rest:
         return f"* klt: {head[0]} scale={match.group(1)} applied to the device sizes"
@@ -127,6 +124,66 @@ def applied(lines: Iterable[str]) -> Iterator[str]:
     :func:`_consume`)."""
     for line in lines:
         yield _consume(line) or line
+
+
+# Powers of the length scale for native SPICE device parameters. Electrical
+# values (including L on an inductor) and instance counts are dimensionless
+# with respect to this scale.
+_GEOMETRY = {
+    "m": {"l": 1, "w": 1, "ps": 1, "pd": 1, "as": 2, "ad": 2},
+    "r": {"l": 1, "w": 1, "p": 1, "a": 2},
+    "c": {"p": 1, "a": 2},
+    "d": {"p": 1, "a": 2},
+    "q": {"pe": 1, "pb": 1, "pc": 1, "ae": 2, "ab": 2, "ac": 2},
+}
+
+
+def _end_of_primitive(tokens: list[str]) -> int:
+    """Locate KLayout's trailing * comment outside an assignment expression."""
+    operators = tuple("+-*/^&|!<>=?:")
+    unquoted_expr = needs_operand = False
+    for index, token in enumerate(tokens):
+        if unquoted_expr and (needs_operand or token.startswith(operators)):
+            needs_operand = token.endswith(operators)
+            continue
+        if token.startswith("*"):
+            return index
+        _, equals, value = token.partition("=")
+        unquoted_expr = bool(equals) and not value.startswith(("{", "'", '"'))
+        needs_operand = unquoted_expr and value.endswith(operators)
+    return len(tokens)
+
+
+def plain_card(line: str) -> str:
+    """Bake the consumed scale into a native primitive's geometry.
+
+    Let the SPICE reader evaluate the original assignments first. In
+    particular, expressions can depend on subcircuit arguments or earlier
+    parameters on the same card. Its MOS L/W and diffusion area defaults
+    also participate in scaling when omitted from the instance.
+    """
+    scale = current()
+    if scale is None or scale == 1:
+        return line
+    card = strip_spice_inline_comment(line)
+    kind = card.lstrip()[:1].lower()
+    dimensions = _GEOMETRY.get(kind)
+    if dimensions is None:
+        return line
+    tokens = split_spice_tokens(card)
+    end = _end_of_primitive(tokens)
+    names = {token.partition("=")[0].lower() for token in tokens[1:end] if "=" in token}
+    if kind == "m":
+        names.update(("l", "w", "ad", "as"))
+    multipliers = {1: f"*{scale!r}", 2: f"*{scale!r}*{scale!r}"}
+    overrides = [
+        f"{key}={{{key}{multipliers[power]}}}"
+        for key, power in dimensions.items()
+        if key in names
+    ]
+    if not overrides:
+        return line
+    return " ".join([*tokens[:end], *overrides, *tokens[end:]]) + line[len(card) :]
 
 
 @contextmanager

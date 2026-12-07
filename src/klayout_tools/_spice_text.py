@@ -98,8 +98,13 @@ def strip_spice_inline_comment(line: str) -> str:
     return _SPICE_INLINE_COMMENT.split(line, maxsplit=1)[0].rstrip()
 
 
-def fold_spice_continuations(lines: list[str]) -> list[str]:
+def fold_spice_continuations(
+    lines: list[str], *, strip_continued_comment: bool = False
+) -> list[str]:
     """Fold SPICE ``+`` continuation lines onto the entry they continue.
+
+    With ``strip_continued_comment``, an inline comment on one physical line
+    ends before the continuation starts. Comments on standalone lines survive.
 
     ``lines`` is whatever a caller's own pre-pass has already produced (raw
     lines, comment-stripped lines, or comment-stripped-and-filtered lines --
@@ -122,7 +127,10 @@ def fold_spice_continuations(lines: list[str]) -> list[str]:
     for line in lines:
         stripped = line.lstrip()
         if stripped.startswith("+") and folded:
-            folded[-1] = f"{folded[-1]} {stripped[1:].strip()}"
+            previous = folded[-1]
+            if strip_continued_comment:
+                previous = strip_spice_inline_comment(previous)
+            folded[-1] = f"{previous} {stripped[1:].strip()}"
         else:
             folded.append(line)
     return folded

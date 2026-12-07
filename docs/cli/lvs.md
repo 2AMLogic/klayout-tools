@@ -2357,7 +2357,8 @@ and `w=0.42 l=0.15` gives the same device. A length-style parameter (`l`, `w`,
 rule ngspice applies to a MOS card's `l`/`w` and `ad`/`as`. The directive is
 deck-independent and read wherever its line appears in the reference file —
 top level or inside a `.subckt`, before or after the device cards; equal
-repeats are one declaration.
+repeats are one declaration. This also applies to multiple assignments on
+one options card, including its `+` continuation lines.
 
 ```spice
 .option scale=1.0u
@@ -2379,8 +2380,9 @@ spelling used to be accepted unchanged; drop the directive or write bare
 micrometres. A value that is not a positive SPICE number
 (`.option scale={s}`) or two declarations that disagree fail the conversion
 with an error naming the directive rather than being ignored. The converted
-netlist carries the scale in its sizes and drops the directive, so KLayout's
-reader (which applies `.option scale` itself since 0.30.14) scales once. A
+netlist applies the scale to both converted calls and existing plain devices.
+Lengths and perimeters use the scale, and areas use its square. The converter
+drops the consumed directive before KLayout reads the devices. A
 directive inside an `.include`d or `.lib` file is not read by `klt lvs`, but
 that reader does read it and applies it to the converted sizes: state the
 directive in the reference file itself. The default `plain-element` form is
