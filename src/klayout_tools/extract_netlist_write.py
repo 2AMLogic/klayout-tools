@@ -3,16 +3,14 @@
 Moved verbatim out of ``run_extract``: writer/delegate construction, the
 netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
-Returns ``(reported_netlist_path, netlist_sha256, pin_ties,
-safe_spice_renames)`` -- the last ``None`` unless ``--safe-spice-names``
-(issue #9207) renamed the deck.
+Returns ``(reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames)``
+-- the last ``None`` unless ``--safe-spice-names`` (issue #9207) renamed the deck.
 
-The writer appends its diagnostics to the supplied ``warnings`` list. A
-persistent device-only deck is screened for case-equivalent node names just
-before it is opened (issue #9279), on the spellings the writer itself gives
-the nets (:func:`written_node_spellings`). Given a ``parasitics_report``, it
-also re-spells its nets to the deck's nodes once the deck is written, from
-tokens probed beforehand (issue #9314, :mod:`klayout_tools.extract_deck_net_names`).
+The writer appends its diagnostics to the supplied ``warnings`` list. Every
+persistent deck is screened for case-equivalent node names before it is opened
+on the writer's own spellings (#9279, #9311; a parasitic deck's card names too,
+#7091). Given a ``parasitics_report``, :mod:`klayout_tools.extract_deck_net_names`
+re-spells the report's nets to the deck's nodes from tokens probed beforehand (#9314).
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ from .extract_base import (
     _parasitic_model_header_comment,
     spice_safe_net_name,
 )
-from .extract_detect_block import refuse_device_only_case_fold_nets
+from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
 from .extract_netlist_target import _finish_netlist_write
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
@@ -267,6 +265,7 @@ def write_flat_netlist(
     parasitics_report: Any,
     substrate_tie_requested: Any,
     fixed_value_capacitor_note: Any,
+    physical_nets: Any,
     netlist_path: Any,
     scratch_dir: Any,
     pin_renames: Any,
@@ -276,8 +275,8 @@ def write_flat_netlist(
     safe_spice_names: bool = False,
 ) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
     """Write the deck and return ``(reported_netlist_path, netlist_sha256,
-    pin_ties, safe_spice_renames)``; the last is ``None`` unless
-    ``safe_spice_names`` was given (issue #9207)."""
+    pin_ties, safe_spice_renames)`` -- the last ``None`` unless ``safe_spice_names``
+    was given (issue #9207). ``physical_nets``: the pre-injection ``nets[]``."""
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
     # the PDK reference CDL's parameter set); every other deck keeps the
@@ -323,10 +322,9 @@ def write_flat_netlist(
     net_map = (
         _safe_spice_net_map(netlist, aliases, tied_ports) if safe_spice_names else None
     )
-    # Screen the spellings the finished deck will carry, before its path is
-    # opened. Parasitic decks have an earlier check (#7091), and scratch decks
-    # are report-only.
-    if parasitics_report is None and scratch_dir is None:
+    # Screen a persistent deck before its path is opened, on the node spellings
+    # it will carry (#9279, #9311) and, for parasitics, the card names (#7091).
+    if scratch_dir is None:
         with spice_port_names(netlist, aliases=aliases):
             spellings = written_node_spellings(
                 netlist,
@@ -334,7 +332,9 @@ def write_flat_netlist(
                 tie_pins=[pin for tie in pin_ties for pin in tie["tied_pins"]],
                 net_map=net_map,
             )
-        refuse_device_only_case_fold_nets(spellings.values())
+        refuse_case_equivalent_nodes(spellings.values())
+        if parasitics_report is not None:
+            refuse_case_fold_cards(physical_nets)
     deck_names = None
     if parasitics_report is not None and parasitics_report["nets"]:
         # Issue #9314: the report names its nets as the deck does (`NAME`,
