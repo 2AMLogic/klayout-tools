@@ -220,7 +220,6 @@ from .extract_abstract_poly import connect_terminal_poly, terminal_poly
 # Final report assembly moved out of `run_extract` (issue #5196).
 from .extract_assemble import assemble_extract_report, finfet_device_census
 from .extract_base import _METRIC_NAME_BY_FIELD as _METRIC_NAME_BY_FIELD
-from .extract_base import _MIN_PARASITIC_R_OHM as _MIN_PARASITIC_R_OHM
 from .extract_base import (
     _PARASITICS_METRIC_NAME_BY_FIELD as _PARASITICS_METRIC_NAME_BY_FIELD,
 )
@@ -288,7 +287,6 @@ from .extract_flavour import (
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
-from .extract_mom_crosscheck import _EPS0_F_PER_M as _EPS0_F_PER_M
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -428,7 +426,6 @@ from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
-from .extract_validate import _attach_resistance_paths as _attach_resistance_paths
 from .extract_validate import validate_run_extract_args
 
 # The SPEF-export subsystem lives in its own module (issue #1195). Two of its

@@ -84,9 +84,6 @@ from .gen_compose_landing_pads import (
     _drawn_leg_intermediate_pad_regions as _drawn_leg_intermediate_pad_regions,
 )
 from .gen_compose_landing_pads import _landing_pad_box
-from .gen_compose_landing_pads import (
-    _marked_via_drop_entry as _marked_via_drop_entry,
-)
 from .gen_compose_layer_rules import (
     _min_area_um2_for_layer as _min_area_um2_for_layer,
 )

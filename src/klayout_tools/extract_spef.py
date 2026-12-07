@@ -29,20 +29,16 @@ from typing import Any
 from .extract_base import ExtractError as ExtractError
 from .extract_spef_def import DefName as DefName
 from .extract_spef_def import DefNetConnections as DefNetConnections
-from .extract_spef_def import _def_name_to_spef as _def_name_to_spef
 from .extract_spef_def import _def_net_spellings as _def_net_spellings
 from .extract_spef_def import _def_spef as _def_spef
 from .extract_spef_def import _net_spef as _net_spef
 from .extract_spef_def import _renamed_def_name as _renamed_def_name
 from .extract_spef_def import _spef_name as _spef_name
-from .extract_spef_def import _spef_port_node_name as _spef_port_node_name
-from .extract_spef_def import _unescape_def_name as _unescape_def_name
 from .extract_spef_def import (
     _unescape_spice_safe_net_name as _unescape_spice_safe_net_name,
 )
 from .extract_spef_def import def_net_instance_pins as def_net_instance_pins
 from .extract_spef_rc import _plan_coupling_and_hubs, _plan_net_nodes, _spef_d_net_block
-from .extract_spef_rc import _spef_net_topology_nodes as _spef_net_topology_nodes
 
 #: Standard Parasitic Exchange Format version this writer declares in its
 #: ``*SPEF`` header line (``klt extract --spef``, issue #948, Epic #700

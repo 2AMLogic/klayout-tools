@@ -329,13 +329,10 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
-from .lvs_power import _nwell_layer_lef_pins as _nwell_layer_lef_pins
-from .lvs_power import _power_connectivity_report as _power_connectivity_report
 from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
     _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
 )
-from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
 from .lvs_power import _with_stub_power_connectivity_reason
 from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
