@@ -2794,7 +2794,7 @@ live re-measurement above.
 | `power.power_net` / `.ground_net` | string \| omitted | Power/ground net names. Default `"VDD"`/`"VSS"`. Must differ from each other. |
 | `power.preset` | string \| omitted | Additive field (issue #2123). Names a shipped, per-platform PDN recipe — `"gf180mcu_7t_6M"`, `"gf180mcu_9t_6M"`, `"sg13g2"` (issue #2447), `"sky130hd"`, `"asap7sc7p5t"` (issue #4494) — supplying `power.straps`/`power.connects` in place of hand-transcribed ones. **Mutually exclusive with explicit `power.straps`** (supplying both is a validation error, not a per-field override). An explicit `power.connects` (issue #4348) is allowed and *replaces* the preset's connect entries wholesale (`[]` = no via tuning); the response then sets `power.connects_overridden: true`. The preset's own standard-cell library must match `pdk.cell_library` (the `asap7sc7p5t` recipe accepts the ORFS key `asap7sc7p5t_28` plus the RVT keys `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`; both RVT keys also support post-route SPEF/SDF). An unknown name is a validation error listing the supported set. Resolved before any other validation runs, so the recipe is checked and emitted exactly as an equivalent hand-written block would be — and echoed back in `power.straps[]`/`power.connects[]`, plus `power.preset`. See "Platform PDN presets" below for each recipe's upstream provenance and exact geometry. |
 | `power.straps` | array\<object\> | Required when `power` is given **unless** `power.preset` supplies it (issue #2123), non-empty. Each entry: `layer` (string, required), `width_um`/`pitch_um` (positive numbers, required), `offset_um` (number, default `0`), `spacing_um` (positive number, omitted by default — issue #1133), `followpins` (boolean, default `false`). Listed bottom-to-top; each consecutive pair is connected by an `add_pdn_connect` call. |
-| `power.tapcell` | object \| omitted | Additive field (issue #3051). Only key: `distance_um` — positive, finite number (µm) → `tapcell -distance`. Omitted, the per-library default applies and the Tcl is byte-identical to before. Zero, negative, boolean, string, a non-object `tapcell` or an unknown key is rejected; so is any override on a library that places no tapcells (`sg13g2_stdcell`), rather than being silently ignored. The pitch is a **placement input, not evidence of any diffusion-to-tap boundary distance** — measure the resulting stream. The effective value is echoed as `power.tapcell_distance_um`. On gf180mcu the per-library default (100 µm) exceeds the bundled deck's 15 µm 5 V/6 V tap-distance reach, so an effective pitch above it adds a `warnings[]` entry (issue #7311). |
+| `power.tapcell` | object \| omitted | Additive field (issue #3051). Only key: `distance_um` — positive, finite number (µm) → `tapcell -distance`. Omitted, the per-library default applies and the Tcl is byte-identical to before. Zero, negative, boolean, string, a non-object `tapcell` or an unknown key is rejected; so is any override on a library that places no tapcells (`sg13g2_stdcell`), rather than being silently ignored. The pitch is a **placement input, not evidence of any diffusion-to-tap boundary distance** — measure the resulting stream. The effective value is echoed as `power.tapcell_distance_um`. **The pitch is a DRC-relevant input on gf180mcu**: the bundled `klt drc --deck gf180mcu` limits how far a diffusion may sit from a well/substrate tap (DRM `DF.13`/`DF.14`) at 15 µm in the 5 V/6 V (`Dualgate`) column and 20 µm in the 3.3 V one, so the per-library default for `gf180mcu_fd_sc_mcu9t5v0`/`7t5v0` is 15 µm — the deck's own reach (issue #9238; ORFS's 100 µm before) — and the observed worst diffusion-to-tap distance is about half the pitch. See "Tapcell pitch" below for the columns and the measurement. An effective pitch above 15 µm — only reachable through this override — adds a `warnings[]` entry (issue #7311). |
 | `power.straps[].spacing_um` | number \| omitted | Additive field (issue #1133) → `add_pdn_stripe -spacing`. The paired power/ground stripe spacing on this strap's own layer (used when a grid draws power and ground as an adjacent pair on one layer rather than on a single pitch). Omitted (the default) emits no `-spacing` flag, byte-identical to before this field existed. Not tied to having a second strap — describes this stripe alone. |
 | `power.connects` | array\<object\> \| omitted | Additive field (issue #1133). With `power.preset` (issue #4348) it replaces the preset's connect entries entirely (no per-entry merge). Per-pair `add_pdn_connect` via-stack tuning. Omitted (the default, `[]`) preserves this command's prior plain `add_pdn_connect -grid {grid} -layers {lower upper}` call for every consecutive `power.straps` pair. A pair with no matching entry here still gets that plain call — only pairs named in `power.connects` get the extra flags below. |
 | `power.connects[].layers` | array\<string\> | Required, exactly 2 entries: `[lower_layer, upper_layer]`. Must name one of `power.straps`'s own consecutive pairs, in that pair's own order — an unmatched or duplicated pair is a validation error. |
@@ -3531,9 +3531,11 @@ reported DRC-dirty under `klt drc --deck gf180mcu`, and neither does
 `gf180mcu_9t_6M`. Measured on a routed `gcd` block (`gf180mcuD`, one run per
 preset): with the ORFS `split_cuts` the 9t run had 2,624 hits on
 `metal2/3/4.ongrid.1`, `via2/via3.ongrid.1` and `via2/via3.width.1`; without
-it, the 7t run has none on those rules. The only hits left are
-`comp.tap_distance.{nwell,psub}.mv.1`, which come from the tapcell pitch, not
-the PDN. `split_cuts` remains a supported request field — a caller who wants
+it, the 7t run has none on those rules. The only hits left were
+`comp.tap_distance.{nwell,psub}.mv.1`, which came from the tapcell pitch
+(then ORFS's 100 µm), not the PDN — and are gone since the gf180mcu default
+became the deck's 15 µm reach (#9238, see "Tapcell pitch" below).
+`split_cuts` remains a supported request field — a caller who wants
 the ORFS tuning keeps it — but on `gf180mcu_fd_sc_mcu9t5v0`/`7t5v0` a run
 that applies one (explicitly, or by overriding a preset's `connects`) now
 says so: `warnings[]` carries a `gf180mcu deck warning (issue #7311)` entry
@@ -3666,22 +3668,63 @@ placed. What was actually placed is reported separately, by `power.placed`
 **Tapcell pitch (`power.tapcell.distance_um`, issue #3051).** The default
 `tapcell -distance` is a per-library constant; `request.power.tapcell.distance_um`
 overrides it and `power.tapcell_distance_um` echoes the effective value. It is
-a placement *input* — the pitch between tap columns — and is **not** evidence
-of any diffusion-to-tap boundary distance (observed maxima are roughly half the
-pitch, and depend on the block). Callers checking a well/substrate tie-distance
-rule must measure the resulting stream.
+a placement *input* — the pitch between tap columns — and is **not** itself
+evidence of any diffusion-to-tap boundary distance: the observed maxima are
+roughly half the pitch and depend on the block. Callers checking a
+well/substrate tie-distance rule must measure the resulting stream.
 
-On gf180mcu the default is **not** deck-clean: 100 µm exceeds the 15 µm reach
-of `klt drc --deck gf180mcu`'s `comp.tap_distance.nwell.mv.1` /
-`comp.tap_distance.psub.mv.1` rules (5 V/6 V cells, issue #3793), so
-`warnings[]` carries a `gf180mcu deck warning (issue #7311)` entry whenever
-the effective pitch exceeds that limit — naming the pitch, whether it is the
-per-library default or a `request.power.tapcell.distance_um` override, and the
-two rule ids. It is worded as "may fail": the pitch is a placement input, and
-whether a given design actually violates the rule is `klt drc`'s measurement
-to make. An override at or under 15 µm silences it; the default itself is
-unchanged (it is ORFS's own `tapcell.tcl` value, and
-`power.tapcell.distance_um` is the documented way to override it).
+The pitch is nevertheless a **DRC-relevant input on gf180mcu**, because the
+deck that ships with the same `klt` enforces DRM `DF.13`/`DF.14` — the
+maximum distance from a diffusion to a well/substrate tap — as two voltage
+columns:
+
+| Column | Rule ids | Reach | Applies to |
+| ------ | -------- | ----- | ---------- |
+| 5 V/6 V (`Dualgate` devices) | `comp.tap_distance.nwell.mv.1` (`DF.13_MV`), `comp.tap_distance.psub.mv.1` (`DF.14_MV`) | 15 µm | Every 5 V standard-cell library's devices carry `Dualgate`, so the deck selects this column for `gf180mcu_fd_sc_mcu9t5v0` and `gf180mcu_fd_sc_mcu7t5v0` |
+| 3.3 V | `comp.tap_distance.nwell.lv.1` (`DF.13_LV`), `comp.tap_distance.psub.lv.1` (`DF.14_LV`) | 20 µm | Active touching neither `Dualgate` nor `v5_xtor`; on a 5 V library's placement the deck reports both `_lv_` rules `inapplicable` (`inapplicable_empty_checked_region`) |
+
+So the per-library default for both gf180mcu libraries is **15 µm — the deck's
+own 5 V/6 V reach** (issue #9238). Until then it was ORFS's own `tapcell.tcl`
+value, 100 µm — #7311 added the `warnings[]` entry below but left the default
+alone — and at that pitch a default `request.power` run reported `status:
+"ok"` with `route_drc_violation_count: 0` and then failed `klt drc --deck
+gf180mcu` on essentially every diffusion (the reporting ~12k-instance block:
+~21k `comp.tap_distance.*.mv.1` hits). Measured on a
+routed `gcd` (`WIDTH = 16`, `gf180mcuD`, `gf180mcu_9t_6M` preset,
+2026-12-07; `klt drc --deck gf180mcu` on `gds_path`, and the worst
+per-point diffusion-to-tap distance by [`klt tap-distance`](tap-distance.md)
+at the `DF.13_MV`/`DF.14_MV` layer selection):
+
+| `tapcell -distance` | `filltie` placed | `comp.tap_distance.*.mv.1` hits | Worst diffusion-to-tap distance |
+| ------------------- | ---------------- | ------------------------------- | ------------------------------ |
+| 100 µm (ORFS, the old default) | 18 | 603 (320 `nwell` + 283 `psub`) | 49.7 µm |
+| 30 µm | 111 | 0 | 14.9 µm — within 0.2 µm of the limit |
+| **15 µm (the default)** | **222** | **0** | **7.5 µm** |
+
+The worst distance came out at about half the pitch at every point measured.
+15 µm is the deck's own reach and the exact value at which the `warnings[]`
+entry below goes silent, so the default and the warning agree by
+construction; a `tests/test_place_and_route_deck_warnings.py` test pins each
+gf180mcu table pitch `<=` the deck's limit, so a later deck or table edit
+fails CI instead of re-opening the gap. **This is a behavior change to
+placement output**: a gf180mcu `request.power` run now places several times
+more `filltie` instances than before (222 vs 18 on that `gcd`). No response
+field changed shape — `power.tapcell_distance_um` just echoes 15 — and
+sky130's default (14 µm) is unchanged. (The 2026-08-22 "Live verification"
+record above — "`klt drc --deck gf180mcu` clean, 0 violations" on a
+`request.power` run at the then-100 µm pitch — predates the deck's
+`comp.tap_distance.*.mv.1` rules, #3793.)
+
+An effective pitch **above** 15 µm — only reachable through an explicit
+`request.power.tapcell.distance_um` override — adds a `warnings[]` entry
+beginning `gf180mcu deck warning (issue #7311)` that names the pitch, the
+override as its source and the two rule ids. It is worded as "may fail": the
+pitch is a placement input, and whether a given design actually violates the
+rule is `klt drc`'s measurement to make — at 30 µm that `gcd` was still
+deck-clean, but within 0.2 µm of the limit per point. An override at or under
+15 µm silences it. `klt drc`'s `tap_distance` check selects whole polygons
+(its disclosed D1 approximation), so a count of 0 is not the DRM's
+every-point form; `klt tap-distance` is the per-point assertion.
 
 ### Supplying a KLayout layer map (issue #4481)
 
@@ -4174,8 +4217,9 @@ accepted `request.power` shapes are instead *known* to trip the bundled
 - `power.connects[].split_cuts` applied on `gf180mcu_fd_sc_mcu9t5v0` or
   `gf180mcu_fd_sc_mcu7t5v0` (explicitly, or by overriding a preset's
   `connects`) — see "Strap spacing and via-stack tuning" above;
-- an effective `power.tapcell_distance_um` above 15 µm — the libraries' 100 µm
-  default included — see "Tapcell pitch" above.
+- an effective `power.tapcell_distance_um` above 15 µm — since #9238 only
+  reachable through a `power.tapcell.distance_um` override, the libraries'
+  default being the 15 µm reach itself — see "Tapcell pitch" above.
 
 Each adds a `warnings[]` string beginning `gf180mcu deck warning (issue
 #7311)`, derived from the request alone (no DRC runs inside place-and-route):
@@ -4186,10 +4230,12 @@ it is the per-library default or a `power.tapcell.distance_um` override. The
 15 µm limit is read from the deck's own rule table, so the two cannot drift.
 They go to stderr like every other entry and change nothing else — `status`,
 the exit code and `route_drc_violation_count` keep their meanings — which is
-the point: a full-PDN gf180mcu run's `warnings` is no longer `[]` by default,
-and `status: "ok"` no longer reads as "DRC-clean under `klt drc --deck
-gf180mcu`". Run `klt drc` on `gds_path` for the verdict; whether the deck
-misfires on merged via arrays or `pdngen`'s output is genuinely off-grid is
+the point: when one of these shapes is present, `status: "ok"` must not read
+as "DRC-clean under `klt drc --deck gf180mcu`". A default-pitch preset run
+carries neither entry (its `warnings` is the measured audit's alone) since
+#9238 put the table pitch at the deck's reach. Run `klt drc` on `gds_path`
+for the verdict; whether the deck misfires on merged via arrays or
+`pdngen`'s output is genuinely off-grid is
 left open (#4348) — these entries only make the known-dirty configurations
 visible.
 

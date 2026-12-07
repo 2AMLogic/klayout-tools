@@ -11,9 +11,14 @@ deck" -- which two gf180mcu shapes are:
   ``metal2/3/4.ongrid.1``, ``via2/via3.ongrid.1`` and ``via2/via3.width.1``
   hits under ``klt drc --deck gf180mcu`` on a routed ``gcd`` (#4301), which
   is why the ``gf180mcu_*_6M`` presets omit it;
-- the per-library ``tapcell -distance`` default (100 um for both gf180mcu
-  libraries, transcribed from ORFS) against the deck's 15 um 5 V/6 V
-  ``comp.tap_distance.{nwell,psub}.mv.1`` tap reach (#3793).
+- the ``tapcell -distance`` pitch against the deck's 15 um 5 V/6 V
+  ``comp.tap_distance.{nwell,psub}.mv.1`` tap reach (#3793). This trigger
+  was built for the per-library default, ORFS's 100 um for both gf180mcu
+  libraries; since #9238 that default is the 15 um reach itself (a test
+  pins the table ``<=`` this limit), so the entry now fires only for a
+  ``power.tapcell.distance_um`` override above it -- and would fire again,
+  naming the default, if a later deck edit tightened the reach below the
+  table.
 
 :func:`deck_warnings` derives one string per trigger from the validated
 request and its ``power`` echo alone -- no DRC run, no refusal, no default
