@@ -80,6 +80,31 @@ def _paired_ok(pair: Any) -> bool:
     )
 
 
+def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
+    """The report's ``counts`` over every circuit pair of the cross-reference:
+    per kind, how many pairs each side has and how many are a ``Match``.
+
+    Moved here from :mod:`klayout_tools.lvs_runset` for issue #9316 -- beside
+    the :func:`_paired_ok` it grades with, as :func:`_net_correspondence` was
+    for #8560 -- because that module's file-size ratchet admits no growth."""
+    counts = {
+        k: {"layout": 0, "reference": 0, "matched": 0}
+        for k in ("nets", "devices", "pins")
+    }
+    for cp in xref.each_circuit_pair():
+        for key, pairs in (
+            ("nets", xref.each_net_pair(cp)),
+            ("devices", xref.each_device_pair(cp)),
+            ("pins", xref.each_pin_pair(cp)),
+        ):
+            bucket = counts[key]
+            for pair in pairs:
+                bucket["layout"] += pair.first() is not None
+                bucket["reference"] += pair.second() is not None
+                bucket["matched"] += _paired_ok(pair)
+    return counts
+
+
 def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for dp in xref.each_device_pair(cp):

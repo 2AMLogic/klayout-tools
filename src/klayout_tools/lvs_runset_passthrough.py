@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from .lvs_base import CATEGORY_REFERENCE_UNRESOLVED_SUBCKT_CALL
@@ -19,14 +20,19 @@ class Passthrough(NamedTuple):
 
 
 def reference_conversion_echo(
-    ref_spec: dict[str, Any], passthrough: Passthrough
+    ref_spec: dict[str, Any],
+    passthrough: Passthrough,
+    source_cards: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The report's ``reference_conversion`` echo. For ``subckt-call`` it adds
     ``passthrough_callees`` / ``passthrough_cards`` (issue #5796; empty/zero
     when nothing passed through), because the request echo alone cannot say
-    whether the deck's ``DEVICE_LIST`` hid any card from the conversion."""
+    whether the deck's ``DEVICE_LIST`` hid any card from the conversion.
+    ``source_cards`` (issue #9316) is the resolved ``reference.source_cards``
+    policy, which the shared echo records as the block's ``source_cards`` so
+    ``--check --rerun`` re-applies it."""
     form = ref_spec.get("form", "plain-element")
-    echo = _reference_conversion_echo(form, ref_spec)
+    echo = _reference_conversion_echo(form, ref_spec, source_cards=source_cards)
     if form == "subckt-call":
         echo["reference_conversion"].update(
             passthrough_callees=passthrough.callees,

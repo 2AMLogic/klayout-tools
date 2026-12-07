@@ -77,7 +77,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it. The klayout-runset engine emits the block the same way for an \"open\"-only policy on either SPICE form (issue #9316).",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -247,7 +247,7 @@
     "source_card_policy": {
       "type": "object",
       "minProperties": 1,
-      "description": "Issue #9183. The applied request.reference.source_cards policy: independent source element letter (I or V, any case in the request) -> \"open\" or \"short\". Each selected card was removed from the reference text before it was read and is disclosed as one reference.source_card_applied mismatches[] entry.",
+      "description": "Issue #9183. The applied request.reference.source_cards policy: independent source element letter (I or V, any case in the request) -> \"open\" or \"short\" (\"open\" only on the klayout-runset engine, issue #9316). Each selected card was removed from the reference text before it was read and is disclosed as one reference.source_card_applied mismatches[] entry.",
       "patternProperties": {"^[IV]$": {"enum": ["open", "short"]}},
       "additionalProperties": false
     },
