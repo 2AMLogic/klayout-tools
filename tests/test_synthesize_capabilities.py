@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import synthesize, synthesize_library_hint
 from klayout_tools.place_and_route import _reject_unsupported_netlist_constructs
 from test_synthesize import (
     _abs_path,
     _base_request,
-    _isolate_pdk,
     _make_pdk_install,
     _stub_yosys_success,
     _write_request,

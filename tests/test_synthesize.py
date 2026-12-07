@@ -51,6 +51,7 @@ from unittest.mock import patch
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import _patch_yosys_run, fake_completed
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
@@ -165,20 +166,6 @@ def _abs_path(field: dict, tmp_path: Path) -> str:
     assert field["scope"] == "repo", field
     assert field["path"] is not None, field
     return str(tmp_path / field["path"])
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Scrub PDK env vars and empty `pdk.py`'s search-space constants, so
-    `find_pdk()` only ever resolves what a test explicitly points it at
-    (mirrors `tests/test_pdk.py`'s `_isolate` fixture). Not autouse: the
-    real-PDK integration test below deliberately runs *without* this."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(

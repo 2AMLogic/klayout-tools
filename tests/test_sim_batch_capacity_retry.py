@@ -17,6 +17,7 @@ from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _CAP_REFUSAL,
     _corner_points,
+    _envelope,
     _FakeClock,
     _FakeRunner,
     _measurements_spec,
@@ -85,6 +86,8 @@ def _fleet(
     max_concurrent=1,
     clock=None,
     setup=None,
+    runner_version_check="enforce",
+    resume=False,
 ):
     """Run a ``hosts``-shard fleet whose first launches the fake provisioner
     refuses with the given messages; returns ``(runner, sleeps, result)``."""
@@ -111,6 +114,7 @@ def _fleet(
         "provision_script_path": str(_provision_script(tmp_path)),
         "poll_interval_s": 0.0,
         "max_concurrent_jobs": max_concurrent,
+        "runner_version_check": runner_version_check,
     }
     if wait_s:
         batch["capacity_wait_s"] = wait_s
@@ -127,6 +131,7 @@ def _fleet(
         hosts=hosts,
         measurements_spec=_measurements_spec(),
         shard_fingerprint="fp-5567",
+        resume=resume,
     )
     return runner, sleeps, result
 
@@ -399,3 +404,48 @@ def test_a_shard_recovered_on_retry_is_pending_until_it_finishes(tmp_path, monke
     assert not [c for c in counts if c.startswith(("0 ", "-"))]
     (watch,) = watches
     assert not watch._waiting  # nothing left waiting on a launch
+
+
+def _refuse_version(runner):
+    runner.default = fake_completed(_status("failed", exit_code="87"))
+    runner.outputs = {
+        "report.json": _envelope(
+            "update the runner image", code=sb.BATCH_RUNNER_MISMATCH_CODE
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("capacity_refusals", "launch_indexes", "states", "sleeps_expected"),
+    [
+        (1, [0, 1], ["submitted", "launched", "pending"], []),
+        (3, [0, 1, 2, 0], ["launched", "submitted", "submitted"], [5.0]),
+    ],
+    ids=["before-retry", "during-retry"],
+)
+def test_version_refusal_holds_back_capacity_retries(
+    tmp_path, monkeypatch, capacity_refusals, launch_indexes, states, sleeps_expected
+):
+    runner, sleeps, (corners, _, remote) = _fleet(
+        tmp_path,
+        monkeypatch,
+        refusals=[_NO_CAPACITY] * capacity_refusals,
+        retries=2,
+        setup=_refuse_version,
+    )
+    shards = json.loads(
+        (tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME).read_text()
+    )["shards"]
+    assert sleeps == sleeps_expected
+    assert [s["state"] for s in shards] == states
+    assert [
+        a[a.index("--job") + 1] for a in runner.argvs_matching("launch", "--apply")
+    ] == [shards[i]["job_id"] for i in launch_indexes]
+    refused = states.index("launched")
+    for index, row in enumerate(corners):
+        diagnostic = row["diagnostics"][0]
+        assert diagnostic["runner_code"] == sb.BATCH_RUNNER_MISMATCH_CODE
+        if index != refused:
+            assert diagnostic["code"] == "lost_shard"
+            assert shards[refused]["job_id"] in diagnostic["message"]
+            assert remote["fleet"][index] is None

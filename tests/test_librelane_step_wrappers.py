@@ -35,15 +35,13 @@ from helpers.librelane_corpus import (
     corpus_root,
     requires_corpus,
 )
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import pdk as pdk_module
 from klayout_tools import synthesize
 from klayout_tools.lef_header import read_lef_header
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.synthesize import run_synthesize
-from test_place_and_route import (
-    _isolate_pdk as _isolate_pnr_pdk,
-)
 from test_place_and_route import (
     _make_pdk_install as _fabricate_pnr_pdk,
 )
@@ -56,9 +54,6 @@ from test_place_and_route import (
 from test_synthesize import (
     _append_liberty_cells,
     _sky130_liberty_path,
-)
-from test_synthesize import (
-    _isolate_pdk as _isolate_synth_pdk,
 )
 from test_synthesize import (
     _make_pdk_install as _fabricate_synth_pdk,
@@ -284,7 +279,7 @@ def _generated_yosys_script(tmp_path, monkeypatch, case: str) -> list[str]:
     """The ``.ys`` lines ``klt synthesize`` generates for one case, through the
     real request path: a fabricated sky130A liberty and a fake Yosys (``abc``
     reporting ``-dont_use``), stopped at the script run."""
-    _isolate_synth_pdk(monkeypatch, tmp_path)
+    _isolate_pdk(monkeypatch, tmp_path)
     _fabricate_synth_pdk(tmp_path / "install", "sky130A")
     monkeypatch.setenv("PDK_ROOT", str(tmp_path / "install"))
     _append_liberty_cells(
@@ -375,7 +370,7 @@ _UNITHD_TECH_LEF = (
 
 
 def _stage_pnr_pdk(tmp_path, monkeypatch) -> None:
-    _isolate_pnr_pdk(monkeypatch, tmp_path)
+    _isolate_pdk(monkeypatch, tmp_path)
     _fabricate_pnr_pdk(tmp_path / "install", "sky130A")
     monkeypatch.setenv("PDK_ROOT", str(tmp_path / "install"))
     tech_lef = (
