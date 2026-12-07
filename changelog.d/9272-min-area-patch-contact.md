@@ -10,7 +10,7 @@
   edges lying on that side; a run must meet the layer's minimum width, and a
   corner touch or a gap between runs contributes no contact length -- which
   also stops a patch from bridging a recess on the same side into a hole or
-  from hanging off a single corner. The patch depth is unchanged (#9260).
+  from hanging off a single corner. Depth is still rounded up to even dbu (#9260).
   A candidate is still gated on die bounds, spacing and merged area, a
   violation no direction can repair safely is still reported in
   `min_area_repair.unrepaired[]`, and the `min_area_repair` response shape is

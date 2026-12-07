@@ -60,7 +60,12 @@ pass all of:
   boundary with the polygon it repairs is at least that wide too, so the
   repair can never itself author a sliver;
 * the polygon it produces really is one merged polygon of at least the
-  required area (verified, not assumed).
+  required area (verified, not assumed);
+* its depth is an even number of database units, so the patch's far edge
+  keeps the parity of the bounding-box edge it grows from (#9260) -- the
+  depth only: the span along the polygon's own boundary is used as drawn,
+  so a boundary already off the ratio-2 grid ``klt gen-compose`` coarsens
+  onto (every coordinate must halve exactly) can still be refused (#9272).
 
 A violation with no passing candidate is reported in ``unrepaired`` rather
 than repaired unsafely -- the other half of this issue's requirement: the
@@ -182,14 +187,12 @@ def _candidate_patch(
     the merged result clears the layer's area floor -- or ``None`` when that
     side offers too narrow a shared boundary to attach to.
 
-    The patch spans the longest run of the polygon's own boundary on that
-    side (:func:`_side_contacts`, lowest run on a tie) that is at least
-    ``min_width_dbu`` long, so it really abuts drawn metal instead of
-    dangling off a recess or a corner of the bounding box; it is at least
-    ``min_width_dbu`` thick, and deep enough that ``span * depth`` covers
-    ``shortfall_dbu2``. It lies strictly outside the polygon's bounding box,
-    so the merged area is exactly ``polygon.area() + span * depth`` -- no
-    overlap to discount.
+    Use the longest boundary run at least ``min_width_dbu`` wide, choosing
+    the lowest run on a tie. Its endpoints set the transverse coordinates.
+    The patch lies outside the bounding box, so its full area counts toward
+    ``shortfall_dbu2``. Round its depth up to an even number of database
+    units to preserve the bounding-box edge's parity for ratio-2 composition
+    (#9260). The final box goes through :func:`_patch_is_safe`.
     """
     dx, dy = direction
     bbox = polygon.bbox()
@@ -204,6 +207,7 @@ def _candidate_patch(
     span = high - low
 
     depth = max(min_width_dbu, int(math.ceil(shortfall_dbu2 / span)), 1)
+    depth += depth & 1
     if dx > 0:
         return kdb.Box(bbox.right, low, bbox.right + depth, high)
     if dx < 0:

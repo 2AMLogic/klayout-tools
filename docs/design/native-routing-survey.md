@@ -10,6 +10,8 @@ that
 pass decomposes into dispatchable sub-issues, and it does **not** authorise
 implementation of anything below.
 
+The legalizer spike's crate this document cites was removed in #9258 after its No-go verdict. The results doc keeps the measured comparison and root cause, and links the archived code. [Legalizer spike results](native-legalizer-spike-results.md)
+
 **Phase 1's own result is load-bearing context for this document, not
 background colour.** Phase 1 shipped three sub-issues: #783 (CTS
 sink-clustering, shipped), #785 (a native-Rust FLUTE/RUDY congestion
@@ -17,7 +19,8 @@ pre-check, shipped as a research spike — validated library, not wired into
 the fleet gate), and **#784 (a native-Rust standard-cell legalizer,
 No-go)** — QoR (HPWL, total displacement) 21.8–403.4% worse than OpenROAD's
 own `detailed_placement` on the two-design corpus slice, root-caused to
-row-assignment search depth, documented in `native/legalize/README.md`.
+row-assignment search depth, documented in
+[`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md).
 Epic #700's own Champion tracking comment (2026-08-12) left the direction
 question open — "retry native placement" vs. "proceed to native routing on
 top of OpenROAD-placed layouts" — and created this issue to produce the
@@ -40,9 +43,10 @@ that as a warning about scope, not a reason not to proceed.
   ancestor of §1 below (re-verified against the current tree, not
   re-derived from memory — the route stage has changed materially since
   #735 was written, see §1's own diff note).
-- `native/legalize/README.md` (#784) — the Phase 1 spike whose failure
-  mode (§2.2/§4 below) most directly informs this document's staging
-  recommendation.
+- [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)
+  (#784) — the Phase 1 spike whose failure mode (§2.2/§4 below) most
+  directly informs this document's staging recommendation; its crate was
+  removed in #9258, and the results doc links the archived code.
 - `docs/design/flute-congestion-precheck-results.md` (#785) — the Phase 1
   spike whose *packaging* pattern (pyo3 crate, validated-but-not-wired
   research-spike verdict) this document's §4 items reuse, and whose own
@@ -212,6 +216,8 @@ this repo, as of this survey (`src/klayout_tools/decks/sky130.py`,
   `set_routing_layers` is told to honour today, sourced from each
   platform's ORFS `config.mk`.
 
+The legalizer spike's code cited below was removed in #9258; the results doc links the archived crate. [Legalizer spike results](native-legalizer-spike-results.md)
+
 **What is genuinely *not* available yet, and would be new scope for
 whichever Phase 2 sub-issue needs it (not asserted to exist, not
 guessed):**
@@ -359,6 +365,8 @@ count).
 
 ### 4.1 Enable/evaluate available timing-driven and repair-iteration routing flags (Priority 1, flow-only)
 
+The legalizer-spike corpus this measurement plan names as a `modexp` source was removed in #9258; the sibling fixtures under `tests/corpus/place_and_route/` remain. [Legalizer spike results](native-legalizer-spike-results.md)
+
 - **Technique:** audit `detailed_route`/`global_route`'s own documented
   flag surface (via `info body detailed_route`/`global_route` against a
   real `openroad/orfs` container, the same live-introspection method
@@ -388,6 +396,8 @@ count).
 - **Risk:** none — this is entirely inside the existing OpenROAD wrap.
 
 ### 4.2 Native-Rust local DRC-violation repair tool, oracle-gated (Priority 2 — this survey's recommended first native slice)
+
+The legalizer spike's code this section cites as reusable was removed in #9258; the results doc links the archived crate. [Legalizer spike results](native-legalizer-spike-results.md)
 
 - **Technique:** given an already-completed OpenROAD `detailed_route`
   output (DEF + its own `-output_drc` report) with a small number of
@@ -428,7 +438,8 @@ count).
   `detailed_route`, run twice (§1), already resolves the overwhelming
   majority of violations on this repo's own corpus (the sky130
   gcd/modexp fixtures' only residual violation is one pre-existing,
-  already-documented filler-cell gap, per `native/legalize/README.md`'s
+  already-documented filler-cell gap, per
+  [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)'s
   own baseline table) — this item's honest case is **not** "OpenROAD's
   detailed router leaves many violations unrepaired" (no evidence of that
   in this repo's own corpus); it is "a fast, narrowly-scoped native repair
@@ -560,6 +571,8 @@ The implementation cited in this historical proposal was retired in #7710. The s
 
 ## 5. Measurement harness — common to every item above
 
+The legalizer-spike corpus and code this section cites were removed in #9258; the results doc links the archived crate and fixtures. [Legalizer spike results](native-legalizer-spike-results.md)
+
 - **Corpus.** The issue's own named #520 corpus proxy — `gcd` (already
   present, `tests/corpus/place_and_route/gcd.gds.gz` +
   `tests/corpus/legalize/gcd/`), `modexp` (already present,
@@ -653,9 +666,10 @@ as their measurement substrate — deliberately not bundled here.
   using this technique in this repo.
 - `docs/design/place-and-route-improvements-survey.md` (#735) — Phase 1's
   own survey; this document's direct structural and evidentiary ancestor.
-- `native/legalize/README.md` (#784) — the Phase 1 native-placement
-  spike whose No-go verdict and root-cause analysis most directly inform
-  this document's staging recommendation (§4.2's rationale).
+- [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)
+  (#784) — the Phase 1 native-placement spike whose No-go verdict and
+  root-cause analysis most directly inform this document's staging
+  recommendation (§4.2's rationale); its crate was removed in #9258.
 - `docs/design/flute-congestion-precheck-results.md` (#785) — the Phase 1
   native-congestion spike this document's §4.3 builds directly on, and
   the source of this document's only real (non-literature) evidence of a

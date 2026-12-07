@@ -31,6 +31,27 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
         ),
     )
     extract_parser.add_argument(
+        "--safe-spice-names",
+        dest="safe_spice_names",
+        action="store_true",
+        default=False,
+        help=(
+            "rename every node and device-instance name of the written netlist "
+            "onto [A-Za-z0-9_] (issue #9207): an anonymous net '\\$6' becomes "
+            "'n_6', a merged-label net 'A|B' becomes 'A_B' and the device card "
+            "'M$1' becomes 'M_1', so an external ngspice .control block can "
+            "name an internal node voltage or a device current that today only "
+            "parses. Model names, parameters, subcircuit names and comments are "
+            "never touched; a rename landing on an existing name takes a "
+            "_dup<n> suffix. Each nets[]/devices[] entry gains spice_name and "
+            "the additive safe_spice_names block lists every rename; the "
+            "$N-numbering caveat applies to the renamed nets too (pin a probe "
+            "with nets[].structural_id). Cannot be combined with --no-netlist "
+            "or --subcircuit/--subcircuit-output. Off by default -- "
+            "byte-identical to today's output."
+        ),
+    )
+    extract_parser.add_argument(
         "--pin-source-cells",
         dest="pin_source_cells",
         default=None,

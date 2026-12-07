@@ -208,8 +208,7 @@ the way `native/statime`'s own `klt-statime critical-path <netlist.v>
 `cell_library`/`corner` selector pair (`native/statime/src/main.rs`). PDK
 resolution stays a Python-layer concern (`src/klayout_tools/pdk.py`); every
 native crate at `native/<engine>/` takes resolved paths, never re-derives
-them — the same boundary `native/mom/`, `native/legalize/`, and
-`native/statime/` already draw.
+them — the same boundary `native/mom/` and `native/statime/` already draw.
 
 Parsed the same way `native/statime/src/liberty.rs` already does: cell
 `area`, pin `direction`/`capacitance`, and `timing()` NLDM arcs — single
@@ -343,10 +342,11 @@ Per `docs/ARCHITECTURE.md`'s rewrite rule, all three conditions:
 **Where it lives:** `native/techmap/` (new crate, following
 `native/statime/`'s spike-crate precedent: plain `cargo build`/`cargo test`
 binary crate, `[[bin]]` CLI + `[lib]`, no `pyo3`/`maturin` wiring until a
-follow-on issue's own Go verdict, per `native/legalize/README.md`'s
+follow-on issue's own Go verdict, per the retired legalizer spike's
 "deliberately... no `pyo3`... adding the production-integration surface
-before a 'Go' verdict would spend real maintenance cost" reasoning). This
-issue creates no crate — #874 does.
+before a 'Go' verdict would spend real maintenance cost" reasoning, kept in
+[`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)).
+This issue creates no crate — #874 does.
 
 ## 8. Open questions carried forward (not resolved here)
 

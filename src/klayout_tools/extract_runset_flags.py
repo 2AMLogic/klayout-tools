@@ -172,6 +172,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "pin_source_cells": "--pin-source-cells",
     "rename_declared_pins": "--rename-declared-pins",
     "tie_declared_pins": "--tie-declared-pins",
+    "safe_spice_names": "--safe-spice-names",
     "subcircuit_cell": "--subcircuit",
     "subcircuit_output": "--subcircuit-output",
     "substrate_spreading_net": "--substrate-spreading",

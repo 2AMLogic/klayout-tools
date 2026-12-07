@@ -19,9 +19,9 @@ the selected side: edges that meet are joined into one run, the longest run
 at least `met1.width.1` long is the patch's span, and a corner touch or a
 gap between runs contributes nothing.
 
-The patch *depth* is not adjusted here; its parity is issue #9260's. The
-chamfered fixture's depth is `272` dbu -- `ceil(43_400 / 160)` -- under
-either contact calculation, so this module pins the transverse span alone.
+The chamfered fixture needs 268 dbu of depth with the old 162-dbu span
+and 272 dbu with the actual 160-dbu contact. Both depths are even, so
+#9260's depth rounding has no effect on this fixture.
 """
 
 from __future__ import annotations
