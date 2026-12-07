@@ -2409,9 +2409,5 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": [],
-  "legacy_exceptions": {
-    "private_symbols": [],
-    "module_edges": []
-  }
+  "shared_private_permissions": []
 }
