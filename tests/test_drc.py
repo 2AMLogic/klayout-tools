@@ -1451,16 +1451,15 @@ def test_run_drc_sky130_nwell9_hvnwell_enclosed_by_hvi(tmp_path, hvi_box, expect
 
 
 def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
-    """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*` and
-    `LU.*` runset rules (issue #3854); sorted, and other decks unaffected."""
+    """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*`/`LU.*`
+    rules (#3854) and `M1.c1` (#9224); sorted, and other decks unaffected."""
     path = tmp_path / "sg13g2_unmodeled.gds"
     _make_sky130_nwell_hvi_layout(None).write(str(path))
 
     unmodeled = run_drc(str(path), "sg13g2")["coverage"]["unmodeled_rules"]
 
-    assert unmodeled == sorted(unmodeled)
-    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1"} <= set(unmodeled)
-    assert all(r.startswith(("Pad.", "LU.")) for r in unmodeled)
+    assert unmodeled == sorted(set(unmodeled))
+    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1", "M1.c1"} <= set(unmodeled)
     # gf180mcu discloses its own untranscribed remainder (MT30/MSLOT, issue
     # #3796; ESD.*/GR.*, issue #3792); a deck with no recorded remainder still
     # reports none.
