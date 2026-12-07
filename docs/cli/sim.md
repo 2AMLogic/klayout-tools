@@ -1787,25 +1787,29 @@ text output prints this command with your request path filled in.
 marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
 `klt` keeps no record of a cancel, `state: "cancelled"` lives only in the
 job's `status.json`, and it holds only while nothing overwrites that file.
-What the fleet's `batch-fleet-provision.sh` confirms (2am `b962ec7c3`,
-2026-12-07): the instance's runner rewrites `status.json` with its own state
-at each of its transitions, so an instance the cancel could not terminate can
-write `running` back over the marker, and the cancel re-asserts its marker
-once, right after the terminate calls, and never again. A job that still
-reads `cancelled` is never relaunched (`reconcile` closes it and `launch`
-refuses it), but a job with no live instance whose `status.json` says
-`interrupted`, or `running` with an `updated_at` past the fleet's stale
-window, is a *lost job* that `reconcile --apply` re-runs from scratch on a
-new instance. A cancelled job can therefore be reported `running` again,
-above all when `--cancel` warned that it could not terminate the instance.
-*Not confirmed:* that this is what relaunched the job in #9375 — the relaunch
-was not traced. After a cancel, do not treat exit `0` as the end: re-read
-`klt sim --job-status <job-id>` and `klt sim request.json --list-jobs` (the
-same request file) until the status reads `cancelled` and the job has no live
-instance, and cancel again if it does not. On a job that is back to `running`,
-`stale: true` / `stale_seconds` is the wedge signal: `state` says `running`
-whether the job is working or wedged, and only the age of `updated_at` tells
-them apart.
+What the fleet scripts confirm (`batch-fleet-provision.sh` and the in-guest
+runner `batch-fleet-harness.sh`; 2am `b962ec7c3`, 2026-12-07): the runner
+rewrites `status.json` with its own state at each of its transitions, so an
+instance the cancel could not terminate can write `running` back over the
+marker, and the cancel re-asserts its marker once, right after the terminate
+calls, and never again. A job that still reads `cancelled` is never
+relaunched (`reconcile` closes it and `launch` refuses it), but a job with no
+live instance whose `status.json` says `interrupted`, or `running` with an
+`updated_at` past the fleet's stale window, is a *lost job* that `reconcile
+--apply` re-runs from scratch on a new instance. A cancelled job can
+therefore be reported `running` again, above all when `--cancel` warned that
+it could not terminate the instance. *Not confirmed:* that this is what
+relaunched the job in #9375 — the relaunch was not traced. After a cancel, do
+not treat exit `0` as the end: re-read `klt sim --job-status <job-id>` and
+`klt sim request.json --list-jobs` (the same request file) until the job has
+no live instance and its status is terminal — `cancelled`, or
+`done`/`failed`/`timeout` if the instance ran to its end anyway. Until then
+the job can still come back: while its only instances are terminated ones
+`--cancel` is refused as having nothing to cancel
+(`batch_cancel_nothing_to_cancel`), so keep polling and cancel again once an
+instance reappears. On a job that is back to `running`, `stale: true` /
+`stale_seconds` is the wedge signal: `state` says `running` whether the job
+is working or wedged, and only the age of `updated_at` tells them apart.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
