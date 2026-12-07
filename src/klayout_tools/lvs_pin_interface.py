@@ -1,21 +1,32 @@
 """Pin-interface checks ``klt lvs`` makes itself over the two compared
-netlists (issues #2845, #9149).
+netlists (issues #2845, #2854, #9149, #9194).
 
 Split out of ``lvs.py`` to keep that file under its size-ratchet ceiling.
 Each check compares what the two netlists *declare* -- the top circuits' pin
-counts, an abstracted cell's stub pins -- which ``NetlistComparer`` alone
-does not hold them to. Imports only ``lvs_base``/``lvs_mismatch``, so
-``lvs.py`` can import this module at module level (the same direction
-``lvs_pin_anchors`` takes).
+counts, the declared names a promoted pin net carries, an abstracted cell's
+stub pins, what a top-level pin's net touches -- which ``NetlistComparer``
+alone does not hold them to. Imports only ``lvs_base``/``lvs_mismatch``/
+``lvs_net_identity``/``lvs_pin_anchors``, so ``lvs.py`` can import this
+module at module level (the same direction ``lvs_pin_anchors`` takes).
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .lvs_base import CATEGORY_PIN_COUNT, CATEGORY_PIN_UNMATCHED
+from .lvs_base import (
+    CATEGORY_HINTS_REJECTED,
+    CATEGORY_PIN_COUNT,
+    CATEGORY_PIN_DECLARED_SHORT,
+    CATEGORY_PIN_OPEN,
+    CATEGORY_PIN_UNMATCHED,
+    STATUS_INCONCLUSIVE,
+)
 from .lvs_mismatch import _mismatch
+from .lvs_net_identity import _name_or_none
+from .lvs_pin_anchors import _pin_nets_by_name
 
 
 def _strict_pin_count_check(
@@ -47,6 +58,54 @@ def _strict_pin_count_check(
         },
     )
     return "mismatch", [finding]
+
+
+def _declared_pin_short_mismatches(
+    pin_renames: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """One :data:`CATEGORY_PIN_DECLARED_SHORT` ``mismatches[]`` entry per
+    ``error``-severity finding in the ``pin_renames`` block inline
+    extraction returned (issue #2854), or ``[]``.
+
+    ``klt lvs`` otherwise discards the extraction's own warnings
+    (``_resolve_layout`` drops them -- LVS is topological), but a conductor
+    shorting two declared interface pins is a *finding about the layout's
+    declared interface*, not extraction prose: it explains the mismatch the
+    compare already reports (the layout's one joined boundary net against
+    the reference's two separate pins), so it is surfaced here as its own
+    named entry -- the same append-here, diagnostic-only rationale
+    ``device.class_family_unsatisfiable`` follows. The ``warning``-severity
+    rename/collision disclosures stay extract-report-only: they cannot
+    change what the compare pairs.
+    """
+    if not pin_renames:
+        return []
+    entries: list[dict[str, Any]] = []
+    findings = pin_renames.get("findings")
+    for finding in findings if isinstance(findings, list) else []:
+        if not isinstance(finding, dict) or finding.get("severity") != "error":
+            continue
+        declared_pins = finding.get("declared_pins")
+        entries.append(
+            _mismatch(
+                CATEGORY_PIN_DECLARED_SHORT,
+                "error",
+                str(
+                    finding.get("message")
+                    or "a promoted pin net carries 2+ declared pin names "
+                    "(layout.rename_declared_pins) -- one conductor "
+                    "shorting two declared interface pins"
+                ),
+                "layout",
+                details={
+                    "net": finding.get("net"),
+                    "declared_pins": declared_pins
+                    if isinstance(declared_pins, list)
+                    else [],
+                },
+            )
+        )
+    return entries
 
 
 def _abstract_cell_pin_findings(
@@ -126,6 +185,109 @@ def _stub_pins_absent_from_cell(
                     "reference": reference_circuit.name,
                 },
                 details={"layout_pins": layout_pins, "reference_pins": reference_pins},
+            )
+        )
+    return findings
+
+
+def _refused_anchor_pins(mismatches: Sequence[dict[str, Any]]) -> set[str]:
+    """The top-level pin names whose ``options.anchor_top_level_pins`` anchor
+    the comparer already refused (issue #2692), read off the
+    ``hints.rejected`` entries that name one in
+    ``details.anchored_top_level_pin`` -- the spelling
+    :func:`~klayout_tools.lvs_pin_anchors._pin_nets_by_name` upper-cases to.
+    A hand-written ``hints.same_nets`` refusal (``details`` is ``null``) names
+    no pin and suppresses nothing."""
+    return {
+        details["anchored_top_level_pin"]
+        for entry in mismatches
+        if entry["category"] == CATEGORY_HINTS_REJECTED
+        and isinstance(details := entry.get("details"), dict)
+        and "anchored_top_level_pin" in details
+    }
+
+
+def _is_open(net: Any) -> bool:
+    """Whether ``net`` touches no device terminal and no subcircuit pin."""
+    return net.terminal_count() + net.subcircuit_pin_count() == 0
+
+
+def _open_top_level_pin_findings(
+    layout_circuit: Any,
+    reference_circuit: Any,
+    status: str,
+    mismatches: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Issue #9194: one ``pin.open`` error per top-level pin name both sides
+    declare exactly once whose layout net touches no device terminal and no
+    subcircuit pin, while the reference pin's net touches at least one.
+
+    ``NetlistComparer`` pairs nets by topology and leaves such a layout net
+    -- the labelled stub a cut top-level wire leaves -- unmatched *without a
+    finding*: the reference's same-named pin net pairs with the other
+    fragment of the wire, the rest of the circuit matches, and the run
+    reports ``status: "match"``. The open pin shows only as a
+    ``net_correspondence`` row whose ``reference`` is ``null``. So the two
+    compared top circuits are read again after the compare, whatever
+    anchoring was on.
+
+    Names pair by the rule top-level pin anchoring uses
+    (:func:`~klayout_tools.lvs_pin_anchors._pin_nets_by_name`): without regard
+    to case, and never for a name declared by more than one pin on one side,
+    an unnamed pin, a pin with no net, or a repeated-label family (``BASE``,
+    ``BASE$1``, ...) whose ``$k`` pairing is extractor order. A family on one
+    side is not held to the other side's lone same-named pin either, as
+    anchoring does not anchor it. ``details.pin`` carries the reference
+    side's spelling and ``net`` each side's :func:`_name_or_none` name.
+
+    Both sides open is a match -- an input left unconnected in the schematic
+    and in the layout -- and a reference pin open where the layout pin is
+    wired is left to ``options.anchor_top_level_pins``, whose assertion that
+    case refuses. A pin whose anchor the comparer already refused is not
+    reported again: its ``hints.rejected`` entry is in ``mismatches`` and
+    names the pin. An anchor that was only *applied* suppresses nothing,
+    since only the refusal is a diagnosis.
+
+    ``status`` is the engine's own verdict for the compare these circuits
+    produced. A timed-out compare
+    (:data:`~klayout_tools.lvs_base.STATUS_INCONCLUSIVE`) reached none, and
+    its report carries the ``compare.timeout`` entry alone, so ``[]`` is
+    returned for it.
+    """
+    if status == STATUS_INCONCLUSIVE:
+        return []
+    layout_nets, layout_families = _pin_nets_by_name(layout_circuit)
+    reference_nets, reference_families = _pin_nets_by_name(reference_circuit)
+    for family in layout_families | reference_families:
+        layout_nets.pop(family, None)
+        reference_nets.pop(family, None)
+    shared = set(layout_nets) & set(reference_nets)
+    shared -= _refused_anchor_pins(mismatches)
+    spelled = {
+        (pin.name() or "").upper(): pin.name() for pin in reference_circuit.each_pin()
+    }
+    findings: list[dict[str, Any]] = []
+    for pin_name in sorted(shared):
+        layout_net = layout_nets[pin_name]
+        reference_net = reference_nets[pin_name]
+        if not _is_open(layout_net) or _is_open(reference_net):
+            continue
+        pin = spelled[pin_name]
+        layout_name = _name_or_none(layout_net)
+        reference_name = _name_or_none(reference_net)
+        findings.append(
+            _mismatch(
+                CATEGORY_PIN_OPEN,
+                "error",
+                f"top-level pin '{pin}' is open on the layout side: its layout "
+                f"net '{layout_name}' touches no device terminal and no "
+                f"subcircuit pin, while the reference pin's net "
+                f"'{reference_name}' is wired -- a cut in this pin's top-level "
+                "wire is the ordinary cause (the labelled stub keeps the pin "
+                "and drives nothing)",
+                "layout",
+                net={"layout": layout_name, "reference": reference_name},
+                details={"pin": pin},
             )
         )
     return findings

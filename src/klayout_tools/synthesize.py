@@ -264,6 +264,7 @@ from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
 from .liberty_parse import LibertyParseError, parse_liberty_text
+from .macro_blackbox import verilog_declared_modules
 from .pdk_cells import resolve_liberty_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
 from .restructure import RestructureError, restructure_for_timing
@@ -3234,19 +3235,17 @@ def _read_sta_timing_flat(
         )
 
 
-_NETLIST_MODULE_RE = re.compile(r"^\s*module\s+(\\\S+|[A-Za-z_][\w$]*)", re.MULTILINE)
-
-
 def _netlist_is_hierarchical(netlist_path: str) -> bool:
     """Whether the netlist file defines more than one distinct module
-    (issue #4224). A cheap text check; an unreadable file is not
+    (issue #4224), read from the text by :func:`verilog_declared_modules`
+    (issue #9216); no engine is spawned. An unreadable file is not
     hierarchical, leaving the error to the engine call as before."""
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError:
         return False
-    return len(set(_NETLIST_MODULE_RE.findall(text))) > 1
+    return len(set(verilog_declared_modules(text))) > 1
 
 
 def _flatten_netlist_for_sta(

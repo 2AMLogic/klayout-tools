@@ -4586,6 +4586,42 @@ fixed, so a re-run rewrites the DEF/GDS/Verilog the committed report names —
 the same thing invoking the verb again would do. Cheap mode touches nothing,
 which is why it is the default.
 
+### Cross-release reruns
+
+`--rerun` proves a committed report reproduces. `provenance.klt_version` is
+excluded from the diff, so a rerun under a different release returns `match`
+when every compared field agrees — but a release that adds or changes
+compared report fields exits `3`. That exit is not by itself a reproduction
+failure: the fresh report may simply carry keys the release that wrote the
+committed one never emitted. In the reported case — a 0.8.0 report rerun under
+0.10.0 — `drift[]` listed new top-level keys, checks the older release
+reported as unavailable and the newer one populates, and an added
+`warnings[]` advisory. Read such a result this way:
+
+- **`committed: null` is ambiguous.** It means the key is absent from the
+  committed report *or* present there as an explicit JSON `null`; a key only
+  the fresh report has, whose fresh value is also `null`, prints
+  `committed: null, fresh: null`. Check the field in both reports before
+  attributing an entry to schema evolution.
+- **Read the whole `drift[]`.** A newer release can also surface a change
+  that matters to the design: verdict-bearing fields (`status`, the stage
+  reached, violation counts, die, utilization, timing corners) in `drift[]`
+  are never release noise.
+- **A fresh-only key drifts on purpose.** It may carry a failing value the
+  committed report never vouched for (a populated
+  `partially_routed_net_count`), so it is compared, not excused — the mirror
+  of the provenance-only `not_compared` rule documented under
+  [`klt drc` full mode](drc.md#full-mode---rerun).
+- **Cheap `--check` still verifies across releases** when the re-resolved
+  netlist and Liberty digests equal the ones the committed report records
+  (`provenance.input.content_hash`/`provenance.deck.content_hash`, or each
+  `corner_runs[]` entry's own for a multi-corner request). A changed netlist
+  or Liberty fails it regardless of release.
+
+To investigate, re-run under the release that produced the report
+(`uvx --from "klayout-tools==X.Y.Z" klt ...`); to move on, regenerate the
+report and re-commit it under the release now pinned.
+
 ### Exit codes for `--check` / `--rerun`
 
 `0` when `status` is `"match"`, `3` when `"drifted"`, `1` for a missing or
