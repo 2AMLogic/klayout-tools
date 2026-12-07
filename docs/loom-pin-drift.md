@@ -81,7 +81,7 @@ not rewrite: it never regenerates either root file (it only deletes a
 leftover Loom version header from `CLAUDE.md`), and `docs/` is not a
 Loom-installed surface. The installed Builder prompt is resynced, so the same
 guidance added there would not survive. That is the rule in its
-[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
+[Never fix an installed Loom file in place (consumer repos)](../.loom/roles/builder-worktree.md#never-fix-an-installed-loom-file-in-place-consumer-repos)
 section: upstream the change to Loom, or pin the file. The matching change to
 the Builder prompt belongs upstream, not in the installed copy.
 
@@ -347,6 +347,10 @@ requires a test PATH without a real `uv` binary.
 Drop the pin when upstream `pr-worktree.sh` invokes an equivalent
 post-worktree hook on both the fresh and reuse paths, and the local post-hook
 suite passes against the upstream file. [Upstream hook issue](https://github.com/2AMLogic/loom/issues/15045)
+
+The hook path is pinned alongside the script because the pinned script looks
+only in `.loom/hooks/`. Once the PR worktree helper supports `.loom-project/hooks/`,
+drop the hook pin and verify that fresh and reused PR worktrees run the migrated hook.
 
 ## Upstream proposal: section-scoped resync (PROPOSED, not shipped)
 
