@@ -813,7 +813,8 @@ def run_sta(
             spef_map=spef_map,
             clock_extras=clock_extras,
         )
-        response["provenance"].update(bindings)
+        if bindings:
+            response.setdefault("provenance", {}).update(bindings)
         _sta_spef_inputs.attach_hashes(response, spef_hashes)
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
