@@ -117,6 +117,16 @@ CATEGORY_DEVICE_COMBINE_PARAMETER_CORRECTED = "device.combine_parameter_correcte
 #: "warning"`. See `_series_fold_offset_absorbed_warnings`.
 CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED = "device.series_fold_offset_absorbed"
 CATEGORY_PIN_UNMATCHED = "pin.unmatched"
+#: Issue #9194: a top-level pin name both sides declare sits, on the layout
+#: side, on a net that touches no device terminal and no subcircuit pin -- the
+#: labelled stub a cut top-level wire leaves -- while the reference pin's net
+#: is wired. `NetlistComparer` pairs nets by topology and leaves that layout
+#: net unmatched *without a finding*, so `klt lvs` reads the two compared top
+#: circuits after the compare and reports the open pin itself. Always
+#: `severity: "error"`: `net` names both pin nets and `details.pin` names the
+#: pin, and `status` is forced to `"mismatch"`. `"engine": "klayout"` only.
+#: See `_open_top_level_pin_findings`.
+CATEGORY_PIN_OPEN = "pin.open"
 #: Issue #2845: `options.strict_top_level_pin_count` found the two compared
 #: top circuits declaring a different number of pins. Always `severity:
 #: "error"`; `details` carries both counts.
