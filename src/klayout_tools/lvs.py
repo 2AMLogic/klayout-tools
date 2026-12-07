@@ -243,6 +243,7 @@ from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_finfet import (
     bulk_disclosures,
     finfet_bulk_replay_options,
@@ -1753,18 +1754,15 @@ def _reconstruct_lvs_request(
     excludes both from the drift diff for such a report (a field a report
     never carried cannot itself have drifted).
 
-    **Known limitations** (still not reconstructible from the response
-    alone, so silently omitted -- ``--rerun`` is best-effort, not a
-    byte-exact replay): a deck-qualified plain netlist report predating
-    the layout include-closure fields (#8424) replays as a layout stream
-    and can raise a layout-reader error. A
-    ``"subckt-call"`` reference is replayed from the ``reference_conversion``
-    echo (issue #2673; older reports stay best-effort), as is a
-    ``"gate-level-verilog"`` one (issue #4353); ``reference.device_bulk`` is
-    never echoed and always omitted (it reconstructs at its default). Use
-    cheap ``--check`` when it applies; when an omitted form breaks the
-    plain-element re-read, :func:`_run_reconstructed_lvs` says so in the
-    error (issue #2250).
+    **Known limitations** (still not reconstructible from the response alone,
+    so silently omitted -- ``--rerun`` is best-effort, not byte-exact): a
+    deck-qualified plain netlist report predating the layout include-closure
+    fields (#8424) replays as a layout stream and can raise a layout-reader
+    error. A ``"subckt-call"`` reference is replayed from the
+    ``reference_conversion`` echo (issue #2673; older reports stay
+    best-effort), as are ``"gate-level-verilog"`` (#4353) and ``reference.device_bulk``
+    (#9362). Use cheap ``--check`` when it applies; when an omitted form breaks
+    the plain-element re-read, :func:`_run_reconstructed_lvs` explains (issue #2250).
     """
     deck = get_path(committed, ("provenance", "deck"))
     has_deck = isinstance(deck, dict) and deck.get("name") is not None
@@ -2043,10 +2041,12 @@ def rerun_lvs_report(
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
-    post-override, issue #6461, so either flag rescues a missing echo), or
-    any error the rerun itself raises -- never a traceback.
+    post-override, issue #6461, so either flag rescues a missing echo), one
+    that reconciled a class before the ``device_bulk`` echo existed (#9362),
+    or any error the rerun itself raises -- never a traceback.
     """
     committed = _load_committed_report(report_path, LvsError)
+    _require_echoed_device_bulk(committed)
     layout = resolve_committed_path(
         committed.get("layout"), report_path=report_path, override=layout_path
     )

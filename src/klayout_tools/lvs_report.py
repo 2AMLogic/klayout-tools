@@ -246,8 +246,9 @@ def assemble_lvs_report(
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
         # reports stay byte-identical to before -- except (issue #9183) a
-        # `reference.source_cards` policy, which rides the same block so
-        # `--rerun` replays it.
+        # `reference.source_cards` policy and (issue #9362) a
+        # `reference.device_bulk` map, which ride the same block so `--rerun`
+        # replays them.
         **_reference_conversion_echo(
             reference_form,
             reference_spec,
