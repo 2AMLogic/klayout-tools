@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools.signoff import build_tier_report
 from test_signoff import _item6, _na_entry, _na_report, _sha
 
 _MD_SPEC = (
@@ -106,6 +107,137 @@ def test_item6_na_markdown_needs_id_column_and_known_format(tmp_path):
     assert _item6(_na_report(tmp_path, entry))["reason"] == "invalid_evidence"
     entry = _md_na_entry(tmp_path, format="yaml")
     assert _item6(_na_report(tmp_path, entry))["reason"] == "invalid_evidence"
+
+
+_DECISION_RECORD = Path("decision-records") / "0001-ratify-target-spec.md"
+_DECISION_LINK = f"Ratified by [decision record 0001]({_DECISION_RECORD.as_posix()})."
+_DR_SPEC = _MD_SPEC.replace("Status: Ratified", _DECISION_LINK)
+_DR_AND_STATUS_SPEC = _MD_SPEC.replace(
+    "\r\n\r\n| Param", f"\r\n\r\n{_DECISION_LINK}\r\n\r\n| Param"
+)
+
+
+@pytest.fixture
+def decision_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    return repo
+
+
+def _write_decision_record(record):
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("# 0001 Ratify target spec\n\nApproved.\n")
+
+
+@pytest.mark.parametrize(
+    ("md", "record_exists"),
+    [
+        (_DR_SPEC, True),
+        (_DR_SPEC.replace("Ratified by", "- **Ratified by**"), True),
+        (_DR_AND_STATUS_SPEC, True),
+        (_DR_AND_STATUS_SPEC, False),
+    ],
+    ids=[
+        "link_only",
+        "emphasized_list_item",
+        "both_forms_agree",
+        "status_only_suffices",
+    ],
+)
+def test_item6_na_markdown_ratified_by_decision_record_link_is_granted(
+    decision_repo, md, record_exists
+):
+    if record_exists:
+        _write_decision_record(decision_repo / _DECISION_RECORD)
+    item = _item6(_na_report(decision_repo, _md_na_entry(decision_repo, md)))
+    assert item["status"] == "not_applicable"
+    assert item["not_applicable"]["spec"]["status"] == "ratified"
+
+
+def test_item6_na_markdown_decision_record_link_to_missing_file_is_invalid_evidence(
+    decision_repo,
+):
+    item = _item6(_na_report(decision_repo, _md_na_entry(decision_repo, _DR_SPEC)))
+    assert item["status"] == "unmet"
+    assert item["reason"] == "invalid_evidence"
+    assert item["detail"]["document"] == "spec"
+    assert _DECISION_RECORD.as_posix() in item["detail"]["problem"]
+
+
+def test_item6_na_markdown_status_line_disagreeing_with_decision_record_link(
+    decision_repo,
+):
+    md = _MD_SPEC.replace("Status: Ratified", f"Status: draft\r\n\r\n{_DECISION_LINK}")
+    item = _item6(_na_report(decision_repo, _md_na_entry(decision_repo, md)))
+    assert item["status"] == "unmet"
+    assert item["reason"] == "invalid_evidence"
+    problem = item["detail"]["problem"]
+    assert "draft" in problem
+    assert "Ratified by decision record 0001" in problem
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        _MD_SPEC.replace("Status: Ratified", "")
+        + f"\n## Appendix\n\n```markdown\n{_DECISION_LINK}\n```\n",
+        _MD_SPEC.replace(
+            "Status: Ratified", f"## Example declaration\n{_DECISION_LINK}"
+        ),
+        _MD_SPEC.replace("Status: Ratified", f"```markdown\n{_DECISION_LINK}\n```"),
+        _MD_SPEC.replace("Status: Ratified", f"    {_DECISION_LINK}"),
+    ],
+    ids=["appendix", "body_section", "header_fence", "indented_code"],
+)
+def test_item6_na_markdown_decision_record_link_outside_header_is_ignored(
+    decision_repo, md
+):
+    _write_decision_record(decision_repo / _DECISION_RECORD)
+    item = _item6(_na_report(decision_repo, _md_na_entry(decision_repo, md)))
+    assert item["reason"] == "invalid_evidence"
+    assert "line found" in item["detail"]["problem"]
+
+
+@pytest.mark.parametrize("path_kind", ["absolute", "parent_traversal", "symlink"])
+def test_item6_na_markdown_decision_record_link_must_stay_in_repo(
+    tmp_path, decision_repo, path_kind
+):
+    outside_record = tmp_path / "outside.md"
+    _write_decision_record(outside_record)
+    if path_kind == "absolute":
+        inside_record = decision_repo / _DECISION_RECORD
+        _write_decision_record(inside_record)
+        target = inside_record.as_posix()
+    elif path_kind == "parent_traversal":
+        target = "../outside.md"
+    else:
+        target = "record.md"
+        (decision_repo / target).symlink_to(outside_record)
+    md = _DR_SPEC.replace(_DECISION_RECORD.as_posix(), target)
+    item = _item6(_na_report(decision_repo, _md_na_entry(decision_repo, md)))
+    assert item["reason"] == "invalid_evidence"
+    assert target in item["detail"]["problem"]
+
+
+@pytest.mark.parametrize("filename", ["0001-approved.md", "0001(approved(v2)).md"])
+def test_item6_na_markdown_nested_spec_can_link_to_record_in_repo(
+    decision_repo, filename
+):
+    record = _DECISION_RECORD.with_name(filename)
+    _write_decision_record(decision_repo / record)
+    spec_dir = decision_repo / "docs"
+    spec_dir.mkdir()
+    md = _DR_SPEC.replace(_DECISION_RECORD.as_posix(), f"../{record.as_posix()}")
+    item = _item6(_na_report(spec_dir, _md_na_entry(spec_dir, md)))
+    assert item["status"] == "not_applicable"
+
+
+def test_item6_na_markdown_source_archive_needs_explicit_repo_root(tmp_path):
+    _write_decision_record(tmp_path / _DECISION_RECORD)
+    manifest = {"kind": "digital", "evidence": {"6": _md_na_entry(tmp_path, _DR_SPEC)}}
+    assert _item6(build_tier_report(manifest))["reason"] == "invalid_evidence"
+    item = _item6(build_tier_report(manifest, repo_root=tmp_path))
+    assert item["status"] == "not_applicable"
 
 
 def _reviewed_statement(flag):

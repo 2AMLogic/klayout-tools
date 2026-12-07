@@ -7371,7 +7371,13 @@ again. Only `v(...)` references are quoted (derivative suffixes such as
 `vdb(Q[0])` included); an index *after* the closing parenthesis
 (`v(Q[0])[2]`) indexes the vector, not the node. The quoting is for that
 `let` only: `options.save_vectors` discovery and the `save` card, the
-diagnostics and the report all keep your spelling.
+diagnostics and the report all keep your spelling. The same holds for the
+sibling forms that dump a request-supplied signal through a `let` (issue
+[#9243](https://github.com/2AMLogic/klayout-tools/issues/9243)):
+`step_resolution.signal`, the `settled` clock and `settled.mean.signal` /
+`settled.peak.signal`, `cycle_mean.signal` / `cycle_mean.align` and
+`eye.signal` all quote the same way on their `let`, and all keep your
+spelling everywhere else.
 
 **Sampled-offset `level`.** `{"sample_at": "50n", "offset": -0.9}` is the
 signal's own value at `sample_at` (a number of seconds or a SPICE time literal),
@@ -7718,8 +7724,8 @@ expression. These remain **unsupported**; `cycle_mean` is the supported way:
 
 | Key      | Required | Meaning |
 | -------- | -------- | ------- |
-| `signal` | yes      | One-line ngspice vector expression to average (`"v(out)"`, `"i(vdd)"`). |
-| `align`  | yes      | One-line vector expression of the reference whose edges bound the window. |
+| `signal` | yes      | One-line ngspice vector expression to average (`"v(out)"`, `"i(vdd)"`). A bracketed node name (`"v(Q[0])"`) is accepted -- see "Bracketed node names" under `crossings`. |
+| `align`  | yes      | One-line vector expression of the reference whose edges bound the window. A bracketed node name is accepted here too. |
 | `level`  | yes      | Finite number, in the reference's own unit: the edge threshold. |
 | `edge`   | no       | `"rise"` (default) or `"fall"`. (`"either"` is refused: "one cycle" would be ambiguous.) |
 | `from`   | no       | Earliest allowed window start, in seconds (a number or a SPICE literal such as `"10u"`); default 0. The window starts at the first reference edge at or after it. Named `from` to match `crossings`. |
@@ -8201,15 +8207,16 @@ measurement, replacing a hand-built chain of ~40 `expr` entries (a windowed
 
 - **Form.** `eye` is an object `{signal, ui, uis, from?, phase?, level?, metric?}`.
   `signal` is a single-line ngspice vector expression (`"v(outp) - v(outn)"`
-  works); `ui` is the unit interval (seconds or a SPICE literal such as
-  `"100p"`); `uis` is the integer number of unit intervals in the window
-  (`>= 2`); `from` is the window start (default `0`); `level` is the decision
-  level (default: midpoint of the signal's min and max in the window); `metric`
-  selects which scalar becomes `value` (`height` default, `width`,
-  `best_phase`). A non-integer `uis`, unknown keys, or `eye` beside any other
-  value form is refused up front (exit 1), as is any `analysis.kind` other than
-  `tran` and a window `[from, from + uis * ui]` that runs past the transient
-  stop time. `engine: "xyce"` is refused.
+  works; so does a bracketed node name such as `"v(Q[0])"` -- see "Bracketed
+  node names" under `crossings`); `ui` is the unit interval (seconds or a
+  SPICE literal such as `"100p"`); `uis` is the integer number of unit
+  intervals in the window (`>= 2`); `from` is the window start (default `0`);
+  `level` is the decision level (default: midpoint of the signal's min and
+  max in the window); `metric` selects which scalar becomes `value` (`height`
+  default, `width`, `best_phase`). A non-integer `uis`, unknown keys, or `eye`
+  beside any other value form is refused up front (exit 1), as is any
+  `analysis.kind` other than `tran` and a window `[from, from + uis * ui]`
+  that runs past the transient stop time. `engine: "xyce"` is refused.
 - **Method.** Every interpolated crossing of the level inside the window is
   folded to its phase within a unit interval. `width` is the widest circular
   gap between folded crossing phases (the UI minus the crossing spread -- the
