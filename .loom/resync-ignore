@@ -40,7 +40,7 @@
 #   - scripts/check-promotion-landed.sh + test (#2193): upstream refuses to
 #     write over any hold (#11512, #11795).
 # hermit-patterns, builder-pr (both copies), sweep-lease-fence,
-# verify-proposal-refs and pr-worktree stay pinned below but were RE-PORTED
+# verify-proposal-refs stay pinned below but were RE-PORTED
 # onto current upstream in the same change (only their local delta remains).
 # curator/judge/doctor (#668) were unpinned by #1966 PR 2; dep-recheck-fingerprint stays.
 #
@@ -238,34 +238,20 @@ commands/loom/builder-pr.md
 scripts/verify-proposal-refs.sh
 scripts/tests/test-verify-proposal-refs.sh
 
-# #2020: pr-worktree.sh carries a local-only call to the repo-owned
-# .loom/hooks/post-worktree.sh (a `run_post_worktree_hook` helper, invoked
-# both from the "reuse an existing PR worktree" path and the "freshly
-# created PR worktree" path) so a PR review worktree gets its own uv-synced
-# venv + editable install, the same treatment worktree.sh already gave issue
-# worktrees. Without it, `pytest` run inside a `.loom/worktrees/pr-<N>/`
-# review worktree could silently import the MAIN CHECKOUT's src/ via a stale
-# editable install recorded elsewhere -- a false negative on a PR that fixes
-# a bug (old code still runs) or a false positive on a PR that introduces
-# one (discovered evaluating PR #2013, reproduced in
-# `.loom/worktrees/pr-2013`). This call was never upstreamed into
-# rjwalters/loom's own pr-worktree.sh template (klayout-tools is a uv-based
-# Python project; upstream's own template has no Python-specific setup
-# step), so an unpinned resync would silently drop it -- the same reversion
-# pattern as #606/#662/#1292/#1316/#1356/#1546/#1674/#1898 (#1898 since
-# upstreamed). If the upstream
-# Loom project ever adopts an equivalent post-worktree-hook call from
-# pr-worktree.sh, this pin can be dropped and the file resynced normally.
+# #2020 -> RETIRED by #9305 (2026-12-07): scripts/pr-worktree.sh is no longer
+# pinned and carries installed upstream (v0.20.65) unchanged. The pin existed
+# only for the local post-worktree hook call; upstream pr-worktree.sh has since
+# grown its own (#15045: run_post_worktree_hook after every successful create
+# and refresh, attached and detached), a superset of the local call. The pin
+# was holding back upstream's #14391 primary-clone detached fallback, which
+# made test-pr-worktree-isolation.sh abort at Test 7. Record:
+# docs/loom-pin-drift.md.
 #
-# #6236 audit (2026-11-17, vs v0.19.1306): re-ported again. Ported upstream:
-# the #11194 header/help rework (pr-worktree.sh is the Judge's supported
-# review checkout for any PR shape; exits 1 naming a holder worktree) and the
-# removal of the #10120 live-output-attend emitter (deleted upstream by
-# cfcb24902; nothing else here referenced it). Delta remaining: the #2020
-# hook call only (verified: local vs v0.19.1306 differs by nothing else;
-# test-pr-worktree-post-hook.sh 14/14, test-pr-worktree-isolation.sh 38/38).
-# Upstream tracks the hook at https://github.com/2AMLogic/loom/issues/15045.
-scripts/pr-worktree.sh
+# scripts/tests/test-pr-worktree-post-hook.sh is a repo-owned declaration,
+# not a drift pin: Loom never ships it (added by #2042 to cover this repo's
+# uv-sync hook), so this entry only declares it the repo's
+# (.loom/docs/repo-owned-files.md) under the installed-file write guard.
+scripts/tests/test-pr-worktree-post-hook.sh
 
 # #2237 (2026-09-21): sweep-lease-fence.sh's `check` subcommand (and its test
 # suite, and the pre-push call site in builder-pr.md) carry a local-only

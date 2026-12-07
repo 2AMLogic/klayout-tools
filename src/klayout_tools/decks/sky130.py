@@ -124,23 +124,22 @@ genuine MiM-cap instances -- rather than the full official
 none of which this curated deck otherwise models -- the same "curated
 starter subset" scope guard elsewhere in this file).
 
-``area_cap_f_um2``/``perim_cap_f_um`` (issue #512) are refined from the LVS
-deck's own rounded ``2e-15`` F/um² above to sky130's own **simulation**
-model's two-term law, ``czero = carea + cperim`` with ``carea =
-camimc*w*l`` / ``cperim = cpmimc*(w+l)*2``, transcribed from the same
-``efabless/sky130_klayout_pdk``-adjacent, official ``sky130_fd_pr`` install
-(``ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7``):
-``libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_1.model.spice`` (met3,
-``sky130_fd_pr__model__cap_mim``) and ``..._cap_mim_m3_2.model.spice`` (met4,
-``sky130_fd_pr__model__cap_mim_m4``) share this same formula; both defer the
-``camimc``/``cpmimc`` numeric values to a per-corner include
-(``libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice``, the "tt"
-corner this deck otherwise assumes elsewhere), which gives ``camimc =
-2.00e-15`` F/um² (matching the LVS deck's own ``2e-15`` area coefficient
-exactly -- unlike gf180mcu, no area-term correction is needed here) and
-``cpmimc = 0.19e-15`` F/um (the previously-unmodelled perimeter/fringe
-term). Both stacks share one corner file, so the same ``perim_cap_f_um``
-value applies to both curated entries below.
+Both MiM stacks use the typical-corner (tt) coefficients from the sky130
+install (``ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7``,
+issue #512). In ``libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice``,
+``camimc`` gives the area coefficient of 2.00e-15 F/µm² (also used by the
+LVS deck), and ``cpmimc`` gives the perimeter coefficient of 0.19e-15 F/µm.
+The curated deck applies these to the area and perimeter of the drawn
+overlap between ``capm`` and ``met3``, or between ``capm2`` and ``met4``.
+
+The SPICE models use effective width ``wc`` and length ``lc`` for both
+terms, ``carea = camimc*wc*lc`` and ``cperim = 2*cpmimc*(wc+lc)``.
+In ``libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_1.model.spice``,
+the met3 model adds ``m3_dw + tol_m3`` to each drawn dimension after unit
+conversion. The met4 model (``..._cap_mim_m3_2.model.spice``) uses
+``m4_dw + tol_m4``. Fixed-value extraction omits both the nominal width
+bias (−0.025 µm for either metal in ``sky130_fd_pr__model__r+c.model.spice``)
+and the corner-dependent tolerance (zero at tt).
 
 Four rules below (``poly.width.1`` is not one of them) approximate an official
 rule defined on a *compound* layer expression (a union of two mask layers) or

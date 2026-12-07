@@ -443,6 +443,14 @@ def _rename_node(
     return None
 
 
+def renamed_node_spelling(token: str, name_map: Mapping[str, str]) -> str:
+    """The spelling :func:`apply_name_map` leaves a node ``token`` of the
+    written deck with: the mapped one, or ``token`` itself when it is already
+    safe or ``name_map`` does not know it."""
+    renamed = _rename_node(token, name_map)
+    return token if renamed is None else renamed
+
+
 def _rename_or_mint(
     token: str, lookup: dict[str, str], fallback: _Namespace
 ) -> str | None:

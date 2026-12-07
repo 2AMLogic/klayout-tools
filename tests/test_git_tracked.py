@@ -17,6 +17,7 @@ its size-ratchet ceiling), reusing its envelope fixtures.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 
 from klayout_tools import _git_tracked
@@ -414,3 +415,39 @@ def test_shared_predicate_contract_in_a_real_checkout(tmp_path):
     assert predicate(str(repo / "untracked_link.json")) is True
     assert predicate(str(scratch / ".." / "data.json")) is True
     assert predicate(str(repo / "bad\0name.json")) is False
+
+
+def test_checkout_root_makes_the_graded_index_the_only_basis(tmp_path):
+    """#9292: with ``checkout_root`` the graded checkout's index is the only
+    basis. A path outside it is never untracked, whatever repository is an
+    ancestor of it; a symlink inside it whose target lies outside is judged
+    by the symlink's own trackedness alone; a path inside it reached through
+    a symlinked spelling of the root still enters it. Without
+    ``checkout_root`` every answer is the predicate's own, as before."""
+    repo = _git_checkout(tmp_path, gitignore="")
+    (repo / "data.json").write_text("{}")
+    (repo / "tracked_link.json").symlink_to("../elsewhere/data.json")
+    _git(repo, "add", "data.json", "tracked_link.json")
+    _git(repo, "commit", "-qm", "tracked")
+    (repo / "untracked_link.json").symlink_to("../elsewhere/data.json")
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo.name, target_is_directory=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "data.json").write_text("{}")
+    (elsewhere / ".gitignore").write_text("")
+    _git(elsewhere, "init", "-q")
+    _git(elsewhere, "add", ".gitignore")
+    predicate = _git_tracked.is_untracked_working_tree_file
+    root = os.path.realpath(repo)
+
+    outside = str(elsewhere / "data.json")
+    assert predicate(outside) is True
+    assert predicate(outside, checkout_root=root) is False
+    tracked_link = str(repo / "tracked_link.json")
+    assert predicate(tracked_link) is True
+    assert predicate(tracked_link, checkout_root=root) is False
+    assert predicate(str(alias / "data.json"), checkout_root=root) is False
+    for untracked_link in (repo / "untracked_link.json", alias / "untracked_link.json"):
+        assert predicate(str(untracked_link)) is True
+        assert predicate(str(untracked_link), checkout_root=root) is True
