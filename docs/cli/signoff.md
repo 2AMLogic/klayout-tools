@@ -2602,7 +2602,12 @@ above) — `--check` never runs the generator, so its own comparison of this
 block could only ever echo what the caller typed. A committed claim too
 malformed to re-attest from (not an object, or a non-string `generator`,
 `regenerated_hash` or `hash_kind`) is a usage error on a flag-less `--check`,
-never a `match`.
+never a `match`. For inventories declaring `inputs`, an explicit claim must
+match the freshly computed set digest. An adopted claim must match the set
+digest recorded in the committed envelope. Either mismatch exits `1` (#9285).
+If the recorded claim was valid and an input has since changed, the flag-less
+check reports the changed fields in `drift` and exits `3`. See
+[Item 2 declared checks](#item-2-declared-checks-optional---inventory-issue-4767).
 
 ##### Item 2 over several streams (repeat `--input`, issue #4935)
 
@@ -2701,9 +2706,18 @@ generator nor verifies that the stream regenerates from the inputs (declare a
 
 `inputs` composes with repeated `--input`. For a single stream with
 `--generator` and `--regenerated-hash`, use `--hash-kind bytes` (the default)
-with the set digest (`provenance.input.content_hash`). A bare stream hash
-grades `unmet` / `stale_artifact`. `klt signoff --attest 2` refuses
-`--hash-kind geometry` with an inventory declaring `inputs` (exit `1`).
+with the set digest (`provenance.input.content_hash`). The grader compares the
+claim against that digest, so `klt signoff --attest 2` refuses (exit `1`,
+nothing written) a `--regenerated-hash` that differs from it, naming both
+hashes: a bare stream hash — the value you have right after regenerating the
+stream and comparing it byte-for-byte — would otherwise grade `unmet` /
+`stale_artifact` (issue #9285). A flag-less `--check` also refuses a legacy
+envelope whose claim differs from its recorded set digest. Re-attest that
+envelope with the set digest. A claim that matched when recorded preserves
+the usual drift report for edits to the stream or its declared inputs.
+`--hash-kind geometry` with an inventory declaring
+`inputs` is refused the same way (exit `1`). Without `inputs` — no inventory,
+or one declaring only `checks` — a bare stream hash is still the right claim.
 
 > **Pin change.** An item-2 envelope that declares `inputs` reports
 > `provenance.input.paths` plus a set digest instead of a single
