@@ -37,6 +37,13 @@ skips an endpoint either already names, so a hand-written pair stays the
 authority on its nets. KLayout decides the verdict: a refused assertion is
 reported as ``hints.rejected`` carrying ``details.derived_net_anchor``.
 
+**Budget** (issue #9163). With ``options.compare_timeout_s`` set, the
+refinement runs under the same per-pass budget as the compare it precedes.
+The deadline is observed after each graph build, at the top of every round
+and on both sides of pair collection. An expiry
+raises ``CompareTimeout`` for the pass to report as a compare that ran out
+of time.
+
 **Disclosures.** ``derived_net_anchors`` in the response is the method and
 the asserted pairs of the pass that supplied the verdict, kept apart from
 ``same_nets_applied``, which stays the caller's declarations. ``--check
@@ -46,7 +53,7 @@ the asserted pairs of the pass that supplied the verdict, kept apart from
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from ._unionfind import UnionFind
@@ -274,10 +281,15 @@ def _refine_round(
     return refined, len(signatures)
 
 
-def _refine(sides: Sequence[_Side]) -> tuple[list[list[int]], int]:
+def _refine(
+    sides: Sequence[_Side], check: Callable[[], None]
+) -> tuple[list[list[int]], int]:
     """Refine both sides together until no class splits further. Returns
     each side's final classes and the rounds run. A new class is always
-    inside one old class, so the class count strictly rises until then."""
+    inside one old class, so the class count strictly rises until then.
+
+    ``check`` (issue #9163) is the pass's deadline checkpoint, observed at
+    the top of every round."""
     classes: dict[Any, int] = {}
     colors = [
         [classes.setdefault(kind, len(classes)) for kind in side.kinds]
@@ -286,6 +298,7 @@ def _refine(sides: Sequence[_Side]) -> tuple[list[list[int]], int]:
     total = len(classes)
     rounds = 0
     while True:
+        check()
         rounds += 1
         refined, found = _refine_round(sides, colors)
         if found == total:
@@ -315,22 +328,32 @@ def _unique_pairs(
 
 
 def _derive(
-    layout_circuit: Any, reference_circuit: Any, hints: Mapping[str, Any]
+    layout_circuit: Any,
+    reference_circuit: Any,
+    hints: Mapping[str, Any],
+    check: Callable[[], None],
 ) -> _Candidates:
     """Refine the two prepared top circuits together and return the unique
-    net pairs."""
+    net pairs.
+
+    ``check`` (issue #9163) is the pass's deadline checkpoint, observed
+    after each graph build and before and after pair collection. Each round
+    also checks on entry."""
     from .lvs_pin_anchors import _pin_nets_by_name
 
     shared = set(_pin_nets_by_name(layout_circuit)[0]) & set(
         _pin_nets_by_name(reference_circuit)[0]
     )
     roles = _pin_equivalence_roles(hints)
-    sides = [
-        _circuit_graph(circuit, shared_pins=shared, roles=roles)
-        for circuit in (layout_circuit, reference_circuit)
-    ]
-    colors, rounds = _refine(sides)
-    return _unique_pairs(sides, colors, rounds)
+    sides = []
+    for circuit in (layout_circuit, reference_circuit):
+        sides.append(_circuit_graph(circuit, shared_pins=shared, roles=roles))
+        check()
+    colors, rounds = _refine(sides, check)
+    check()
+    candidates = _unique_pairs(sides, colors, rounds)
+    check()
+    return candidates
 
 
 def apply_derived_net_anchors(
@@ -340,6 +363,7 @@ def apply_derived_net_anchors(
     *,
     hints: Mapping[str, Any],
     occupied: Sequence[tuple[str, str]],
+    check: Callable[[], None],
 ) -> _DerivedAnchors:
     """Derive the anchor pairs and assert each on ``comparer`` (issue #9146).
 
@@ -348,8 +372,12 @@ def apply_derived_net_anchors(
     ``hints.constant_nets`` bindings and top-level pin anchors. A candidate
     reusing one on either side is skipped: the caller's own declaration is
     the authority on that net. Returns what was asserted, for the report.
-    """
-    candidates = _derive(layout_circuit, reference_circuit, hints)
+
+    ``check`` (issue #9163) is the pass's deadline checkpoint, a no-op when
+    the request sets no ``options.compare_timeout_s``. The derivation
+    observes it between its phases, and it raises ``CompareTimeout`` there
+    once the budget is spent, before anything is asserted."""
+    candidates = _derive(layout_circuit, reference_circuit, hints, check=check)
     taken = {name for pair in occupied for name in pair}
     pairs: list[tuple[str, str]] = []
     skipped = 0
