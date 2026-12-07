@@ -3,7 +3,9 @@
 Moved verbatim out of ``run_extract``: writer/delegate construction, the
 netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
-Returns ``(reported_netlist_path, netlist_sha256, pin_ties)``.
+Returns ``(reported_netlist_path, netlist_sha256, pin_ties,
+safe_spice_renames)`` -- the last ``None`` unless ``--safe-spice-names``
+(issue #9207) renamed the deck.
 
 The writer appends its diagnostics to the supplied ``warnings`` list.
 """
@@ -15,10 +17,15 @@ import shutil
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .extract_base import ExtractError, _parasitic_model_header_comment
+from .extract_base import (
+    ExtractError,
+    _parasitic_model_header_comment,
+    spice_safe_net_name,
+)
 from .extract_netlist_target import _finish_netlist_write
-from .extract_top_cell_pins import spice_port_names
+from .extract_top_cell_pins import _BELOW_TOP_IDS, _spice_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
+from .spice_safe_names import SafeSpiceRenames, apply_name_map, build_name_map
 
 #: KLayout's stock ``NetlistSpiceWriter`` (``use_net_names`` on; reported on
 #: 0.30.12, reproduced on 0.30.10, issue #6732) throws from inside ``Netlist.write`` --
@@ -151,7 +158,11 @@ def write_flat_netlist(
     warnings: Any,
     pin_order: Any = (),
     nwell_body_binding_lines: list[str] | None = None,
-) -> tuple[Any, Any, Any]:
+    safe_spice_names: bool = False,
+) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
+    """Write the deck and return ``(reported_netlist_path, netlist_sha256,
+    pin_ties, safe_spice_renames)``; the last is ``None`` unless
+    ``safe_spice_names`` was given (issue #9207)."""
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
     # the PDK reference CDL's parameter set); every other deck keeps the
@@ -202,11 +213,51 @@ def write_flat_netlist(
     if circuit is not None:
         _apply_pin_order_to_spice(netlist_path, circuit.name, pin_order)
 
+    # Issue #9207: strictly last, after every other post-pass (pin ties, pin
+    # order) and before the hash, so `netlist_sha256` covers the renamed deck.
+    safe_spice_renames = (
+        _apply_safe_spice_names(netlist_path, netlist) if safe_spice_names else None
+    )
+
     with stage("netlist_hash"):
         reported_netlist_path, netlist_sha256 = _finish_netlist_write(
             netlist_path, scratch_dir
         )
-    return reported_netlist_path, netlist_sha256, pin_ties
+    return reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames
+
+
+def _deck_node_names(netlist: Any) -> set[str]:
+    """Every node spelling the deck can carry, in report spelling: each net
+    of every circuit plus the ``<name>$<n>`` aliases ``spice_port_names``
+    swaps in while the writer runs (issue #9207)."""
+    names = {
+        spice_safe_net_name(net.expanded_name())
+        for circuit in netlist.each_circuit()
+        for net in circuit.each_net()
+        if net.expanded_name()
+    }
+    for circuit in netlist.each_circuit():
+        below_top_ids = circuit.property(_BELOW_TOP_IDS)
+        if below_top_ids:
+            names.update(
+                alias for _, alias in _spice_aliases(circuit, set(below_top_ids))
+            )
+    return names
+
+
+def _apply_safe_spice_names(netlist_path: str, netlist: Any) -> SafeSpiceRenames:
+    """Issue #9207: rename every node and instance token of the written deck
+    to ``[A-Za-z0-9_]+`` so an ngspice ``.control`` block can name it; see
+    :mod:`klayout_tools.spice_safe_names` for the rule and the positions it
+    touches."""
+    net_map = build_name_map(_deck_node_names(netlist))
+    circuit_names = [circuit.name for circuit in netlist.each_circuit()]
+    with open(netlist_path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    renamed, renames = apply_name_map(text, net_map, circuit_names=circuit_names)
+    with open(netlist_path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(renamed)
+    return renames
 
 
 #: Resistance of the ties ``--tie-declared-pins`` writes (issue #4383): a

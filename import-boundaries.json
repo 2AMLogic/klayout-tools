@@ -403,7 +403,10 @@
         "klayout_tools.parasitic_integrity_record",
         "klayout_tools.resistance_path",
         "klayout_tools.substrate_resistance",
-        "klayout_tools.extract_preflight"
+        "klayout_tools.extract_preflight",
+        "klayout_tools.extract_rerun_replay",
+        "klayout_tools.spice_safe_names",
+        "klayout_tools.cli._extract_request"
       ]
     },
     "formal": {
