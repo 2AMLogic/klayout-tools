@@ -213,20 +213,23 @@ def _assert_node_short_diagnostic(exc_info):
     assert "parasitic" not in message
 
 
-def test_device_only_spice_refuses_case_equivalent_nodes(tmp_path):
+@pytest.mark.parametrize("safe_spice_names", [False, True], ids=["default", "safe"])
+def test_device_only_spice_refuses_case_equivalent_nodes(tmp_path, safe_spice_names):
     from klayout_tools.extract import ExtractError, run_extract
 
     gds = _case_variant_drain_gds(tmp_path)
     fresh = tmp_path / "fresh.spice"
     with pytest.raises(ExtractError) as exc_info:
-        run_extract(gds, "sky130", output=str(fresh))
+        run_extract(gds, "sky130", output=str(fresh), safe_spice_names=safe_spice_names)
     _assert_node_short_diagnostic(exc_info)
     assert not fresh.exists()
 
     existing = tmp_path / "existing.spice"
     existing.write_text(_KNOWN)
     with pytest.raises(ExtractError) as exc_info:
-        run_extract(gds, "sky130", output=str(existing))
+        run_extract(
+            gds, "sky130", output=str(existing), safe_spice_names=safe_spice_names
+        )
     _assert_node_short_diagnostic(exc_info)
     assert existing.read_text() == _KNOWN
 
@@ -247,12 +250,15 @@ def test_device_only_default_output_is_protected(tmp_path):
     assert default.read_text() == _KNOWN
 
 
-def test_device_only_cli_exits_nonzero(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "name_args", [[], ["--safe-spice-names"]], ids=["default", "safe"]
+)
+def test_device_only_cli_exits_nonzero(tmp_path, capsys, name_args):
     from klayout_tools.cli import main
 
     gds = _case_variant_drain_gds(tmp_path)
     out = tmp_path / "cli.spice"
-    argv = ["extract", gds, "--deck", "sky130", "--output", str(out)]
+    argv = ["extract", gds, "--deck", "sky130", "--output", str(out), *name_args]
 
     capsys.readouterr()
     assert main([*argv, "--format", "json"]) == 1
@@ -261,6 +267,19 @@ def test_device_only_cli_exits_nonzero(tmp_path, capsys):
 
     assert main(argv) == 1
     assert "klt extract: " in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_device_only_refuses_collision_created_by_safe_spice_names(tmp_path):
+    from klayout_tools.extract import ExtractError, run_extract
+    from test_extract import _make_inverter_layout, _write_gds
+
+    layout = _relabel(_make_inverter_layout(extra_a_label="B"), {"VGND": "a_b"})
+    gds = _write_gds(layout, tmp_path / "safe.gds")
+    run_extract(gds, "sky130", output=str(tmp_path / "original.spice"))
+    out = tmp_path / "safe.spice"
+    with pytest.raises(ExtractError, match="'A_B', 'a_b'"):
+        run_extract(gds, "sky130", output=str(out), safe_spice_names=True)
     assert not out.exists()
 
 

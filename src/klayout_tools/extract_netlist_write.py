@@ -3,7 +3,9 @@
 Moved verbatim out of ``run_extract``: writer/delegate construction, the
 netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
-Returns ``(reported_netlist_path, netlist_sha256, pin_ties)``.
+Returns ``(reported_netlist_path, netlist_sha256, pin_ties,
+safe_spice_renames)`` -- the last ``None`` unless ``--safe-spice-names``
+(issue #9207) renamed the deck.
 
 The writer appends its diagnostics to the supplied ``warnings`` list. A
 persistent device-only deck is screened for case-equivalent node names just
@@ -14,14 +16,20 @@ from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import replace
 from typing import Any
 
-from .extract_base import ExtractError, _parasitic_model_header_comment
+from .extract_base import (
+    ExtractError,
+    _parasitic_model_header_comment,
+    spice_safe_net_name,
+)
 from .extract_detect_block import refuse_device_only_case_fold_nets
 from .extract_netlist_target import _finish_netlist_write
-from .extract_top_cell_pins import spice_port_names
+from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
+from .spice_safe_names import SafeSpiceRenames, apply_name_map, build_name_map
 
 #: KLayout's stock ``NetlistSpiceWriter`` (``use_net_names`` on; reported on
 #: 0.30.12, reproduced on 0.30.10, issue #6732) throws from inside ``Netlist.write`` --
@@ -96,10 +104,15 @@ def _restore_nc_prefix(netlist_path: str, placeholder: str) -> None:
 
 
 def write_spice_netlist(
-    netlist: Any, netlist_path: str, writer: Any, description: str
+    netlist: Any,
+    netlist_path: str,
+    writer: Any,
+    description: str,
+    *,
+    aliases: list[tuple[Any, str]] | None = None,
 ) -> None:
     """Serialize SPICE while keeping physical ports and internal labels distinct."""
-    with spice_port_names(netlist):
+    with spice_port_names(netlist, aliases=aliases):
         _write_nc_safe_netlist(netlist, netlist_path, writer, description)
 
 
@@ -154,8 +167,11 @@ def write_flat_netlist(
     warnings: Any,
     pin_order: Any = (),
     nwell_body_binding_lines: list[str] | None = None,
-    refuse_case_fold: bool = False,
-) -> tuple[Any, Any, Any]:
+    safe_spice_names: bool = False,
+) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
+    """Write the deck and return ``(reported_netlist_path, netlist_sha256,
+    pin_ties, safe_spice_renames)``; the last is ``None`` unless
+    ``safe_spice_names`` was given (issue #9207)."""
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
     # the PDK reference CDL's parameter set); every other deck keeps the
@@ -189,18 +205,28 @@ def write_flat_netlist(
         netlist_description += "".join(
             "\n* " + note for note in fixed_value_capacitor_note
         )
-    # Issue #9279: refuse a persistent device-only deck whose nets of one
-    # circuit would be emitted as case-equivalent nodes, before the writer
-    # opens the output. Under `spice_port_names` so a demoted internal net is
-    # seen under the port alias the writer is about to use; outside the
-    # error wrapper because this is a deliberate refusal, not a failed write.
-    # `--parasitics` keeps its own earlier refusal on `nets[]` (#7091).
-    if refuse_case_fold:
-        with spice_port_names(netlist):
-            refuse_device_only_case_fold_nets(netlist)
+    pin_ties = (pin_renames or {}).get("ties") or []
+    tied_ports = (
+        {pin for tie in pin_ties for pin in tie["tied_pins"]}
+        if safe_spice_names
+        else set()
+    )
+    aliases = spice_net_aliases(
+        netlist, all_duplicates=safe_spice_names, reserved_ports=tied_ports
+    )
+    net_map = (
+        _safe_spice_net_map(netlist, aliases, tied_ports) if safe_spice_names else None
+    )
+    # Use the same aliases and safe spellings as serialization. Parasitic
+    # decks have an earlier check (#7091), and scratch decks are report-only.
+    if parasitics_report is None and scratch_dir is None:
+        with spice_port_names(netlist, aliases=aliases):
+            refuse_device_only_case_fold_nets(netlist, net_map or {})
     try:
         with stage("netlist_write"):
-            write_spice_netlist(netlist, netlist_path, writer, netlist_description)
+            write_spice_netlist(
+                netlist, netlist_path, writer, netlist_description, aliases=aliases
+            )
     except Exception as exc:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
@@ -208,18 +234,67 @@ def write_flat_netlist(
 
     warnings.extend(_substitution_notes(model_delegates))
 
-    pin_ties = (pin_renames or {}).get("ties") or []
     _apply_pin_ties_if_circuit(netlist_path, circuit, pin_ties)
 
     # Issue #5255: `--pins` order defines the top `.SUBCKT` pin order.
     if circuit is not None:
         _apply_pin_order_to_spice(netlist_path, circuit.name, pin_order)
 
+    # Issue #9207: strictly last, after every other post-pass (pin ties, pin
+    # order) and before the hash, so `netlist_sha256` covers the renamed deck.
+    safe_spice_renames = (
+        _apply_safe_spice_names(netlist_path, netlist, circuit, aliases, net_map)
+        if net_map is not None
+        else None
+    )
+
     with stage("netlist_hash"):
         reported_netlist_path, netlist_sha256 = _finish_netlist_write(
             netlist_path, scratch_dir
         )
-    return reported_netlist_path, netlist_sha256, pin_ties
+    return reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames
+
+
+def _safe_spice_net_map(
+    netlist: Any,
+    aliases: list[tuple[Any, str]],
+    tied_ports: Set[str],
+) -> dict[str, str]:
+    """Allocate safe spellings for all physical nodes and added tie ports together."""
+    names = {
+        spice_safe_net_name(net.expanded_name())
+        for circuit in netlist.each_circuit()
+        for net in circuit.each_net()
+    }
+    names.update(tied_ports)
+    names.update(spice_safe_net_name(alias) for _, alias in aliases)
+    return build_name_map(names)
+
+
+def _apply_safe_spice_names(
+    netlist_path: str,
+    netlist: Any,
+    top: Any,
+    aliases: list[tuple[Any, str]],
+    net_map: Mapping[str, str],
+) -> SafeSpiceRenames:
+    circuit_names = [circuit.name for circuit in netlist.each_circuit()]
+    with open(netlist_path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    renamed, renames = apply_name_map(text, net_map, circuit_names=circuit_names)
+    with open(netlist_path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(renamed)
+    return replace(
+        renames,
+        top_net_aliases={
+            (
+                net.cluster_id,
+                spice_safe_net_name(net.expanded_name()),
+            ): spice_safe_net_name(alias)
+            for net, alias in aliases
+            if net.circuit() == top
+        },
+    )
 
 
 #: Resistance of the ties ``--tie-declared-pins`` writes (issue #4383): a

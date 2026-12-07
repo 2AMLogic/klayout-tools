@@ -19,7 +19,6 @@ from klayout_tools.place_and_route_deck_warnings import (
     deck_warnings,
     split_cuts_deck_warning,
     split_cuts_warning,
-    tap_distance_warning,
 )
 from klayout_tools.place_and_route_split_cuts import deck_result
 from test_place_and_route import (
@@ -331,6 +330,12 @@ def _run(request_path, monkeypatch) -> dict:
     return run_place_and_route(request_path)
 
 
+def _tap_pitch_warnings(warnings: list[str]) -> list[str]:
+    """The tap-pitch (#7311) entries in ``warnings``: the pitch warning is the
+    only one that names an ``effective tapcell pitch``."""
+    return [w for w in warnings if "effective tapcell pitch" in w]
+
+
 _ORFS_CONNECT = {
     "layers": list(_M1_M4),
     "split_cuts": {"layer": "Metal3", "width_um": 0.128},
@@ -357,7 +362,10 @@ def test_deck_error_keeps_the_run_verdict_and_the_static_warning(tmp_path, monke
     assert report["gds_path"] in block["reason"]
     warnings = report["warnings"]
     assert split_cuts_warning("Metal3", 0.128, *_M1_M4) in warnings
-    assert tap_distance_warning(100, 15, None) in warnings
+    # The preset's built-in pitch is the deck's 15 um reach (#9238): no
+    # tap-pitch entry rides along with the split-cuts fallback.
+    assert report["power"]["tapcell_distance_um"] == 15
+    assert _tap_pitch_warnings(warnings) == []
     assert split_cuts_deck_warning(report["power"]["split_cuts_drc"]) in warnings
 
 
@@ -408,7 +416,8 @@ def test_measured_hits_reach_the_response_and_replace_the_static_warning(
     assert report["route_drc_violation_count"] == 0
     assert split_cuts_warning("Metal3", 0.128, *_M1_M4) not in report["warnings"]
     assert split_cuts_deck_warning(block) in report["warnings"]
-    assert tap_distance_warning(100, 15, None) in report["warnings"]
+    assert report["power"]["tapcell_distance_um"] == 15
+    assert _tap_pitch_warnings(report["warnings"]) == []
 
 
 def test_earlier_stage_carries_the_pitch_warnings_and_a_null_deck_result(

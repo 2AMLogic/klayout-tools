@@ -138,6 +138,17 @@ limits). Full precision and per-region attribution still need a native
 `yosys` — the `PATH=/usr/bin:$PATH` advice above is the workaround when
 only the timing figure matters.
 
+`klt synthesize` tells such an engine by its own `yosys -V` line, which
+names the toolchain it was built with (`wasi-sdk` / `YoWASP` for the
+wheels); every other `yosys` — including one whose `-V` line names nothing
+usable — is treated as native, stages no capture and never reads a dump
+(issue #9249). Collecting the dump has a cost only these engines pay: ABC
+opens `stats.txt` in its own working directory, so on a WASI engine `klt
+synthesize` runs Yosys **from the run directory** rather than from the
+request's repo root. An RTL whose `$readmemh` / `$fopen` path is relative
+to the repo root therefore does not resolve there — a known limitation of
+the WASI path; a native `yosys` keeps the repo-root cwd.
+
 One post-processing stage is **not** Yosys: after `write_verilog` produces
 the mapped netlist, `klt-statime-native` (a compiled Rust extension, called
 in process — see "`sta`" below) analyzes that netlist's timing graph. It is
@@ -213,10 +224,13 @@ repo — the RTL `sources`/adder sources, and the `.klt/synthesize/<run_id>/` ou
 paths (`tee -o`, `write_verilog`) — so a `.ys` produced inside a repo can be
 committed as a reproducible evidence artifact without leaking the author's
 home directory or worktree layout. Such a script is **run with `cwd` set to
-that repo root**, which is what makes those relative paths resolve; when no
+that repo root**, which is what makes those relative paths resolve — and
+what a cwd-relative `$readmemh` in the RTL resolves against; when no
 repo is found for the request at all, every embedded path stays absolute and
 the script is run with no `cwd` override, exactly as before this change (see
-"cwd-independence" below).
+"cwd-independence" below). The one exception is a WASI-sandboxed `yosys`
+(issue #7010), whose statistics-dump capture runs Yosys from the run
+directory instead (see "Which `yosys` matters" above; issue #9249).
 
 **The resolved liberty, and `$PDK_ROOT` rehydration (issue #1870).** A PDK
 install essentially never lives inside the repo, so repo-relative rewriting
@@ -277,7 +291,12 @@ re-derivation script all still embed only absolute paths and are still run
 with no `cwd`), and for the top-level script too whenever the request does
 not resolve inside a repo. Where relative paths *are* written, the pairing is
 explicit and local: the same `repo_root` is both the rewrite base and the
-`cwd` the script is run with.
+`cwd` the script is run with. That pairing is the rule on every native
+`yosys`. Only a WASI-sandboxed engine (identified by its `yosys -V` line,
+issue #9249) stages the statistics-dump capture (issue #7010), and only then
+do the executed top-level script and each arithmetic-candidate trial script
+run from their own run directory, with absolute paths, because ABC writes
+the dump to its working directory.
 
 ### Artifacts written to `.klt/synthesize/<run_id>/`
 
@@ -356,15 +375,15 @@ retained directory next to that request.
 | File | Contents |
 | --- | --- |
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
-| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — with the capture (issue #7010) the sibling exists for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
+| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
 | `synth_<top>.run.log` | Captured stdout and stderr for the executed script, retained on success, nonzero exit, and timeout. Named `synth_<top>.log` when no rehydrated script is needed; trial/probe/baseline scripts have their own sibling logs. Abrupt process interruption preserves files already written. |
 | `<top>_abc.log` | The captured `abc` pass output, including ABC's own `stime -p` summary line this command parses into `timing` — same file, same `tee -q -o` discipline as the stats capture. |
-| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only when the engine's help documents the script in the parsed shape. |
-| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because Yosys executes from there. Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
+| `abc_stime_capture.script` | The staged ABC script (issue #7010) used instead of the `abc` pass's built-in one on the constrained mapping path: the engine's own documented constrained script — parsed from `help abc`, so the selected mapping commands are preserved, `-D` substitution included — with the `stime` tail widened to also dump statistics. Written only on a WASI-sandboxed engine — one whose `yosys -V` line names the WASI toolchain (issue #9249) — and only when that engine's help documents the script in the parsed shape; never on a native `yosys`. |
+| `stats.txt` | ABC's own `stime -d` statistics dump (issue #7010), written into the run directory because a WASI-sandboxed engine executes Yosys from there; never written on a native `yosys` (issue #9249). Read only when the captured ABC log carries no readable `stime` summary, and only in its unambiguous single-record form (see "`timing`"). ABC appends to this file — a manual replay of the run script adds records to it. |
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
@@ -941,8 +960,12 @@ Signoff timing is still Phase 4's OpenROAD/OpenSTA step.
 
 **WASI engines and the statistics-file fallback (issue #7010).** The
 YoWASP/WASI Yosys builds lose ABC's redirected stdout, so on those engines
-the captured `<top>_abc.log` never carries the `stime` line at all. When
-that happens, `klt synthesize` reads the run's own `stats.txt` — ABC's
+the captured `<top>_abc.log` never carries the `stime` line at all. `klt
+synthesize` recognises such an engine by its own `yosys -V` line, which
+names the WASI toolchain it was built with; every other `yosys` is treated
+as native — it stages no capture and never reads a dump (issue #9249), so
+its Yosys run keeps the request's repo root as its working directory. On a
+WASI engine, `klt synthesize` reads the run's own `stats.txt` — ABC's
 `stime -d` statistics dump, staged into the run directory as described
 above — and reports:
 
@@ -2651,7 +2674,10 @@ tie-cell passes (`setundef -zero`/`hilomap`/`clean`, which on this design leave
 step-by-step measurements, tolerance rationale and the unexplained residual
 against the historical number are in that directory's `README.md`. Note that
 the RTL `$readmemh`s its ROM tables relative to the synthesis cwd, which
-`klt synthesize` sets to the request's repo root.
+`klt synthesize` sets to the request's repo root on a native `yosys` (the
+engine this golden was measured with). A WASI-sandboxed engine runs Yosys
+from the run directory instead, so this layout does not resolve there (see
+"Which `yosys` matters").
 
 ## Out of scope
 

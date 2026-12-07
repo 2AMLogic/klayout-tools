@@ -47,8 +47,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 NATIVE_DIR = REPO_ROOT / "native"
 
 # Every crate under native/ that ships a pyo3 extension module (the crates
-# with a pyproject.toml are exactly those; native/legalize, native/techmap
-# and native/wave are plain cargo binaries with no Python tier).
+# with a pyproject.toml are exactly those; native/techmap and native/wave
+# are plain cargo binaries with no Python tier).
 PYO3_CRATES = {
     "mom": "klt_mom_native",
     "yield": "klt_yield_native",

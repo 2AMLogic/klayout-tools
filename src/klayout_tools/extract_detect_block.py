@@ -253,7 +253,7 @@ def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> Non
     )
 
 
-def refuse_device_only_case_fold_nets(netlist: Any) -> None:
+def refuse_device_only_case_fold_nets(netlist: Any, net_map: Mapping[str, str]) -> None:
     """Refuse a persistent device-only flat SPICE write whose distinct nets,
     within one circuit, would be emitted as case-equivalent node names
     (issue #9279).
@@ -264,19 +264,18 @@ def refuse_device_only_case_fold_nets(netlist: Any) -> None:
     which reads the flat ``nets[]`` long before the writer runs, this reads
     the live netlist immediately before serialization -- inside
     :func:`~klayout_tools.extract_top_cell_pins.spice_port_names` -- so it
-    compares the node spellings the writer is about to emit: a demoted
-    internal net the port alias already respells (``vpwr`` -> ``vpwr$1``) is
-    distinct, and under ``--hierarchical-cells`` one spelling in two circuits
-    is two namespaces, not a short. Raises :class:`ExtractError` before the
-    writer opens the output.
+    compares the node spellings the deck will carry, including optional
+    safe-name mappings. A port alias can disambiguate an internal net
+    (``vpwr`` -> ``vpwr$1``), and ``--hierarchical-cells`` can place same-spelled
+    nets in separate circuit namespaces. Raises :class:`ExtractError` before
+    the writer opens the output.
     """
-    groups = [
-        group
-        for circuit in netlist.each_circuit()
-        for group in detect_case_colliding_net_names(
-            spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
+    groups = []
+    for circuit in netlist.each_circuit():
+        names = (spice_safe_net_name(net.expanded_name()) for net in circuit.each_net())
+        groups.extend(
+            detect_case_colliding_net_names(net_map.get(name, name) for name in names)
         )
-    ]
     if not groups:
         return
     named = "; ".join(", ".join(repr(name) for name in group) for group in groups)

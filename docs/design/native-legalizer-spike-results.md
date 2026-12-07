@@ -1,11 +1,24 @@
-# `klt-legalize-native` — Epic #700 Phase 1 spike (issue #784)
+# Native-Rust standard-cell legalizer spike: results
+
+## Retirement in December 2026
+
+Issue #9258 removed the crate (`native/legalize/`, `klt-legalize-native`),
+its corpus fixtures and the spike-only harness that measured it. Spike #784
+closed **No-go**, nothing under `src/` or CI called the crate, and Epic #700,
+the stated reason to keep it, closed on 2026-08-24. The removal reverses the
+keep decision the crate's own README recorded. The original write-up follows
+below. Its paths and commands refer to the revision that contains the
+implementation. [Archived crate](https://github.com/2AMLogic/klayout-tools/tree/6fbd1761c895bb7e10397a5ca21884861237c5e1/native/legalize) · [Corpus fixtures and harness](https://github.com/2AMLogic/klayout-tools/tree/6fbd1761c895bb7e10397a5ca21884861237c5e1/tests/corpus/legalize) · [Operator decision](https://github.com/2AMLogic/klayout-tools/issues/9258#issuecomment-7473477375)
+
+## Original write-up
+
+Issue #784, Epic #700 Phase 1, Section 3.5 of
+[`place-and-route-improvements-survey.md`](place-and-route-improvements-survey.md).
 
 **Verdict: No-go**, on quality-of-result (QoR) grounds, per this issue's own
-acceptance criteria. This crate stays in the repo as the spike's own
-artifact and the retired FFI/data-plumbing exercise Epic #700's later phases
-can still learn from — it is **not** wired into `klt place-and-route`/`klt
-par`, and should not be, until a follow-on materially closes the QoR gap
-documented below.
+acceptance criteria. The crate was never wired into `klt place-and-route`/
+`klt par`; wiring it in would have taken a follow-on that materially closes
+the QoR gap documented below.
 
 ## What this is
 
@@ -132,18 +145,3 @@ nearest-row shortcut; that is very likely most of the gap. A follow-on
 spike that implements real multi-row search — not a change to the cluster
 algorithm itself, which this spike already validated — is the natural next
 experiment, should Epic #700 want to revisit a native-Rust legalizer later.
-
-## Running it yourself
-
-```bash
-cd native/legalize
-cargo test --release   # unit tests, no PDK/OpenROAD/Docker required
-cargo build --release
-python3 ../../tests/corpus/legalize/compare.py            # table above
-uv run python3 ../../tests/corpus/legalize/merge_and_check.py  # DRC + connectivity
-```
-
-Regenerating the checked-in corpus fixtures themselves (a deliberate,
-reviewed act, not something either script above does) needs real Yosys +
-OpenROAD + a volare `sky130A` install — see
-`tests/corpus/legalize/regenerate.sh`.
