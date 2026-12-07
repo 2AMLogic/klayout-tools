@@ -917,10 +917,9 @@ def _aggregate_lvs_findings(
     # is never hidden behind `"inconclusive"`.
     mismatches.extend(unresolved_subckt_call_findings)
     # Issue #9149: same rationale -- a reference-stub pin an abstracted cell
-    # lacks is a determination about the two netlists' declared interfaces,
-    # not a `NetlistComparer` event (the comparer tolerates the one-sided
-    # pin), so it is appended here and applied to `status` below, after the
-    # combine downgrade: combining devices cannot change a stub's pins.
+    # lacks is a determination about the declared interfaces, not a
+    # `NetlistComparer` event (it tolerates the pin), so it is applied to
+    # `status` after the combine downgrade: combining cannot change a stub's pins.
     mismatches.extend(abstract_cell_pin_findings)
     mismatches.sort(key=_sort_key)
 
@@ -1133,15 +1132,14 @@ def run_lvs(
     is never silently indistinguishable from one reached against the netlist's
     original hierarchy. See :func:`_flatten_netlist_safely`.
 
-    ``layout.abstract_cells`` (issue #2853) states each abstracted cell's
-    interface with a pin-only circuit on both sides, and a reference stub
-    pin the extracted cell does not declare is a mismatch (issue #9149):
-    ``NetlistComparer`` reports that one-sided pin as a *match*, so
-    :func:`_abstract_cell_pin_findings` adds one ``severity: "error"``
-    ``pin.unmatched`` entry per such pin, attributed to the cell, and
-    ``status`` becomes ``"mismatch"``. Only a pin the layout lacks is
-    reported, and only for a cell both netlists still hold after any
-    flatten. See ``docs/cli/lvs.md``, "Mixed-level LVS".
+    ``layout.abstract_cells`` (issue #2853) states each abstracted cell's interface
+    with a pin-only circuit on both sides, and a reference stub pin the extracted
+    cell does not declare is a mismatch (issue #9149): ``NetlistComparer`` reports
+    that one-sided pin as a *match*, so :func:`_abstract_cell_pin_findings` adds
+    one ``severity: "error"`` ``pin.unmatched`` entry per such pin, attributed to
+    the cell, and ``status`` becomes ``"mismatch"``. Only a pin the layout lacks
+    is reported, for a cell both netlists hold after any flatten or that both
+    flattened away (issue #9160). See ``docs/cli/lvs.md``, "Mixed-level LVS".
 
     ``options.combine_devices`` (issue #261) accepts a bool **or**, since
     issue #1370, a list of device-class names restricting combining to those
@@ -1308,6 +1306,7 @@ def run_lvs(
         finfet_bulk_records,
         layout_known_limit_counts,
         layout_short_nets_warnings,
+        layout_declared_cell_pins,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1401,10 +1400,11 @@ def run_lvs(
             placeholder_warnings=placeholder_warnings,
         )
 
-    # Issue #9149: read off the circuits the compare just saw, after any
-    # flatten -- see `_abstract_cell_pin_findings`.
     abstract_cell_pin_findings = _abstract_cell_pin_findings(
-        layout_netlist, reference_netlist, layout_abstracted_cells
+        layout_netlist,
+        reference_netlist,
+        layout_abstracted_cells,
+        pre_flatten=(layout_declared_cell_pins, ref_stage.declared_cell_pins),
     )
     (
         status,

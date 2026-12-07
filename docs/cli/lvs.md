@@ -4396,10 +4396,12 @@ devices and passes the stub calls through as ordinary subcircuit instances.
   compare went, including when every stub terminal lands on the same
   parent net. Only a pin the *layout* lacks is reported: a layout cell
   declaring pins the stub does not, and an equal count under other names,
-  are left to the comparer as before. The check reads the circuits the
-  compare saw, so a cell `flatten_layout`/`flatten_reference` flattened
-  away is not checked; keep its stub (a `flatten_reference` keep list) to
-  have the interface compared.
+  are left to the comparer as before. The check does not depend on
+  `flatten_layout`/`flatten_reference`: `klt lvs` notes each abstracted
+  cell's declared pins before either flatten runs, so a request that
+  flattens both sides reports the same `pin.unmatched` entry where it used
+  to report a plain `match` (issue #9160). A cell only one side flattened
+  is left to the comparer, which reports the hierarchy difference itself.
 
 ## Response
 

@@ -15,6 +15,7 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_flatten import root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
+from .lvs_pin_interface import _CellPins, _declared_cell_pins
 from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
 
@@ -37,6 +38,7 @@ class _ReferenceStage(NamedTuple):
     reference_pin_order_files: list[str]
     reference_netlist: Any
     reference_known_limit_counts: dict[str, int]
+    declared_cell_pins: dict[str, _CellPins]
 
 
 def _flatten_reference(
@@ -343,6 +345,18 @@ def _read_reference_stage(
     reference_known_limit_counts = count_unsupported_asap7_instances(
         reference_netlist, reference_spec.get("top")
     )
+    # Issue #9160: what each abstracted cell's stub declares, taken before
+    # the flatten below can remove it -- the reference half of what
+    # `_abstract_cell_pin_findings` reads for a cell both flattens removed.
+    # Scoped to the circuits reachable from the compared top, as the compare
+    # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
+    # after this stage returns, so this one point precedes it in every mode.
+    reference_declared_cell_pins = _declared_cell_pins(
+        _lvs._reachable_circuits(
+            reference_netlist, reference_spec.get("top"), "reference"
+        ),
+        layout_abstracted_cells or [],
+    )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # layout has been normalised against this netlist
     # (`lvs_layout_stage._stack_normalise`).
@@ -368,6 +382,7 @@ def _read_reference_stage(
         reference_pin_order_files=reference_pin_order_files,
         reference_netlist=reference_netlist,
         reference_known_limit_counts=reference_known_limit_counts,
+        declared_cell_pins=reference_declared_cell_pins,
     )
 
 
