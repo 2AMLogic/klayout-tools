@@ -148,19 +148,31 @@ def _plain_layer_limits(
     )
 
 
-def _side_probe(kdb: Any, bbox: Any, direction: tuple[int, int]) -> Any:
-    """A one-database-unit-thick box hugging ``bbox``'s ``direction`` side
-    from the inside -- the probe :func:`_candidate_patch` intersects with a
-    polygon to find how much of that side the polygon's own boundary
-    actually occupies."""
+def _side_contacts(
+    polygon: Any, bbox: Any, direction: tuple[int, int]
+) -> list[tuple[int, int]]:
+    """Sorted ``(low, high)`` runs along ``bbox``'s ``direction`` side that
+    ``polygon``'s own boundary edges cover, with intervals that meet joined
+    into one run.
+
+    Only an edge lying *on* the side counts. A sloped edge that merely ends
+    at a corner of the side touches it in one point and contributes nothing,
+    and a recess between two edges of the same side keeps them apart, so
+    neither ever reads as contact (#9272)."""
     dx, dy = direction
-    if dx > 0:
-        return kdb.Box(bbox.right - 1, bbox.bottom, bbox.right, bbox.top)
-    if dx < 0:
-        return kdb.Box(bbox.left, bbox.bottom, bbox.left + 1, bbox.top)
-    if dy > 0:
-        return kdb.Box(bbox.left, bbox.top - 1, bbox.right, bbox.top)
-    return kdb.Box(bbox.left, bbox.bottom, bbox.right, bbox.bottom + 1)
+    intervals: list[tuple[int, int]] = []
+    for edge in polygon.each_edge():
+        if dx and edge.x1 == edge.x2 == (bbox.right if dx > 0 else bbox.left):
+            intervals.append(tuple(sorted((edge.y1, edge.y2))))
+        elif dy and edge.y1 == edge.y2 == (bbox.top if dy > 0 else bbox.bottom):
+            intervals.append(tuple(sorted((edge.x1, edge.x2))))
+    runs: list[tuple[int, int]] = []
+    for low, high in sorted(intervals):
+        if runs and low <= runs[-1][1]:
+            runs[-1] = (runs[-1][0], max(runs[-1][1], high))
+        else:
+            runs.append((low, high))
+    return runs
 
 
 def _candidate_patch(
@@ -175,44 +187,34 @@ def _candidate_patch(
     the merged result clears the layer's area floor -- or ``None`` when that
     side offers too narrow a shared boundary to attach to.
 
-    The patch spans exactly the extent of the polygon's own boundary on that
-    side (so it really abuts drawn metal instead of dangling off a recessed
-    edge of the bounding box), is at least ``min_width_dbu`` thick, and is
-    deep enough that ``span * depth`` covers ``shortfall_dbu2``. It lies
-    strictly outside the polygon's bounding box, so the merged area is
-    exactly ``polygon.area() + span * depth`` -- no overlap to discount.
-
-    ``depth`` is rounded *up* to an even number of database units, so the
-    patch's far edge keeps the parity of the bbox edge it is offset from.
-    ``klt gen-compose`` coarsens a block onto a twice-as-coarse stream dbu
-    only when every coordinate halves exactly (``gen_compose_dbu
-    .reconcile_block_dbu``, #6062), and ``ceil(shortfall / span)`` is an
-    arbitrary integer: an odd depth against an even bbox edge emitted one
-    odd coordinate that made the whole routed block uncomposable (#9260 --
-    the same failure the single-pin net markers had in #9197). Rounding up
-    never rounds down, so the patch still covers the shortfall, and the one
-    extra dbu of depth goes through :func:`_patch_is_safe` like the rest.
-
-    Only the depth is adjusted: the span edges come from ``touch``, the
-    polygon's own boundary, as drawn, so an off-grid boundary stays (#9272).
+    Use the longest boundary run at least ``min_width_dbu`` wide, choosing
+    the lowest run on a tie. Its endpoints set the transverse coordinates.
+    The patch lies outside the bounding box, so its full area counts toward
+    ``shortfall_dbu2``. Round its depth up to an even number of database
+    units to preserve the bounding-box edge's parity for ratio-2 composition
+    (#9260). The final box goes through :func:`_patch_is_safe`.
     """
     dx, dy = direction
     bbox = polygon.bbox()
-    probe = _side_probe(kdb, bbox, direction)
-    touch = (kdb.Region(polygon) & kdb.Region(probe)).bbox()
-    span = touch.height() if dx else touch.width()
-    if span < max(min_width_dbu, 1):
+    eligible = [
+        (low, high)
+        for low, high in _side_contacts(polygon, bbox, direction)
+        if high - low >= max(min_width_dbu, 1)
+    ]
+    if not eligible:
         return None
+    low, high = max(eligible, key=lambda run: run[1] - run[0])
+    span = high - low
 
     depth = max(min_width_dbu, int(math.ceil(shortfall_dbu2 / span)), 1)
     depth += depth & 1
     if dx > 0:
-        return kdb.Box(bbox.right, touch.bottom, bbox.right + depth, touch.top)
+        return kdb.Box(bbox.right, low, bbox.right + depth, high)
     if dx < 0:
-        return kdb.Box(bbox.left - depth, touch.bottom, bbox.left, touch.top)
+        return kdb.Box(bbox.left - depth, low, bbox.left, high)
     if dy > 0:
-        return kdb.Box(touch.left, bbox.top, touch.right, bbox.top + depth)
-    return kdb.Box(touch.left, bbox.bottom - depth, touch.right, bbox.bottom)
+        return kdb.Box(low, bbox.top, high, bbox.top + depth)
+    return kdb.Box(low, bbox.bottom - depth, high, bbox.bottom)
 
 
 def _patch_is_safe(

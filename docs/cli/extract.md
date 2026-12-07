@@ -2066,13 +2066,9 @@ above reuse existing layers:
 | `sky130` | `sky130_fd_pr__model__cap_mim` | `capm.drawing` (89/44) | `met3.drawing` (70/20), unfiltered | **2.0 fF/µm²** | **0.19 fF/µm** |
 | `sky130` | `sky130_fd_pr__model__cap_mim_m4` | `capm2.drawing` (97/44) | `met4.drawing` (71/20), unfiltered | **2.0 fF/µm²** | **0.19 fF/µm** |
 
-KLayout computes `C = A * area_cap` (`area_cap_f_um2`) from the two plates'
-actual geometric overlap area and perimeter, corrected by `klt extract`
-itself (issue #512) to `C = A * area_cap + P * perim_cap`
-(`perim_cap_f_um`) once KLayout's own already-computed `A`/`P` device
-parameters are read back — so the two coefficients together *are* the
-accuracy of the extracted value — the capacitor analogue of a drawn
-resistor's sheet resistance. Both coefficients are transcribed from each
+`klt extract` reads the area `A` and perimeter `P` of the drawn plate
+overlap from KLayout and computes `C = A * area_cap_f_um2 + P * perim_cap_f_um`
+(issue #512). Both coefficients are transcribed from each
 PDK's own **simulation model** (a two-term area-plus-perimeter/fringe law
 every MiM device model publishes; a different source than the DRC rule
 tables the rest of each deck module cites, and than the official KLayout
@@ -2088,13 +2084,19 @@ routing, not a purpose-drawn cap layer the way sky130's `capm`/`capm2`
 are) — clipping the bottom conductor to the sized top-plate outline so an
 unrelated `Metal4` trace 1.06µm away from a real MiM cap is not swept in.
 
-The correction is applied to the extracted device itself (issue #521), not
-only to this command's JSON report: the `C` card in the written `.spice`
-netlist — the file `klt sim` consumes — carries the same corrected value
-`devices[].params.c_f` reports, and so does the netlist `klt lvs`'s
-inline-extraction path hands to its comparer. A deck that leaves
-`perim_cap_f_um` at its `0.0` default is unaffected in every one of those
-places.
+The extractor adds the perimeter contribution to the device itself (issue #521),
+so the written netlist consumed by `klt sim` and the inline extraction
+used by `klt lvs` carry the same capacitance as the JSON report. A deck that
+leaves `perim_cap_f_um` at its default of zero reports only the area term.
+
+For both sky130 stacks, the fixed-value SPICE `C` card and JSON
+`devices[].params.c_f` use typical-corner coefficients for the area and
+perimeter of the drawn overlap. The PDK models adjust both width and length
+before calculating area and perimeter, using `m3_dw + tol_m3` on met3 and
+`m4_dw + tol_m4` on met4. At the typical corner, each dimension shrinks by
+0.025 µm. For example,
+a drawn 2 µm × 2 µm met3 overlap extracts as 9.52 fF, while the model's
+1.975 µm × 1.975 µm effective plate gives about 9.30 fF.
 
 Two consequences worth knowing:
 
@@ -2139,10 +2141,9 @@ Two consequences worth knowing:
     — as met3/met4 now do — is not a conflict; see "Device-recognition-only
     layers" below for the reporting distinction this dual role motivated.)
 
-  In every case the *device* itself (a capacitor of the correct value
-  between two correctly-shaped plates) is recognised identically; only an
-  unwired plate's *net name/connectivity* carries the documented
-  approximation above. A layout with no MiM-cap marker anywhere extracts
+  Plate wiring determines terminal connectivity. The extractor recognises
+  the device and computes its capacitance from the same plate overlap
+  regardless of that wiring. A layout with no MiM-cap marker anywhere extracts
   bit-for-bit as it did before this feature existed — the capacitor
   extractor is never even invoked for an entry whose plate regions come out
   empty.
