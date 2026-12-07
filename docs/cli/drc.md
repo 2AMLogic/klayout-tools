@@ -5595,17 +5595,19 @@ nothing about them either.
 
 sg13g2 also discloses 31 BEOL ids the curated deck does not transcribe (issue
 #9209; layout rules rev. 0.4, sections 5.16–5.20): via-array spacing
-`V1.b1`–`V4.b1` (0.29 um inside an array of more than 3 rows and 3 columns;
-`via*.space.1` checks only `V*.b`'s 0.22 um), lower-metal via endcap enclosure
-`V1.c1`–`V4.c1`, upper-metal via enclosure `M2.c`–`M5.c` and its endcap
-`M2.c1`–`M5.c1` (`metal{n}.enclosing.via{n-1}.1` is a curated zero-margin
-landing check, not the foundry's 0.005 um / 0.05 um margins), minimum metal
-area `M1.d`–`M5.d`, and wide-line spacing `M1.e`–`M5.e` and `M1.f`–`M5.f`
-(`metal*.space.1` checks only `M*.b`'s plain minimum). A via farm larger than
-3 x 3 on a pitch between 0.41 and 0.48 um, or two lines 0.23 um apart where
-one is wider than 0.39 um over more than 1 um, therefore reads `clean`. The
-list is deck-static: the same ids are reported whichever layers the stream
-draws, and `klt deck info` and `klt deck rules` publish it unchanged.
+`V1.b1`–`V4.b1` (arrays with more than 3 rows and more than 3 columns require
+0.29 um spacing in at least one direction and the ordinary `V*.b` minimum of
+0.22 um in the other, with `via*.space.1` checking only the 0.22 um minimum),
+lower-metal via endcap enclosure `V1.c1`–`V4.c1`, upper-metal via enclosure
+`M2.c`–`M5.c` and its endcap `M2.c1`–`M5.c1` (the curated zero-margin
+landing check `metal{n}.enclosing.via{n-1}.1` allows margins below the foundry's
+0.005 um enclosure and 0.05 um endcap margins), minimum metal area
+`M1.d`–`M5.d`, and wide-line spacing `M1.e`–`M5.e` and `M1.f`–`M5.f`
+(`metal*.space.1` checks only `M*.b`'s plain minimum). A 5 x 5 array of
+0.19 um Via1 cuts on a 0.45 um pitch in both directions, or two lines 0.23 um
+apart where one is wider than 0.39 um over more than 1 um, therefore reads
+`clean`. The same ids are reported whichever layers the stream draws, and
+`klt deck info` and `klt deck rules` publish the same list.
 
 sg13g2 also names `M1.c1`, the 0.05 um Metal1 *endcap* enclosure of Cont from
 `sg13g2_maximal.drc` (issue #9224; IHP-Open-PDK v0.3.0, `sg13g2_tech_default.json`

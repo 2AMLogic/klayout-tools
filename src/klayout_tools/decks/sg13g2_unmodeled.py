@@ -108,8 +108,10 @@ _PAD_LATCHUP_UNMODELED_RULES: tuple[str, ...] = (
 #: ``.e``/``.f`` ids in the ``beol/5_16_metal1.drc`` and ``5_17_metaln.drc``
 #: tables. Each needs a predicate ``DrcRule`` cannot express, so a stream that
 #: breaks it reads ``clean``:
-#: - ``V1.b1``-``V4.b1``: 0.29 um via space inside an array of more than 3
-#:   rows and 3 columns; ``via*.space.1`` checks only ``*.b``'s 0.22 um.
+#: - ``V1.b1``-``V4.b1``: arrays with more than 3 rows and more than 3
+#:   columns require 0.29 um via spacing in at least one direction and
+#:   the ordinary ``V*.b`` minimum of 0.22 um in the other.
+#:   ``via*.space.1`` checks only the 0.22 um minimum.
 #: - ``V1.c1``-``V4.c1``: 0.05 um lower-metal endcap enclosure of the via.
 #: - ``M2.c``-``M5.c``: 0.005 um upper-metal enclosure of the via, and
 #:   ``M2.c1``-``M5.c1``: its 0.05 um endcap. ``metal{n}.enclosing.via{n-1}.1``

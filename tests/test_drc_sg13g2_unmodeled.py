@@ -83,7 +83,8 @@ SG13G2_BEOL_UNMODELED_IDS = frozenset(
 )
 
 #: Metal1 8/0 and Metal2 10/0 plates with a 5 x 5 Via1 (19/0) array on a
-#: 0.45 um pitch: 0.26 um between cuts, under `V1.b1`'s 0.29 um array space.
+#: 0.45 um pitch in both directions. Both gaps are 0.26 um, and `V1.b1`
+#: requires at least 0.29 um in one direction.
 _VIA_ARRAY = [
     (8, 0, 0.0, 0.0, 6.0, 6.0),
     (10, 0, 0.0, 0.0, 6.0, 6.0),
@@ -99,8 +100,9 @@ _WIDE_LINES = [
     (10, 0, 0.0, 0.0, 10.0, 3.0),
     (10, 0, 0.0, 3.23, 10.0, 6.23),
 ]
-#: A Via1 flush with the Metal2 edge: zero upper-metal enclosure, where
-#: `M2.c` wants 0.005 um and `M2.c1` 0.05 um.
+#: A Via1 flush with one Metal2 edge violates the 0.005 um `M2.c` margin.
+#: The `M2.c1` endcap rule appears in every report as deck-wide coverage
+#: metadata.
 _FLUSH_VIA = [
     (8, 0, 0.0, 0.0, 4.0, 4.0),
     (10, 0, 1.0, 0.0, 3.0, 3.0),
