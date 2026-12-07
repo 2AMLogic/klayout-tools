@@ -1,18 +1,32 @@
 """A reference-stub pin an abstracted cell lacks is a ``klt lvs`` mismatch
-(issue #9149)."""
+(issue #9149), also when both netlists are flattened (issue #9160).
+
+The four-leaf array is ``test_abstract_poly_abutment``'s fixture.
+"""
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+
+import klayout.db as kdb
 import pytest
 
+from klayout_tools.lvs import run_lvs
 from klayout_tools.lvs_base import CATEGORY_PIN_UNMATCHED
-from klayout_tools.lvs_pin_interface import _abstract_cell_pin_findings
+from klayout_tools.lvs_layout_stage import _resolve_layout_stage, _stack_normalise
+from klayout_tools.lvs_pin_interface import (
+    _abstract_cell_pin_findings,
+    _CellPins,
+    _declared_cell_pins,
+)
+from klayout_tools.lvs_reference_stage import _read_reference_stage
+from klayout_tools.lvs_run_options import _parse_lvs_run_options
+from test_abstract_poly_abutment import _write_array
 
 
 def _pin_only_netlist(pins_by_circuit):
     """Pin-only circuits, the shape `--abstract-cells` writes for a cell."""
-    import klayout.db as kdb
-
     netlist = kdb.Netlist()
     for name, pins in pins_by_circuit.items():
         circuit = kdb.Circuit()
@@ -92,8 +106,8 @@ def test_findings_name_the_pins_the_layout_cell_lacks(
 
 
 def test_findings_need_the_cell_on_both_sides():
-    """Nothing is checked for a cell flattened away on either side, or for a
-    request that abstracted nothing."""
+    """Nothing is read off the compared netlists for a cell either one
+    lacks, or for a request that abstracted nothing."""
     layout = _pin_only_netlist({"LEAF": ("WL",)})
     reference = _pin_only_netlist({"LEAF": ("WL", "EXTRA")})
     empty = _pin_only_netlist({})
@@ -102,3 +116,303 @@ def test_findings_need_the_cell_on_both_sides():
     assert _abstract_cell_pin_findings(layout, empty, cells) == []
     assert _abstract_cell_pin_findings(empty, reference, cells) == []
     assert _abstract_cell_pin_findings(layout, reference, []) == []
+
+
+_CELLS = [{"cell": "LEAF"}]
+#: What the two stages saw of `LEAF` before their flatten: issue #9160.
+_SNAPSHOTS = (
+    {"LEAF": _CellPins("LEAF", ["WL"])},
+    {"LEAF": _CellPins("leaf", ["WL", "EXTRA"])},
+)
+#: A netlist once the flatten has inlined every leaf: the top alone.
+_FLATTENED = {"PROBE": ()}
+
+
+def test_declared_cell_pins_snapshots_only_the_abstracted_cells():
+    """The snapshot keeps each abstracted cell's name as its netlist spells
+    it and its pins in declaration order, keyed without regard to case; it
+    reads only the circuits it is given and is empty for a request that
+    abstracted nothing."""
+    netlist = _pin_only_netlist(
+        {"LEAF": ("WL", "EXTRA"), "leaf2": ("B", "A"), "OTHER": ("X",)}
+    )
+
+    circuits = list(netlist.each_circuit())
+
+    assert _declared_cell_pins(circuits, [{"cell": "leaf"}]) == {
+        "LEAF": _CellPins("LEAF", ["WL", "EXTRA"])
+    }
+    assert _declared_cell_pins(circuits, [{"cell": "LEAF"}, {"cell": "Leaf2"}]) == {
+        "LEAF": _CellPins("LEAF", ["WL", "EXTRA"]),
+        "LEAF2": _CellPins("leaf2", ["B", "A"]),
+    }
+    assert _declared_cell_pins(circuits, []) == {}
+    # Only the circuits it is given are read, whichever they are.
+    assert _declared_cell_pins(circuits[1:], [{"cell": "LEAF"}]) == {}
+
+
+def test_a_cell_both_flattens_removed_is_read_from_the_snapshots():
+    """Issue #9160: once both flattens have removed the cell from the two
+    netlists the compare saw, its declared pins come from the snapshots
+    instead, and the entry is the one the retained stub yields: spelled as
+    each side spelled it before the flatten."""
+    flattened = _pin_only_netlist(_FLATTENED)
+
+    findings = _abstract_cell_pin_findings(
+        flattened, flattened, _CELLS, pre_flatten=_SNAPSHOTS
+    )
+
+    assert [(f["net"], f["circuit"], f["details"]) for f in findings] == [
+        (
+            {"layout": None, "reference": "EXTRA"},
+            {"layout": "LEAF", "reference": "leaf"},
+            {"layout_pins": ["WL"], "reference_pins": ["WL", "EXTRA"]},
+        )
+    ]
+    assert findings[0]["category"] == CATEGORY_PIN_UNMATCHED
+    assert findings == _findings({"LEAF": ("WL",)}, {"leaf": ("WL", "EXTRA")})
+    # Without the snapshots the flattened-away cell is not checked, as before.
+    assert _abstract_cell_pin_findings(flattened, flattened, _CELLS) == []
+
+
+@pytest.mark.parametrize(
+    ("layout", "reference", "cells", "pre_flatten"),
+    [
+        ({"PROBE": (), "LEAF": ("WL",)}, _FLATTENED, _CELLS, _SNAPSHOTS),
+        (_FLATTENED, {"PROBE": (), "LEAF": ("WL",)}, _CELLS, _SNAPSHOTS),
+        (_FLATTENED, _FLATTENED, _CELLS, (_SNAPSHOTS[0], {})),
+        (_FLATTENED, _FLATTENED, _CELLS, ({}, _SNAPSHOTS[1])),
+        (_FLATTENED, _FLATTENED, [], _SNAPSHOTS),
+    ],
+    ids=[
+        "layout-still-holds-it",
+        "reference-still-holds-it",
+        "layout-never-declared-it",
+        "reference-never-declared-it",
+        "nothing-abstracted",
+    ],
+)
+def test_the_snapshots_stand_in_for_the_flatten_only(
+    layout, reference, cells, pre_flatten
+):
+    """A cell the compare still holds on a side is left to the comparer,
+    which reports the hierarchy difference itself. So is one either snapshot
+    lacks -- that side never declared it -- and a request that abstracted
+    nothing, whatever the snapshots hold."""
+    findings = _abstract_cell_pin_findings(
+        _pin_only_netlist(layout),
+        _pin_only_netlist(reference),
+        cells,
+        pre_flatten=pre_flatten,
+    )
+
+    assert findings == []
+
+
+_BOTH_FLAT = {"flatten_layout": True, "flatten_reference": True}
+_EXTRA = ("WL EXTRA", "BUS BUS LEAF")
+
+
+def _array_request(tmp_path, leaf_pins, nodes, options, abstract_cells=("LEAF",)):
+    """The request document for #9149's four-leaf array: `LEAF` abstracted
+    unless `abstract_cells` is empty, against a reference whose stub
+    declares ``leaf_pins`` and whose four instances each bind ``nodes`` to
+    it -- none at all when ``nodes`` is ``None``."""
+    gds = tmp_path / "array.gds"
+    _write_array(gds, "abut")
+    reference = tmp_path / "reference.spice"
+    reference.write_text(
+        f".subckt LEAF {leaf_pins}\n.ends LEAF\n.subckt PROBE BUS\n"
+        + "".join(f"X{index} {nodes}\n" for index in range(4) if nodes)
+        + ".ends PROBE\n"
+    )
+    layout = {
+        "file": str(gds),
+        "deck": "gf180mcu",
+        "top": "PROBE",
+        "top_cell_pins": True,
+    }
+    if abstract_cells:
+        layout["abstract_cells"] = list(abstract_cells)
+    return {
+        "layout": layout,
+        "reference": {"netlist": str(reference), "top": "PROBE", "form": "subckt-call"},
+        "options": options,
+    }
+
+
+def _array_lvs(tmp_path, leaf_pins, nodes, options, **abstract_cells):
+    request = _array_request(tmp_path, leaf_pins, nodes, options, **abstract_cells)
+    return run_lvs(json.dumps(request))
+
+
+def _pin_errors(report):
+    """The `pin.*` errors alone: the deck's unused-device-class warnings and
+    any other non-pin finding may coexist with them."""
+    return [
+        m
+        for m in report["mismatches"]
+        if m["category"].startswith("pin.") and m["severity"] == "error"
+    ]
+
+
+def test_both_flat_still_reports_the_stub_pin_the_layout_cell_lacks(tmp_path):
+    """Issue #9160: `flatten_layout` and `flatten_reference` both on remove
+    the stub from the two netlists the compare sees, so that compare is
+    clean. The check reads what each side declared before the flatten and
+    yields the entry the retained-stub request yields, and `status` is
+    `mismatch` however the compare went."""
+    retained = _array_lvs(tmp_path, *_EXTRA, {"flatten_reference": ["LEAF"]})
+    (entry,) = _pin_errors(retained)
+
+    report = _array_lvs(tmp_path, *_EXTRA, _BOTH_FLAT)
+
+    assert report["status"] == "mismatch"
+    assert _pin_errors(report) == [entry]
+    assert entry["category"] == "pin.unmatched"
+    assert entry["net"] == {"layout": None, "reference": "EXTRA"}
+    assert entry["circuit"] == {"layout": "LEAF", "reference": "LEAF"}
+    assert report["category_error_counts"] == {"pin.unmatched": 1}
+    assert report["error_count"] == 1
+    assert report["category_counts"]["topology.flattened"] == 2
+
+
+@pytest.mark.parametrize(
+    ("leaf_pins", "nodes"),
+    [("WL", "BUS LEAF"), ("", "LEAF")],
+    ids=["pins-agree", "layout-cell-declares-more"],
+)
+def test_both_flat_with_no_missing_stub_pin_still_matches(tmp_path, leaf_pins, nodes):
+    """No false positive: a stub whose pins the layout cell also declares
+    stays a clean `match` under the both-flat request, and so does a stub
+    declaring fewer pins than the layout cell -- only a pin the layout lacks
+    is reported, from the snapshots as from the compared circuits."""
+    report = _array_lvs(tmp_path, leaf_pins, nodes, _BOTH_FLAT)
+
+    assert report["status"] == "match", report["mismatches"]
+    assert _pin_errors(report) == []
+    assert report["error_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "errors"),
+    [
+        ({"flatten_reference": ["LEAF"]}, {"pin.unmatched": 1}),
+        # The `pin.open` is #9194's, not this fix's: `main` without #9160
+        # reports the same pair. Flattening the layout inlines the pin-only
+        # abstracted `LEAF`, so `BUS` loses the subcircuit pins the reference
+        # (which keeps `LEAF`) still has -- an artifact of the flatten, not a
+        # cut wire; #9246 narrows that check and moves this back to topology 2.
+        (
+            {"flatten_layout": True, "flatten_reference": ["LEAF"]},
+            {"pin.open": 1, "topology": 2},
+        ),
+        ({"flatten_reference": True}, {"topology": 5}),
+    ],
+    ids=["keep-list", "layout-flat-keep-list", "reference-flat"],
+)
+def test_a_stub_the_compare_still_sees_is_left_to_the_comparer(
+    tmp_path, options, errors
+):
+    """Flattening one side alone already mismatches on hierarchy. Those
+    requests keep the findings `main` gives them: only a cell both flattens
+    removed is read from the snapshots, so a stub a keep list spares, or a
+    cell one side flattened alone, is reported by the comparer and not
+    twice."""
+    report = _array_lvs(tmp_path, *_EXTRA, options)
+
+    assert report["status"] == "mismatch"
+    assert report["category_error_counts"] == errors
+
+
+def test_a_request_that_abstracts_nothing_is_untouched(tmp_path):
+    """No abstracted cell, no snapshot: the both-flat compare reports the
+    engine's own verdict with no entry of the check's own."""
+    report = _array_lvs(tmp_path, *_EXTRA, _BOTH_FLAT, abstract_cells=())
+
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
+    assert "abstracted_cells" not in report
+
+
+@pytest.mark.parametrize(
+    ("options", "status"),
+    [({}, "mismatch"), (_BOTH_FLAT, "match")],
+    ids=["unflattened", "both-flat"],
+)
+def test_a_stub_the_compared_reference_never_instantiates_stays_unreported(
+    tmp_path, options, status
+):
+    """The check reads only what the compare saw: a circuit outside the
+    selected top's subtree is dropped before the compare, flattened or not.
+    The snapshots are scoped the same way. Here the reference's `PROBE`
+    holds no `LEAF` instance and the `LEAF` stub is an unrelated top-level
+    circuit, as a library file carries: the unflattened request mismatches
+    on the hierarchy and reports no pin error, and so does the both-flat
+    one, whose flat compare is clean, instead of reading the stub's `EXTRA`
+    pin from a snapshot the compare never saw."""
+    report = _array_lvs(tmp_path, "WL EXTRA", None, options)
+
+    assert report["status"] == status
+    assert _pin_errors(report) == []
+
+
+@pytest.mark.parametrize("normalize_stacks", [True, False], ids=["on", "off"])
+def test_the_snapshots_precede_the_flatten_in_every_mode(tmp_path, normalize_stacks):
+    """With `options.normalize_stacks` both stages leave their flatten to
+    `_stack_normalise`, which runs once both have returned; without it each
+    stage flattens itself. The snapshot precedes either call, so the finding
+    is the same. That option is refused on a planar deck and `abstract_cells`
+    on a FinFET one, so the combination cannot reach `run_lvs`: the stages
+    are driven in the order `run_lvs` drives them."""
+    request = _array_request(tmp_path, *_EXTRA, _BOTH_FLAT)
+    request_dir = str(tmp_path)
+    opts = replace(
+        _parse_lvs_run_options(
+            request, request_dir, "klayout", request["layout"], request["reference"]
+        ),
+        normalize_stacks=normalize_stacks,
+    )
+    flatten_warnings: list = []
+    layout_stage = _resolve_layout_stage(
+        request["layout"], request["reference"], request_dir, opts, False
+    )
+    ref_stage = _read_reference_stage(
+        request["reference"],
+        request["layout"],
+        request_dir,
+        opts,
+        layout_stage.layout_netlist,
+        layout_stage.layout_circuit_names,
+        flatten_warnings,
+        [],
+        [],
+        [],
+        layout_abstracted_cells=layout_stage.layout_abstracted_cells,
+    )
+    netlists = (layout_stage.layout_netlist, ref_stage.reference_netlist)
+    snapshots = (
+        layout_stage.layout_declared_cell_pins,
+        ref_stage.declared_cell_pins,
+    )
+
+    assert snapshots == (
+        {"LEAF": _CellPins("LEAF", ["WL"])},
+        {"LEAF": _CellPins("LEAF", ["WL", "EXTRA"])},
+    )
+    assert [netlist.circuit_by_name("LEAF") is None for netlist in netlists] == [
+        not normalize_stacks
+    ] * 2
+
+    _stack_normalise(netlists, request, opts, flatten_warnings)
+
+    assert [netlist.circuit_by_name("LEAF") is None for netlist in netlists] == [
+        True,
+        True,
+    ]
+    assert [
+        finding["net"]["reference"]
+        for finding in _abstract_cell_pin_findings(
+            *netlists, layout_stage.layout_abstracted_cells, pre_flatten=snapshots
+        )
+    ] == ["EXTRA"]
