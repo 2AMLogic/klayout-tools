@@ -8,10 +8,11 @@ flight at once, the rest queue) and aggregates the outcomes. Everything
 else is unchanged and reused -- each request runs through
 :func:`klayout_tools.sim.run_sim` with ``backend="batch"``, so the
 capacity-refusal backoff/jitter is :func:`klayout_tools.sim_batch.launch_job`'s
-own (``request.batch.capacity_wait_s``). The only retry here is the opt-in
-``capacity_retries`` (issue #3520): a request whose submit came back refused
-with a capacity code (and nothing else) is re-run, bounded, after a
-``capacity_wait_s``-style backoff; any other failure is never retried.
+own (``request.batch.capacity_wait_s``). The only retries here are opt-in
+and bounded, with doubling backoff -- ``capacity_retries`` (issue #3520)
+re-submits a request refused for capacity, ``retry_interrupted`` (issue #9310)
+resumes one the fleet's Spot reclaim interrupted -- and any other failure is
+never retried.
 
 While the set runs, ``<dir>/set-manifest.json`` maps every request to its
 output directory, status and (once known) job id, rewritten on each
@@ -36,15 +37,18 @@ from typing import Any
 
 from .output_lock import OutputLockError
 from .sim import SimError, run_sim
-from .sim_batch import (
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
-    BATCH_SHARDS_FILENAME,
-)
+from .sim_batch import BATCH_CONCURRENCY_CAP_CODE, BATCH_NO_CAPACITY_CODE
 from .sim_batch_observer import JobObserver, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
-from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_batch_worker_engine_build import portable_batch_report
+from .sim_set_member import (
+    announce_resume,
+    attempt_kwargs,
+    collect_partial_attach,
+    collected_fields,
+    raised_fields,
+    resume_due,
+)
 from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
     REPORT_FILENAME,
@@ -66,7 +70,8 @@ MANIFEST_FILENAME = "set-manifest.json"
 #: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
 CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
 
-#: Base backoff (seconds) between capacity retries; doubles per attempt.
+#: Base backoff (seconds) between capacity retries and between the
+#: ``retry_interrupted`` resumes (issue #9310); doubles per attempt.
 CAPACITY_RETRY_BACKOFF_S = 5.0
 
 #: Seconds between the set's checks for a stalled / interrupted member.
@@ -129,18 +134,6 @@ def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) ->
             )
 
 
-def _job_ids(report: dict[str, Any]) -> list[str]:
-    remote = (report.get("environment") or {}).get("remote") or {}
-    blocks = remote.get("fleet") if isinstance(remote.get("fleet"), list) else [remote]
-    return [b["job_id"] for b in blocks if isinstance(b, dict) and b.get("job_id")]
-
-
-def _client_interrupted(report: dict[str, Any]) -> bool:
-    env = report.get("environment") or {}
-    remote = env.get("remote") or {}
-    return bool(env.get("interrupted") or remote.get("interrupted"))
-
-
 def shard_text_lines(entry: dict[str, Any]) -> list[str]:
     """Text-mode per-shard summary lines for one request entry."""
     return [
@@ -148,15 +141,6 @@ def shard_text_lines(entry: dict[str, Any]) -> list[str]:
         f"interrupted_observations={sh['interrupted_observations']}"
         for sh in entry.get("shards") or ()
     ]
-
-
-def _entry_exit_code(status: str) -> int:
-    """The exit code a single ``klt sim`` would have returned for ``status``."""
-    if status in {"error", "not_checked", "inconclusive"}:
-        return 4
-    if status == "fail":
-        return 3
-    return 0
 
 
 def _run_one(
@@ -171,14 +155,10 @@ def _run_one(
     collect_partial: bool = False,
     tracker: _ShardTracker | None = None,
     portable_base: str | None = None,
+    retry_interrupted: int = 0,
 ) -> dict[str, Any]:
     tracker = tracker if tracker is not None else _ShardTracker()
-    shard_map = os.path.join(directory, BATCH_SHARDS_FILENAME)
-    attach_kwargs: dict[str, Any] = (
-        {"attach_job_id": shard_map, "collect_partial": True}
-        if collect_partial and os.path.isfile(shard_map)
-        else {}
-    )
+    attach_kwargs = collect_partial_attach(directory, collect_partial)
     entry: dict[str, Any] = {
         "index": index,
         "request": path,
@@ -191,6 +171,9 @@ def _run_one(
         "shards": [],
     }
     attempt = 0
+    refusals = 0
+    interrupted_retries = 0
+    resuming = False
     while True:
         attempt += 1
         if manifest:
@@ -208,19 +191,26 @@ def _run_one(
                     path,
                     artifacts_dir=directory,
                     backend="batch",
-                    **attach_kwargs,
-                    **run_kwargs,
+                    **attempt_kwargs(attach_kwargs, run_kwargs, resuming),
                 )
-            break
+            if not resume_due(report, interrupted_retries, retry_interrupted):
+                break
+            interrupted_retries += 1
+            entry["interrupted_retries"] = interrupted_retries
+            resuming = True
+            backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
+            announce_resume(path, interrupted_retries, retry_interrupted, backoff)
+            sleep(backoff)
+            continue
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
-            if code in CAPACITY_CODES and attempt <= capacity_retries:
-                sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (attempt - 1))
+            if code in CAPACITY_CODES and refusals < capacity_retries:
+                refusals += 1
+                sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (refusals - 1))
                 continue
-            entry["exit_code"] = 4 if code == COLLECTED_NETLIST_MISMATCH else 1
-            entry["error"] = {"message": str(exc), "code": code}
+            entry["exit_code"], entry["error"] = raised_fields(exc)
         except Exception as exc:  # one request must never sink its siblings
-            entry["error"] = {"message": f"{type(exc).__name__}: {exc}", "code": None}
+            entry["exit_code"], entry["error"] = raised_fields(exc)
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.update(index, status="error")
@@ -234,22 +224,15 @@ def _run_one(
         )
         json.dump(payload, handle, indent=2)
         handle.write("\n")
-    job_ids = _job_ids(report)
     entry.update(
-        status=report["status"],
-        exit_code=_entry_exit_code(report["status"]),
-        job_id=job_ids[0] if len(job_ids) == 1 else None,
-        job_ids=job_ids,
-        report=os.path.relpath(report_path, portable_base)
-        if portable_base is not None
-        else report_path,
-        shards=tracker.summary(report),
+        collected_fields(report, tracker.summary(report), report_path, portable_base)
     )
-    if _client_interrupted(report):
-        entry["interrupted"] = True
     if manifest:
         manifest.update(
-            index, status=entry["status"], job_id=entry["job_id"], job_ids=job_ids
+            index,
+            status=entry["status"],
+            job_id=entry["job_id"],
+            job_ids=entry["job_ids"],
         )
     return entry
 
@@ -292,6 +275,8 @@ def print_set_text(report: dict) -> None:
         error = entry["error"]
         if error:
             line += f"  {error['code'] or 'error'}: {error['message']}"
+        if entry.get("interrupted_retries"):
+            line += f"  interrupted_retries={entry['interrupted_retries']}"
         print("\n".join([line, *shard_text_lines(entry)]))
 
 
@@ -342,6 +327,7 @@ def run_sim_set(
     max_in_flight: int = DEFAULT_MAX_IN_FLIGHT,
     run: Callable[..., dict[str, Any]] = run_sim,
     capacity_retries: int = 0,
+    retry_interrupted: int = 0,
     sleep: Callable[[float], None] = time.sleep,
     preflight: Callable[..., Any] | None = None,
     dry_run: bool = False,
@@ -355,6 +341,15 @@ def run_sim_set(
 
     ``capacity_retries`` (default 0: off) re-submits a request refused with a
     capacity code up to that many more times, with doubling backoff.
+
+    ``retry_interrupted`` (default 0: off; issue #9310) resumes a request
+    whose units came back ``batch_job_interrupted`` -- the fleet reclaimed its
+    Spot instance and the grace was waited out -- up to that many more times
+    with doubling backoff: its own ``run`` again with ``resume=True`` and the
+    same directory, so finished units are reused and the other members are
+    untouched. The entry carries ``interrupted_retries`` when any were used.
+    Only that diagnostic triggers it, never another code or a client
+    interrupt (see :mod:`klayout_tools.sim_set_member`).
 
     ``collect_partial`` (issue #5014): a member whose directory holds a
     ``batch-shards.json`` is collected through the single-request
@@ -384,6 +379,8 @@ def run_sim_set(
         raise SimError(f"--max-in-flight must be >= 1 (got {max_in_flight!r})")
     if isinstance(capacity_retries, bool) or capacity_retries < 0:
         raise SimError(f"--capacity-retries must be >= 0 (got {capacity_retries!r})")
+    if isinstance(retry_interrupted, bool) or retry_interrupted < 0:
+        raise SimError(f"--retry-interrupted must be >= 0 (got {retry_interrupted!r})")
 
     dirs = _request_dirs(request_paths, outdir)
     protected_aggregate = aggregate_path if portable_paths else None
@@ -447,6 +444,7 @@ def run_sim_set(
             collect_partial,
             tracker,
             reference_dir if portable_paths else None,
+            retry_interrupted,
         ),
     )
 
