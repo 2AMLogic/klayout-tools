@@ -13,7 +13,8 @@ its own), the request validation, the text filter, and the connectivity each
 treatment leaves in the parsed netlist. The compare, the report's disclosure
 and digest, the CLI and ``--check``/``--rerun`` are pinned by the companion
 ``tests/test_lvs_source_cards_report.py`` (split for the per-file size
-ratchet), which imports this module's fixtures.
+ratchet), which imports this module's fixtures; the ``klayout-runset`` engine's
+staging is ``tests/test_lvs_runset_source_cards.py`` (issue #9316).
 """
 
 from __future__ import annotations
@@ -246,31 +247,31 @@ def test_one_letter_spelled_twice_with_the_same_action_is_one_entry():
 
 
 def test_source_cards_are_rejected_on_the_netgen_engine_and_gate_level_form():
-    """The opt-in filters the reference ``klt lvs`` reads for its own
+    """The opt-in filters the reference ``klt lvs`` stages before its own
     compare: it has no meaning for the netgen engine, nor for a Verilog
     reference, and saying so beats ignoring it."""
-    with pytest.raises(LvsError, match="only supported for engine 'klayout'"):
+    with pytest.raises(LvsError, match="only supported for engines 'klayout'"):
         parse_source_cards({"I": "open"}, "plain-element", "netgen")
     with pytest.raises(LvsError, match='"gate-level-verilog" reference'):
         parse_source_cards({"I": "open"}, "gate-level-verilog", "klayout")
 
 
 def test_source_cards_are_rejected_before_the_engine_runs(tmp_path):
-    """Through ``run_lvs`` the same two boundaries fire before any compare:
-    the netgen one while the request is parsed, the ``klayout-runset`` one
-    by that engine's own unsupported-field guard."""
-    request_path = _request(tmp_path, _dut_reference(""), source_cards={"I": "open"})
+    """Through ``run_lvs`` both boundaries fire before any compare: netgen at
+    request parse; ``klayout-runset`` by its request guard, which passes an
+    ``"open"`` policy on (issue #9316) and refuses a ``"short"`` first."""
+    request_path = _request(tmp_path, _dut_reference(""), source_cards={"I": "short"})
     request = json.loads(Path(request_path).read_text())
     request["engine"] = "netgen"
-    with pytest.raises(LvsError, match="only supported for engine 'klayout'"):
+    with pytest.raises(LvsError, match="only supported for engines 'klayout' and"):
         run_lvs(json.dumps(request))
 
     request["engine"] = "klayout-runset"
     request["layout"] = {"file": str(tmp_path / "dut.gds")}
-    with pytest.raises(
-        LvsError,
-        match=r"reference\.source_cards is not supported by engine 'klayout-runset'",
-    ):
+    with pytest.raises(LvsError, match=r'"short" is not supported for \'I\''):
+        run_lvs(json.dumps(request))
+    request["reference"]["source_cards"] = {"I": "open"}
+    with pytest.raises(LvsError, match="requires deck_file"):  # past the guard
         run_lvs(json.dumps(request))
 
 
