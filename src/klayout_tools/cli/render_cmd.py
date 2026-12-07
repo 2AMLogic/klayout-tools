@@ -22,6 +22,8 @@ def run(args: argparse.Namespace) -> int:
             bbox=bbox,
             labels=getattr(args, "labels", True),
             fit=getattr(args, "fit", "layout"),
+            lyp=getattr(args, "lyp", None),
+            overview_only=getattr(args, "overview_only", False),
         )
     except RenderError as exc:
         return emit_error("render", str(exc), args.format)
@@ -31,7 +33,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
-    """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729)."""
+    """Register ``--labels``, ``--no-labels``, ``--fit`` (issue #8729),
+    ``--lyp`` and ``--overview-only`` (issue #9380)."""
     # Two plain flags rather than argparse.BooleanOptionalAction, whose help
     # rendering differs across Python versions (the CLI help snapshots).
     render_parser.add_argument(
@@ -60,6 +63,29 @@ def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
             "fits KLayout's whole-layout extent, which includes every text "
             "anchor; 'geometry' fits only the shapes that are not text, "
             "padded to --width/--height's aspect ratio. Ignored with --bbox"
+        ),
+    )
+    render_parser.add_argument(
+        "--lyp",
+        default=None,
+        help=(
+            "KLayout .lyp layer-properties file whose fill/frame colors, draw "
+            "order, stipple, transparency and visibility are applied to the "
+            "render; layers it does not cover use KLayout defaults. A layer "
+            "the file hides (itself or through a hidden group) is left out of "
+            "the overview and gets no per-layer PNG, even when --layers "
+            "selects it. Not validated by argparse -- a missing or malformed "
+            "file exits 1 with a clean error and leaves earlier images alone"
+        ),
+    )
+    render_parser.add_argument(
+        "--overview-only",
+        action="store_true",
+        help=(
+            "write only the composite overview.png and skip every per-layer "
+            "PNG (default: off, unchanged); the report still lists every "
+            "layer with rendered: false, and stale per-layer PNGs from an "
+            "earlier render into the same directory are removed"
         ),
     )
 

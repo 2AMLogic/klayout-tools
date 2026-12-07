@@ -1,10 +1,12 @@
 # `klt render`
 
 Render one PNG image per non-empty layer of a GDSII or OASIS layout stream,
-built on the same layer enumeration as [`klt layers`](layers.md).
+built on the same layer enumeration as [`klt layers`](layers.md), plus an
+all-layers composite `overview.png`. `--lyp` styles the images from a KLayout
+layer-properties file and `--overview-only` writes just the composite.
 
 ```
-klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--format text|json]
+klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--lyp <file>] [--overview-only] [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -50,10 +52,24 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   non-text shapes falls back to `layout`. `--bbox` always wins over `--fit`.
   The [`klt verify` action](../guides/github-action.md) renders with
   `--no-labels --fit geometry` unless `render-labels: "true"`.
+- `--lyp` — path to a KLayout `.lyp` layer-properties file whose fill and
+  frame colors, draw order, stipple, transparency and visibility are applied
+  to the render (issue #9380). Omit to render with KLayout's default
+  auto-assigned styles (today's default, unchanged). See "Layer properties"
+  below for the visibility rules and how it combines with `--layers`. Not
+  validated by argparse: a missing, unreadable or malformed file exits `1`
+  with a clean error naming the path and leaves earlier images untouched.
+- `--overview-only` — write only the composite `overview.png` and skip every
+  per-layer PNG (issue #9380). Off by default (unchanged). The JSON report
+  still lists every layer with its shape count, each `"rendered": false,
+  "path": null`, and `rendered_count` is `0`. Stale `<layer>_<datatype>.png`
+  files from an earlier render into the same directory are removed, as usual.
 - `--format` — `text` (default, a human-readable table) or `json`.
 
 `--layers` and `--bbox` may be used independently or together, and compose
 with `--top` (each narrows what gets drawn/considered, in any combination).
+`--lyp` and `--overview-only` compose with all of them: `--overview-only`
+changes only what is written, and `--lyp` changes only how it is drawn.
 
 The command runs fully headless via KLayout's `klayout.lay.LayoutView`, which
 renders offscreen without a GUI, Qt display, or X server (no `xvfb` needed)
@@ -77,6 +93,12 @@ into the same directory removes any stale `<layer>_<datatype>.png` /
 no longer appears in the design) without touching unrelated files in that
 directory.
 
+With `--overview-only`, `overview.png` is the only image written, and `-o`
+keeps its meaning: it is still the directory the overview goes into. A
+release pipeline that switches an existing directory to `--overview-only`
+therefore does not publish the previous run's per-layer PNGs under it — they
+are removed by that same cleanup.
+
 ## Which layers get rendered
 
 Every layer `klt layers` reports is listed in the output, but only layers
@@ -84,7 +106,35 @@ with `shapes > 0` are actually rendered — an isolated render of a declared-
 but-empty layer is a blank image, which carries no information worth the
 render cost. Skipped layers report `"rendered": false, "path": null`. When
 `--layers` is given, a layer outside the requested set is skipped the same
-way, even if it has shapes.
+way, even if it has shapes. With `--lyp`, a layer the palette hides is
+skipped too (see below), and with `--overview-only` every layer is.
+
+## Layer properties (`--lyp`)
+
+`--lyp` loads a KLayout `.lyp` layer-properties file into the headless view
+with KLayout's own `LayoutView.load_layer_props()`, so the render looks like
+the layout does in the KLayout editor under that file: fill and frame colors,
+draw order (the last entry in the file is drawn on top), stipple patterns,
+`<transparent>` compositing and visibility are all honored as KLayout itself
+applies them, including inside groups. Nothing is re-implemented, so a
+palette edited and saved in the editor is the reference for what the render
+should show.
+
+- **Layers the file does not mention** keep KLayout's default
+  auto-assigned style and stay visible: a partial palette never blanks a
+  layer.
+- **`--layers` narrows the palette, never widens it.** Selecting a layer
+  keeps it eligible for display only if the palette already shows it. A
+  layer the file hides — its own `visible` flag, or a hidden group above it —
+  stays out of `overview.png` and is skipped for a per-layer PNG (reported
+  like any other skipped layer: stream shape count retained, `"rendered":
+  false, "path": null`), even when `--layers` selects it. A visible group
+  stays visible when one of its members is selected, so that member still
+  renders; a hidden member of the same group stays hidden.
+- **Errors never cost the previous render.** The palette is loaded before
+  the stale-image cleanup, so a missing, unreadable or malformed `.lyp`
+  exits `1` with a path-specific error through the usual envelope and
+  leaves whatever the directory already held in place.
 
 ## Physical extent (`--bbox`)
 
@@ -99,7 +149,10 @@ as `klt cells`' `bbox_um` — see "JSON schema" below.
 **JSON is the API.** Human-readable text output is a courtesy; the JSON schema
 below is the stable contract. Per the project's rules, **breaking (renaming,
 removing, or retyping) a field is a breaking change**. New fields may be added
-without breaking the contract, so consumers should ignore unknown fields. See
+without breaking the contract, so consumers should ignore unknown fields.
+`--lyp` and `--overview-only` (issue #9380) add none: the first changes only
+what is drawn, and the second is read from `rendered_count: 0` with every
+`rendered: false`. See
 [`docs/json-contract.md`](../json-contract.md) for the envelope shared across
 all `klt` commands (`schema_version`, error shape, exit codes).
 
@@ -161,7 +214,7 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `overview`        | string          | Path to the all-layers composite PNG (`overview.png`).             |
 | `height`          | integer         | Image height in pixels, as requested (or the default).             |
 | `layer_count`     | integer         | Number of entries in `layers` (matches `klt layers`' `layer_count`). |
-| `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`.                |
+| `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`; always `0` with `--overview-only`. |
 | `requested_layers` | array\<[int,int]\> \| null | The `--layers` selection as `[layer, datatype]` pairs, or `null` when `--layers` was omitted. |
 | `requested_bbox`  | object \| null  | The `--bbox` window as given (micrometres, `{left, bottom, right, top}`), or `null` when `--bbox` was omitted. |
 | `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given. |
@@ -179,7 +232,7 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `shapes`   | integer          | Shape count for this layer (same semantics as `klt layers`).                |
 | `annotation` | boolean        | `true` when `(layer, datatype)` falls in the reserved annotation range (same semantics as `klt layers` — see [`docs/cli/layers.md`](layers.md) → "Semantics and guarantees"). |
 | `path`     | string \| null   | Path to the rendered PNG, or `null` if this layer was not rendered.         |
-| `rendered` | boolean          | `true` if a PNG was written for this layer (`shapes > 0`).                  |
+| `rendered` | boolean          | `true` if a PNG was written for this layer: it has `shapes > 0`, is in `--layers` when given, and the `--lyp` palette does not hide it. Always `false` with `--overview-only`. |
 
 ## Text format
 

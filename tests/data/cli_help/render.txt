@@ -17,4 +17,6 @@ options:
   --labels draw text labels (the default, unchanged)
   --no-labels hide text labels so pad and cell names cannot overprint each other or spill past the die outline; display only, layer counts are unaffected
   --fit {layout,geometry} viewport when --bbox is omitted: 'layout' (default, unchanged) fits KLayout's whole-layout extent, which includes every text anchor; 'geometry' fits only the shapes that are not text, padded to --width/--height's aspect ratio. Ignored with --bbox
+  --lyp LYP KLayout .lyp layer-properties file whose fill/frame colors, draw order, stipple, transparency and visibility are applied to the render; layers it does not cover use KLayout defaults. A layer the file hides (itself or through a hidden group) is left out of the overview and gets no per-layer PNG, even when --layers selects it. Not validated by argparse -- a missing or malformed file exits 1 with a clean error and leaves earlier images alone
+  --overview-only write only the composite overview.png and skip every per-layer PNG (default: off, unchanged); the report still lists every layer with rendered: false, and stale per-layer PNGs from an earlier render into the same directory are removed
   --format {text,json} output format (default: text)
