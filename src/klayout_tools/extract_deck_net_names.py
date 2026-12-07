@@ -14,9 +14,10 @@ This module reads each net's writer token off the writer itself
 (:func:`klayout_tools.extract_netlist_write._record_writer_spellings`, never
 re-derived), inside the port-alias context the real write runs in, **before**
 the deck is opened. ``--safe-spice-names`` then renames the written deck, and
-that pass can mint a spelling nothing before it knew (an escaped port such as
-``\\!EN`` is renamed on the spot), so the tokens are put through the map the
-pass *finally* used -- :attr:`~klayout_tools.spice_safe_names.SafeSpiceRenames.nets`
+that pass can mint a spelling nothing before it knew (an unsafe port no report
+spelling holds, such as a declared pin ``--tie-declared-pins`` appends, is
+renamed on the spot), so the tokens are put through the map the pass *finally*
+used -- :attr:`~klayout_tools.spice_safe_names.SafeSpiceRenames.nets`
 -- only once the deck is written. The finished report's entries are then
 re-keyed onto those spellings: a new ``spice_name`` per entry, and ``hub_net``
 as the deck spells the hub node for a label drawn on several nets. A net with
