@@ -8,10 +8,8 @@ failed at the read: exit 1, an error envelope on stderr, no report, and no
 request option to drop the cards. ``reference.source_cards`` opts in, per
 element letter, to one stated LVS treatment (``"open"`` or ``"short"``) that
 is applied to the reference *text* before KLayout parses it, so the committed
-report binds the unmodified file. The ``klayout-runset`` engine stages the
-same filter ahead of its own reference preparation, ``"open"`` only
-(:func:`filter_source_cards`, :func:`open_source_card_disclosures`; issue
-#9316).
+report binds the unmodified file. ``klayout-runset`` stages the same filter,
+``"open"`` only (:func:`filter_source_cards`; issue #9316).
 
 Kept out of :mod:`klayout_tools.lvs`, which is size-ratcheted: this module
 imports nothing from it (``LvsError`` comes from
@@ -49,11 +47,8 @@ SOURCE_CARD_LETTERS = ("I", "V")
 #: leaves them distinct, ``short`` joins them in the circuit owning the card.
 SOURCE_CARD_ACTIONS = ("open", "short")
 
-#: The engines that accept ``request.reference.source_cards``: the curated
-#: ``klayout`` engine (both treatments) and, for ``"open"`` only, the PDK
-#: ``klayout-runset`` engine (issue #9316 -- a ``"short"`` joins nets in the
-#: netlist klt itself parses, and on that engine the runset's own reader owns
-#: the parse).
+#: Engines that accept ``reference.source_cards``: ``klayout`` (both
+#: treatments) and ``klayout-runset`` (``"open"`` only; issue #9316).
 SOURCE_CARD_ENGINES = ("klayout", "klayout-runset")
 
 #: KLayout's SPICE reader files elements written outside every ``.subckt``
@@ -97,8 +92,7 @@ def parse_source_cards(value: Any, form: str, engine: str) -> dict[str, str] | N
     policy is applied to the reference netlist ``klt lvs`` stages itself; the
     netgen engine has no equivalent hook in this scope) or beside
     ``form: "gate-level-verilog"`` (Verilog carries no SPICE source cards).
-    On ``"klayout-runset"`` only ``"open"`` is accepted: a ``"short"`` is a
-    request error too (issue #9316).
+    ``"klayout-runset"`` accepts ``"open"`` only (issue #9316).
     """
     if value is None:
         return None
@@ -162,10 +156,7 @@ def _refuse_unsupported_policy(
 def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     """Why ``engine`` refuses a ``"short"`` entry of ``policy`` (issue #9316).
 
-    The curated engine applies ``"short"`` by joining the two nets of the
-    circuit it parsed itself. On the runset engine the PDK's own reader owns
-    that parse, so klt cannot join nets inside it: the treatment is refused
-    rather than dropped.
+    The runset's own reader owns the parse, so klt cannot join nets in it.
     """
     letters = ", ".join(
         repr(key) for key in SOURCE_CARD_LETTERS if policy.get(key) == "short"
@@ -268,11 +259,9 @@ def strip_source_cards(
 
 
 class SourceCardFilter(NamedTuple):
-    """What :func:`filter_source_cards` did to one reference text (issue
-    #9316): the text with the selected cards blanked out (the same object
-    when nothing was removed), the normalised ``{letter: action}`` policy
-    (``None`` without one) and one :class:`SourceCard` per removed card, in
-    file order."""
+    """The filtered text (the same object when nothing was removed), the
+    normalised policy (``None`` without one) and the removed cards in file
+    order (issue #9316)."""
 
     text: str
     policy: dict[str, str] | None
@@ -282,15 +271,11 @@ class SourceCardFilter(NamedTuple):
 def filter_source_cards(
     text: str, reference_spec: Mapping[str, Any], path: str, engine: str
 ) -> SourceCardFilter:
-    """Resolve ``reference_spec["source_cards"]`` for ``engine`` and remove
-    the selected cards from the reference ``text`` (issue #9316).
+    """Validate ``reference_spec["source_cards"]`` for ``engine`` and blank the
+    selected cards out of ``text`` (issue #9316).
 
-    The ``klayout-runset`` engine's staging step: the policy is validated
-    here like anywhere else (a malformed one, or a ``"short"`` that engine
-    cannot apply, is a request error), and the cards leave the text exactly
-    as :func:`strip_source_cards` blanks them -- ahead of every other
-    preparation, so each record keeps the line numbers of the caller's own
-    file.
+    Runs ahead of every other preparation, so each record keeps the line
+    numbers of the caller's own file.
     """
     form = reference_spec.get("form", "plain-element")
     policy = parse_source_cards(reference_spec.get("source_cards"), form, engine)
@@ -380,8 +365,7 @@ def prepare_reference_text(
     return text, read_path, tmp_path
 
 
-#: What an ``open`` card leaves behind: its two nodes stay two nets unless
-#: something else joins them.
+#: What an ``open`` card leaves behind (disclosed outcome text).
 _OPEN_OUTCOME = "the two nets stay distinct unless something else joins them"
 
 
@@ -469,11 +453,8 @@ def apply_source_cards(
 def open_source_card_disclosures(
     records: Sequence[SourceCard],
 ) -> list[dict[str, Any]]:
-    """One :data:`CATEGORY_REFERENCE_SOURCE_CARD_APPLIED` warning per removed
-    card for the ``klayout-runset`` engine (issue #9316), which applies
-    ``"open"`` only: the cards are gone from the staged copy handed to the
-    runset, nothing joins their nodes, and the same disclosure format says
-    so. The entries never touch ``status`` or coverage.
+    """One disclosure warning per card removed for ``klayout-runset`` (issue
+    #9316; ``"open"`` only). The entries never touch ``status`` or coverage.
     """
     return [_disclosure(record, False, _OPEN_OUTCOME) for record in records]
 
