@@ -752,6 +752,7 @@ def _combine_devices_safely(
     max_attempts: int = _COMBINE_DEVICES_MAX_ATTEMPTS,
     *,
     device_classes: list[str] | None = None,
+    lineage: Any = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.combine_devices()``, retrying against independent
     netlist copies to counter its run-to-run nondeterminism, and degrading
@@ -852,14 +853,14 @@ def _combine_devices_safely(
     carries) -- any other ``RuntimeError``, on any attempt, propagates
     unchanged immediately (no retry), so an unrelated failure is never
     silently swallowed or masked as this issue's shape.
+
+    ``lineage`` (issue #9208), when given, records the accepted attempt's fold
+    (``lvs_combine_lineage``) before ``assign()`` drops KLayout's record of it.
     """
 
-    # Issue #2374: captured before attempt 0 mutates `netlist` in place, so
-    # every *retry* below copies from the pristine pre-combine state rather
-    # than from a partially-merged one. Skipped entirely when there is no
-    # retry budget to spend (`max_attempts == 1`), which keeps the
-    # single-attempt path allocation-for-allocation identical to the
-    # pre-#1185 behaviour.
+    # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
+    # below copies the pristine pre-combine state; skipped when there is no
+    # retry budget to spend (`max_attempts == 1`).
     pre_combine_signatures = _device_class_net_signatures(netlist)
     # Issue #3019: classes with devices on the same nets must not be copies of
     # each other's identity -- rebuild all but one (before the snapshot, so the
@@ -869,14 +870,9 @@ def _combine_devices_safely(
     last_error = ""
     cross_class_fold = False
     for attempt in range(max_attempts):
-        # Attempt 0 runs directly against `netlist` -- the ordering KLayout
-        # produces for a netlist walked in the order it was built, which is
-        # the one that combines correctly (issue #2374). Only the retries,
-        # reached solely after attempt 0 raised, resample against independent
-        # copies of the pristine snapshot (issue #1185's mitigation).
-        # `snapshot` is never `None` here: `attempt > 0` implies
-        # `max_attempts > 1`, which is exactly the condition it was taken
-        # under.
+        # Attempt 0 runs directly against `netlist`, the ordering that combines
+        # correctly (issue #2374); only the retries resample copies of the
+        # pristine snapshot (issue #1185), which exists whenever `attempt > 0`.
         candidate = netlist if attempt == 0 or snapshot is None else snapshot.dup()
         if candidate is not netlist:
             # A `Netlist.dup()` clone carries copied (uninitialised) class
@@ -886,6 +882,8 @@ def _combine_devices_safely(
             )
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
+        if lineage is not None:
+            lineage.before(candidate, device_classes)
         try:
             candidate.combine_devices()
         except RuntimeError as exc:
@@ -910,6 +908,8 @@ def _combine_devices_safely(
             )
             cross_class_fold = True
             continue
+        if lineage is not None:
+            lineage.after(side, candidate)
         if candidate is not netlist:
             netlist.assign(candidate)
         return None
