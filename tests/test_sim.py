@@ -8585,10 +8585,8 @@ class _FakeRemoteLauncher:
             "provider": "aws",
             "region": self.kwargs["region"],
             "instance_type": "c7i.xlarge",
-            "instance_id": "i-fake123",
             "spot": True,
             "estimated_hourly_cost_usd": 0.1785,
-            "ami_id": "ami-fake",
             "pdk_snapshot": "sky130A-2026.06.01",
             "spin_up_s": 1.2,
         }
@@ -8738,10 +8736,10 @@ def test_run_sim_remote_backend_populates_environment_remote_block(
     assert remote_env["provider"] == "aws"
     assert remote_env["region"] == "us-east-1"
     assert remote_env["instance_type"] == "c7i.xlarge"
-    assert remote_env["instance_id"] == "i-fake123"
     assert remote_env["spot"] is True
-    assert remote_env["ami_id"] == "ami-fake"
     assert remote_env["pdk_snapshot"] == "sky130A-2026.06.01"
+    # The provisioned instance's identity never reaches the report (#9187).
+    assert {"instance_id", "ami_id"}.isdisjoint(remote_env)
     assert isinstance(remote_env["estimated_hourly_cost_usd"], float)
     assert isinstance(remote_env["spin_up_s"], float)
     # engine_version comes from the remote report, not the local process.
@@ -9208,7 +9206,8 @@ def test_run_sim_remote_fleet_shards_dispatch_and_merge_in_unit_order(
     )
     assert len(remote_report["environment"]["remote"]["fleet"]) == 2
     for member in remote_report["environment"]["remote"]["fleet"]:
-        assert member["instance_id"] == "i-fake123"
+        assert member["region"] == "us-east-1"
+        assert "instance_id" not in member
         assert member["attempts"] == 1
 
 
@@ -10697,7 +10696,9 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
         assert report["corner_count"] == 5
         assert report["passed"] == 5
 
-    # Additive `environment.remote`, present only for the remote run.
+    # Additive `environment.remote`, present only for the remote run. The
+    # committed record predates #9187 and stays as written (append-only): a
+    # fresh run reports no `instance_id`/`ami_id`.
     assert "remote" not in local["environment"]
     remote_env = remote["environment"]["remote"]
     for field in (
@@ -12680,9 +12681,10 @@ def test_remote_backend_stages_model_inputs_and_keeps_image_selection(
 
     report = sim.run_sim(str(request_path))
 
-    # The AMI is still chosen from models.pdk.
+    # The AMI is still chosen from models.pdk; which one is no longer
+    # reported (#9187).
     assert _FakeRemoteLauncher.last_instance.kwargs["pdk"] == "sky130A"
-    assert report["environment"]["remote"]["ami_id"] == "ami-fake"
+    assert "ami_id" not in report["environment"]["remote"]
     by_name = {item.remote_name: item for item in state["job"].inputs}
     assert {
         "netlist.cir",
@@ -14616,23 +14618,20 @@ def _worker_block(capture, path=None):
 
 def test_apply_engine_host_local_run_is_otherwise_unchanged():
     env = {"ngspice_binary": "/usr/bin/ngspice"}
-    sim.apply_engine_host(
-        env, backend="local", client_ngspice_binary="/usr/bin/ngspice"
-    )
+    sim.apply_engine_host(env, backend="local")
     assert env == {"ngspice_binary": "/usr/bin/ngspice", "engine_host": "local"}
 
 
 def test_apply_engine_host_batch_swaps_in_the_worker_path():
+    """The submitter's binary path is dropped, never kept (#9187)."""
     env = {
         "ngspice_binary": "/home/me/.local/bin/ngspice",
         "remote": _worker_block("ok", "/usr/bin/ngspice"),
     }
-    sim.apply_engine_host(
-        env, backend="batch", client_ngspice_binary="/home/me/.local/bin/ngspice"
-    )
+    sim.apply_engine_host(env, backend="batch")
     assert env["engine_host"] == "worker"
     assert env["ngspice_binary"] == "/usr/bin/ngspice"
-    assert env["client_ngspice_binary"] == "/home/me/.local/bin/ngspice"
+    assert "client_ngspice_binary" not in env
 
 
 @pytest.mark.parametrize(
@@ -14640,12 +14639,10 @@ def test_apply_engine_host_batch_swaps_in_the_worker_path():
 )
 def test_apply_engine_host_without_worker_capture_is_null(remote):
     env = {"ngspice_binary": "/home/me/ngspice", "remote": remote}
-    sim.apply_engine_host(
-        env, backend="remote", client_ngspice_binary="/home/me/ngspice"
-    )
+    sim.apply_engine_host(env, backend="remote")
     assert env["engine_host"] == "worker"
     assert env["ngspice_binary"] is None
-    assert env["client_ngspice_binary"] == "/home/me/ngspice"
+    assert "client_ngspice_binary" not in env
 
 
 def test_apply_engine_host_sharded_fleet_agreement_and_disagreement():
@@ -14654,14 +14651,15 @@ def test_apply_engine_host_sharded_fleet_agreement_and_disagreement():
     partial = {"fleet": [_worker_block("ok", "/a"), _worker_block("absent")]}
     for remote, expected in ((same, "/a"), (mixed, None), (partial, None)):
         env = {"remote": remote}
-        sim.apply_engine_host(env, backend="batch", client_ngspice_binary="/c")
+        sim.apply_engine_host(env, backend="batch")
         assert env["ngspice_binary"] == expected
 
 
-def test_apply_engine_host_xyce_stays_null_and_client_null():
+def test_apply_engine_host_xyce_stays_null_and_records_no_client_path():
     env = {"ngspice_binary": None, "remote": _worker_block("absent")}
-    sim.apply_engine_host(env, backend="batch", client_ngspice_binary=None)
-    assert env["ngspice_binary"] is None and env["client_ngspice_binary"] is None
+    sim.apply_engine_host(env, backend="batch")
+    assert env["ngspice_binary"] is None
+    assert "client_ngspice_binary" not in env
 
 
 def test_pex_side_environment_carries_engine_host():

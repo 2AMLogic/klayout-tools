@@ -1084,6 +1084,18 @@ embeds the fleet's AWS account number and reports are committed as evidence.
 `job_id` and `region` remain; see [`docs/cli/sim.md`](cli/sim.md) "Reports omit
 the bucket".
 
+**No cloud instance identity or submitter-side path in `klt sim` records
+(issue #9187).** `environment.remote` (and each `fleet[]` member) carries no
+`instance_id`, `availability_zone` or `ami_id`, on the `remote` backend and on
+every batch verb that builds the block through `batch_environment`. The
+`--job-status` payload's `instance` block forwards those three no longer, the
+`--dry-run` response's `published_runner.images[]` omits `ami_id`, and an
+off-host `klt sim` report no longer writes `environment.client_ngspice_binary`.
+`job_id`, `region` and every provenance digest remain, and the pre-launch
+runner-version messages name an image by PDK, region and runner version.
+Records committed before the change are left as written; see
+[`docs/cli/sim.md`](cli/sim.md), "Which machine ran it".
+
 `klt erc` (issue #1968) is a partial exception on `pdk`: its `--pdk` selects
 a built-in antenna-ratio limit table baked into `erc.py` itself (see
 [`docs/cli/erc.md`](cli/erc.md)'s "Sky130 antenna-ratio limits"), not an
