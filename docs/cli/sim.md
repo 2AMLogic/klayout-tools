@@ -3120,6 +3120,16 @@ report a pass. Policy: **reject before simulating**.
   shards already in flight finish and the client skips the remaining submissions
   for that run. Each held-back deck reports the mismatch and names the refused
   shard, and the shard map marks the held-back shards as `failed`.
+- In a synchronous corner or Monte Carlo run, a confirmed
+  `batch_runner_version_mismatch` from a job launched by this invocation
+  stops queued submissions, launches, and capacity retries. Jobs already in
+  flight finish and their results are collected. Each held-back unit counts
+  toward `unrun_units` and reports `lost_shard` with the mismatch
+  `runner_code`, the refused shard's job ID, and its remedy. The shard map
+  preserves each job's last state, including `pending` for planned uploads
+  and `submitted` for jobs awaiting launch.
+  After correcting the version mismatch, use `--resume` with the same output
+  directory to retry outstanding units and reuse completed results.
 - When the preflight actually refused the job (exit `87`) and the post-run
   identity is a `mismatch`, the report's top-level `diagnostics[]` also
   carries exactly one `batch_runner_version_mismatch` entry (severity

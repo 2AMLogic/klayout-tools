@@ -18,6 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from .sim_batch_contract import BatchClientInterrupted
+from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:
@@ -51,6 +52,13 @@ def retry_capacity_refused(
     )
     attempt = 0
     while attempt < retries and fleet.capacity_refused and not fleet.abort.is_set():
+        message = fleet.version_refusal.message
+        if message is not None:
+            for index in fleet.capacity_refused:
+                corners[offsets[index] : offsets[index + 1]] = held_back_corners(
+                    shards[index], measurements_spec, message
+                )
+            break
         attempt += 1
         try:
             fleet.abortable_sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (attempt - 1))

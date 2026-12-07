@@ -145,13 +145,19 @@ from .sim_batch_reattach import (
     _capped_config,
     _check_interrupted_grace,
     _interrupted_state_hook,
+    _launch_attached_if_unlaunched,
     _resume_attach_config,
     _resume_or_submit_one_job,
     _try_reattach_shard,
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
-from .sim_batch_runner_version import _enforce_published_runner_version
+from .sim_batch_runner_version import (
+    FleetVersionRefusal,
+    ShardHeldBack,
+    _enforce_published_runner_version,
+    held_back_corners,
+)
 from .sim_batch_transport import (
     _RETRYABLE_LAUNCH_CODES,
     LAUNCH_LIMIT_EXHAUSTED,
@@ -2760,35 +2766,6 @@ def _poll_status_interruptibly(
         _signal_handlers_restore(prev_handlers)
 
 
-def _launch_attached_if_unlaunched(
-    config: BatchConfig,
-    job_id: str,
-    *,
-    runner: remote_transport.CommandRunner | None,
-    now: Callable[[], str],
-    notify: Callable[[str], None],
-    launch_kwargs: dict[str, Any] | None = None,
-) -> str | None:
-    """Launch a re-attached job the shard map says was never launched (issue
-    #3896), but only while the fleet has published no ``status.json`` -- one
-    that exists means a launch already happened, and a second would
-    double-bill. Returns the launch timestamp, or ``None`` when no launch was
-    needed."""
-    run = runner if runner is not None else _run_subprocess
-    if _read_status(config, job_id, run) is not None:
-        notify("launched")
-        return None
-    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
-    launched_at = now()
-    notify("launched")
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} had been submitted but never "
-        "launched; launched it\n"
-    )
-    sys.stderr.flush()
-    return launched_at
-
-
 def _run_batch_job(
     *,
     config: BatchConfig,
@@ -2814,6 +2791,7 @@ def _run_batch_job(
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
     on_state: Callable[[str], None] | None = None,
+    admit_dispatch: Callable[[], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2861,6 +2839,7 @@ def _run_batch_job(
                 runner=runner,
                 now=now,
                 notify=notify,
+                admit_dispatch=admit_dispatch,
                 launch_kwargs=launch_kwargs,
             )
         return _poll_and_collect(
@@ -2899,9 +2878,13 @@ def _run_batch_job(
         "client_collected_at": None,
     }
     expected = sim_batch_receipt.submitted_digests(spec)
+    if admit_dispatch is not None:
+        admit_dispatch()
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
+    if admit_dispatch is not None:
+        admit_dispatch()
     launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
     timestamps["client_launched_at"] = now()
     notify("launched")
@@ -3397,6 +3380,7 @@ class _BatchFleetRun:
         self.captured_netlist = captured_netlist
         self.started = time.monotonic()
         self.abort = threading.Event()
+        self.version_refusal = FleetVersionRefusal()
         self.budget_spent = threading.Event()
         #: Shards whose last attempt was refused for fleet capacity
         #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
@@ -3492,6 +3476,7 @@ class _BatchFleetRun:
                 on_state=_interrupted_state_hook(self.manifest, index),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
+                admit_dispatch=self.version_refusal.admit,
                 captured_netlist=None if attach else self.captured_netlist,
             )
             return _require_shard_environment(result)
@@ -3543,8 +3528,17 @@ class _BatchFleetRun:
         try:
             with sim_batch_observer.observe_batch_jobs(self.job_observer):
                 result = body(shard_points, index)
+            if not self.attach_only:
+                self.version_refusal.observe(index, result)
             self.capacity_refused.discard(index)
             return result
+        except ShardHeldBack as exc:
+            self.capacity_refused.discard(index)
+            return (
+                held_back_corners(shard_points, self.measurements_spec, str(exc)),
+                None,
+                None,
+            )
         except BatchError as exc:
             # The lost-shard diagnostic carries the refusal code.
             if exc.code in _RETRYABLE_LAUNCH_CODES:
@@ -3595,6 +3589,8 @@ class _BatchFleetRun:
                 _mark_collected(manifest, index, result)
                 return _mark_resumed(result, True)
             job_id = None
+        # Preserve the mapped job when a resume fallback is held back.
+        self.version_refusal.admit()
         if job_id is None:
             job_id = new_job_id()
             if manifest is not None:
