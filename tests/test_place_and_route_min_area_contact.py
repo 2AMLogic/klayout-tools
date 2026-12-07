@@ -249,6 +249,29 @@ def test_candidate_hugs_the_longest_run_and_never_spans_a_recess():
     )
 
 
+def test_candidate_joins_edges_that_meet_into_one_run():
+    """A boundary vertex in the middle of a side splits it into two edges
+    that meet end to end. Each half is `100` dbu against `met1.width.1`'s
+    `140`, the joined run is `200`: the patch exists only if edges that meet
+    are read as one run, and it spans the whole side. KLayout drops such a
+    collinear vertex from a polygon unless it is built `raw`, so the split
+    is made explicit."""
+    points = ((0, 0), (300, 0), (300, 100), (300, 200), (0, 200))
+    polygon = kdb.Polygon([kdb.Point(*point) for point in points], True)
+    assert sum(1 for edge in polygon.each_edge() if edge.x1 == edge.x2 == 300) == 2
+
+    patch = _candidate_patch(
+        kdb,
+        polygon=polygon,
+        direction=(1, 0),
+        shortfall_dbu2=_MIN_AREA_DBU2 - 60_000,
+        min_width_dbu=_MIN_WIDTH_DBU,
+    )
+
+    assert patch == kdb.Box(300, 0, 440, 200)
+    assert (kdb.Region(polygon) + kdb.Region(patch)).merged().count() == 1
+
+
 def test_candidate_ignores_a_corner_only_touch_of_the_side():
     """The top edge slopes by one dbu over its length, so the polygon touches
     the top of its bounding box in the single corner `(900, 90)`. The
