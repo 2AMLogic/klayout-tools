@@ -242,10 +242,19 @@ def quote_includes_for_read(
 
     Moved here from :mod:`klayout_tools.lvs` (size-ratcheted) unchanged:
     :func:`prepare_reference_text` runs it after the source-card removal.
+
+    A ``"subckt-call"`` reference's quoted *relative* `.include`/`.inc` paths
+    are absolutized too (issue #9313): its converter consumes ``text`` and the
+    converted netlist is read from a scratch file in the temp directory, from
+    which KLayout would resolve them against the wrong directory.
     """
     if form == "gate-level-verilog":
         return text, path, None
-    quoted = quote_spice_includes(text, os.path.dirname(os.path.abspath(path)))
+    quoted = quote_spice_includes(
+        text,
+        os.path.dirname(os.path.abspath(path)),
+        resolve_quoted=form == "subckt-call",
+    )
     if quoted is text:
         return text, path, None
     if form == "subckt-call":

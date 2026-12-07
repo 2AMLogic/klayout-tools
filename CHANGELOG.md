@@ -14,6 +14,20 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt lvs` resolves a quoted relative `.include` of a `subckt-call`
+  reference against the reference file's directory** (#9313, 2026-12-07): the
+  #4605 quoting pass made only *unquoted* include paths absolute, and a
+  `reference.form: "subckt-call"` reference is converted and read back from a
+  scratch file in the temp directory, so a quoted target such as `.include
+  "../../pdk/devices.spice"` reached KLayout relative to that scratch file and
+  the read failed with `could not parse reference netlist '<ref>': Unable to
+  open file: /tmp//pdk/devices.spice (errno=2)`. For that form only, a single-
+  or double-quoted relative `.include`/`.inc` target is now joined to the
+  original reference directory and re-quoted with its own quote character. An
+  absolute target, a `~`-relative one (the reader expands the home directory
+  itself) and every other reference form are unchanged, and the reference file
+  on disk is never modified. No JSON field changes.
+
 - **`klt place-and-route` pitches gf180mcu tapcells at 15 µm by default — a
   behaviour change to placement output** (issue #9238, 2026-12-07;
   `schema_version` unchanged — no field shape changes,

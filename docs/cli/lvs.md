@@ -1705,7 +1705,12 @@ convenience (issue #4605): an *unquoted* path is rewritten to a single-quoted
 absolute path before reading (a relative path resolves against the reference
 file's directory), because KLayout's SPICE reader would otherwise truncate it
 at a `-`. Already-quoted paths are untouched and the file on disk is never
-modified. With a deck, the KLayout engine follows nested `.include` and
+modified. Under `reference.form: "subckt-call"` a quoted *relative* path is
+resolved against the reference file's directory too and keeps its quotes
+(issue #9313): that reference is converted and read back from a scratch file,
+from which KLayout would otherwise resolve it against the temp directory. An
+absolute or `~`-relative quoted path is left as written. With a deck, the
+KLayout engine follows nested `.include` and
 `.inc` directives in both the layout and reference netlists when resolving
 drawn-resistor and MoM-capacitor X cards. A matching `.SUBCKT` definition
 takes precedence over device recovery. An X card with no matching definition
