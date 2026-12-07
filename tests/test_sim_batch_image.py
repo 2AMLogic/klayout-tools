@@ -85,7 +85,6 @@ def test_batch_preflight_uses_one_resolved_pointer(tmp_path, monkeypatch, pointe
         {
             "pdk": "gf180mcu",
             "region": "us-east-1",
-            "ami_id": pointer["ami_id"],
             "klt_version": "0.9.2",
             "klt_ref": None,
             "pdk_variants": pointer["pdk"]["variants"].split(),
@@ -101,7 +100,9 @@ def test_fallback_version_refuses_under_enforce(tmp_path, monkeypatch, pointer):
     with pytest.raises(SimError) as error:
         _preflight(tmp_path, monkeypatch, json.dumps(pointer))
     assert error.value.code == "batch_runner_version_mismatch"
-    assert pointer["ami_id"] in str(error.value)
+    # The refused image is named by PDK, region and runner version (#9187).
+    assert "pdk gf180mcu, region us-east-1 running klt 0.5.0" in str(error.value)
+    assert pointer["ami_id"] not in str(error.value)
 
 
 def test_unpinned_pdk_and_pre_pin_images(tmp_path, monkeypatch, pointer):

@@ -188,16 +188,16 @@ def _enforce_published_engine_version_pin(
         unmet.append(image)
     required = ".".join(str(part) for part in pin)
     published = "; ".join(
-        f"{image['ami_id']} (pdk {image['pdk']}, region {image['region']}) "
-        f"runs ngspice {image['ngspice_version']}"
+        f"pdk {image['pdk']}, region {image['region']} running "
+        f"ngspice {image['ngspice_version']}"
         for image in unmet
     )
     raise SimError(
         f"backend 'batch' refused before submission: pinned simulator "
         f"unavailable: request requires ngspice {required}; the AMI "
-        f"manifest publishes {published} -- the request was not submitted "
-        "and no instance was launched (rebuild the runner image with the "
-        "pinned ngspice or drop the pin; the manifest is publication "
+        f"manifest publishes runner images for {published} -- the request was "
+        "not submitted and no instance was launched (rebuild the runner image "
+        "with the pinned ngspice or drop the pin; the manifest is publication "
         "metadata, so the post-run report comparison stays as the backstop; "
         "see docs/cli/sim.md)",
         code=sim.ENGINE_VERSION_UNMET_CODE,
