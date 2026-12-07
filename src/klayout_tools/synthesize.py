@@ -1055,6 +1055,10 @@ def run_synthesize(
     output_dir = _create_run_directory(
         request_dir, request, ignore_outputs_dir=_scratch_run_dir
     )
+    # Issue #9245: refused here, before any engine probe or synthesis pass runs.
+    latch_map_report, latch_techmap_path = _prepare_latch_map(
+        latch_map_request, liberty_path, output_dir, hdl_toplevel
+    )
 
     # Issue #4198: opt-in sv2v pre-conversion. Converted once; every pass
     # that reads sources below gets the converted path, while the provenance
@@ -1122,10 +1126,6 @@ def run_synthesize(
         dont_use_globs=dont_use_globs,
         tie_cells=_TIE_CELLS.get(cell_library),
         constr_inputs=constr_inputs,
-    )
-
-    latch_map_report, latch_techmap_path = _prepare_latch_map(
-        latch_map_request, liberty_path, output_dir, hdl_toplevel
     )
 
     arithmetic = None
@@ -3492,10 +3492,9 @@ def _validate_latch_map_against_liberty(
     latch_map: dict[str, dict[str, str]], liberty_path: str
 ) -> dict[str, Any]:
     """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
-    does not define (issue #4458) or a latch of the wrong polarity (issue
-    #9215) -- and return the response's ``latch_map`` block. When the cell list
-    cannot be established both checks are skipped (``validated: false``), the
-    same posture as :func:`_validate_dont_use_against_liberty`."""
+    does not define (#4458), a wrong-polarity latch (#9215), or a pin the cell
+    lacks or uses in another role (#9245) -- and return the response's ``latch_map``
+    block; with no cell list every check is skipped (``validated: false``)."""
     cell_names = _liberty_cell_names(liberty_path)
     if cell_names is not None:
         problem = latch_map_liberty_error(latch_map, liberty_path)
