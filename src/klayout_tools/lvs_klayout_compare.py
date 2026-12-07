@@ -187,6 +187,7 @@ def _run_klayout_compare(
     layout_deck_name: str | None,
     layout_deck: ExtractionDeck | None,
     reference_deck_name: str | None,
+    combine_lineage: Any = None,
 ) -> _CompareResult:
     """Apply the request hooks, compare the circuits and classify mismatches."""
     from . import lvs
@@ -302,9 +303,7 @@ def _run_klayout_compare(
         compare_timeout_s=opts.compare_timeout_s,
     )
 
-    # `logger` is already bound to the comparer by `_setup_comparer` above,
-    # so the 2-arg overload is used here (not the 3-arg one, which would
-    # pass a second, redundant logger reference).
+    # 2-arg overload: `logger` is already bound to the comparer by `_setup_comparer`.
     compare_context = lvs._compare_context(layout_circuit, reference_circuit)
     compare_result, compare_timeout = compare_budget.guarded_compare(
         comparer, layout_netlist, reference_netlist, compare_context
@@ -409,6 +408,7 @@ def _run_klayout_compare(
         constant_bindings=constant_bindings,
         derived_pairs=None if derived is None else derived.pairs,
         excluded_parameters=excluded_parameters,
+        combine_lineage=combine_lineage,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.

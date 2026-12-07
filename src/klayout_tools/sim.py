@@ -340,7 +340,6 @@ from .sim_monte_carlo_rollup import (
     _mc_window_scope_echo,
     _validate_mc_window_scope,
 )
-from .sim_monte_carlo_rollup import _monte_carlo_rollup as _monte_carlo_rollup
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
