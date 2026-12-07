@@ -16,6 +16,7 @@ from .lvs_flatten import root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_pin_interface import _CellPins, _declared_cell_pins
+from .lvs_source_cards import SourceCard, apply_source_cards
 from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
 
@@ -39,6 +40,7 @@ class _ReferenceStage(NamedTuple):
     reference_netlist: Any
     reference_known_limit_counts: dict[str, int]
     declared_cell_pins: dict[str, _CellPins]
+    reference_source_card_findings: list[dict[str, Any]]
 
 
 def _flatten_reference(
@@ -145,6 +147,9 @@ def _read_reference_stage(
     # all), and left `None` everywhere else -- which keeps every other
     # form's `net_correspondence[]` byte-identical to before.
     supply_universe: _lvs._SupplyPinUniverse | None = None
+    # Issue #9183: every card `reference.source_cards` removed from the
+    # reference text, filled by the read below.
+    reference_source_card_records: list[SourceCard] = []
     reference_netlist = _lvs.read_reference_netlist(
         reference_netlist_path,
         form=reference_form,
@@ -167,6 +172,16 @@ def _read_reference_stage(
         finfet=opts.finfet_layout,
         finfet_top=reference_spec.get("top"),
         mos_flavour_classes=opts.compare_mos_flavour,
+        source_cards=opts.source_cards,
+        source_card_records=reference_source_card_records,
+    )
+    # Issue #9183: a removed card's `"short"` treatment joins its two nets in
+    # the circuit that owns it -- right after the read, before anything below
+    # reads the reference topology (the dimension scan, the X-card guard,
+    # combine, flatten, the power-only prune, the comparer). An `"open"`
+    # changes nothing. One warning per removed card, never a `status` change.
+    reference_source_card_findings = apply_source_cards(
+        reference_source_card_records, reference_netlist
     )
     dimensions = _implausible_dimensions(
         reference_netlist,
@@ -383,6 +398,7 @@ def _read_reference_stage(
         reference_netlist=reference_netlist,
         reference_known_limit_counts=reference_known_limit_counts,
         declared_cell_pins=reference_declared_cell_pins,
+        reference_source_card_findings=reference_source_card_findings,
     )
 
 

@@ -35,6 +35,7 @@ from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
+from .lvs_source_cards import parse_source_cards
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
 
@@ -83,6 +84,7 @@ class _LvsRunOptions:
     netgen_setup_echo: Any
     layout_short_nets: Any
     layout_conversion_echo: Any
+    source_cards: dict[str, str] | None
 
 
 def _parse_flatten_reference(
@@ -276,6 +278,14 @@ def _parse_lvs_run_options(
     # request error for every engine, with the netgen rejection inside the
     # parser.
     layout_short_nets = parse_layout_short_nets(request.get("hints") or {}, engine)
+    # Issue #9183: `reference.source_cards` -- resolved here, before any
+    # layout extraction starts, so a malformed policy is a clean request error
+    # within seconds; `_read_reference_stage` applies it to the reference text.
+    source_cards = parse_source_cards(
+        reference_spec.get("source_cards"),
+        reference_spec.get("form", "plain-element"),
+        engine,
+    )
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
@@ -313,4 +323,5 @@ def _parse_lvs_run_options(
         netgen_setup_echo=netgen_setup_echo,
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
+        source_cards=source_cards,
     )
