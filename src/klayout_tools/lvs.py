@@ -318,7 +318,12 @@ from .lvs_pin_anchors import (
     _retry_with_neutral_family_names,  # noqa: F401
     _TopLevelPinAnchor,  # noqa: F401
 )
-from .lvs_pin_interface import _abstract_cell_pin_findings, _strict_pin_count_check
+from .lvs_pin_interface import (
+    _abstract_cell_pin_findings,
+    _declared_pin_short_mismatches,
+    _open_top_level_pin_findings,
+    _strict_pin_count_check,
+)
 from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
     _layout_pin_options_replay,
     _parse_layout_rename_declared_pins,
@@ -694,6 +699,7 @@ def _aggregate_lvs_findings(
     supply_findings: Any,
     unresolved_subckt_call_findings: Any,
     abstract_cell_pin_findings: Any,
+    open_pin_findings: Any,
 ) -> tuple[Any, ...]:
     """Strict-pin check, warning aggregation and status downgrade (issue #5161).
 
@@ -929,6 +935,14 @@ def _aggregate_lvs_findings(
     # pin), so it is appended here and applied to `status` below, after the
     # combine downgrade: combining devices cannot change a stub's pins.
     mismatches.extend(abstract_cell_pin_findings)
+    # Issue #9194: same rationale -- a top-level pin name both sides declare
+    # whose layout net touches nothing while the reference pin's net is wired
+    # is a determination about the two compared circuits, not a
+    # `NetlistComparer` event (the comparer leaves that net unmatched without
+    # a finding), so it is appended here and applied to `status` below, after
+    # the combine downgrade: combining devices cannot wire an open pin. `[]`
+    # on the netgen engine and after a `compare.timeout`.
+    mismatches.extend(open_pin_findings)
     mismatches.sort(key=_sort_key)
 
     # Issue #2845: a strict `pin.count` error is exempt from the downgrade
@@ -958,6 +972,7 @@ def _aggregate_lvs_findings(
         status = STATUS_INCONCLUSIVE
     status = _force_mismatch_on(status, unresolved_subckt_call_findings)
     status = _force_mismatch_on(status, abstract_cell_pin_findings)
+    status = _force_mismatch_on(status, open_pin_findings)
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
@@ -1241,7 +1256,10 @@ def run_lvs(
     topology-only compare. Every anchored run discloses the pins it anchored
     as a ``severity: "warning"`` ``topology.top_level_pins_anchored`` entry,
     and a pin pairing the comparer refuses is reported as ``hints.rejected``
-    carrying ``details.anchored_top_level_pin``. See
+    carrying ``details.anchored_top_level_pin``. A top-level pin whose layout
+    net touches nothing while its reference net is wired is reported as a
+    ``pin.open`` error whether or not anchoring is on (issue #9194, see
+    :func:`_open_top_level_pin_findings`). See
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
@@ -1413,6 +1431,18 @@ def run_lvs(
     abstract_cell_pin_findings = _abstract_cell_pin_findings(
         layout_netlist, reference_netlist, layout_abstracted_cells
     )
+    # Issue #9194: an open top-level layout pin, read off the same circuits
+    # and before the aggregation appends anything to `comparison.mismatches`
+    # (the deduplication reads the comparer's own `hints.rejected` entries).
+    # `"engine": "klayout"` only; `[]` after a `compare.timeout`, which the
+    # helper reads off the engine's own `status`.
+    open_pin_findings = (
+        _open_top_level_pin_findings(
+            layout_circuit, reference_circuit, comparison.status, comparison.mismatches
+        )
+        if engine == "klayout"
+        else []
+    )
     (
         status,
         mismatches,
@@ -1453,6 +1483,7 @@ def run_lvs(
         supply_findings=supply_findings,
         unresolved_subckt_call_findings=ref_stage.unresolved_subckt_call_findings,
         abstract_cell_pin_findings=abstract_cell_pin_findings,
+        open_pin_findings=open_pin_findings,
     )
     note_known_limit(
         mismatches,
@@ -3992,54 +4023,6 @@ def _parse_layout_def_pins(
             "this layout (its own response.def_path)"
         )
     return frozenset(names), raw
-
-
-def _declared_pin_short_mismatches(
-    pin_renames: Mapping[str, Any] | None,
-) -> list[dict[str, Any]]:
-    """One :data:`CATEGORY_PIN_DECLARED_SHORT` ``mismatches[]`` entry per
-    ``error``-severity finding in the ``pin_renames`` block inline
-    extraction returned (issue #2854), or ``[]``.
-
-    ``klt lvs`` otherwise discards the extraction's own warnings
-    (``_resolve_layout`` drops them -- LVS is topological), but a conductor
-    shorting two declared interface pins is a *finding about the layout's
-    declared interface*, not extraction prose: it explains the mismatch the
-    compare already reports (the layout's one joined boundary net against
-    the reference's two separate pins), so it is surfaced here as its own
-    named entry -- the same append-here, diagnostic-only rationale
-    ``device.class_family_unsatisfiable`` follows. The ``warning``-severity
-    rename/collision disclosures stay extract-report-only: they cannot
-    change what the compare pairs.
-    """
-    if not pin_renames:
-        return []
-    entries: list[dict[str, Any]] = []
-    findings = pin_renames.get("findings")
-    for finding in findings if isinstance(findings, list) else []:
-        if not isinstance(finding, dict) or finding.get("severity") != "error":
-            continue
-        declared_pins = finding.get("declared_pins")
-        entries.append(
-            _mismatch(
-                CATEGORY_PIN_DECLARED_SHORT,
-                "error",
-                str(
-                    finding.get("message")
-                    or "a promoted pin net carries 2+ declared pin names "
-                    "(layout.rename_declared_pins) -- one conductor "
-                    "shorting two declared interface pins"
-                ),
-                "layout",
-                details={
-                    "net": finding.get("net"),
-                    "declared_pins": declared_pins
-                    if isinstance(declared_pins, list)
-                    else [],
-                },
-            )
-        )
-    return entries
 
 
 def _is_reader_placeholder_circuit(circuit: Any) -> bool:

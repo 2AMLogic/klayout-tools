@@ -15,10 +15,13 @@ fixture and the two ``_..._SUBSTRATE_BOXES`` lists below: the parent's
 substrate components that overlap the row, in ROW-local micrometres, and
 the same components once a closed n-well ring encloses an untapped pocket
 inside the row (the first box splits around the ring; the pocket becomes a
-component of its own).
+component of its own). The section's ``json`` fences are read back out of
+the doc, so an edit to a box in either fails the other.
 """
 
 import json
+import re
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
@@ -34,6 +37,8 @@ from test_erc import (
     _um,
     _write_spec,
 )
+
+_DOC = Path(__file__).resolve().parent.parent / "docs" / "cli" / "erc.md"
 
 
 @pytest.mark.parametrize("vss_tap", [True, False], ids=["connected", "untapped"])
@@ -243,4 +248,39 @@ def test_substrate_boxes_not_rederived_hide_the_enclosed_pocket(tmp_path):
 
     report = _run_row(tmp_path, "row_pocket_stale", tie, top="ROW", pocket=True)
 
-    assert _missing_ties(report) == []
+    assert report["erc_findings"] == []
+    assert report["erc_status"] == "clean"
+    (assertion,) = report["erc_coverage"]["well_assertion_coverage"]
+    assert assertion["extent_uncovered_fraction"] == 0.32
+
+
+def _doc_json_fences():
+    """The ```json fences of the guide's "A row boundary that clips the
+    substrate complement" section, parsed: the complement-form tie, the
+    ``well_boxes`` tie, and the rederived pocket boxes."""
+    heading = "#### A row boundary that clips the substrate complement"
+    section = re.search(
+        rf"^{re.escape(heading)}[^\n]*\n(.*?)(?=^#### |\Z)",
+        _DOC.read_text(encoding="utf-8"),
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert section is not None, f"{_DOC}: missing section {heading!r}"
+    fences = re.findall(
+        r"^```json[ \t]*\n(.*?)^```[ \t]*$",
+        section[1],
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert len(fences) == 3, (
+        f"{_DOC}: expected 3 json fences in {heading!r}, found {len(fences)}"
+    )
+    return [json.loads(fence) for fence in fences]
+
+
+def test_doc_fences_are_the_test_fixtures():
+    """The guide quotes this module's tie and box lists: an edit to a key
+    or a box in either fails the other."""
+    complement_tie, boxes_tie, pocket_boxes = _doc_json_fences()
+
+    assert complement_tie == _substrate_tie(well_complement_of="10/0")
+    assert boxes_tie == _substrate_tie(well_boxes=_ROW_SUBSTRATE_BOXES)
+    assert pocket_boxes == _POCKET_SUBSTRATE_BOXES
