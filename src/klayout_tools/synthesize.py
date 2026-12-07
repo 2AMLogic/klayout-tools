@@ -317,6 +317,7 @@ from .synthesize_driving_cell import (
 )
 from .synthesize_driving_cell import (
     first_matching_glob,
+    latch_map_liberty_error,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
@@ -3493,19 +3494,16 @@ def _attach_latch_map_report(
 def _validate_latch_map_against_liberty(
     latch_map: dict[str, dict[str, str]], liberty_path: str
 ) -> dict[str, Any]:
-    """Reject a ``latch_map`` cell absent from the resolved liberty (issue
-    #4458) and return the response's ``latch_map`` block. When the cell list
-    cannot be established the check is skipped (``validated: false``), the
+    """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
+    does not define (issue #4458) or a latch of the wrong polarity (issue
+    #9215) -- and return the response's ``latch_map`` block. When the cell list
+    cannot be established both checks are skipped (``validated: false``), the
     same posture as :func:`_validate_dont_use_against_liberty`."""
     cell_names = _liberty_cell_names(liberty_path)
     if cell_names is not None:
-        for polarity, entry in latch_map.items():
-            if entry["cell"] not in cell_names:
-                raise SynthesizeError(
-                    f"request.latch_map.{polarity}.cell '{entry['cell']}' is "
-                    f"not a cell in the resolved liberty "
-                    f"'{os.path.basename(liberty_path)}'"
-                )
+        problem = latch_map_liberty_error(latch_map, liberty_path)
+        if problem is not None:
+            raise SynthesizeError(problem)
     return {
         "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
         "validated": cell_names is not None,
