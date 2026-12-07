@@ -341,7 +341,9 @@ def _lead_number_unit(text: str) -> tuple[float | None, str | None]:
 # --------------------------------------------------------------------------- #
 
 _SPEC_HEADING_RE = re.compile(
-    r"^#{1,6}\s*Target specification\b\s*(?:\((?P<note>[^)]*)\))?", re.IGNORECASE
+    r"^#{1,6}\s*Target specification\b\s*"
+    r"(?:\((?P<note>(?:[^()]|\([^()]*\))*)\))?",
+    re.IGNORECASE,
 )
 
 
@@ -351,9 +353,12 @@ def parse_spec_summary(readme_text: str) -> dict[str, Any] | None:
     Looks for a `## Target specification (...)` heading (any level, `gf180-
     bandgap`/`sky130-bandgap` both use `##`), then the first markdown table
     immediately following it. Returns `{"rows": [...], "status_note": "..."}`
-    (`status_note` from the heading's parenthetical, e.g. `"RATIFIED
-    2026-07-31, see issue #1 and #35"` or `"DRAFT — engineering to ratify,
-    see issue #1"`) or `None` if no such heading/table is found.
+    (`status_note` from the heading's parenthetical, captured up to its
+    matching close paren with one nesting level so a markdown link such as
+    `see [spec.md](spec.md)` survives whole, e.g. `"RATIFIED 2026-07-31, see
+    issue #1 and #35"` or `"DRAFT — engineering to ratify, see issue #1"`;
+    absent when the heading has no parenthetical or its parens do not
+    balance) or `None` if no such heading/table is found.
 
     Each row is a dict keyed by the table's own (slugified) column headers
     -- `parameter`/`target`/`stretch`/`corner_binding` for the two current
