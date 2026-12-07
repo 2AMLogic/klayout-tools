@@ -83,9 +83,8 @@ UNMODELED_DEVICE_MARKERS: dict[tuple[int, int], str] = {
 #: ``LU.*`` ids are gated by ``$latchUpRules``. ESD structures have no rule id
 #: in the runset (only ``Recog.esd`` device recognition, absent from
 #: ``EXTRACTION_DECK``), so nothing ESD-related can be listed here.
-#: ``coverage.unmodeled_rules`` lists these so a clean verdict is not read as
-#: covering pads or latch-up. Remove an id here when its rule is added.
-UNMODELED_RULES: tuple[str, ...] = (
+#: Remove an id here when its rule is added.
+_PAD_LATCHUP_UNMODELED_RULES: tuple[str, ...] = (
     "LU.a",
     "LU.c",
     "LU.c1",
@@ -100,4 +99,33 @@ UNMODELED_RULES: tuple[str, ...] = (
     "Pad.gR",
     "Pad.jR",
     "Pad.kR",
+)
+
+#: ``M1.c1`` -- min. Metal1 *endcap* enclosure of Cont, 0.05 um, from the same
+#: v0.3.0 ``sg13g2_maximal.drc`` (``sg13g2_tech_default.json``:
+#: ``drc_rules.M1_c1 == 0.05``), issue #9224:
+#:     Cont_Nsram.ext_outside(EdgeSeal).drc(if_any(
+#:       !rectangles,
+#:       primary-secondary(Metal1_outside_EdgeSeal),
+#:       ((enclosed(Metal1_outside_EdgeSeal, projection, whole_edges,
+#:                  one_side_allowed, two_opposite_sides_allowed) < 0.05.um))))
+#: -> "M1.c1 : Min. Metal1 endcap enclosure of Cont (For contacts at Metal1
+#:    corners at least one side must be treated as an endcap and for the other
+#:    sides rule M1.c can be applied.) = 0.05"
+#: Not transcribed: the runset applies side-specific enclosure logic, which no
+#: ``DrcRule`` check expresses -- a uniform 0.05 um ``enclosing`` would demand
+#: the endcap on every side of every contact, a different (stricter)
+#: condition than the corner rule. ``M1.c`` itself is 0.00, the condition
+#: ``metal1.enclosing.cont.1`` in ``DECK`` enforces as its zero-margin
+#: containment, so a Cont flush with two adjacent Metal1 edges -- no endcap on
+#: either side -- reads ``clean``.
+#: Remove the id here when its rule is added.
+_CONT_ENDCAP_UNMODELED_RULES: tuple[str, ...] = ("M1.c1",)
+
+#: Everything this deck knowingly does not transcribe, listed sorted in
+#: ``coverage.unmodeled_rules`` so a clean verdict is not read as covering it
+#: (see ``decks.get_unmodeled_rules``): pad and latch-up #3854, Cont endcap
+#: #9224.
+UNMODELED_RULES: tuple[str, ...] = tuple(
+    sorted(_PAD_LATCHUP_UNMODELED_RULES + _CONT_ENDCAP_UNMODELED_RULES)
 )

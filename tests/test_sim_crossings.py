@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
 from pathlib import Path
 
@@ -221,7 +220,9 @@ def test_crossings_is_refused_with_analysis_steps(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def _deck(tmp_path: Path, measurements_spec, raw_path=None) -> list[str]:
+def _deck(
+    tmp_path: Path, measurements_spec, raw_path=None, save_vectors=()
+) -> list[str]:
     deck_path = tmp_path / "corner.cir"
     sim._write_corner_deck(
         deck_path=str(deck_path),
@@ -231,6 +232,7 @@ def _deck(tmp_path: Path, measurements_spec, raw_path=None) -> list[str]:
         analysis={"kind": "tran", "args": "1n 1u"},
         measurements_spec=measurements_spec,
         raw_path=raw_path,
+        save_vectors=tuple(save_vectors),
     )
     return deck_path.read_text().splitlines()
 
@@ -288,10 +290,10 @@ def _rawfile(points: list[tuple[float, float]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _stub_ngspice(monkeypatch, *, raw: str | None):
-    """Stand in for `ngspice -b`: write the log, and the crossings rawfile the
-    deck's `write` would have produced. Binary resolution is stubbed to the
-    bare name so no real ngspice is needed (cf. tests/test_sim.py)."""
+def _stub_ngspice(monkeypatch, *, raw: str | None, index: int = 0):
+    """Stand in for `ngspice -b` and write the log and optional rawfile for
+    measurement ``index``. Resolve ngspice to its bare name so these tests
+    can run without an installed binary."""
     real_which = shutil.which
     monkeypatch.setattr(
         paths_module.shutil,
@@ -301,11 +303,9 @@ def _stub_ngspice(monkeypatch, *, raw: str | None):
 
     def fake_run(cmd, capture_output, text, timeout, cwd=None):
         log_path = cmd[cmd.index("-o") + 1]
-        with open(log_path, "w", encoding="utf-8") as handle:
-            handle.write("No. of Data Rows : 5\n")
+        Path(log_path).write_text("No. of Data Rows : 5\n", encoding="utf-8")
         if raw is not None:
-            with open(os.path.join(cwd, "crossings_0.raw"), "w", encoding="utf-8") as h:
-                h.write(raw)
+            Path(cwd, f"crossings_{index}.raw").write_text(raw, encoding="utf-8")
         return fake_completed("** ngspice-99\n")
 
     monkeypatch.setattr(sim.subprocess, "run", fake_run)
