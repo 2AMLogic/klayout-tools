@@ -6163,6 +6163,75 @@ and for any value other than `"error"`/`"null"`. It is not applied to the
 Xyce engine (no ngspice `.meas` evidence to read).
 `"measurement_not_reached"` is also accepted in `options.fail_on_diagnostic`.
 
+### A `TRIG`/`TARG` result that cannot be a delay (measured, ngspice 47)
+
+The classification above reads only a card that produced no value. A
+`TRIG`/`TARG` card that pairs the wrong two crossings produces one, so it is
+graded on that number like any other measurement: with no bounds it is
+`status: "pass"` with no diagnostic, whatever `on_unreached` says
+([#9170](https://github.com/2AMLogic/klayout-tools/issues/9170)). The deck
+below needs no PDK and shows the two ways this happens. CLK rises through
+VDD/2 at 5.05, 25.05 and 45.05 ns, and `q` at 7.70 and 28.10 ns:
+
+```spice
+* clk-to-q edge pairing
+VVDD VDD 0 DC 3.3
+V1 clk 0 PWL(0 0 5n 0 5.1n 3.3 15n 3.3 15.1n 0 25n 0 25.1n 3.3 35n 3.3 35.1n 0 45n 0 45.1n 3.3)
+V2 q 0 PWL(0 0 7.5n 0 7.9n 3.3 20n 3.3 20.4n 0 27.9n 0 28.3n 3.3 40n 3.3 40.4n 0)
+Bnclk nclk 0 V='v(clk)/v(VDD)'
+Bnq nq 0 V='v(q)/v(VDD)'
+.tran 0.02n 60n
+.meas tran d1 trig v(nclk) val=0.5 rise=3 targ v(nq) val=0.5 rise=1
+.meas tran w1 trig v(nclk) val=0.5 rise=1 targ v(nq) val=0.5 rise=1 from=6n to=14.9n
+.meas tran pair trig v(nclk) val=0.5 rise=1 td=24n targ v(nq) val=0.5 rise=1 td=24n
+.end
+```
+
+`ngspice -b` prints each result as `<name> = <value> targ= <t> trig= <t>`.
+In ns:
+
+| Card | Trigger | Target | Target minus trigger |
+| --- | ---: | ---: | ---: |
+| `d1` | 45.05 ns | 7.70 ns | −37.35 ns |
+| `w1` (6–14.9 ns window) | 25.05 ns | 7.70 ns | −17.35 ns |
+| `pair` (`td=24n` on both clauses) | 25.05 ns | 28.10 ns | +3.05 ns |
+
+- **Each clause counts its own crossings from the start of the transient,
+  by default.** In `d1`, `rise=3` takes the third CLK rise, 45.05 ns.
+  `TARG ... rise=1` does not mean "the first target rise after that
+  trigger": it is the first rise of `nq` since t = 0, 7.70 ns, which comes
+  before the trigger. The result is 7.70 ns − 45.05 ns. A target that
+  crossed once before its trigger turns every later reading negative. A
+  target that crossed a different number of times per cycle selects the
+  wrong edge and stays positive.
+- **A trigger outside `FROM`/`TO` still yields a number.** `w1` ends with
+  `from=6n to=14.9n`, a window that contains no CLK rise. ngspice 47 logs
+  neither `failed!` nor `out of interval` for it: it pairs the in-window
+  target, 7.70 ns, with the next CLK rise it finds, 25.05 ns, and returns
+  −17.35 ns. `on_unreached` has no miss to classify, so the number is
+  graded as it stands.
+
+The report carries only the difference. Before a batch run, run the same
+cards on one corner locally (`--backend local`) with
+`options.keep_artifacts: true`, and read each card's `trig=` and `targ=`
+timestamps in that corner's `artifacts.log`. Check that the trigger lies
+inside the card's `FROM`/`TO` window when it has one, and that both
+crossings belong to the cycle you meant to measure.
+
+- **Select the cycle on both clauses.** To measure the second pulse, give
+  `TRIG` and `TARG` the same `td=24n`, as `pair` does: each clause then
+  starts counting at 24 ns, and the card pairs the 25.05 ns CLK rise with
+  the 28.10 ns `q` rise. The delay is clause-specific: a `td=` on one
+  clause alone shifts only that clause's count and pairs crossings from
+  different pulses. See the placement table under
+  [Several solves per corner](#trig-targ-clause-delays).
+- **Bound the sign.** For a delay you expect to be nonnegative, declare
+  `plausible_range: {"min": 0}` on the measurement. It grades `d1` and `w1`
+  `inconclusive` with an `implausible_solution` warning, and `pair` `pass`.
+  The bound sees the sign only: a positive interval can still pair the
+  wrong edges. See
+  [Plausibility bounds](#plausibility-bounds-optionsnode_voltage_bounds--measurementsplausible_range).
+
 ### Step-scoped cards (`analysis_steps[].measurements[].spice`)
 
 A step-scoped `.meas` card gets the same opt-in
@@ -8866,8 +8935,9 @@ error, exit 1).
   response, a step measurement is reported as `<step>.<name>` (e.g.
   `light.vout`).
 
-  On a transient `TRIG`/`TARG` card, each clause starts its own crossing
-  count. A trailing `td=4n` delays only the target count. For example, with
+  <a id="trig-targ-clause-delays"></a>On a transient `TRIG`/`TARG` card, each
+  clause starts its own crossing count. A trailing `td=4n` delays only the
+  target count. For example, with
   `Vx x 0 PULSE(0 1 1n 100p 100p 2n 5n)`, `Rx x 0 1k`, and a transient
   step with `"args": "20p 20n"`, the first rising crossing of 0.2 V after
   4 ns occurs at 6.02 ns. The corresponding 0.8 V crossing is at 6.08 ns.

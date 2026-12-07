@@ -27,7 +27,10 @@
  *
  * Version pinning (spike open question "Engine version pinning"): the
  * `eecircuit-engine` dependency is pinned to an exact version in
- * `site/package.json`, and the ngspice version it embeds is recorded in
+ * `site/package.json`, the single source of truth (asserted exact by
+ * `engine.test.ts`). Pinning is deliberate: the engine tracks whatever ngspice
+ * tag was latest at its own build time, so an unpinned bump could silently
+ * change the embedded numerics. The ngspice version it embeds is recorded in
  * {@link EMBEDDED_NGSPICE_VERSION} below (and confirmed at runtime from each
  * result header via {@link extractNgspiceVersion}) — the same way `klt sim`'s
  * `environment.engine_version` records the server-side engine.
@@ -39,18 +42,11 @@ import { blockAssetUrl } from "@/lib/blockAssets";
 import { assembleNetlist, type StimulusParams } from "./netlist";
 
 /**
- * Exact `eecircuit-engine` version this wrapper is pinned to (kept in sync with
- * `site/package.json`). Pinning is deliberate: the engine tracks whatever
- * ngspice tag was latest at its own build time, so an unpinned bump could
- * silently change the embedded numerics.
- */
-export const EECIRCUIT_ENGINE_VERSION = "1.8.0";
-
-/**
- * The ngspice version embedded in {@link EECIRCUIT_ENGINE_VERSION}, recorded
- * from the result header's `Command:` line at pin time
- * (`Command: ngspice-45.2, Build Sat Sep  5 01:00:10 UTC 2026`). Verified at
- * runtime by {@link extractNgspiceVersion}; update alongside any engine bump.
+ * The ngspice version embedded in the pinned `eecircuit-engine` release
+ * (`site/package.json`), recorded from the result header's `Command:` line at
+ * pin time (`Command: ngspice-45.2, Build Sat Sep  5 01:00:10 UTC 2026`).
+ * Verified at runtime by {@link extractNgspiceVersion}; update alongside any
+ * engine bump.
  */
 export const EMBEDDED_NGSPICE_VERSION = "ngspice-45.2";
 

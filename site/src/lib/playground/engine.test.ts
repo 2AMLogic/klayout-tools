@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Track how many Simulation instances are constructed and how often start()
@@ -9,6 +12,8 @@ const setNetListArgs: string[] = [];
 let failNextStart = false;
 
 const FAKE_HEADER = "Title: * playground\nDate: now\nPlotname: Transient Analysis\nCommand: ngspice-45.2, Build Sat Sep  5 01:00:10 UTC 2026\n";
+
+const SITE_PACKAGE_JSON = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "package.json");
 
 function fakeResult() {
   return {
@@ -50,7 +55,6 @@ import {
   extractNgspiceVersion,
   resultToWaveform,
   runPlayground,
-  EECIRCUIT_ENGINE_VERSION,
   EMBEDDED_NGSPICE_VERSION,
 } from "./engine";
 import { DEFAULT_STIMULUS } from "./netlist";
@@ -112,9 +116,12 @@ describe("extractNgspiceVersion", () => {
   });
 });
 
-describe("EECIRCUIT_ENGINE_VERSION", () => {
-  it("is pinned to an exact semver (matches package.json pin)", () => {
-    expect(EECIRCUIT_ENGINE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+describe("eecircuit-engine manifest pin", () => {
+  it("is an exact semver in package.json (no range prefix)", () => {
+    const manifest = JSON.parse(readFileSync(SITE_PACKAGE_JSON, "utf8")) as {
+      dependencies: Record<string, string>;
+    };
+    expect(manifest.dependencies["eecircuit-engine"]).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });
 
