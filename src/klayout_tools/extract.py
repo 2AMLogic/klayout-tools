@@ -243,7 +243,7 @@ from .extract_bipolar import extract_bipolars
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
-from .extract_detect_block import build_detection_findings, refuse_case_fold_nets
+from .extract_detect_block import build_detection_findings
 
 # The layout-geometry device-recognition diagnostics (diode near-miss,
 # unmodelled poly / flavour-marker / unsupported-device / voltage-domain
@@ -2337,7 +2337,6 @@ def run_extract(
     else:
         devices, device_counts, nets = [], {}, []
     device_census = finfet_device_census(deck, circuit)  # before parasitic injection
-    refuse_case_fold_nets(nets, parasitics and not no_netlist)
 
     # Snapshotted *here* -- before `_inject_parasitics` below can add a single
     # R/C/L -- so `--subcircuit` (issue #2245) can tell a real device from an
@@ -2459,6 +2458,7 @@ def run_extract(
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
+        physical_nets=nets,
         netlist_path=netlist_path,
         scratch_dir=scratch_dir,
         pin_renames=pin_renames,

@@ -17,8 +17,9 @@ site can keep unpacking the results into the same local names it used before.
 
 This stage owns the fixed-value capacitor findings and reads the remaining
 findings from the report and warning helpers. The two case-fold refusals
-live beside the detection they share: :func:`refuse_case_fold_nets` before
-parasitic injection, :func:`refuse_device_only_case_fold_nets` at the writer.
+live beside the detection they share, and both run at the writer:
+:func:`refuse_case_equivalent_nodes` on the deck's node spellings, then
+:func:`refuse_case_fold_cards` on the layout's own names for a parasitic deck.
 """
 
 from __future__ import annotations
@@ -225,43 +226,27 @@ def build_detection_findings(
     )
 
 
-def refuse_case_fold_nets(nets: list[dict[str, Any]], spice_output: bool) -> None:
-    """Refuse a persistent flat ``--parasitics`` SPICE write whose distinct
-    nets differ only by case (issue #7091).
-
-    ngspice and ``klt lvs`` read SPICE case-insensitively, so two distinct
-    nets ``N1``/``n1`` fold to one node (a silent short) and their
-    net-derived parasitic cards (``RN1_t0``/``Rn1_t0``) collide as duplicate
-    devices -- whether or not the RC selection covers them. ``nets`` is the
-    pre-injection ``nets[]`` (one row per distinct net, so labels repeated
-    on one net are already a single name such as ``A|a``). ``spice_output``
-    is ``parasitics and not no_netlist``: the report-only path keeps the
-    #4200 warning instead, and a persistent device-only deck is refused at
-    the writer by :func:`refuse_device_only_case_fold_nets`. Raises
-    :class:`ExtractError` before anything is injected or written.
-    """
-    groups = detect_case_colliding_net_names(n["name"] for n in nets)
-    if not spice_output or not groups:
-        return
-    named = "; ".join(", ".join(repr(name) for name in group) for group in groups)
-    raise ExtractError(
-        f"--parasitics: distinct nets differ only by case ({named}) -- a "
-        "case-insensitive SPICE reader (ngspice, `klt lvs`) would join them "
-        "into one node and reject their net-derived parasitic card names as "
-        "duplicates, so no netlist was written; relabel one net of each group "
-        "or use --no-netlist for the report only"
-    )
-
-
 #: ngspice folds only ASCII letters, and the writer spells every other byte as
 #: a ``\xHH`` escape, so ``ß`` never meets ``SS`` in a deck.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
-def refuse_device_only_case_fold_nets(circuits: Iterable[Iterable[str]]) -> None:
-    """Refuse a persistent device-only flat SPICE write whose distinct nets,
-    within one circuit, would stand in the deck as case-equivalent node names
-    (issue #9279).
+def _ascii_case_groups(names: Iterable[str]) -> list[list[str]]:
+    """Groups of ``names`` that are one name to a reader folding ASCII case."""
+    return detect_case_colliding_net_names(
+        names, fold=lambda name: name.translate(_ASCII_LOWER)
+    )
+
+
+def _named_groups(groups: Iterable[Iterable[str]]) -> str:
+    """``'A', 'a'; 'B', 'b'``: every group's spellings, ``repr``-quoted."""
+    return "; ".join(", ".join(repr(name) for name in group) for group in groups)
+
+
+def refuse_case_equivalent_nodes(circuits: Iterable[Iterable[str]]) -> None:
+    """Refuse a persistent flat SPICE write -- device-only (issue #9279) or
+    ``--parasitics`` (issue #9311) -- whose distinct nets, within one circuit,
+    would stand in the deck as case-equivalent node names.
 
     ngspice folds case, so two nets ``Y``/``y`` left in one circuit are one
     node: the deck lists the port twice in its ``.SUBCKT`` header and shorts
@@ -276,18 +261,42 @@ def refuse_device_only_case_fold_nets(circuits: Iterable[Iterable[str]]) -> None
     """
     groups: list[list[str]] = []
     for names in circuits:
-        groups.extend(
-            detect_case_colliding_net_names(
-                names, fold=lambda name: name.translate(_ASCII_LOWER)
-            )
-        )
+        groups.extend(_ascii_case_groups(names))
     if not groups:
         return
-    named = "; ".join(", ".join(repr(name) for name in group) for group in groups)
+    named = _named_groups(groups)
     raise ExtractError(
         f"distinct nets differ only by case ({named}) -- a case-insensitive "
         "SPICE reader (ngspice, `klt lvs`) would join them into one node, "
         "shorting nets the layout keeps separate, so no netlist was written; "
+        "relabel one net of each group or use --no-netlist for the report only"
+    )
+
+
+def refuse_case_fold_cards(nets: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a persistent flat ``--parasitics`` SPICE write whose nets differ
+    only by ASCII case in the layout (issue #7091).
+
+    The deck's *nodes* are spelled apart (otherwise
+    :func:`refuse_case_equivalent_nodes` has already refused on them), but
+    every parasitic card is named after its net's own layout name with each
+    unsafe character replaced by ``_``: the merged ``A,B`` and a literal
+    ``a|b`` are written ``A|B`` and ``a\\x7cb`` as nodes, yet their cards
+    ``RA_B_t0`` / ``Ra_b_t0`` and ``CA_B`` / ``Ca_b`` are duplicate devices
+    to ngspice. ``nets`` is the pre-injection ``nets[]`` (one row per
+    distinct net, so labels repeated on one net are a single name such as
+    ``A|B``); every net is compared, whichever nets the RC selection covers.
+    ngspice folds only ASCII, so ``ß`` beside ``SS`` is not a collision.
+    Raises :class:`ExtractError` before the writer opens the output.
+    """
+    groups = _ascii_case_groups(net["name"] for net in nets)
+    if not groups:
+        return
+    raise ExtractError(
+        f"--parasitics: nets {_named_groups(groups)} differ only by case -- "
+        "their nodes are spelled apart in the deck, but a case-insensitive "
+        "SPICE reader (ngspice, `klt lvs`) would reject the parasitic cards "
+        "named after them as duplicate devices, so no netlist was written; "
         "relabel one net of each group or use --no-netlist for the report only"
     )
 
