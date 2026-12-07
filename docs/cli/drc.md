@@ -477,7 +477,7 @@ klt drc design.gds --engine klayout --deck-file D.lydrc --deck-var feol=true \
 | Field | Meaning |
 | ----- | ------- |
 | `mode` | Always `"list_rule_categories"` — a listing, not a report. |
-| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution). The listing is valid only for this pair. |
+| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution, or by the sky130A `--deck-var feol=true` opt-in of issue #9294). The listing is valid only for this pair. |
 | `basis` | Always `"empty_layout_run"` — a stable token naming the derivation, so a consumer need not parse `limitations` to tell it from a future one. |
 | `rule_category_count` / `rule_categories` | The sorted, deduplicated names. Never empty: see "fails closed" below. |
 | `limitations[]` | `{category, text}` entries stating what the listing does **not** establish. Fixed per release, never derived from the deck, so it is always present. |
@@ -1367,6 +1367,51 @@ curated `met4.holes_area.1` both report 20 holes on the stock
 `tests/test_sky130_stock_pad_holes_crosscheck.py` pins this when a sky130A
 install is present.
 
+**FEOL checks on sky130A: `--deck-var feol=true` selects `sky130A_mr.drc`
+(issue #9294).** The deck `--pdk sky130A` resolves by default,
+`sky130A.lydrc`, sets its section switches as Ruby constants (`FEOL = false`,
+`BEOL = true`, `OFFGRID = true`) instead of reading `$feol`/`$beol`/`$offgrid`,
+so a `feol` global reached a deck that never read it: the FEOL section — the
+MiM `capm.*` rules among it — could not run, and nothing in the report said
+so. An explicit truthy `--deck-var feol=true` now selects the installed
+sibling `sky130A_mr.drc`, which does read those globals, from the same
+`libs.tech/klayout/drc/` directory the default deck resolved in. Because that
+sibling defaults `feol`, `beol` and `offgrid` to `false`, the opt-in also
+passes `beol=true` and `offgrid=true`, so the two sections the default deck
+keeps on stay on; your own `--deck-var beol=...` / `offgrid=...` wins, and
+every other `--deck-var` passes through unchanged.
+
+```sh
+klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
+```
+
+- `feol` unset, `feol=false` or `feol=0` keeps the default deck, invocation
+  unchanged. An explicit `--deck-file` keeps precedence and receives only the
+  globals you passed. No other variant's resolution changes.
+- `provenance.deck` records the sibling (`name`) and the effective `options`
+  (`{"beol": "true", "offgrid": "true", "feol": "true"}` for the bare opt-in),
+  which `--check --rerun` replays as recorded. `--list-rule-categories`
+  applies the same selection and reports the same `deck_vars`.
+- **The two decks are not interchangeable.** `sky130A_mr.drc` is a separate
+  runset whose rule inventory and rule implementations differ from
+  `sky130A.lydrc`: on the pinned ciel install, the empty-layout listing
+  declares 256 categories under the opt-in against 145 under the default deck,
+  and `capm.*` appears only in the former. That is why the switch is opt-in,
+  never automatic. `klt pdk decks` keeps marking `sky130A.lydrc` as
+  `is_default`, the deck for a zero-option run, including for a run where the
+  opt-in selects `sky130A_mr.drc`.
+- When the resolved install ships no readable `sky130A_mr.drc`, the opt-in
+  fails with exit 1, naming the deck and the `--deck-file` override, for a
+  run and for `--list-rule-categories` alike; nothing is launched.
+
+Measured on the ciel sky130A install (`f6eeac7dad085`, KLayout 0.30.12): a
+0.50 × 0.50 µm `capm` (89/44) square under `TOP`, below the 1.0 µm `capm.1`
+minimum width, gives no findings and `coverage_unknown` (exit 4) with `feol`
+unset or `false`, and two `capm.1` findings (exit 3) with `feol=true`. The
+opt-in's `provenance.deck` and `rule_counts` match an explicit
+`--deck-file .../sky130A_mr.drc --deck-var feol=true --deck-var beol=true
+--deck-var offgrid=true` run.
+
 **Discovering a deck's globals, and the `deck_globals_not_supplied` warning
 (issue #3816).** `klt pdk decks --pdk <variant>` lists the sibling decks a PDK
 ships and the `-rd` globals each reads. When the deck handed to the klayout
@@ -1379,7 +1424,10 @@ self-contained deck such as `sky130A.lydrc`. The scan is the same static
 heuristic `klt pdk decks` uses.
 
 **Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` (an
-explicit path) if given; otherwise `klayout_tools.pdk.drc_deck_file(variant=
+explicit path) if given; otherwise the sibling deck an opt-in `--deck-var`
+selects (sky130A's `--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and
+`offgrid` defaulted to `true` — see "FEOL checks on sky130A" above); otherwise
+`klayout_tools.pdk.drc_deck_file(variant=
 --pdk, root=--pdk-root)` (issue #565), which resolves a PDK-native,
 directly-runnable `<variant>.lydrc`/`.drc` script from the same
 `libs.tech/klayout/drc/` directory `klt pdk find` already discovers —
@@ -5296,7 +5344,7 @@ On a run with findings:
 | `runset_correspondence` | array\<object\> | Issue #4520. For each rule that produced a finding and carries a note (sg13g2 `nwell.enclosing.pactiv.1`, whose NW.c runset counterpart measures against `NWell_Nsram` -- NWell outside the 25/0 SRAM marker -- while this deck measures against plain NWell; its `SVaricap` carve-out *is* modelled (issue #5442, see Coverage); sg13cmos5l `nwell.space.2`, `nwell.enclosing.pactiv*.1`, `nwell.space.nactiv.1`; the NW.c/NW.d rules `nwell.enclosing.pactiv.1` and `nwell.space.nactiv.1` note that the runset exempts NWell inside SRAM marker layer 25/0 via `NWell_Nsram`, while NW.c1 does not): `{rule, implemented_by_pdk_runset, runset_file, pdk_revision, note}`. `pdk_revision` is the PDK commit the deck was read against (the `ihp-sg13cmos5l` commit for sg13cmos5l, the ihp-sg13g2 v0.3.0 commit for sg13g2). The PDK's NWell table (`5_1_nwell.drc`) runs only NW.b, NW.b1, NW.f1, NW.f1.digibnd; NW.c/c1/d live in the optional `sg13cmos5l_maximal.drc`. Absent when no noted rule fired. |
 | `rule_selection`  | object                   | Present only on a `--rules` run (issue #2768): `{"selectors", "selected", "omitted", "deck_rule_count", "subset"}`, relative to the full registered deck — see "Rule listing and selection" above. Absent otherwise, so a default run's report is unchanged. |
 | `portable_paths` | boolean | Present only on a `--portable-paths` / `request.portable_paths: true` run (issue #8986), always `true`: the report's host paths were rewritten to a committable form -- `environment.klayout_binary` is the binary's basename, `deck` a packaged-deck reference, a repo-relative path or a basename (the other string-typed path fields likewise), and every other absolute path a `{"path", "scope"}` envelope or `"$PDK_ROOT/<relative>"` token (see "Pinning the KLayout application"). It is also what tells `klt drc --check --rerun` to rewrite its own fresh report the same way before diffing. Absent otherwise, so a default run's report is byte-identical. On a `--backend batch` report (issue #9007) the rewrite is applied on the caller, so `environment.remote.batch_root` is that envelope too. |
-| `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
+| `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. A sky130A `--deck-var feol=true` opt-in (issue #9294) records the *effective* set the same way, the `beol`/`offgrid` values klt defaulted included (`{"beol": "true", "offgrid": "true", "feol": "true"}`), beside the sibling deck's own `name`. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
 
 ### `metrics` object
 

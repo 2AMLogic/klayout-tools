@@ -3,7 +3,7 @@
 
 Replays a candidate placement of declared hard-macro footprints against a
 source-pinned case manifest and answers two questions for a designer: is the
-placement legal, and is its open area strictly below the target? The first
+placement legal, and does its open area meet the target? The first
 case is the GF180 cryogenic characterization chip -- 29 transmission-gate
 banks and four MIM macros saved by a MaxRects trial -- but nothing here is
 GF180-specific: the manifest carries the core, the reserved regions, the
@@ -14,7 +14,9 @@ Usage::
     python3 scripts/verify_macro_packing.py <case.json> <placement.csv>
 
 Standard library only, so a clean checkout runs the checked-in fixture
-offline with a bare interpreter. Every length and area is an integer in the
+offline with a bare interpreter. The case and placement loaders live in the
+sibling ``macro_packing_case.py`` (also standard library only) and are
+re-exported here. Every length and area is an integer in the
 case's units (nanometres for the GF180 case): no floating-point value takes
 part in a verdict. The one float in the result, ``open_fraction``, renders
 two integers.
@@ -47,8 +49,8 @@ IDs, strings with leading zeroes preserved), plus ``measured_nm`` and
 placed rectangles -- a complete hard macro is one rectangle whatever its
 internal hierarchy, never the wrapper expansion of ``economy_leaves.py`` --
 and ``enclosing_area_nm2`` is their tight box. ``target_met`` is decided as
-``denominator * open < numerator * enclosing`` in integers and is false for
-every illegal placement.
+an integer comparison of ``denominator * open`` and ``numerator * enclosing``.
+Strict targets require the first to be smaller. Inclusive targets allow equality.
 
 Exit codes: ``0`` legal; ``1`` rejected placement (the result, with
 ``geometry_legal`` false, is still on stdout); ``2`` no verdict -- an input
@@ -60,212 +62,29 @@ command line also exits ``2``, with argparse's own usage message).
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-import re
+import operator
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+from macro_packing_case import (  # noqa: F401  (re-exported for the other scripts)
+    CSV_COLUMNS,
+    SCHEMA_VERSION,
+    Case,
+    Footprint,
+    InputError,
+    Placement,
+    Rect,
+    load_case,
+    load_placement,
+)
+
 COMMAND = "verify_macro_packing"
-CSV_COLUMNS = ("id", "x_nm", "y_nm", "width_nm", "height_nm")
 LEGAL_EXIT, REJECTED_EXIT, INPUT_ERROR_EXIT = 0, 1, 2
-_INTEGER = re.compile(r"-?\d+")
-
-
-class InputError(Exception):
-    """An input that cannot be evaluated at all, so no verdict exists."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def _fail(code: str, message: str) -> None:
-    """Raise :class:`InputError`; a call, so a check fits on one line."""
-    raise InputError(code, message)
-
-
-@dataclass(frozen=True)
-class Rect:
-    x0: int
-    y0: int
-    x1: int
-    y1: int
-
-    @property
-    def area(self) -> int:
-        return (self.x1 - self.x0) * (self.y1 - self.y0)
-
-
-@dataclass(frozen=True)
-class Footprint:
-    id: str
-    kind: str
-    width: int
-    height: int
-
-    def at(self, x: int, y: int) -> Rect:
-        """The footprint's rectangle when its lower-left corner is ``(x, y)``."""
-        return Rect(x, y, x + self.width, y + self.height)
-
-
-@dataclass(frozen=True)
-class Placement:
-    id: str
-    x: int
-    y: int
-    width: int
-    height: int
-
-
-@dataclass(frozen=True)
-class Case:
-    case_id: str
-    core: Rect
-    regions: dict[str, Rect]
-    clearance: int
-    target: tuple[int, int]
-    footprints: dict[str, Footprint]
-
-
-# --- inputs -------------------------------------------------------------------
-
-
-def _need(doc: dict, key: str, where: str) -> Any:
-    if key not in doc:
-        _fail("missing_field", f"{where} is missing '{key}'")
-    return doc[key]
-
-
-def _integer(value: Any, where: str) -> int:
-    # ``bool`` is an ``int`` subclass; a JSON ``true`` is not a length.
-    if isinstance(value, bool) or not isinstance(value, int):
-        _fail("invalid_integer", f"{where} must be an integer, got {value!r}")
-    return value
-
-
-def _name(value: Any, where: str) -> str:
-    if not isinstance(value, str) or not value:
-        _fail("invalid_name", f"{where} must be a non-empty string")
-    return value
-
-
-def _rectangle(value: Any, where: str) -> Rect:
-    if not isinstance(value, list) or len(value) != 4:
-        _fail("invalid_rectangle", f"{where} must be [x0, y0, x1, y1]")
-    x0, y0, x1, y1 = (_integer(v, where) for v in value)
-    if x0 >= x1 or y0 >= y1:
-        _fail("invalid_rectangle", f"{where} needs x0 < x1 and y0 < y1")
-    return Rect(x0, y0, x1, y1)
-
-
-def _target(doc: dict) -> tuple[int, int]:
-    """``target`` as an exact ``(numerator, denominator)`` open-fraction cap."""
-    target = _need(doc, "target", "case")
-    if not isinstance(target, dict):
-        _fail("invalid_target", "target must be an object")
-    if target.get("comparison", "strict") != "strict":
-        _fail("invalid_target", "target.comparison must be 'strict'")
-    ratio = target.get("open_fraction_max")
-    if not isinstance(ratio, list) or len(ratio) != 2:
-        _fail("invalid_target", "target.open_fraction_max must be [num, den]")
-    numerator, denominator = (_integer(v, "target.open_fraction_max") for v in ratio)
-    if numerator < 0 or denominator <= 0:
-        _fail("invalid_target", "target needs numerator >= 0 and denominator > 0")
-    return numerator, denominator
-
-
-def _footprints(doc: dict) -> dict[str, Footprint]:
-    declared = _need(doc, "footprints", "case")
-    if not isinstance(declared, dict) or not declared:
-        _fail("invalid_footprints", "footprints must be a non-empty object")
-    out: dict[str, Footprint] = {}
-    for footprint_id, entry in declared.items():
-        where = f"footprints['{footprint_id}']"
-        if not isinstance(entry, dict):
-            _fail("invalid_footprints", f"{where} must be an object")
-        width = _integer(_need(entry, "width_nm", where), f"{where}.width_nm")
-        height = _integer(_need(entry, "height_nm", where), f"{where}.height_nm")
-        if width <= 0 or height <= 0:
-            _fail("invalid_footprints", f"{where} needs positive width and height")
-        kind = _name(entry.get("kind"), f"{where}.kind")
-        out[footprint_id] = Footprint(footprint_id, kind, width, height)
-    return out
-
-
-def load_case(path: Path) -> Case:
-    """Parse and validate a case manifest."""
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        _fail("unreadable_input", f"cannot read {path}: {exc.strerror}")
-    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
-        _fail("invalid_json", f"{path} is not valid JSON: {exc}")
-    if not isinstance(doc, dict):
-        _fail("invalid_case", f"{path} must be a JSON object")
-    version = doc.get("schema_version")
-    if type(version) is not int or version != SCHEMA_VERSION:
-        _fail("unsupported_schema_version", f"{path}: schema_version {version!r}")
-    clearance = _integer(_need(doc, "clearance_nm", "case"), "clearance_nm")
-    if clearance < 0:
-        _fail("invalid_clearance", "clearance_nm must be >= 0")
-    regions = doc.get("regions_nm", {})
-    if not isinstance(regions, dict):
-        _fail("invalid_regions", "regions_nm must be an object")
-    return Case(
-        case_id=_name(doc.get("case_id"), "case_id"),
-        core=_rectangle(_need(doc, "core_nm", "case"), "core_nm"),
-        regions={
-            _name(n, "regions_nm key"): _rectangle(r, f"regions_nm['{n}']")
-            for n, r in regions.items()
-        },
-        clearance=clearance,
-        target=_target(doc),
-        footprints=_footprints(doc),
-    )
-
-
-def _csv_integer(text: str, where: str) -> int:
-    if not _INTEGER.fullmatch(text):
-        _fail("invalid_integer", f"{where} must be an integer, got {text!r}")
-    try:
-        return int(text)
-    except ValueError as exc:
-        raise InputError("invalid_integer", f"{where}: {exc}") from exc
-
-
-def _row(fields: dict[str | None], where: str) -> Placement:
-    if None in fields or any(fields.get(c) is None for c in CSV_COLUMNS):
-        _fail("invalid_csv", f"{where}: expected the columns {','.join(CSV_COLUMNS)}")
-    text = {c: fields[c].strip() for c in CSV_COLUMNS}
-    x, y, width, height = (
-        _csv_integer(text[c], f"{where} {c}") for c in CSV_COLUMNS[1:]
-    )
-    return Placement(_name(text["id"], f"{where} id"), x, y, width, height)
-
-
-def load_placement(path: Path) -> list[Placement]:
-    """Parse a placement CSV: one translation per row, IDs kept as strings."""
-    try:
-        with path.open(newline="", encoding="utf-8") as handle:
-            reader = csv.DictReader(handle, strict=True)
-            header = reader.fieldnames or []
-            if header != list(CSV_COLUMNS):
-                _fail(
-                    "invalid_csv",
-                    f"{path}: header must be {','.join(CSV_COLUMNS)}, "
-                    f"got {','.join(header)}",
-                )
-            return [_row(row, f"{path} row {n}") for n, row in enumerate(reader, 2)]
-    except OSError as exc:
-        _fail("unreadable_input", f"cannot read {path}: {exc.strerror}")
-    except (csv.Error, UnicodeDecodeError) as exc:
-        _fail("invalid_csv", f"{path}: {exc}")
 
 
 # --- geometry -----------------------------------------------------------------
@@ -391,7 +210,9 @@ def union_area(rects: list[Rect]) -> int:
     )
 
 
-def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, Any]:
+def score(
+    rects: list[Rect], target: tuple[int, int], legal: bool, inclusive: bool = False
+) -> dict[str, Any]:
     """Area block of the result; ``target_met`` is false for an illegal placement."""
     box = None
     if rects:
@@ -404,6 +225,7 @@ def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, 
     occupied = union_area(rects) if rects else 0
     open_area = box.area - occupied if box else 0
     numerator, denominator = target
+    compare = operator.le if inclusive else operator.lt
     return {
         "bbox_nm": [box.x0, box.y0, box.x1, box.y1] if box else None,
         "occupied_area_nm2": occupied,
@@ -412,7 +234,7 @@ def score(rects: list[Rect], target: tuple[int, int], legal: bool) -> dict[str, 
         "open_fraction": open_area / box.area if box else None,
         "target_met": legal
         and box is not None
-        and denominator * open_area < numerator * box.area,
+        and compare(denominator * open_area, numerator * box.area),
     }
 
 
@@ -438,8 +260,20 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         key=lambda item: item[0],
     )
     violations += _check_pairs(rects, case.clearance)
-    violations += _check_core(case.core, rects)
+    if case.core is not None:
+        violations += _check_core(case.core, rects)
     violations += _check_regions(case, rects)
+    violations += [
+        _violation("fixed_position", [name])
+        for name, xy in sorted(case.fixed.items())
+        if name in placed and (placed[name].x, placed[name].y) != xy
+    ]
+    metrics = score([r for _, r in rects], case.target, not violations, case.inclusive)
+    if case.aspect and metrics["bbox_nm"]:
+        x0, y0, x1, y1 = metrics["bbox_nm"]
+        if not case.aspect[0] <= Fraction(x1 - x0, y1 - y0) <= case.aspect[1]:
+            violations.append(_violation("aspect_ratio", []))
+            metrics["target_met"] = False
     legal = not violations
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -447,7 +281,7 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
         "geometry_legal": legal,
         "violations": violations,
     }
-    result.update(score([rect for _, rect in rects], case.target, legal))
+    result.update(metrics)
     return result
 
 

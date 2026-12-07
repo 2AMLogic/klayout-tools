@@ -1096,6 +1096,17 @@ runner-version messages name an image by PDK, region and runner version.
 Records committed before the change are left as written; see
 [`docs/cli/sim.md`](cli/sim.md), "Which machine ran it".
 
+**No absolute client path in `klt sim` deck-list / command-list records
+(issue #9226).** The `mode: "decks"` and `mode: "commands"` reports'
+top-level `outdir` is the `{path, scope}` envelope rather than the
+submitting machine's absolute artifacts directory (`schema_version` `4`;
+see the envelope table under "Path fields: envelope vs. plain string"). A
+client at `4` normalises a report collected from an older worker that
+still wrote the absolute string, so stdout, `--report-out` and the Python
+caller all see the `4` shape; records committed at `3` are left as
+written. See [`docs/cli/sim.md`](cli/sim.md), "Resolving a list report's
+`outdir`".
+
 `klt erc` (issue #1968) is a partial exception on `pdk`: its `--pdk` selects
 a built-in antenna-ratio limit table baked into `erc.py` itself (see
 [`docs/cli/erc.md`](cli/erc.md)'s "Sky130 antenna-ratio limits"), not an
@@ -1807,7 +1818,11 @@ stability statement, concrete precedents, and drift-detection guidance, and
     when no `--deck-var` was given. This path records **caller-passed keys
     only** and carries no `options_explicit`/`options_hash`: an external
     `.drc` file has no declared option surface klt can enumerate, so there
-    are no defaults to resolve and none are invented. See `docs/cli/drc.md`.
+    are no defaults to resolve and none are invented. The one exception is a
+    deck klt selected and defaulted on the caller's behalf, which records the
+    *effective* set: the gf180mcu family script's `variant`, and the
+    `beol`/`offgrid` values the sky130A `--deck-var feol=true` opt-in supplies
+    beside the caller's globals (issue #9294). See `docs/cli/drc.md`.
   A pinned `content_hash` can be turned back into the klayout-tools git
   tag/PyPI version that shipped it with `klt deck resolve --content-hash
   <hash>` (issue #623) — a resolve-only lookup against a generated
@@ -2288,13 +2303,29 @@ and leave a caller with no machine-readable handle on the file it just asked
 `klt` to write — a real loss for an output, and no gain for `input_verified`,
 which reads the input field only (`signoff.py`'s `_INPUT_ARTIFACT_FIELDS`).
 
+**One output path moved to the envelope anyway, under a later ruling
+(issue #9226).** The `klt sim` deck-list and command-list reports'
+top-level `outdir` is the deliberate exception: the 2026-12-06 operator
+ruling on #9187 is that `klt sim` evidence records stop carrying absolute
+client paths, and a list report is committed as evidence exactly like a
+corner report — an absolute `outdir` failed `lint-envelope` like any plain
+string. The loss the paragraph above warns about is bounded here, because
+the field is not the caller's only handle on the output: a caller that
+controls the run chose the directory (`--outdir`, else `.klt/sim` beside
+the request), `--format text` prints it, and a `scope: "repo"` entry
+resolves against the checkout containing the request file. A directory
+outside that checkout reports `{"path": null, "scope": "external"}`. The
+retype is a `schema_version` bump (`3` -> `4`); reports committed before
+it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
+"Resolving a list report's `outdir`".
+
 **`{path, scope}` envelope fields**, as of `dbb82fbe` (2026-10-02):
 
 | Command | Field(s) | `SCHEMA_VERSION` | Originating issue |
 |---|---|---|---|
 | `synthesize` | `partial.netlist_path`, `partial.stats_path`, `netlist_path`, `script_path`, `run_script_path`, `restructuring.restructured_netlist_path`, `arithmetic.candidates[].measured.{netlist_path,script_path}` | 2 | #1844 |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
-| `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path` | 3 | #1261 (`models_lib` additionally #1274) |
+| `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
 | `place-and-route`, `sta` | New OpenROAD log fields `engine_logs[]` (P&R), `engine_log` / `corners[].engine_log` (STA): `script_path`, `metrics_path`, `directory`, `stdout_path`, `stderr_path`, `metadata_path`. Since #6764 every field resolves against the repo containing the request file (never the invoking cwd); an `outputs.dir` outside that repo makes the P&R fields `external` | 1 | #2124 |

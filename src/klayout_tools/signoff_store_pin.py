@@ -21,6 +21,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from ._git_tracked import is_untracked_working_tree_file
 from .artifact_verify import URI_SCHEME, ArtifactError, load_manifest
 from .env_provenance import repo_root_for
 
@@ -208,18 +209,37 @@ def _resolve_relative_to_checkout(path: str, spec: Mapping[str, Any]) -> str | N
     then already names the same file, and a second spelling of it would only
     duplicate an entry in ``content_hash_unresolved["searched"]``.
     """
-    file = spec.get("file")
     if os.path.isabs(path) or spec.get("kind") != "file":
         return None
-    if not file or file.startswith(f"{URI_SCHEME}:"):
-        return None
-    # A fleet checkout may link to a report produced in another checkout.
-    root = repo_root_for(os.path.realpath(file))
+    root = _checkout_root(spec)
     # Compare only the directories. A symlink in the recorded path determines
     # which directory a subsequent ".." reaches.
     if root is None or root == os.getcwd():
         return None
     return os.path.join(root, path)
+
+
+def _checkout_root(spec: Mapping[str, Any]) -> str | None:
+    """The checkout a **file-backed** evidence entry's own report lives in
+    (issue #8822): the root :func:`env_provenance.repo_root_for` discovers
+    from the report's own location.
+
+    The one spelling of "the checkout being graded" for the envelope-
+    companion lookups: :func:`_resolve_relative_to_checkout` resolves
+    against it, and ``signoff._yield_samples_content_hash`` names it as the
+    index basis for the samples candidates (issue #9292 -- a candidate
+    outside it is disclosed alike on every host, whatever repository sits
+    above it there). A fleet checkout may link to a report produced in
+    another checkout; the real report's checkout is the one that counts.
+
+    ``None`` when there is none: the entry is command-backed, names no
+    report file, or cites an artifact-store URI rather than a file on disk
+    (a fetched envelope has no checkout to anchor on), or the report has
+    no ``.git`` ancestor."""
+    file = spec.get("file")
+    if spec.get("kind") != "file" or not file or file.startswith(f"{URI_SCHEME}:"):
+        return None
+    return repo_root_for(os.path.realpath(file))
 
 
 def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:
@@ -230,8 +250,9 @@ def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:
     checkout root (:func:`_resolve_relative_to_checkout`), then to the
     directory the producing run itself used (:func:`_resolve_relative_to_spec`).
 
-    Shared by ``signoff._yield_samples_content_hash`` (the `klt yield`
-    samples document) and ``signoff_power_delivery._erc_supply_spec_candidates``
+    Shared by :func:`_index_filtered_companion_candidates` (the `klt yield`
+    samples document, for ``signoff._yield_samples_content_hash``) and
+    ``signoff_power_delivery._erc_supply_spec_candidates``
     (the `klt erc` spec document) -- both are "the envelope points at a
     second document this module has to read" -- so the two lookups cannot
     drift in where they look (issues #2197, #2608 and #8822). A path named
@@ -246,3 +267,24 @@ def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:
         if candidate is not None and candidate not in candidates:
             candidates.append(candidate)
     return candidates
+
+
+def _index_filtered_companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:
+    """:func:`_companion_candidates` minus the ones the git index does not
+    track (#6139, #7195): the `klt yield` ``samples`` candidates that may be
+    hashed, and the ones disclosed in ``content_hash_unresolved["searched"]``.
+
+    The index asked is the report's own checkout's (:func:`_checkout_root`)
+    and no other repository's (issue #9292). A candidate outside that
+    checkout is kept whatever repository happens to sit above the path on
+    the grading host, so a fresh clone and a developer box render alike --
+    kept when it cannot be read, hashed when it exists. A report with no
+    checkout has no basis to name, and the predicate discovers one from the
+    path itself, as every input artifact does.
+    """
+    checkout_root = _checkout_root(spec)
+    return [
+        candidate
+        for candidate in _companion_candidates(path, spec)
+        if not is_untracked_working_tree_file(candidate, checkout_root=checkout_root)
+    ]

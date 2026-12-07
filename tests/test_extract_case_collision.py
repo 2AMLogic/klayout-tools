@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from klayout_tools.extract_report import (
@@ -74,12 +76,14 @@ def test_run_extract_warns_on_case_colliding_labels(tmp_path):
     layout = _with_island(
         _with_island(_strapped(_make_inverter_layout()), "pb", 6000), "PB", 7000
     )
+    # Report-only: a persistent device-only deck with these names is refused
+    # since issue #9279, but the census still carries the warning.
     path = _write_gds(layout, tmp_path / "c.gds")
-    report = run_extract(path, "sky130", output=str(tmp_path / "c.spice"))
+    report = run_extract(path, "sky130", no_netlist=True)
     assert any("differ only by case" in w for w in report["warnings"])
 
     clean = _write_gds(_strapped(_make_inverter_layout()), tmp_path / "ok.gds")
-    report = run_extract(clean, "sky130", output=str(tmp_path / "ok.spice"))
+    report = run_extract(clean, "sky130", no_netlist=True)
     assert not any("differ only by case" in w for w in report["warnings"])
 
 
@@ -158,13 +162,209 @@ def test_parasitic_no_netlist_census_keeps_warning(tmp_path):
     assert {"N1", "n1"} <= {n["name"] for n in report["nets"]}
 
 
-def test_device_only_extraction_keeps_warning_and_writes(tmp_path):
+# --- issue #9279: device-only flat SPICE refuses case-equivalent node names --
+
+
+def _relabel_at(layout, text, x, y, new_text):
+    """Rename the top-level 67/5 (li1 label) ``text`` drawn at ``(x, y)`` dbu,
+    leaving every other spelling of ``text`` alone."""
+    import klayout.db as kdb
+
+    li = layout.layer(67, 5)
+    for shape in list(layout.top_cell().shapes(li).each()):
+        if (
+            shape.is_text()
+            and shape.text_string == text
+            and (shape.text_trans.disp.x, shape.text_trans.disp.y) == (x, y)
+        ):
+            shape.text = kdb.Text(new_text, shape.text_trans)
+            return layout
+    raise AssertionError(f"no {text!r} label at ({x}, {y})")
+
+
+def _case_variant_drain_gds(tmp_path):
+    """The reported fixture: the inverter with ``A|B`` on its gate and only the
+    PMOS-drain ``Y`` label (y = 2.5 um) respelled ``y``. The NMOS and PMOS
+    drains are two distinct nets, so a case-folding reader shorts them."""
+    from test_extract import _make_inverter_layout, _write_gds
+
+    layout = _relabel_at(_make_inverter_layout(extra_a_label="B"), "Y", 1800, 2500, "y")
+    return _write_gds(layout, tmp_path / "yy.gds")
+
+
+def _relabel_everywhere(layout, mapping):
+    """Like :func:`_relabel`, across every cell of the layout."""
+    import klayout.db as kdb
+
+    li = layout.layer(67, 5)
+    for cell in layout.each_cell():
+        for shape in list(cell.shapes(li).each()):
+            if shape.is_text() and shape.text_string in mapping:
+                shape.text = kdb.Text(mapping[shape.text_string], shape.text_trans)
+    return layout
+
+
+def _assert_node_short_diagnostic(exc_info):
+    message = str(exc_info.value)
+    assert "'Y'" in message and "'y'" in message
+    assert "differ only by case" in message
+    assert "case-insensitive SPICE reader" in message and "one node" in message
+    assert "relabel one net" in message and "--no-netlist" in message
+    assert "parasitic" not in message
+
+
+@pytest.mark.parametrize("safe_spice_names", [False, True], ids=["default", "safe"])
+def test_device_only_spice_refuses_case_equivalent_nodes(tmp_path, safe_spice_names):
+    from klayout_tools.extract import ExtractError, run_extract
+
+    gds = _case_variant_drain_gds(tmp_path)
+    fresh = tmp_path / "fresh.spice"
+    with pytest.raises(ExtractError) as exc_info:
+        run_extract(gds, "sky130", output=str(fresh), safe_spice_names=safe_spice_names)
+    _assert_node_short_diagnostic(exc_info)
+    assert not fresh.exists()
+
+    existing = tmp_path / "existing.spice"
+    existing.write_text(_KNOWN)
+    with pytest.raises(ExtractError) as exc_info:
+        run_extract(
+            gds, "sky130", output=str(existing), safe_spice_names=safe_spice_names
+        )
+    _assert_node_short_diagnostic(exc_info)
+    assert existing.read_text() == _KNOWN
+
+
+def test_device_only_default_output_is_protected(tmp_path):
+    from klayout_tools.extract import ExtractError, run_extract
+
+    gds = _case_variant_drain_gds(tmp_path)
+    default = tmp_path / "yy.spice"
+    with pytest.raises(ExtractError) as exc_info:
+        run_extract(gds, "sky130")
+    _assert_node_short_diagnostic(exc_info)
+    assert not default.exists()
+
+    default.write_text(_KNOWN)
+    with pytest.raises(ExtractError):
+        run_extract(gds, "sky130")
+    assert default.read_text() == _KNOWN
+
+
+@pytest.mark.parametrize(
+    "name_args", [[], ["--safe-spice-names"]], ids=["default", "safe"]
+)
+def test_device_only_cli_exits_nonzero(tmp_path, capsys, name_args):
+    from klayout_tools.cli import main
+
+    gds = _case_variant_drain_gds(tmp_path)
+    out = tmp_path / "cli.spice"
+    argv = ["extract", gds, "--deck", "sky130", "--output", str(out), *name_args]
+
+    capsys.readouterr()
+    assert main([*argv, "--format", "json"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "'Y'" in message and "'y'" in message
+
+    assert main(argv) == 1
+    assert "klt extract: " in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_device_only_refuses_collision_created_by_safe_spice_names(tmp_path):
+    from klayout_tools.extract import ExtractError, run_extract
+    from test_extract import _make_inverter_layout, _write_gds
+
+    layout = _relabel(_make_inverter_layout(extra_a_label="B"), {"VGND": "a_b"})
+    gds = _write_gds(layout, tmp_path / "safe.gds")
+    run_extract(gds, "sky130", output=str(tmp_path / "original.spice"))
+    out = tmp_path / "safe.spice"
+    with pytest.raises(ExtractError, match="'A_B', 'a_b'"):
+        run_extract(gds, "sky130", output=str(out), safe_spice_names=True)
+    assert not out.exists()
+
+
+def test_device_only_no_netlist_keeps_both_nets_and_warning(tmp_path):
     from klayout_tools.extract import run_extract
 
-    out = tmp_path / "dev.spice"
-    report = run_extract(_colliding_gds(tmp_path), "sky130", output=str(out))
+    report = run_extract(_case_variant_drain_gds(tmp_path), "sky130", no_netlist=True)
     assert any("differ only by case" in w for w in report["warnings"])
-    assert out.exists()
+    assert report["netlist_path"] is None and report["netlist_sha256"] is None
+    ids = {n["name"]: n["net_id"] for n in report["nets"]}
+    assert ids["Y"] != ids["y"]
+    assert not (tmp_path / "yy.spice").exists()
+
+
+def test_device_only_spice_written_when_port_alias_already_disambiguates(tmp_path):
+    """A below-top ``vpwr`` island beside the ``VPWR`` port collides in the
+    flat report (the warning stays), but serialization aliases the island to
+    ``vpwr$1``, so the deck carries no case-equivalent nodes."""
+    from klayout_tools.extract import run_extract
+    from test_extract import _write_gds
+    from test_extract_top_cell_pins import _make_island_layout, _subckt_header
+
+    gds = _write_gds(_make_island_layout("vpwr", with_device=True), tmp_path / "al.gds")
+    out = tmp_path / "alias.spice"
+    report = run_extract(gds, "sky130", output=str(out), top_cell_pins_only=True)
+    assert any("'VPWR', 'vpwr' differ only by case" in w for w in report["warnings"])
+    ports = _subckt_header(out).split()[2:]
+    assert "VPWR" in ports and "vpwr" not in ports
+    assert out.read_text().count("vpwr$1") == 1
+
+
+@pytest.mark.parametrize("extra_a_label", [None, "a"], ids=["clean", "A|a"])
+def test_device_only_spice_written_without_cross_net_collision(tmp_path, extra_a_label):
+    from klayout_tools.extract import run_extract
+    from test_extract import _make_inverter_layout, _write_gds
+
+    gds = _write_gds(
+        _make_inverter_layout(extra_a_label=extra_a_label), tmp_path / "ok.gds"
+    )
+    out = tmp_path / "ok.spice"
+    report = run_extract(gds, "sky130", output=str(out))
+    assert out.exists() and report["netlist_path"] == str(out)
+    assert not any("differ only by case" in w for w in report["warnings"])
+    if extra_a_label:
+        assert "A|a" in {n["name"] for n in report["nets"]}
+
+
+def test_hierarchical_cells_keep_case_variants_in_separate_circuits_writable(tmp_path):
+    """The documented workaround: two placed cells whose internal mid-node is
+    labelled ``Y`` in one and ``y`` in the other. Flat, both are nets of the
+    one top circuit and the deck is refused; with ``--hierarchical-cells``
+    each lands in its own circuit and the deck is written."""
+    from klayout_tools.extract import ExtractError, run_extract
+    from test_extract import (
+        _make_hier_two_children_layout,
+        _spice_circuits,
+        _write_gds,
+    )
+
+    layout = _relabel_everywhere(
+        _make_hier_two_children_layout(), {"MID_A": "Y", "MID_B": "y"}
+    )
+    gds = _write_gds(layout, tmp_path / "hier.gds")
+    flat = tmp_path / "flat.spice"
+    with pytest.raises(ExtractError) as exc_info:
+        run_extract(gds, "sky130", output=str(flat), top_cell_pins_only=True)
+    _assert_node_short_diagnostic(exc_info)
+    assert not flat.exists()
+
+    hier = tmp_path / "hier.spice"
+    report = run_extract(
+        gds,
+        "sky130",
+        output=str(hier),
+        top_cell_pins_only=True,
+        hierarchical_cells=("STAGE_A", "STAGE_B"),
+    )
+    assert hier.exists()
+    assert any("differ only by case" in w for w in report["warnings"])
+    circuits = _spice_circuits(str(hier))
+    assert "Y" in circuits["STAGE_A"]["cards"][0]
+    assert "y" in circuits["STAGE_B"]["cards"][0]
+    assert not any(
+        token in ("Y", "y") for card in circuits["TOP"]["cards"] for token in card
+    )
 
 
 @pytest.mark.parametrize("extra_a_label", [None, "a"], ids=["clean", "A|a"])

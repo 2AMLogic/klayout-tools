@@ -1925,31 +1925,30 @@ def _convert_plain_r_card(
     resistor_values: dict[str, Callable[[float, float], float]],
     placeholder_value_classes: dict[str, str],
     two_terminal_classes: frozenset[str],
-) -> str:
+) -> str | None:
     """Give a foundry-style ``R<name> n1 n2 [n3] <model> W=.. L=..`` card (no
     value token) the ``R... <value> <class> L= W=`` shape KLayout's reader
     needs, through the same value/placeholder logic as the ``X``-call route
     (issue #4670). A card with a value token, or whose model names no deck
-    resistor class, is returned unchanged.
+    resistor class, needs no conversion.
 
     The bare ``0`` of ``R<name> n1 n2 0 <model>`` is a grounded bulk pin on a
     class that has one and the explicit value zero on one that does not
-    (``two_terminal_classes``, issue #9293): the latter card is already valued
-    and stays byte-identical."""
+    (``two_terminal_classes``, issue #9293)."""
     tokens = tokenize(line.strip())
     positional, params = split_params(tokens)
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
-        return line
+        return None
     device_class = resistor_classes.get(positional[-1].lower())
     if device_class is None:
-        return line
+        return None
     if len(positional) == 5 and (
         is_r_value_token(positional[3])
         or (positional[3] == "0" and device_class.lower() in two_terminal_classes)
     ):
-        # `R<name> n1 n2 <value> <model>`: a valued card, left byte-identical
-        return line
+        # `R<name> n1 n2 <value> <model>`: a valued card
+        return None
     lookup = DeviceLookup("resistor", device_class, "l", "w")
     card, is_placeholder = _convert_geometry_card(
         positional[0],
@@ -1973,21 +1972,21 @@ def _convert_plain_c_card(
     param_scopes: ParamScopes,
     subckt_scope: str,
     call_overrides: CallOverrides,
-) -> str:
+) -> str | None:
     """Give a foundry-style ``C<name> n1 n2 <model> W=.. L=.. [M=..]`` card (no
     value token) the shape KLayout's reader needs, by routing it through the
     ``X``-call capacitor conversion (issue #4729). A card with a value token,
-    or whose model names no curated capacitor, is returned unchanged."""
+    or whose model names no curated capacitor, needs no conversion."""
     tokens = tokenize(line.strip())
     positional, _ = split_params(tokens)
     # name + 2 terminals + model
     if len(positional) != 4 or not subckt_to_binding:
-        return line
+        return None
     lookup = subckt_to_binding.get(positional[-1]) or subckt_to_binding.get(
         positional[-1].lower()
     )
     if lookup is None or lookup.kind != "capacitor":
-        return line
+        return None
     as_x = "X" + tokens[0][1:] + line.strip()[len(tokens[0]) :]
     return _convert_x_card(
         as_x,
@@ -2014,13 +2013,13 @@ def _convert_plain_card(
     resistor_values,
     two_terminal_classes,
 ) -> str:
-    """Route one non-``X`` element card (plain ``M``/``C``/``R``) to its
-    converter; any other card passes through unchanged."""
+    """Convert a plain device or apply the declared scale to its native geometry."""
+    converted = None
     letter = first[:1]
     if sim_model_classes and letter in ("M", "m"):
-        return _rewrite_m_card_model(line, sim_model_classes)
-    if subckt_to_binding and letter in ("C", "c"):
-        return _convert_plain_c_card(
+        line = _rewrite_m_card_model(line, sim_model_classes)
+    elif subckt_to_binding and letter in ("C", "c"):
+        converted = _convert_plain_c_card(
             line,
             subckt_to_binding,
             geometry_style,
@@ -2029,8 +2028,8 @@ def _convert_plain_card(
             subckt_scope,
             call_overrides,
         )
-    if plain_resistor_classes and letter in ("R", "r"):
-        return _convert_plain_r_card(
+    elif plain_resistor_classes and letter in ("R", "r"):
+        converted = _convert_plain_r_card(
             line,
             plain_resistor_classes,
             geometry_style,
@@ -2038,7 +2037,7 @@ def _convert_plain_card(
             placeholder_value_classes,
             two_terminal_classes,
         )
-    return line
+    return converted or _option_scale.plain_card(line)
 
 
 def convert_reference_netlist(
@@ -2078,11 +2077,9 @@ def convert_reference_netlist(
     states no geometry, keeps the placeholder. ``deck_options`` selects the
     deck's flavours exactly as for extraction.
 
-    Non-device lines (comments, ``.subckt``/``.ends``/``.model``, existing
-    plain-element ``M`` cards, genuine hierarchical ``X`` instances) pass
-    through unchanged, so a netlist that *mixes* plain-element and subckt-call
-    device lines converts correctly. Raises :class:`NormalizeError` for any
-    device card that cannot be converted correctly and unambiguously.
+    Comments, subcircuit definitions and hierarchical instances pass through.
+    Plain devices take the same declared geometry scale as converted calls.
+    An ambiguous or unconvertible device card raises :class:`NormalizeError`.
 
     An ``X`` card naming one of ``deck``'s *custom*
     (``kdb.GenericDeviceExtractor``-recognised) device classes -- today its
@@ -2117,7 +2114,9 @@ def convert_reference_netlist(
     model_classes = sim_model_classes(deck)
     plain_resistor_classes = deck_plain_resistor_classes(deck)
     two_terminal_classes = deck_two_terminal_resistor_classes(deck)
-    logical_lines = fold_spice_continuations(text.splitlines())
+    logical_lines = fold_spice_continuations(
+        text.splitlines(), strip_continued_comment=True
+    )
     param_scopes = _collect_param_scopes(logical_lines)
     call_overrides = _collect_call_overrides(logical_lines, param_scopes)
     subckt_scope = ""
@@ -2127,7 +2126,7 @@ def convert_reference_netlist(
     out: list[str] = []
     unknown_subckts: list[_UnknownSubcircuitError] = []
     with _option_scale.bound(logical_lines):
-        for line in logical_lines:
+        for line in _option_scale.applied(logical_lines):
             stripped = line.strip()
             if not stripped or stripped.startswith("*"):
                 out.append(line)

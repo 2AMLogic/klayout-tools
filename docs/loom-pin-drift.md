@@ -97,7 +97,7 @@ copy of klayout-tools at `85b21713e` on macOS. All three fixes are in
 |---|---|---|
 | `sweep-lease-fence.sh` and its test | A sweep ID distinguishes concurrent sweeps on the same host. | Local suite passed 113/113 on the pin and 108/113 on the candidate. A fresh lease from another sweep on this host returns 4 (`SUPERSEDED`) upstream. The local contract expects 0 (fail open). Four diagnostic assertions also differed. Reconcile that exit contract before unpinning. [Upstream fence change](https://github.com/2AMLogic/loom/pull/15057) |
 | Both `builder-pr.md` copies (commands and roles) | The guidance covers quoted closing keywords in final and partial PR bodies, including inline and fenced examples. | The same files supply the fence call. Upstream passes `LOOM_SWEEP_ID`, while the pins use `RUN_ID` or `LOOM_SWEEP_RUN_ID` to match the publisher. Verify the published ID reaches the fence before retiring both copies. The separate quoted-reference helper passed 10/16 on both baseline and candidate, with the same six missed references. [Upstream quoting change](https://github.com/2AMLogic/loom/pull/15053) |
-| `pr-worktree.sh` | The post-worktree hook runs on successful creation and refresh for attached and detached checkouts. | Local hook suite passed 14/14 on the pin and 13/14 on the candidate. The sole failure greps for a call with an explicit path argument. Upstream reads that path inside its helper. The live `uv` invocation passed, as did all 38 local isolation checks. Recheck the behavioral hook tests when the configured install source includes this fix. [Upstream hook change](https://github.com/2AMLogic/loom/pull/15062) |
+| `pr-worktree.sh` | The post-worktree hook runs on successful creation and refresh for attached and detached checkouts. | Local hook suite passed 14/14 on the pin and 13/14 on the candidate. The sole failure greps for a call with an explicit path argument. Upstream reads that path inside its helper. The live `uv` invocation passed, as did all 38 local isolation checks. Recheck the behavioral hook tests when the configured install source includes this fix. **Retired 2026-12-07 by #9305**; see the `scripts/pr-worktree.sh` section below. [Upstream hook change](https://github.com/2AMLogic/loom/pull/15062) |
 | `claim-staleness.sh` and its test | The frozen-timeline change is still open upstream. | All 115 local staleness checks passed on the pin. Retest the frozen-timeline cases when the change lands in the install source. [Upstream report](https://github.com/2AMLogic/loom/issues/15044) and [proposed fix](https://github.com/2AMLogic/loom/pull/15049) |
 
 The upstream isolation suite passed 62/64 with its original macOS fixture.
@@ -289,6 +289,35 @@ resolution and MISSING/AMBIGUOUS reporting, and the local fixtures pass
 against the upstream script.
 
 ## `scripts/pr-worktree.sh`
+
+> **RETIRED 2026-12-07** (#9305). The pin is dropped and the file carries
+> installed upstream (v0.20.65) unchanged. Re-checked against 2AMLogic/loom
+> tag `v0.20.65` (`38e2d998f`, the revision `.loom/install-metadata.json`
+> records): the condition below is met. Upstream `pr-worktree.sh` runs its own
+> `run_post_worktree_hook` after every successful create and refresh, attached
+> and detached (#15045), a superset of the local #2020 call. The pin had been
+> holding back upstream's #14391 primary-clone detached fallback while the
+> resynced isolation suite already expected it, so that suite aborted at
+> Test 7. Measured on Linux with
+> `env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG`:
+>
+> | Suite (`.loom/scripts/tests/`) | Pinned local file | Upstream v0.20.65 | Upstream v0.20.103 |
+> |---|---|---|---|
+> | `test-pr-worktree-isolation.sh` | 36 pass / 8 fail, abort at Test 7 (`rc=128`) | 277 / 0 | 277 / 0 |
+> | `test-pr-worktree-post-hook.sh` | 14 / 0 | 13 / 1 | 13 / 1 |
+>
+> The one post-hook failure was Test 1's call-count grep, written for the local
+> two-argument `run_post_worktree_hook "$WORKTREE_PATH" "$PR_NUMBER"` spelling;
+> upstream calls a bare `run_post_worktree_hook` that reads the same values
+> from globals, so the grep found 0 calls. Its behavioral checks (a full
+> `pr-worktree.sh` run makes the real hook invoke `uv sync --extra dev`) passed
+> on upstream unchanged. That grep now accepts either call shape and the suite
+> is 14/14 on the upstream file. The suite is repo-owned (Loom never ships it)
+> and is now declared so in `.loom/resync-ignore`. v0.20.103 differs from
+> v0.20.65 only by the #16396 project-first hook lookup. Accepted changes that
+> come with upstream: hook output goes to stderr so stdout's last line stays
+> the worktree path, and a failed refresh no longer re-runs the hook. The rest
+> of this section is kept as the historical record.
 
 Checked **2026-11-17** against `rjwalters/loom` @
 `92556a147b18e43d0763c94f396e1aa68f81a5e2`. Re-ported in #6009: the installed
