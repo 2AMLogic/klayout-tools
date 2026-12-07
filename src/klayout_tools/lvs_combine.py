@@ -635,6 +635,32 @@ def _device_class_net_signatures(
     return signatures
 
 
+def _cross_class_rejection(
+    pre_combine_signatures: dict[tuple[Any, ...], set[str]],
+    membership: dict[tuple[str, str], int],
+    candidate: kdb.Netlist,
+) -> str | None:
+    """Why ``candidate``'s combine must be discarded as a cross-class fold, or ``None``.
+
+    Two independent checks, the net-signature one first (issue #3019: a class
+    vanished from nets another class still occupies) and, only when that finds
+    nothing, the devices-per-class one (issue #9223: a series fold empties the
+    absorbed class's own nets, which hides it from the signature check). Either
+    finding is treated like the partial-match ``RuntimeError``.
+    """
+    folds = _cross_class_folds(
+        pre_combine_signatures, _device_class_net_signatures(candidate)
+    )
+    if folds:
+        circuit_name, _nets, lost = folds[0]
+        return (
+            f"device class(es) {', '.join(lost)} were folded into a "
+            f"different device class in circuit {circuit_name!r} "
+            f"({len(folds)} net group(s) affected)"
+        )
+    return _cross_class_membership_fold(membership, _device_class_membership(candidate))
+
+
 def _move_devices_to_class(
     netlist: kdb.Netlist, from_class_name: str, to_class: Any
 ) -> None:
@@ -879,30 +905,15 @@ def _combine_devices_safely(
             last_error = str(exc)
             cross_class_fold = False
             continue
-        folds = _cross_class_folds(
-            pre_combine_signatures, _device_class_net_signatures(candidate)
+        rejection = _cross_class_rejection(
+            pre_combine_signatures, membership, candidate
         )
-        if folds:
-            # Issue #3019: no exception, but devices of one class were
+        if rejection:
+            # Issues #3019, #9223: no exception, but devices of one class were
             # absorbed into another class's survivor -- a wrong combined
             # netlist that would be compared as if it were right. Treated
             # like the partial-match error: resample on a fresh copy.
-            circuit_name, _nets, lost = folds[0]
-            last_error = (
-                f"device class(es) {', '.join(lost)} were folded into a "
-                f"different device class in circuit {circuit_name!r} "
-                f"({len(folds)} net group(s) affected)"
-            )
-            cross_class_fold = True
-            continue
-        membership_fold = _cross_class_membership_fold(
-            membership, _device_class_membership(candidate)
-        )
-        if membership_fold:
-            # Issue #9223: a series fold empties the absorbed class's own
-            # nets, which hides it from the signature check above -- same
-            # treatment as any other cross-class fold.
-            last_error = membership_fold
+            last_error = rejection
             cross_class_fold = True
             continue
         if lineage is not None:
