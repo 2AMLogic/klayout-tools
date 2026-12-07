@@ -50,11 +50,16 @@ def _convert_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, str]]:
     """Issue #8306: convert a simulation-form layout netlist to the
     plain-element form with the reference side's converter. Returns the
-    converted text and the temp file it was written to (the caller removes
-    it)."""
+    converted text, the temp file it was written to (the caller removes it)
+    and, since issue #9361, the conversion's own
+    :attr:`~klayout_tools.netlist_normalize.ReferenceConversion.placeholder_value_classes`
+    -- ``{"<device class>": "resistor"|"capacitor"}`` for every converted
+    resistor/capacitor card whose value token is the literal ``0``
+    placeholder, which ``run_lvs`` then excludes from the compare exactly as
+    it does a reference-side one (``lvs_placeholder_values``)."""
     import tempfile
 
     from .lvs_runset_top import resolve_relative_includes
@@ -78,7 +83,7 @@ def _convert_layout_netlist(
         mode="w", suffix=".spice", delete=False, encoding="utf-8"
     ) as tmp:
         tmp.write(conversion.text)
-    return conversion.text, tmp.name
+    return conversion.text, tmp.name, dict(conversion.placeholder_value_classes)
 
 
 def _reject_subckt_call_layout_netlist(path: str, text: str) -> None:
@@ -108,14 +113,15 @@ def _prepare_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
-) -> tuple[str, str]:
-    """``(text, read_path)`` of the layout netlist to hand the SPICE reader:
-    converted (``read_path`` a temp file, see :func:`_discard_temp`) for
-    ``form == "subckt-call"``, else the original after the #2972 refusal."""
+) -> tuple[str, str, dict[str, str]]:
+    """``(text, read_path, placeholder_value_classes)`` of the layout netlist
+    to hand the SPICE reader: converted (``read_path`` a temp file, see
+    :func:`_discard_temp`) for ``form == "subckt-call"``, else the original
+    after the #2972 refusal (and no placeholder classes)."""
     if form == "subckt-call":
         return _convert_layout_netlist(path, text, layout_spec, deck_options)
     _reject_subckt_call_layout_netlist(path, text)
-    return text, path
+    return text, path, {}
 
 
 def _discard_temp(path: str) -> None:
@@ -132,16 +138,16 @@ def _prepared_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, str, dict[str, str]]]:
     """:func:`_prepare_layout_netlist`, owning the converted temp file's
     lifetime (issue #8352): it is removed when the ``with`` block exits, however
     the body leaves it, so a check the caller runs between the conversion and
     the SPICE read cannot leak it."""
-    text, read_path = _prepare_layout_netlist(
+    text, read_path, placeholder_value_classes = _prepare_layout_netlist(
         form, path, text, layout_spec, deck_options
     )
     try:
-        yield text, read_path
+        yield text, read_path, placeholder_value_classes
     finally:
         if read_path != path:
             _discard_temp(read_path)

@@ -375,7 +375,12 @@
         "parameter_tolerance": {"type": ["number", "null"]},
         "compare_parameters": {
           "type": ["object", "null"],
-          "additionalProperties": {"type": "array", "items": {"type": "string"}}
+          "additionalProperties": {"type": "array", "items": {"type": "string"}, "description": "Per device class, the parameters to compare. An empty array (issue #9361) scopes the class to no parameters at all: topology only."}
+        },
+        "device_class_pairs": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "description": "Issue #9361: options.device_class_pairs as requested, {<layout device class>: <reference device class>}. Present only when set; omitted when the option was not given, so those reports are byte-identical to before. Each declared pair is disclosed as a device.class_paired warning."
         },
         "power_connectivity": {
           "description": "The caller's own options.power_connectivity value verbatim, or null when omitted.",
