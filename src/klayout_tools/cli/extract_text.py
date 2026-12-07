@@ -67,6 +67,15 @@ def print_label_layers(label_layers: dict | None) -> None:
     print(f"label_layers: {rendered}")
 
 
+def print_label_scope(label_scope: str | None) -> None:
+    """One human-readable line for the response's ``label_scope`` echo
+    (issue #9298), or nothing when ``--label-scope`` was not given -- the
+    same helper shape as :func:`print_label_layers` above."""
+    if label_scope is None:
+        return
+    print(f"label_scope: {label_scope} (extraction is flat; see warnings)")
+
+
 def _print_probes(probes: list | None) -> None:
     """One human-readable line per ``--probe`` result (issue #2986), or
     nothing when none was given."""
@@ -150,6 +159,7 @@ def _print_text(report: dict) -> None:
     # this line adds no branch to an already long function -- the same shape
     # `_print_substrate_spreading` below already uses.
     print_label_layers(report.get("label_layers"))
+    print_label_scope(report.get("label_scope"))
     _print_device_models(report.get("device_models"))
     _print_probes(report.get("probes"))
     print(f"top: {report['top']}")

@@ -319,6 +319,104 @@ def test_yield_samples_outside_checkout_disclose_the_same_on_every_host(
         }
 
 
+def _command_backed_yield_entry(samples: str, cwd) -> dict:
+    """A command-backed evidence entry whose stdout is a `klt yield` report
+    naming ``samples``; ``cwd`` is the checkout its command runs in, or
+    ``None`` for this process's own cwd."""
+    envelope = {**YIELD_PASS_ENVELOPE, "samples": samples}
+    entry = {"command": [sys.executable, "-c", f"print({json.dumps(envelope)!r})"]}
+    if cwd is not None:
+        entry["cwd"] = str(cwd)
+    return entry
+
+
+def _outside_samples(tmp_path, samples_on_disk: bool):
+    samples = tmp_path / "elsewhere" / "samples.json"
+    if samples_on_disk:
+        samples.parent.mkdir()
+        samples.write_text('{"measurements": [], "canary": "outside"}')
+    return samples
+
+
+def _assert_disclosed_alike_on_every_host(manifest, samples):
+    fresh_clone = _item(build_tier_report(manifest), 6)
+    _unrelated_repo(samples.parent)
+    developer_box = _item(build_tier_report(manifest), 6)
+
+    assert developer_box == fresh_clone
+    citation = fresh_clone["citation"]
+    if samples.exists():
+        assert citation["content_hash"] == _hash_of(samples)
+        assert citation["input_verified"] is True
+        assert "content_hash_unresolved" not in citation
+    else:
+        assert citation["content_hash"] is None
+        assert citation["input_verified"] is None
+        assert citation["content_hash_unresolved"] == {
+            "samples": str(samples),
+            "searched": [str(samples)],
+        }
+
+
+@pytest.mark.parametrize("samples_on_disk", [False, True])
+@pytest.mark.parametrize("grader", ["gitless_tree", "another_checkout"])
+def test_command_backed_yield_samples_outside_checkout_disclose_the_same_on_every_host(
+    tmp_path, monkeypatch, samples_on_disk, grader
+):
+    """The command-backed counterpart (issue #9309). The checkout being
+    graded is the one the entry's command runs in (``spec["cwd"]``); its
+    index is the only basis, so a samples path outside it is disclosed alike
+    on a fresh clone and on a developer box. The grading process stands
+    elsewhere -- in a gitless tree, or in a checkout of its own -- so only
+    the recorded ``cwd`` can name the checkout being graded."""
+    repo = _git_checkout(tmp_path)
+    samples = _outside_samples(tmp_path, samples_on_disk)
+    manifest = _manifest(
+        evidence={"6": _command_backed_yield_entry(str(samples), repo)}
+    )
+    if grader == "another_checkout":
+        monkeypatch.chdir(_git_checkout(tmp_path, name="other"))
+    else:
+        monkeypatch.chdir(tmp_path)
+
+    _assert_disclosed_alike_on_every_host(manifest, samples)
+
+
+def test_command_backed_yield_samples_without_a_cwd_use_the_grading_checkout(
+    tmp_path, monkeypatch
+):
+    """With no ``cwd`` recorded the command runs in this process's own cwd,
+    so that directory's checkout is the one being graded -- the anchor
+    ``repo_scoped_candidates`` gives a cwd-less command-backed entry's
+    ``scope: "repo"`` inputs too (issue #9309)."""
+    monkeypatch.chdir(_git_checkout(tmp_path))
+    samples = _outside_samples(tmp_path, samples_on_disk=False)
+    manifest = _manifest(
+        evidence={"6": _command_backed_yield_entry(str(samples), None)}
+    )
+
+    _assert_disclosed_alike_on_every_host(manifest, samples)
+
+
+def test_command_backed_yield_samples_in_a_gitless_cwd_keep_presence_behaviour(
+    tmp_path, monkeypatch
+):
+    """A ``cwd`` with no ``.git`` ancestor names no checkout, exactly as a
+    file-backed report with none does: a samples document beside the command
+    still hashes, by filesystem presence, as it did before #9309."""
+    monkeypatch.chdir(tmp_path)
+    cwd = tmp_path / "archive"
+    cwd.mkdir()
+    samples = cwd / "samples.json"
+    samples.write_text('{"measurements": []}\n')
+    manifest = _manifest(evidence={"6": _command_backed_yield_entry(samples.name, cwd)})
+
+    citation = _item(build_tier_report(manifest), 6)["citation"]
+
+    assert citation["content_hash"] == _hash_of(samples)
+    assert citation["input_verified"] is True
+
+
 @pytest.mark.parametrize("symlink_tracked", [False, True])
 def test_yield_samples_symlink_leaving_the_checkout_is_judged_by_its_own_index(
     tmp_path, monkeypatch, symlink_tracked
