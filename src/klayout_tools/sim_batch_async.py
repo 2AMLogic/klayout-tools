@@ -96,11 +96,8 @@ _STATUS_PASSTHROUGH = (
     "progress",
 )
 _STATUS_INSTANCE_FIELDS = (
-    "instance_id",
     "instance_type",
-    "availability_zone",
     "region",
-    "ami_id",
     "lifecycle",
     "spot",
     "concurrency",

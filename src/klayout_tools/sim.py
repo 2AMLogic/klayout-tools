@@ -957,18 +957,17 @@ def _check_local_osdi_abi(
         )
 
 
-def apply_engine_host(
-    environment: dict[str, Any], *, backend: str, client_ngspice_binary: str | None
-) -> None:
+def apply_engine_host(environment: dict[str, Any], *, backend: str) -> None:
     """Stamp ``environment.engine_host``; keep ``ngspice_binary`` (#3110) and
     ``engine_build`` (#5566) honest -- off-host ``"worker"`` makes both the
-    worker's, moving the submitter's to the matching ``client_*`` key. Batch
-    adds ``models_lib_comparison`` (#5321) and the sharded roll-ups (#5522)."""
+    worker's and moves the submitter's build probe to ``client_engine_build``.
+    The submitter's binary path is dropped, never recorded (#9187: a report
+    is public evidence). Batch adds ``models_lib_comparison`` (#5321) and
+    the sharded roll-ups (#5522)."""
     if backend not in OFFHOST_BACKENDS:
         environment["engine_host"] = "local"
         return
     environment["engine_host"] = "worker"
-    environment["client_ngspice_binary"] = client_ngspice_binary
     environment["ngspice_binary"] = worker_ngspice_binary(environment.get("remote"))
     apply_worker_engine_build(environment)
     finalize_batch_remote(environment, backend)
@@ -3433,9 +3432,7 @@ def _run_sim_corners(
             checkpoint_path=checkpoint_path if checkpoint_retained else None,
         )
     )
-    apply_engine_host(
-        environment, backend=backend, client_ngspice_binary=ngspice_binary
-    )
+    apply_engine_host(environment, backend=backend)
     environment.update(sim_env_report.backend_environment(backend_provenance))
     # Issue #2977: additive, only when declared; the schedule as applied (skew
     # and transition times resolved, PWL points included) -- see docs/cli/sim.md.
