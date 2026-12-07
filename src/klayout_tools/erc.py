@@ -5,8 +5,7 @@ Pure library: :func:`run_erc` returns plain Python data (a JSON-serialisable
 live in ``cli/erc_cmd.py``, matching every other ``klt`` verb (see
 ``layers.py``'s docstring on the same convention).
 
-The report has two halves, both computed from one layer-by-layer
-connectivity model:
+The report has two halves, both computed from one layer-by-layer connectivity model:
 
 - ``gates[]`` / ``levels[]``: the per-gate antenna-ratio verdict, each level's
   ``antenna_ratio`` (``cumulative_area_um2 / gate_area_um2``) compared against
@@ -30,9 +29,10 @@ whose geometry includes the gate-role layer, not per drawn poly finger.
 
 Every declared check that cannot be graded is reported as skipped or
 inapplicable work in ``erc_coverage`` rather than as a pass; the degenerate-
-declaration reasons (:data:`REASON_DEGENERATE_WELL_ASSERTION`,
-:data:`REASON_DEGENERATE_WELL_SELECTION`, :func:`_degenerate_tie_reasons`)
-are the falsifiability bar for caller-asserted tap and well geometry.
+declaration reasons (:data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_ASSERTION`,
+:data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_SELECTION`,
+:func:`_degenerate_tie_reasons`) are the falsifiability bar for caller-asserted tap and
+well geometry.
 
 ``devices[]`` body carve-outs live in ``_devices.py``, shared with
 ``klt power``; ``--deck`` auto-detection is :func:`_deck_device_cuts`;
@@ -221,7 +221,7 @@ from .evidence_canonicalize import rerun_result_for
 #: ``well_boxes`` is given -- a *widening*, so no previously-valid spec
 #: becomes invalid), adds one new
 #: ``erc_coverage.skipped[].reason`` token it can record
-#: (:data:`REASON_DEGENERATE_WELL_ASSERTION`), and adds one new
+#: (:data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_ASSERTION`), and adds one new
 #: ``erc_coverage`` list beside #2234's ``checked_by_assertion``
 #: (``checked_by_well_assertion``, empty unless used). Additive in exactly
 #: the sense every entry above is: a spec that declares no ``well_boxes``
@@ -233,8 +233,8 @@ from .evidence_canonicalize import rerun_result_for
 #: derived from the stream. A spec without it is byte-identical. No bump.
 #: Issue #2339 adds two more optional spec keys (``ties[].well_requires``
 #: and ``ties[].well_excludes`` -- the well-side class selectors, see
-#: :func:`_select_well_class`) and one new ``erc_coverage.skipped[].reason``
-#: token they can record (:data:`REASON_DEGENERATE_WELL_SELECTION`). No new
+#: :func:`_select_well_class`) and one new ``erc_coverage.skipped[].reason`` token they
+#: can record (:data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_SELECTION`). No new
 #: output field and no new coverage list: a selection narrows *drawn*
 #: geometry, so it is graded as an ordinary geometrically-derived pass
 #: exactly as ``tap_requires`` is. A spec that declares neither key selects
@@ -311,8 +311,8 @@ from .evidence_canonicalize import rerun_result_for
 #: superset no previously-possible run can land in, since neither key can be
 #: populated by a spec written before this issue. A spec that declares
 #: neither selects nothing and produces byte-identical output, and the
-#: existing :data:`REASON_DEGENERATE_WELL_SELECTION` token is reused rather
-#: than joined by a new one. No bump.
+#: existing :data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_SELECTION` token is
+#: reused rather than joined by a new one. No bump.
 #: Issue #2415 adds one always-present ``provenance`` key, ``label_layers``
 #: (one ``{name, label_layer, label_text_count}`` entry per stackup role
 #: declaring a ``label_layer`` -- see :func:`register_label_layer`), so the
@@ -554,9 +554,9 @@ def _connectivity_coverage(
       source/drain contact is requested work that could not actually be
       performed, so it is recorded as **skipped** (the reason
       ``degenerate_ties`` carries for it:
-      :data:`REASON_DEGENERATE_TAP_DECLARATION`, issue #2255's
-      :data:`REASON_DEGENERATE_WELL_ASSERTION`, issue #2339's
-      :data:`REASON_DEGENERATE_WELL_SELECTION`, or issue #7419's
+      :data:`~klayout_tools.erc_ties.REASON_DEGENERATE_TAP_DECLARATION`, issue #2255's
+      :data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_ASSERTION`, issue #2339's
+      :data:`~klayout_tools.erc_ties.REASON_DEGENERATE_WELL_SELECTION`, or issue #7419's
       :data:`REASON_DEGENERATE_CONNECT_TARGET`) and the whole
       connectivity scope reads ``clean_partial`` rather than ``clean``.
       Without that, the one rule ``docs/design-evidence-tiers.md`` item 11

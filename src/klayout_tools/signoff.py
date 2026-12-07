@@ -518,7 +518,7 @@ _ITEMS_ACCEPTING_GENERIC_EVIDENCE: frozenset[int] = frozenset({1, 2, 8, 9, 10})
 #:
 #: 1. the envelope declares ``"t1_item": <this item's id>`` -- so one
 #:    attestation can never be replayed across items
-#:    (:data:`_REASON_WRONG_ITEM` on a mismatch);
+#:    (:data:`~klayout_tools.signoff_unmet_reasons._REASON_WRONG_ITEM` on a mismatch);
 #: 2. the envelope names the audited artifact in
 #:    ``provenance.input.path`` and records its
 #:    ``provenance.input.content_hash`` (issue #2403's opt-in fields);
@@ -659,17 +659,17 @@ def _is_structurally_ungradeable_item(item_id: int) -> bool:
     **Derived, never hard-coded.** An item is structurally ungradeable
     exactly when no grading table names it: it carries no
     :data:`_ITEM_ALLOWED_KINDS` restriction (items 3-8 do) and is not graded
-    by the compound power-delivery path (:data:`_ITEMS_GRADED_AS_POWER_DELIVERY`
-    -- item 11). So the day one of those four gains a verb and an entry in
-    either table, it stops being ungradeable here with no second list to
-    remember to update -- the same anti-drift discipline
-    :mod:`.design_evidence_tiers` applies to the item list itself.
+    by the compound power-delivery path (:data:`_ITEMS_GRADED_AS_POWER_DELIVERY` --
+    item 11). So the day one of those four gains a verb and an entry in either table, it
+    stops being ungradeable here with no second list to remember to update -- the same
+    anti-drift discipline :mod:`.design_evidence_tiers` applies to the item list itself.
 
     Consumed only by the fleet roll-up's reduction
-    (:func:`_blocking_t1_item`, :func:`_ungraded_t1_items`). It changes no
-    item's grading: an ungradeable item is graded exactly as before, and a
-    block's ``tier`` still requires every T1 item -- these four included --
-    satisfied: ``"met"``, or item 6's ``"not_applicable"``.
+    (:func:`~klayout_tools.signoff_fleet_reduction._blocking_t1_item`,
+    :func:`~klayout_tools.signoff_fleet_reduction._ungraded_t1_items`). It changes
+    no item's grading: an ungradeable item is graded exactly as before, and a block's
+    ``tier`` still requires every T1 item -- these four included -- satisfied:
+    ``"met"``, or item 6's ``"not_applicable"``.
     """
     return (
         item_id not in _ITEM_ALLOWED_KINDS
@@ -818,9 +818,8 @@ def _is_ungradeable_by_build(item: dict[str, Any]) -> bool:
     id, repo-wide". Today's ``graded_by_build: False`` population happens to
     be a strict *subset* of that one -- an id no grading table names is
     structurally ungradeable by that function's own derivation -- which is
-    exactly why the fleet reduction cannot key on the structural predicate
-    alone and expect to tell the two apart (issue #2203). They mean opposite
-    things to a reader:
+    exactly why the fleet reduction cannot key on the structural predicate alone and
+    expect to tell the two apart (issue #2203). They mean opposite things to a reader:
 
     ===========================  ==========================  ======================
     ..                           structurally ungradeable    ungradeable by build
@@ -830,7 +829,8 @@ def _is_ungradeable_by_build(item: dict[str, Any]) -> bool:
     Expected?                    yes, for every manifest     no, never
     ===========================  ==========================  ======================
 
-    See :func:`_blocking_t1_item` for what the roll-up does with each.
+    See :func:`~klayout_tools.signoff_fleet_reduction._blocking_t1_item` for what the
+    roll-up does with each.
     """
     return item.get("graded_by_build", True) is False
 
@@ -3818,12 +3818,12 @@ def _yield_samples_content_hash(
     **Resolution order** (issue #2197): for a **file-backed** entry, the
     path is tried relative to the report file's own directory first (the way
     a reader opening the report and following its reference would --
-    :func:`_resolve_relative_to_report`), then, if that does not exist,
-    relative to the report's own checkout root (issue #8822: a run invoked
-    from the root records that spelling, which a caller outside the checkout
-    could not follow), then relative to this process's own cwd (the previous,
-    pre-#2197 behaviour, kept as a compatibility fallback for a samples
-    document that genuinely lives elsewhere) -- :func:`_companion_candidates`
+    :func:`~klayout_tools.signoff_store_pin._resolve_relative_to_report`),
+    then, if that does not exist, relative to the report's own checkout root (issue
+    #8822: a run invoked from the root records that spelling, which a caller outside the
+    checkout could not follow), then relative to this process's own cwd (the previous,
+    pre-#2197 behaviour, kept as a compatibility fallback for a samples document that
+    genuinely lives elsewhere) -- :func:`_companion_candidates`
     holds that order. For a **command-backed** entry, the path is resolved
     relative to ``spec["cwd"]``, the directory the subprocess that produced
     ``samples`` ran in, so a relative path in the report resolves exactly as
@@ -4151,9 +4151,9 @@ def _grade_evidence(
     module's "Vacuous-verdict refusal" docstring section.
 
     **Generic item binding** (issue #2718): ``item_id`` is the T1 item being
-    graded (``None`` outside :func:`_build_tier_item`). A passing
-    ``"generic"`` citation for an item that accepts that kind must not
-    declare a different ``t1_item`` (:data:`_REASON_WRONG_ITEM`), and for an
+    graded (``None`` outside :func:`_build_tier_item`). A passing ``"generic"``
+    citation for an item that accepts that kind must not declare a different ``t1_item``
+    (:data:`~klayout_tools.signoff_unmet_reasons._REASON_WRONG_ITEM`), and for an
     item in :data:`_ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE` must be
     artifact-anchored (:data:`_REASON_UNANCHORED_EVIDENCE` otherwise) and its
     named artifact must re-hash to the pinned hash -- see that constant.
@@ -4782,9 +4782,9 @@ def _generic_item_binding_refusal(
     ``input_verified`` requirement, so a stale binding reports the same
     reasons a stale native citation does.
 
-    - A declared ``t1_item`` that is not an integer -- or is absent on an
-      anchored item -- renders :data:`_REASON_UNANCHORED_EVIDENCE`; one
-      naming a different item renders :data:`_REASON_WRONG_ITEM`. An item-8
+    - A declared ``t1_item`` that is not an integer -- or is absent on an anchored
+      item -- renders :data:`_REASON_UNANCHORED_EVIDENCE`; one naming a different item
+      renders :data:`~klayout_tools.signoff_unmet_reasons._REASON_WRONG_ITEM`. An item-8
       envelope that declares no ``t1_item`` is accepted as before.
     - An anchored item additionally needs ``provenance.input.path`` and a
       manifest-pinned ``content_hash``.

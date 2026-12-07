@@ -1170,8 +1170,8 @@ def run_lvs(
     classes -- the escape hatch for a netlist where KLayout's own
     ``combine_devices()`` trips its internal-consistency invariant
     deterministically on one class's partial-match group (see
-    :func:`_parse_combine_devices`). A class present on neither side is a
-    clean :class:`LvsError`, never a silent no-op.
+    :func:`~klayout_tools.lvs_combine._parse_combine_devices`). A class present on
+    neither side is a clean :class:`LvsError`, never a silent no-op.
 
     That option is also the sole source of this command's third ``status``
     value, ``"inconclusive"`` (:data:`STATUS_INCONCLUSIVE`, issue #1370).
@@ -1208,7 +1208,7 @@ def run_lvs(
     composed, instead of their needs colliding into one request-wide flag
     that cannot satisfy both. Mutually exclusive
     with a truthy ``options.combine_devices`` (a clean :class:`LvsError`).
-    See :func:`_parse_combine_devices_per_circuit` and
+    See :func:`~klayout_tools.lvs_combine._parse_combine_devices_per_circuit` and
     :func:`_combine_circuit_devices_safely`.
 
     ``options.compare_parameters`` (issue #1928) scopes which device-class
@@ -4412,8 +4412,8 @@ def _apply_short_nets_hint(
     indistinguishable from a fully independent one.
 
     ``hints.short_nets`` is looked up by **key presence**, not truthiness
-    (matching :func:`_parse_combine_devices_per_circuit`'s own convention):
-    an absent key is a clean no-op (returns ``[]`` immediately, the
+    (matching :func:`~klayout_tools.lvs_combine._parse_combine_devices_per_circuit`'s
+    own convention): an absent key is a clean no-op (returns ``[]`` immediately, the
     overwhelmingly common case -- opt-in only, no behavior change to any
     existing reference path), while a *present* key that is not a non-empty
     JSON object naming at least one of ``"nets"``/``"devices"`` is a request
