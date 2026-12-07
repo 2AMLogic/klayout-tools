@@ -943,10 +943,11 @@ never an absent key, in either backend.
 ### `environment.remote` (`--backend batch` only)
 
 The fields `klt sim` reports for a batch job (`provider`, `job_id`,
-`bucket`, `region`, `instance_id`, `instance_type`, `availability_zone`,
-`ami_id`, `lifecycle`, `spot`, `state`, `exit_code`, `concurrency`,
-`physical_cores`, `elapsed_seconds`, `runner_klt_version`,
-`client_klt_version`, `runner_compatibility`), plus:
+`region`, `instance_type`, `lifecycle`, `spot`, `state`, `exit_code`,
+`concurrency`, `physical_cores`, `elapsed_seconds`, `runner_klt_version`,
+`client_klt_version`, `runner_compatibility`; never the instance's cloud
+identity — `instance_id`, `availability_zone`, `ami_id` — nor the bucket,
+see [sim.md](sim.md)), plus:
 
 | Field | Type | Description |
 | --- | --- | --- |

@@ -1,12 +1,14 @@
-"""sg13g2 `coverage.unmodeled_rules` regression pins (issues #3854, #9209).
+"""sg13g2 `coverage.unmodeled_rules` regression pins (issues #3854, #9209,
+#9224).
 
 The curated deck discloses the foundry rule ids it does not transcribe, so a
-`clean` verdict states its own limits: the pad and latch-up rules (#3854) and
-the BEOL rules (#9209) -- via-array spacing, via endcap enclosure, upper-metal
+`clean` verdict states its own limits: the pad and latch-up rules (#3854), the
+BEOL rules (#9209) -- via-array spacing, via endcap enclosure, upper-metal
 via enclosure, minimum metal area and wide-line spacing, none of which
-`DrcRule` can express. The coverage regression moved here from `test_drc.py`
-when the BEOL ids joined the list, that file being at its file-size ratchet
-ceiling.
+`DrcRule` can express -- and the Metal1 Cont endcap `M1.c1` (#9224, pinned in
+detail by `test_drc_sg13g2_cont_endcap.py`). The coverage regression moved
+here from `test_drc.py` when the BEOL ids joined the list, that file being at
+its file-size ratchet ceiling.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ SG13G2_PAD_LATCHUP_UNMODELED_IDS = frozenset(
         "Pad.kR",
     )
 )
+
+SG13G2_CONT_ENDCAP_UNMODELED_IDS = frozenset(("M1.c1",))
 
 #: Spelled out from the IHP-Open-PDK v0.3.0 runsets rather than generated, so
 #: a typo in the registry cannot be mirrored here.
@@ -118,10 +122,10 @@ def _layout(rects: list[tuple[int, int, float, float, float, float]]) -> kdb.Lay
 
 def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
     """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*`/`LU.*`
-    (issue #3854) and BEOL (issue #9209) runset rules: the exact set, sorted,
-    duplicate-free, deck-static on a stream with no BEOL shape, the same list
-    `klt deck info` and `klt deck rules` publish, and never an enforced rule;
-    other decks unaffected."""
+    (issue #3854), BEOL (issue #9209) and `M1.c1` (issue #9224) runset rules:
+    the exact set, sorted, duplicate-free, deck-static on a stream with no BEOL
+    shape, the same list `klt deck info` and `klt deck rules` publish, and
+    never an enforced rule; other decks unaffected."""
     path = tmp_path / "sg13g2_unmodeled.gds"
     _layout([(31, 0, 0.0, 0.0, 2.0, 2.0)]).write(str(path))
 
@@ -132,9 +136,11 @@ def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path)
     assert len(SG13G2_BEOL_UNMODELED_IDS) == 31
     assert unmodeled == sorted(set(unmodeled))
     assert set(unmodeled) == (
-        SG13G2_PAD_LATCHUP_UNMODELED_IDS | SG13G2_BEOL_UNMODELED_IDS
+        SG13G2_PAD_LATCHUP_UNMODELED_IDS
+        | SG13G2_BEOL_UNMODELED_IDS
+        | SG13G2_CONT_ENDCAP_UNMODELED_IDS
     )
-    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1"} <= set(unmodeled)
+    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1", "M1.c1"} <= set(unmodeled)
     assert unmodeled == get_unmodeled_rules("sg13g2")
     assert unmodeled == deck_info("sg13g2")["decks"][0]["unmodeled_rules"]
     rules = deck_rules("sg13g2")

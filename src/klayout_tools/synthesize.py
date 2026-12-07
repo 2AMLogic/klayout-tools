@@ -264,6 +264,7 @@ from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
 from .liberty_parse import LibertyParseError, parse_liberty_text
+from .macro_blackbox import verilog_declared_modules
 from .pdk_cells import resolve_liberty_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
 from .restructure import RestructureError, restructure_for_timing
@@ -316,6 +317,7 @@ from .synthesize_driving_cell import (
 )
 from .synthesize_driving_cell import (
     first_matching_glob,
+    latch_map_liberty_error,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
@@ -3234,19 +3236,17 @@ def _read_sta_timing_flat(
         )
 
 
-_NETLIST_MODULE_RE = re.compile(r"^\s*module\s+(\\\S+|[A-Za-z_][\w$]*)", re.MULTILINE)
-
-
 def _netlist_is_hierarchical(netlist_path: str) -> bool:
     """Whether the netlist file defines more than one distinct module
-    (issue #4224). A cheap text check; an unreadable file is not
+    (issue #4224), read from the text by :func:`verilog_declared_modules`
+    (issue #9216); no engine is spawned. An unreadable file is not
     hierarchical, leaving the error to the engine call as before."""
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError:
         return False
-    return len(set(_NETLIST_MODULE_RE.findall(text))) > 1
+    return len(set(verilog_declared_modules(text))) > 1
 
 
 def _flatten_netlist_for_sta(
@@ -3494,19 +3494,16 @@ def _attach_latch_map_report(
 def _validate_latch_map_against_liberty(
     latch_map: dict[str, dict[str, str]], liberty_path: str
 ) -> dict[str, Any]:
-    """Reject a ``latch_map`` cell absent from the resolved liberty (issue
-    #4458) and return the response's ``latch_map`` block. When the cell list
-    cannot be established the check is skipped (``validated: false``), the
+    """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
+    does not define (issue #4458) or a latch of the wrong polarity (issue
+    #9215) -- and return the response's ``latch_map`` block. When the cell list
+    cannot be established both checks are skipped (``validated: false``), the
     same posture as :func:`_validate_dont_use_against_liberty`."""
     cell_names = _liberty_cell_names(liberty_path)
     if cell_names is not None:
-        for polarity, entry in latch_map.items():
-            if entry["cell"] not in cell_names:
-                raise SynthesizeError(
-                    f"request.latch_map.{polarity}.cell '{entry['cell']}' is "
-                    f"not a cell in the resolved liberty "
-                    f"'{os.path.basename(liberty_path)}'"
-                )
+        problem = latch_map_liberty_error(latch_map, liberty_path)
+        if problem is not None:
+            raise SynthesizeError(problem)
     return {
         "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
         "validated": cell_names is not None,

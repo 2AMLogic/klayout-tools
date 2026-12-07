@@ -361,7 +361,7 @@ def _print_deck_text(report: dict) -> None:
     if env.get("remote"):
         remote = env["remote"]
         provider = remote.get("provider", "remote")
-        instance = remote.get("instance_type") or remote.get("instance_id") or "-"
+        instance = remote.get("instance_type") or "-"
         print(f"remote: {provider} {instance}")
     for unit in report["units"]:
         exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])

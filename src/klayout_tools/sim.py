@@ -117,6 +117,7 @@ from . import (
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
+    sim_model_bins,
     sim_noise,
     sim_noise_mechanism,
     sim_noise_spectrum,
@@ -359,6 +360,7 @@ from .sim_pin_settle import (
     check_local_engine_version_pin,
     check_offhost_engine_version_pin,
     check_pdk_version_pin_early,
+    settle_deck_engine_version_pin,
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
@@ -957,18 +959,17 @@ def _check_local_osdi_abi(
         )
 
 
-def apply_engine_host(
-    environment: dict[str, Any], *, backend: str, client_ngspice_binary: str | None
-) -> None:
+def apply_engine_host(environment: dict[str, Any], *, backend: str) -> None:
     """Stamp ``environment.engine_host``; keep ``ngspice_binary`` (#3110) and
     ``engine_build`` (#5566) honest -- off-host ``"worker"`` makes both the
-    worker's, moving the submitter's to the matching ``client_*`` key. Batch
-    adds ``models_lib_comparison`` (#5321) and the sharded roll-ups (#5522)."""
+    worker's and moves the submitter's build probe to ``client_engine_build``.
+    The submitter's binary path is dropped, never recorded (#9187: a report
+    is public evidence). Batch adds ``models_lib_comparison`` (#5321) and
+    the sharded roll-ups (#5522)."""
     if backend not in OFFHOST_BACKENDS:
         environment["engine_host"] = "local"
         return
     environment["engine_host"] = "worker"
-    environment["client_ngspice_binary"] = client_ngspice_binary
     environment["ngspice_binary"] = worker_ngspice_binary(environment.get("remote"))
     apply_worker_engine_build(environment)
     finalize_batch_remote(environment, backend)
@@ -1539,8 +1540,8 @@ def run_sim(
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
-      ``id``, ``deck`` and ``outputs``. Local version checks still probe
-      the engine when the request pins ``engine_version``.
+      ``id``, ``deck`` and ``outputs``. A local ``engine_version`` pin is
+      still probed; an off-host deck plan defers it under ``warnings`` (#9181).
 
     Returns a dict matching the documented JSON schema -- the corner
     report, or one carrying ``mode: "decks"`` or ``"commands"`` -- except
@@ -1834,11 +1835,8 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
     )
-    check_offhost_engine_version_pin(
-        engine_version_pin,
-        resolved_backend,
-        "ngspice",
-        (report.get("environment") or {}).get("engine_version"),
+    settle_deck_engine_version_pin(
+        engine_version_pin, resolved_backend, report, dry_run, submit_only
     )
     return report
 
@@ -3433,9 +3431,7 @@ def _run_sim_corners(
             checkpoint_path=checkpoint_path if checkpoint_retained else None,
         )
     )
-    apply_engine_host(
-        environment, backend=backend, client_ngspice_binary=ngspice_binary
-    )
+    apply_engine_host(environment, backend=backend)
     environment.update(sim_env_report.backend_environment(backend_provenance))
     # Issue #2977: additive, only when declared; the schedule as applied (skew
     # and transition times resolved, PWL points included) -- see docs/cli/sim.md.
@@ -7237,31 +7233,6 @@ def _title_line_cause(log_text: str, netlist_path: str) -> list[dict[str, Any]]:
     return [{"severity": "error", "code": "netlist_title_line", "message": message}]
 
 
-#: An ``M`` (plain-element) or ``X`` (subcircuit-call) MOS-shaped instance
-#: line: ``<name> node node node node <model-or-subckt> [params...]``. Both
-#: card kinds share this 4-terminal-then-model shape -- gf180mcu's own
-#: netlists instantiate library cells like ``nfet_06v0`` via the ``X`` form
-#: (see ``decks/gf180mcu.py``), while a normalized reference netlist uses
-#: the plain ``M`` form (``netlist_normalize.py``). Best-effort: a 5+
-#: terminal subckt call can still match (the trailing text is just parsed
-#: as params, harmlessly), since this diagnostic only ever *suggests* a
-#: culprit, it never rejects a netlist.
-_MOS_INSTANCE_RE = re.compile(r"^\s*([MX]\S+)\s+(?:\S+\s+){4}(\S+)(.*)$", re.IGNORECASE)
-
-_PARAM_ASSIGN_RE = re.compile(r"(\w+)\s*=\s*(\S+)")
-
-
-def _parse_width_um(raw: str, bare_is_um: bool = False) -> float | None:
-    """Parse a SPICE ``W``/``L``-style geometry literal (``50u``, ``5e-5``,
-    ``100n``) to micrometres (``None`` for non-numerics); ``bare_is_um``
-    reads a bare literal as micrometres (#5802 X-card PDK wrappers)."""
-    match = spice_number.NUMBER_RE.match(raw.strip().strip("'\""))
-    if match is None:
-        return None
-    value = float(match.group(1)) * spice_number.suffix_scale(match.group(2))
-    return value * (1 if match.group(2) == "" and bare_is_um else 1e6)
-
-
 def _find_width_ceiling_culprit(
     netlist_text: str,
 ) -> tuple[str, str, float, float] | None:
@@ -7273,6 +7244,10 @@ def _find_width_ceiling_culprit(
     instance already using ``m=`` (with its own ``w=`` inside the bin
     range) is never the failure's cause (issue #1214).
 
+    Cards and the bare-literal unit rule come from
+    :func:`sim_model_bins.iter_mos_cards` -- the same reader
+    :func:`sim_model_bins.find_miss` uses (issue #9229).
+
     Returns ``(instance_name, model_name, w_um, nf)`` for the worst
     offender at or above :data:`sim_bin_range.MODEL_WIDTH_CEILING_UM`, or
     ``None`` if no instance meets that bar (ngspice's failure has some other
@@ -7280,31 +7255,24 @@ def _find_width_ceiling_culprit(
     """
     worst: tuple[str, str, float, float] | None = None
     worst_w_um = -1.0
-    for line in netlist_text.splitlines():
-        match = _MOS_INSTANCE_RE.match(line)
-        if match is None:
+    for card in sim_model_bins.iter_mos_cards(netlist_text):
+        width = card.geometry("w")
+        if width is None:
             continue
-        inst_name, model_name = match.group(1), match.group(2)
-        params = dict(_PARAM_ASSIGN_RE.findall(match.group(3)))
-        w_raw = params.get("w") or params.get("W")
-        if w_raw is None:
-            continue
-        w_um = _parse_width_um(w_raw, bare_is_um=inst_name[:1].upper() == "X")
-        if w_um is None:
-            continue
-        m_raw = params.get("m") or params.get("M")
+        w_um = width.um
+        m_raw = card.params.get("m")
         m_count = _parse_plain_number(m_raw) if m_raw is not None else 1.0
         if m_count is None:
             m_count = 1.0
         if m_count > 1.0:
             continue  # already parallelized outside the width-bin check
-        nf_raw = params.get("nf") or params.get("NF")
+        nf_raw = card.params.get("nf")
         nf_count = _parse_plain_number(nf_raw) if nf_raw is not None else 1.0
         if nf_count is None:
             nf_count = 1.0
         if w_um >= sim_bin_range.MODEL_WIDTH_CEILING_UM and w_um > worst_w_um:
             worst_w_um = w_um
-            worst = (inst_name, model_name, w_um, nf_count)
+            worst = (card.instance, card.model, w_um, nf_count)
     return worst
 
 
