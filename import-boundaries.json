@@ -1335,6 +1335,7 @@
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
         "klayout_tools.sim_injected",
+        "klayout_tools.sim_list_report",
         "klayout_tools.sim_local_closure",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",

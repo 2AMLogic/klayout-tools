@@ -4320,10 +4320,15 @@ The report carries `"mode": "decks"` so a consumer can tell it from a
 corner report at a glance. `schema_version` is `klt sim`'s own (versioned
 per command, see [`docs/json-contract.md`](../json-contract.md)); the deck
 report is the additive `mode: "decks"` shape under that version. Stream
-and output paths are **relative to `outdir`** (which is absolute on the
-machine that assembled the report — the caller's, after an off-host run's
-collection), so a unit's evidence is `<outdir>/<id>/stdout.bin` and so
-on, under any backend.
+and output paths are **relative to `outdir`** — the artifacts directory on
+the machine that assembled the report (the caller's, after an off-host
+run's collection) — so a unit's evidence is `<outdir>/<id>/stdout.bin` and
+so on, under any backend. The report's `outdir` field itself is the
+committable `{path, scope}` object, not an absolute string
+(`schema_version` `4`,
+[#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)); see
+[Resolving a list report's `outdir`](#resolving-a-list-reports-outdir-9226)
+for how a reader finds the directory.
 
 Every `<outdir>/<id>/` reflects only the current run, on every backend.
 `outdir` is reused across runs (the default `.klt/sim` always is), so an
@@ -4341,10 +4346,56 @@ directory of the request is left alone.
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
 | `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version`; `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
-| `outdir` | Absolute path of the artifacts directory on the reporting host. |
+| `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
 | `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
+
+### Resolving a list report's `outdir` (#9226)
+
+A deck-list or command-list report is `klt sim` evidence like any other,
+and reports are committed to public repos as append-only evidence. So its
+top-level `outdir` — like the corner report's `netlist` and
+`environment.models_lib` since #1261/#1274 — is the `{path, scope}` object
+[`docs/json-contract.md`](../json-contract.md) defines, never the absolute
+path of the directory on the machine that ran the command (the operator
+ruling of 2026-12-06 on
+[#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). The field
+is normalised once, on the client, after local execution or off-host
+collection, on every backend and with or without `--portable-paths`:
+
+| Value | When |
+| ----- | ---- |
+| `{"path": "<repo-relative POSIX path>", "scope": "repo"}` | The artifacts directory lies inside the checkout containing the request file: the default `.klt/sim` beside the request, or a `--outdir` under that checkout. `path` is relative to that checkout's root (`.` for the root itself). |
+| `{"path": null, "scope": "external"}` | The directory resolves outside that checkout: an explicit `--outdir` elsewhere, a symlink that resolves elsewhere, or a request with no checkout at all. The absolute path is never emitted. |
+
+Unit stream and output paths (`units[].stdout`, `units[].outputs[]`) keep
+their meaning: they are relative to the artifacts directory, as before.
+
+To open a unit's evidence from a report:
+
+- `scope: "repo"`: join `outdir.path` onto the root of the checkout
+  containing the request file the report was produced from (when the
+  report is committed in that checkout, the root `klt signoff` discovers
+  from the evidence file's own location), then the unit's `stdout`,
+  `stderr` and `outputs` onto that.
+- `scope: "external"`: the report deliberately does not say where the
+  directory is. A caller that controls the run already knows it — the
+  `--outdir` it passed, else `.klt/sim` beside the request file (a Python
+  caller passes `artifacts_dir` to `run_sim`); `sim_decks.resolve_deck_outdir`
+  and `sim_commands.resolve_outdir` resolve it exactly as the CLI does.
+  `--format text` prints that directory on its `outdir:` line either way.
+
+**Version 3 to 4.** `schema_version` `4` retypes `outdir` from the absolute
+string a version `3` list report carried to the object above. The version
+is per command and shared by all three `mode`s, so the corner report moves
+to `4` with no field of its own changing. A client at `4` normalises a
+report collected from an older worker that still wrote the absolute
+`outdir` under `schema_version` `3`: what reaches stdout, `--report-out`
+and Python callers is always the `4` shape. Reports committed before the
+change are left as written — a version `3` record carries the absolute
+string and reads as before. A deck `--dry-run` plan and a `--submit-only`
+receipt carry no `outdir` and are unchanged.
 
 ### Resuming a deck run (`--resume`, [#3957](https://github.com/2AMLogic/klayout-tools/issues/3957))
 
@@ -4596,6 +4647,10 @@ The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 (`pass`/`error`/`timeout`), `exit_code`, `timed_out`, `duration_s` (local
 only), `steps`, `stdout`/`stderr` (paths under `outdir`),
 `stdout_tail`/`stderr_tail`, `outputs`, `missing_outputs`, `diagnostics`.
+`outdir` is the same `{path, scope}` field the deck report carries
+([#9226](https://github.com/2AMLogic/klayout-tools/issues/9226); an
+absolute string before `schema_version` `4`) — see
+[Resolving a list report's `outdir`](#resolving-a-list-reports-outdir-9226).
 Exit codes follow deck mode: `0` all units passed, `4` otherwise.
 
 The `eda-sim` image provides `iverilog` and `vvp` (`docker/eda-sim/smoke.sh`
@@ -12682,7 +12737,10 @@ verb — see [`docs/json-contract.md`](../json-contract.md) for the envelope
 **The response's `netlist`, `environment.resume.checkpoint_path`, and
 `environment.models_lib` report `{path, scope}`, never a raw path string**
 (`schema_version` `2` for the first two, issue #1261; `schema_version` `3`
-added `environment.models_lib`, issue #1274). All three are normalised via
+added `environment.models_lib`, issue #1274; `schema_version` `4`, issue
+[#9226](https://github.com/2AMLogic/klayout-tools/issues/9226), gave the
+deck-list and command-list reports' top-level `outdir` the same shape —
+see "Resolving a list report's `outdir`"). All are normalised via
 `env_provenance.repo_relative_path` — the same primitive and shape
 [`env-provenance.md`](env-provenance.md) documents: `scope: "repo"` with a
 repo-relative `path` when the input sits inside the invocation's repo, else
@@ -12783,7 +12841,7 @@ the *response* echoes back.
 
 ```json
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "netlist": { "path": "testbench.spice", "scope": "repo" },
   "status": "pass",
   "corner_count": 8,
@@ -12891,7 +12949,7 @@ carries a non-null `monte_carlo` block and a `/mc<sample_index>`-suffixed
 
 | Field           | Type            | Description                                                                                                   |
 | --------------- | --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `schema_version`| integer         | Version of this command's JSON shape (`3` as of issue #1274, which extended issue #1261's `{path, scope}` path-normalization to `environment.models_lib`; per-command, per `docs/json-contract.md`).                 |
+| `schema_version`| integer         | Version of this command's JSON shape (`4` as of issue #9226, which moved the deck-list and command-list reports' `outdir` to the `{path, scope}` shape; `3`, issue #1274, extended issue #1261's path-normalization to `environment.models_lib`; per-command, per `docs/json-contract.md`).                 |
 | `netlist`       | object          | `{path, scope}` — the resolved `netlist` path, normalised via `env_provenance.repo_relative_path` (issue #1261): `scope: "repo"` with a repo-relative `path` when it sits inside the invocation's repo, else `{"path": null, "scope": "external"}`. The absolute path is never echoed. |
 | `status`        | string          | Aggregate: `"pass"`, `"pass_partial"`, `"fail"`, `"inconclusive"`, `"error"`, or `"not_checked"`. Precedence (issue #2109's common rollup rule, extended by issues #2492/#2493): `error` > `inconclusive` > `fail` > `not_checked` > `pass_partial` > `pass`. `pass_partial` is a real, exit-`0` result — every executed check passed — that also has a nonempty `coverage.skipped` (a typo'd `limits` key beside a recognised one, a corner with no requested measurements, …); it is never reported as the unconditional `pass`. `inconclusive` is reachable only when the request declares `options.fail_on_diagnostic` and a corner emitted a listed code, or declares `options.node_voltage_bounds`/`measurements[].plausible_range` and a measured value fell outside it — see "Grading a recovered diagnostic as inconclusive" and "Plausibility bounds" above. It is the same token/exit-code pair `klt lvs` already ships (`status: "inconclusive"`, exit `4`, issue #1370): `klt sim`'s CLI exit code is `4` here, same as `error`/`not_checked`, but the token stays distinct from `"error"` — `error` means the simulator broke, `inconclusive` means it produced numbers the run will not vouch for. See "`coverage`" below. |
 | `corner_count`  | integer         | Number of entries in `corners` after expansion and `exclude` — always `== len(corners)`.                        |
