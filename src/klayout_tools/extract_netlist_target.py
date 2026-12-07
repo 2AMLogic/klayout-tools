@@ -87,3 +87,28 @@ def _validate_no_netlist_flags(
             "--subcircuit-output -- the sub-circuit deck is sliced from the "
             "written netlist"
         )
+
+
+def _validate_safe_spice_names_flags(
+    safe_spice_names: bool,
+    no_netlist: bool,
+    subcircuit_cell: str | None,
+    subcircuit_output: str | None,
+) -> None:
+    """``--safe-spice-names`` (issue #9207) rejections: the pass renames the
+    written flat deck and nothing else, so it cannot serve a run that writes
+    no netlist or one whose ``--subcircuit`` deck is written by its own,
+    non-renaming pass."""
+    if not safe_spice_names:
+        return
+    if no_netlist:
+        raise ExtractError(
+            "--safe-spice-names cannot be combined with --no-netlist -- it "
+            "renames the written netlist, and --no-netlist writes none"
+        )
+    if subcircuit_cell is not None or subcircuit_output is not None:
+        raise ExtractError(
+            "--safe-spice-names cannot be combined with --subcircuit/"
+            "--subcircuit-output -- the sub-circuit deck is written by its own "
+            "pass, which does not rename; drop either flag"
+        )
