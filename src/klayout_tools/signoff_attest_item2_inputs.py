@@ -93,3 +93,22 @@ def bound_input(
         for path, h, role in members
     ]
     return {"paths": paths, "content_hash": digest}, digest
+
+
+def refuse_bare_stream_hash(regenerated_hash: str | None, set_digest: str) -> None:
+    """Refuse (issue #9285) a ``--regenerated-hash`` that is not the set
+    digest of an inventory that declares ``inputs``. The grader compares a
+    ``bytes`` claim against ``provenance.input.content_hash``, so any other
+    value -- typically the bare stream hash, the one a user has right after
+    regenerating the stream and comparing it byte-for-byte -- could only
+    grade ``unmet`` / ``stale_artifact``. Refused at build time, as
+    ``--hash-kind geometry`` already is (that refusal runs first, so only a
+    ``bytes`` claim reaches this)."""
+    if regenerated_hash is not None and regenerated_hash != set_digest:
+        raise AttestationError(
+            f"--regenerated-hash {regenerated_hash} is not the set digest "
+            f"{set_digest} of the inventory set binding: the grader compares a "
+            "bytes claim against that digest, so a bare stream hash grades the "
+            "item 'unmet' / 'stale_artifact'. Pass the set digest "
+            "(provenance.input.content_hash) or remove 'inputs' from the inventory"
+        )
