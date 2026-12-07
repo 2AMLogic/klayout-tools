@@ -68,7 +68,8 @@ def test_local_single_unit_runs_and_returns_outputs(tmp_path):
     assert unit["exit_code"] == 0
     assert "hello" in unit["stdout_tail"]
     assert unit["outputs"] == ["out.txt"]
-    assert (Path(report["outdir"]) / "u1" / "out.txt").read_text().strip() == "made"
+    out = tmp_path / ".klt" / "sim" / "u1" / "out.txt"
+    assert out.read_text().strip() == "made"
 
 
 def test_steps_run_in_order_and_stop_at_first_failure(tmp_path):
@@ -166,7 +167,8 @@ def test_input_is_shipped_and_output_declared(tmp_path):
     )
     report = run_sim(request, backend="local", command_approvals=approvals)
     assert report["status"] == "pass"
-    assert (Path(report["outdir"]) / "u1" / "out.txt").read_text() == "data"
+    out = tmp_path / ".klt" / "sim" / "u1" / "out.txt"
+    assert out.read_text() == "data"
 
 
 # --------------------------------------------------------------------------- #
@@ -363,7 +365,8 @@ def test_batch_runs_units_and_reports_remote_job(tmp_path, fake, no_local_run):
     unit = report["units"][0]
     assert unit["exit_code"] == 0 and unit["outputs"] == ["out.txt"]
     assert "hello" in unit["stdout_tail"]
-    assert (Path(report["outdir"]) / "u1" / "out.txt").read_text() == "made\n"
+    out = tmp_path / ".klt" / "sim" / "u1" / "out.txt"
+    assert out.read_text() == "made\n"
     job = fake.job_json
     assert "timeout -k" in job["cmd"] and "sh -c" in job["cmd"]
     assert job["tool"] == "commands"
