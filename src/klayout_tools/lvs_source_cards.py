@@ -248,18 +248,21 @@ def quote_includes_for_read(
     converted netlist is read from a scratch file in the temp directory, from
     which KLayout would resolve them against the wrong directory.
 
-    Relative paths are joined to the directory of the file the reference
-    *resolves to* (``realpath``): KLayout reads a relative ``.include`` of a
-    reference it opens in place from there, whether the reference itself or a
-    directory above it is a symlink, so a different base would load a
-    different library.
+    That scratch-file read is also the only one whose base is the file the
+    reference *resolves to* (``realpath``): KLayout reads a relative
+    ``.include`` of a reference it opens in place from there, whether the
+    reference itself or a directory above it is a symlink, so any other base
+    would load a different library. Every other form keeps the directory of
+    the path as given (``abspath``), as before the issue: the layout-plan port
+    recovery reads such a reference's unquoted includes from there
+    (``test_symlinked_root_uses_reader_include_for_ports``).
     """
     if form == "gate-level-verilog":
         return text, path, None
+    subckt_call = form == "subckt-call"
+    resolved = os.path.realpath(path) if subckt_call else os.path.abspath(path)
     quoted = quote_spice_includes(
-        text,
-        os.path.dirname(os.path.realpath(path)),
-        resolve_quoted=form == "subckt-call",
+        text, os.path.dirname(resolved), resolve_quoted=subckt_call
     )
     if quoted is text:
         return text, path, None

@@ -3,6 +3,8 @@ reading, so a scratch copy of the reference still finds the included files."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from klayout_tools.lvs import read_reference_netlist
@@ -163,8 +165,18 @@ def _loaded_dev_circuits(path, form):
     return {n.upper() for n in _circuit_names(netlist)} & {"REAL_DEV", "ALIAS_DEV"}
 
 
-@pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
-@pytest.mark.parametrize("spelling", PARENT_RELATIVE)
+# Every spelling where the include is resolved from the directory the reference
+# really lives in: a ``subckt-call`` reference's (read back from a scratch file,
+# so rewritten from ``realpath``) and a plain-element reference's quoted ones
+# (left alone, so the reader opens them in place). A plain-element *unquoted*
+# one is the #4605 temp-copy rewrite, which keeps the directory of the path as
+# given -- pinned in ``test_plain_form_rewrite_keeps_the_directory_as_given``.
+REAL_DIRECTORY_CASES = [("subckt-call", s) for s in PARENT_RELATIVE] + [
+    ("plain-element", s) for s in PARENT_RELATIVE[:2]
+]
+
+
+@pytest.mark.parametrize(("form", "spelling"), REAL_DIRECTORY_CASES)
 def test_symlinked_reference_file_resolves_includes_from_the_real_directory(
     tmp_path, spelling, form
 ):
@@ -178,8 +190,7 @@ def test_symlinked_reference_file_resolves_includes_from_the_real_directory(
     assert _loaded_dev_circuits(link, form) == {"REAL_DEV"}
 
 
-@pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
-@pytest.mark.parametrize("spelling", PARENT_RELATIVE)
+@pytest.mark.parametrize(("form", "spelling"), REAL_DIRECTORY_CASES)
 def test_reference_under_a_symlinked_directory_resolves_from_the_real_one(
     tmp_path, spelling, form
 ):
@@ -193,15 +204,38 @@ def test_reference_under_a_symlinked_directory_resolves_from_the_real_one(
     }
 
 
-def test_quote_includes_for_read_bases_on_the_symlink_target(tmp_path):
-    real_block, alias_blocks = _two_pdk_trees(tmp_path)
+def _symlinked_reference(root):
+    real_block, alias_blocks = _two_pdk_trees(root)
     (real_block / "ref.spice").write_text("")
     link = alias_blocks / "block" / "ref.spice"
     link.parent.mkdir()
     link.symlink_to(real_block / "ref.spice")
-    text = ".include '../../pdk/devices.spice'\n"
+    return link
+
+
+def test_quote_includes_for_read_bases_on_the_symlink_target(tmp_path):
+    link = _symlinked_reference(tmp_path)
+    text = ".include '../../pdk/devices.spice'\n.inc ../../pdk/d.spice\n"
     out, _, _ = quote_includes_for_read(text, str(link), "subckt-call")
-    assert out == f".include '{tmp_path}/real/pdk/devices.spice'\n"
+    assert out == (
+        f".include '{tmp_path}/real/pdk/devices.spice'\n"
+        f".inc '{tmp_path}/real/pdk/d.spice'\n"
+    )
+
+
+def test_plain_form_rewrite_keeps_the_directory_as_given(tmp_path):
+    # The layout-plan port recovery reads a symlinked plain-element root's
+    # unquoted includes from here (test_layout_plan_execute_ports.py), so the
+    # ``realpath`` base is the ``subckt-call`` form's alone.
+    link = _symlinked_reference(tmp_path)
+    text = ".include ../../pdk/devices.spice\n"
+    out, _, tmp = quote_includes_for_read(text, str(link), "plain-element")
+    try:
+        assert out == f".include '{tmp_path}/alias/pdk/devices.spice'\n"
+    finally:
+        os.remove(tmp)
+    quoted = ".include '../../pdk/devices.spice'\n"
+    assert quote_includes_for_read(quoted, str(link), "plain-element")[0] is quoted
 
 
 # KLayout reads ``scheme:`` (two or more of ``[A-Za-z0-9_.]``) as a URI.
