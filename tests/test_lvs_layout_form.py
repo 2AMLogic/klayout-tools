@@ -213,10 +213,10 @@ def _record_converted_temp_files(monkeypatch) -> list[str]:
     real_convert = lvs_layout_form._convert_layout_netlist
 
     def recording_convert(*args, **kwargs):
-        text, temp_path = real_convert(*args, **kwargs)
+        text, temp_path, placeholder_classes = real_convert(*args, **kwargs)
         assert os.path.exists(temp_path)
         converted.append(temp_path)
-        return text, temp_path
+        return text, temp_path, placeholder_classes
 
     monkeypatch.setattr(lvs_layout_form, "_convert_layout_netlist", recording_convert)
     return converted

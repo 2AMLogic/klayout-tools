@@ -75,6 +75,10 @@ class _LayoutStage(NamedTuple):
     #: subcircuit pin before `flatten_layout`, or `None` when it does not run.
     subcircuit_wired_pins: set[str] | None
     layout_declared_cell_pins: dict[str, _CellPins]
+    #: Issue #9361: the `layout.form: "subckt-call"` conversion's placeholder
+    #: classes (`{}` for every other layout shape), excluded from the compare
+    #: by the engine branches.
+    layout_placeholder_classes: dict[str, str]
 
 
 def _resolve_layout_stage(
@@ -106,6 +110,7 @@ def _resolve_layout_stage(
         layout_pin_renames,
         layout_abstracted_cells,
         layout_pin_options_echo,
+        layout_placeholder_classes,
     ) = _resolve_layout(
         layout_spec,
         request_dir,
@@ -318,6 +323,7 @@ def _resolve_layout_stage(
         layout_short_nets_warnings,
         subcircuit_wired_pins,
         layout_declared_cell_pins,
+        layout_placeholder_classes,
     )
 
 

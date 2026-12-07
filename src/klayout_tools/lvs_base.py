@@ -70,6 +70,14 @@ CATEGORY_DEVICE_PARAMETER_TOLERATED = "device.parameter_tolerated"
 #: on a caller-scoped subset of that class's parameters, not the full set the
 #: class declares (see `lvs_compare_parameters.apply_compare_parameters`).
 CATEGORY_DEVICE_PARAMETER_EXCLUDED = "device.parameter_excluded"
+#: Issue #9361: `options.device_class_pairs` declared a layout device class
+#: and a reference device class to be the same device
+#: (`klayout.db.NetlistComparer.same_device_classes`) before the comparer ran
+#: -- the disclosure that the two classes paired on a caller's assertion, not
+#: on a class name the two netlists share, so a `"match"` on that pair does
+#: not confirm the two sides name the device alike (see
+#: `lvs_device_class_pairs.device_class_pair_disclosures`).
+CATEGORY_DEVICE_CLASS_PAIRED = "device.class_paired"
 #: Issue #2461: a resistor/capacitor device class took part in this compare
 #: with one or more of its own declared parameters *never compared* -- KLayout's
 #: `DeviceClassResistor` compares only its primary `R` (`L`/`W`/`A`/`P` are
