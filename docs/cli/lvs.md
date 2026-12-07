@@ -718,22 +718,23 @@ alternating the two classes (4/4 devices, 5/5 nets, 2/2 pins), and so does
 the two-resistor series cell whose shared MID net and RIGHT port each cross
 one Via4.
 
-Both options are requirements of this path, not optional strengthenings —
-each one left out is a measured false pass:
+The class-swap and resistor-length controls each need one of the two
+options to detect the defect.
 
 - **`options.anchor_top_level_pins: true`.** `subckt-call` references
   default it to off ("Top-level pin anchoring" below), and the two
   resistors are topologically interchangeable 2-terminal devices. With it
   off, a reference that swaps the classes (`tm11k` on the Metal4 nets, `rm4`
-  on the Metal5 nets) read `status: match` (exit 0) with every pin paired by
-  permutation, and so did a deleted Via4 under the series cell's RIGHT port:
-  the correspondence left the physical port unmatched and paired an
-  anonymous internal net with the reference RIGHT.
-  `options.strict_top_level_pin_count: true` alone also exited 0, since both
-  interfaces still name three pins. With anchoring on, the class swap, the
-  deleted via (an unmatched device and an unmatched net — in the chain and
-  under the RIGHT port alike), an open Metal4 body and a missing Metal5
-  resistor marker all exit 3.
+  on the Metal5 nets) reads `status: match` (exit 0) with every pin paired by
+  permutation. Deleting the Via4 under the series cell's RIGHT port leaves
+  its labelled Metal4 stub isolated, while the reference wires RIGHT to the
+  `tm11k`. With anchoring off, the curated engine reports one layout-side
+  `pin.open` for RIGHT and exits 3. Enabling
+  `options.strict_top_level_pin_count` gives the same result since both
+  interfaces still name three pins. With anchoring on, the rejected RIGHT
+  anchor, an unmatched device and an unmatched net explain the mismatch.
+  The class swap, a deleted via in the chain, an open Metal4 body and a
+  missing Metal5 resistor marker also exit 3 with anchoring on.
 - **`options.compare_parameters` naming `L` and `W` for the resistor
   classes.** Resistor geometry takes no part in the default compare
   (`device.geometry_not_compared`, below), so a `tm11k` card at `l=12u`

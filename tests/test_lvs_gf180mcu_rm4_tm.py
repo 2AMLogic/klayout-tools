@@ -381,7 +381,7 @@ def test_deleted_right_via4_under_a_port_is_a_mismatch_when_anchored(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Why the recorded request carries both options: each off is a false pass.
+# Controls with geometry comparison or pin anchoring disabled.
 # --------------------------------------------------------------------------- #
 
 
@@ -425,12 +425,9 @@ def test_class_swap_is_a_false_match_without_pin_anchoring(tmp_path):
     assert report["counts"]["devices"] == {"layout": 2, "reference": 2, "matched": 2}
 
 
-def test_deleted_right_via4_under_a_port_is_a_false_match_without_pin_anchoring(
-    tmp_path,
-):
-    """The documented #8371 hazard, reproduced: with anchoring off the
-    isolated RIGHT stub is left unmatched and an anonymous net is paired with
-    the reference RIGHT, so the deleted via reads ``match`` (exit 0)."""
+def test_deleted_right_via4_reports_open_right_pin_without_anchoring(tmp_path):
+    """Removing the Via4 isolates the labelled Metal4 stub from the tm11k.
+    The reference still wires RIGHT to that resistor."""
     report = _lvs(
         _request(
             _series_gds(tmp_path, "del", delete_right_via=True),
@@ -440,7 +437,12 @@ def test_deleted_right_via4_under_a_port_is_a_false_match_without_pin_anchoring(
         )
     )
 
-    assert report["status"] == "match", report
+    assert report["status"] == "mismatch", report
+    assert report["category_error_counts"] == {"pin.open": 1}
+    (entry,) = _entries(report, "pin.open")
+    assert entry["side"] == "layout"
+    assert entry["details"]["pin"] == "RIGHT"
+    assert entry["net"] == {"layout": "RIGHT", "reference": "RIGHT"}
     assert report["top_level_pin_anchoring"] == {
         "enabled": False,
         "anchored_pin_count": 0,
