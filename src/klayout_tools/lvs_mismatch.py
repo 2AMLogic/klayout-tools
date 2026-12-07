@@ -1347,8 +1347,8 @@ def _degraded_param_pair(
     absolute floor sized for micron-scale parameters, so it swallows any
     farad-scale capacitance difference (``100.011P`` vs ``100P`` is ``1.1e-14``)
     and the pair was never recovered, however wide the declared tolerance.
-    :func:`_tolerated_device_pair` already uses ``!=`` for the same reason, and
-    the comparer itself had already refused the pair.
+    :func:`~klayout_tools.lvs_mismatch_tolerance._tolerated_device_pair` already uses
+    ``!=`` for the same reason, and the comparer itself had already refused the pair.
 
     The verdict is untouched either way: ``compare()`` already said
     "mismatch" and still does. This only decides which entry the caller reads
@@ -1596,10 +1596,10 @@ def _param_pair_is_comparable(
 
     * **Issue #2435** -- a :data:`_METAL_INDEX_PARAMETER_NAMES` parameter that
       one side left at ``0``. A metal index is 1-based, so ``0`` is never a
-      measurement; it means that side's card did not state the finger stack.
-      Reporting ``layout 1 vs reference 0`` as a ``device.property`` error (or
-      letting it veto an ``options.parameter_tolerance`` snap, which no finite
-      relative tolerance can ever absorb -- see :func:`_relative_delta`) would
+      measurement; it means that side's card did not state the finger stack. Reporting
+      ``layout 1 vs reference 0`` as a ``device.property`` error (or letting it veto an
+      ``options.parameter_tolerance`` snap, which no finite relative tolerance can ever
+      absorb -- see :func:`~klayout_tools.lvs_mismatch_tolerance._relative_delta`) would
       manufacture a finding out of an omission, and would do it for *every*
       ``cap_cmom*`` compare against an ordinary schematic netlist.
 

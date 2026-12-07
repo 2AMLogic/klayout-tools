@@ -88,7 +88,6 @@ from klayout_tools.place_and_route import (
     load_request,
     run_place_and_route,
 )
-from klayout_tools.place_and_route_deck_warnings import tap_distance_warning
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -10610,7 +10609,8 @@ def _run_preset_pdn_integration(
     `power.placed.status == "complete"` with no #2086/#2122 audit warning on
     a real toolchain run (not a stub), for each supported library"
     acceptance criterion. Each caller below makes both assertions (a
-    gf180mcu caller expects the #7311 tap-distance entry and nothing else).
+    gf180mcu caller expects `[]` too, since #9238 put the table pitch at
+    the deck's 15 um reach).
     """
     root, variant = variant_gate
     monkeypatch.setenv("PDK_ROOT", root)
@@ -10721,7 +10721,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == [tap_distance_warning(100, 15, None)]
+    assert report["warnings"] == []
 
 
 @pytest.mark.skipif(
@@ -10763,7 +10763,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == [tap_distance_warning(100, 15, None)]
+    assert report["warnings"] == []
 
 
 @pytest.mark.skipif(

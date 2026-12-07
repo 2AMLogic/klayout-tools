@@ -1279,9 +1279,9 @@ def run_extract(
     ``resistance_path_max_resistors`` cap the selected net's graph size
     (``None`` -> :data:`~klayout_tools.resistance_path.DEFAULT_MAX_NODES`/
     :data:`~klayout_tools.resistance_path.DEFAULT_MAX_RESISTORS`). Requires
-    ``parasitics=True`` and ``distributed_rc=True``; a limit given without a
-    query, a non-positive limit, or a non-integer ``net_id`` is an
-    :class:`ExtractError`. See :func:`_validate_resistance_path_args`.
+    ``parasitics=True`` and ``distributed_rc=True``; a limit given without a query, a
+    non-positive limit, or a non-integer ``net_id`` is an :class:`ExtractError`. See
+    :func:`~klayout_tools.extract_validate._validate_resistance_path_args`.
 
     ``def_net_connections`` (issue #961, Epic #700 Phase 3) is
     :func:`def_net_instance_pins`'s own ``{net_name: ((inst, pin), ...)}``
@@ -1906,8 +1906,8 @@ def run_extract(
 
     ``merged_net_labels`` (issue #470) reports every net whose KLayout-
     assigned name is a comma-joined merge of 2+ distinct labels -- see
-    :func:`_detect_merged_net_labels` for the exact heuristic and
-    ``docs/cli/extract.md``'s "Merged net labels" section for the false-
+    :func:`~klayout_tools.extract_report_checks._detect_merged_net_labels` for the exact
+    heuristic and ``docs/cli/extract.md``'s "Merged net labels" section for the false-
     positive limitation. One entry per affected net, each ``{"net": "<full
     joined name>", "labels": [str, ...]}`` -- ``labels`` is the joined name
     split on ``,``, so a consumer does not have to re-derive the label list
@@ -3822,10 +3822,9 @@ def _rename_declared_pin_nets(
     Called from :func:`_extract_netlist` after the purge and before anything
     reads a net name (see the call site), so the ``devices[]``/``nets[]``
     report, the parasitics passes, ``klt lvs``, and the written netlist all
-    see the declared spelling. ``enabled=False`` (or no declared set at all
-    -- rejected earlier by :func:`extract_netlist_from_layout`, treated
-    defensively here) returns ``(None, [])`` and touches nothing:
-    byte-identical to a run predating this pass.
+    see the declared spelling. ``enabled=False`` (or no declared set at all -- rejected
+    earlier by :func:`extract_netlist_from_layout`, treated defensively here) returns
+    ``(None, [])`` and touches nothing: byte-identical to a run predating this pass.
 
     The returned block echoes the two *original* arguments separately, as
     ``declared_pins``/``def_pins`` (``null`` for "flag not given", a list --
@@ -3841,9 +3840,10 @@ def _rename_declared_pin_nets(
     declared names is not reported as an ``error`` short but renamed to its
     first declared name (sorted) and recorded in the block's ``ties`` list as
     ``{"net", "pin", "tied_pins"}``; the caller's SPICE post-pass
-    (:func:`_apply_pin_ties_to_spice`) then lists every tied name as a
-    ``.SUBCKT`` port joined to the canonical one by a zero-ohm resistor. The
-    finding stays visible as a ``warning``-severity ``declared_pin_short``.
+    (:func:`~klayout_tools.extract_netlist_write._apply_pin_ties_to_spice`) then
+    lists every tied name as a ``.SUBCKT`` port joined to the canonical one by
+    a zero-ohm resistor. The finding stays visible as a ``warning``-severity
+    ``declared_pin_short``.
 
     ``selected_by_cluster`` (``pin_source_cells`` runs only, issue #8807):
     the label texts the pin-source probe reached per net. A net it reached is
