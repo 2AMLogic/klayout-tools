@@ -19,6 +19,7 @@ from test_sim_batch import (
     _identity,
     _pin_client_version,
     _publish_manifest,
+    _shard_resume_fixture,
     _sim_report,
     _status,
     _write_body,
@@ -155,6 +156,73 @@ def test_refusal_launching_a_submitted_job_on_resume_keeps_other_jobs(
         "collected",
         "launched",
     ]
+
+
+def test_resume_preserves_mapped_job_when_refused_during_replacement_preparation(
+    tmp_path, monkeypatch
+):
+    _fleet(tmp_path, monkeypatch, hosts=2, refusals=[_NO_CAPACITY] * 2)
+    path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+    old = json.loads(path.read_text())["shards"]
+    assert [s["state"] for s in old] == ["submitted", "submitted"]
+
+    def setup(runner):
+        _refuse_version(runner)
+        runner.launched.add(old[1]["job_id"])  # Failed since the map was written.
+
+    preparing = Event()
+    refused = Event()
+    prepare = sb._prepare_batch_job_spec
+    observe = sb.FleetVersionRefusal.observe
+
+    def prepare_replacement(*args, **kwargs):
+        preparing.set()
+        assert refused.wait(5)
+        return prepare(*args, **kwargs)
+
+    def observe_refusal(gate, index, result):
+        assert index == 0 and preparing.wait(5)
+        observe(gate, index, result)
+        refused.set()
+
+    monkeypatch.setattr(sb, "_prepare_batch_job_spec", prepare_replacement)
+    monkeypatch.setattr(sb.FleetVersionRefusal, "observe", observe_refusal)
+    runner, _, (corners, _, remote) = _fleet(
+        tmp_path, monkeypatch, hosts=2, max_concurrent=2, setup=setup, resume=True
+    )
+    assert not runner.argvs_matching("/inputs", "--recursive")
+    (launch,) = runner.argvs_matching("launch", "--apply")
+    assert launch[launch.index("--job") + 1] == old[0]["job_id"]
+    (diagnostic,) = corners[1]["diagnostics"]
+    assert diagnostic["code"] == "lost_shard"
+    assert diagnostic["runner_code"] == sb.BATCH_RUNNER_MISMATCH_CODE
+    assert old[0]["job_id"] in diagnostic["message"]
+    assert remote["fleet"][1] is None
+    mapped = json.loads(path.read_text())["shards"][1]
+    assert mapped["job_id"] == old[1]["job_id"]
+    assert mapped["state"] == "launched"
+    assert mapped["launched_at"] is not None
+
+
+def test_admitted_resume_replacement_is_mapped_before_upload(tmp_path, monkeypatch):
+    runner, fleet, path = _shard_resume_fixture(tmp_path, monkeypatch)
+    fleet()
+    old = json.loads(path.read_text())["shards"][1]
+    runner.queue(f"/{old['job_id']}/job.json", fake_completed(returncode=1))
+    at_upload = []
+    submit = sb.submit_job
+
+    def observe_submit(config, job_id, spec, **kwargs):
+        at_upload.append((job_id, json.loads(path.read_text())["shards"][1]))
+        return submit(config, job_id, spec, **kwargs)
+
+    monkeypatch.setattr(sb, "submit_job", observe_submit)
+    fleet(resume=True)
+    ((job_id, entry),) = at_upload
+    assert job_id != old["job_id"]
+    assert entry["job_id"] == job_id
+    assert entry["state"] == "pending"
+    assert entry["units"] == old["units"]
 
 
 def test_submission_in_progress_stays_submitted_when_launch_is_held(
