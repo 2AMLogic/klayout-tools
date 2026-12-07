@@ -98,7 +98,7 @@ def _run(tmp_path, monkeypatch, deck, files, **unit):
     monkeypatch.delenv("PDK_ROOT", raising=False)
     install_fake_batch(monkeypatch, _CapturingFleet(_IMAGE_CAPTURE))
     report = run_local(tmp_path, request, outdir="out")
-    record_path = Path(report["outdir"]) / "pinned" / "unit.json"
+    record_path = tmp_path / "out" / "pinned" / "unit.json"
     record = json.loads(record_path.read_text(encoding="utf-8"))
     return report, worker_request["decks"][0], record
 
