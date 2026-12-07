@@ -261,6 +261,85 @@ def test_dot_carrying_deck_tokens_resolve_to_the_underscore_report_name():
     assert _lines(text) == [".SUBCKT t XBIAS_vb1", "R_1 XBIAS_vb1 0 1k"]
 
 
+@pytest.mark.parametrize(
+    ("label", "deck_token", "expected"),
+    [
+        ("!EN", "\\!EN", "_EN"),
+        ("[EN]", "\\[EN]", "_EN_"),
+        ("/EN", "\\/EN", "_EN"),
+        ("#EN", "\\#EN", "_EN"),
+        ("+5V", "\\+5V", "_5V"),
+        ("-EN", "\\\\x2dEN", "_EN"),
+        ("|EN", "\\\\x7cEN", "_EN"),
+        ("=EN", "\\\\x3dEN", "_EN"),
+    ],
+)
+def test_a_label_the_writer_backslash_escapes_takes_the_spellings_the_rule_gives(
+    label, deck_token, expected
+):
+    """``NetlistSpiceWriter`` writes ``!EN`` as ``\\!EN`` and a leading ``-EN``
+    as ``\\x2dEN`` (issue #9333). The pass used to read only the ``\\xHH``
+    escape, miss these, and mint a second spelling (``__EN``) for a name the
+    map already had -- so the deck carried a node ``nets[].spice_name`` never
+    announced."""
+    deck = f".SUBCKT t {deck_token}\nM$1 {deck_token} 0 nch\n"
+    text, renames = apply_name_map(deck, build_name_map([label]))
+    assert _lines(text) == [f".SUBCKT t {expected}", f"M_1 {expected} 0 nch"]
+    assert renames.nets == {label: expected}
+    assert renames.suffixed == ()
+
+
+def test_an_escaped_label_and_its_duplicate_alias_keep_their_mapped_spellings():
+    """Two nets labelled ``!EN`` reach the deck as ``\\!EN`` and ``\\!EN$1``:
+    each takes the spelling the map gave its report name, so the block lists
+    report spellings only and ``nets[].spice_name`` names a deck node."""
+    net_map = build_name_map(["!EN", "!EN$1", "A"])
+    deck = (
+        ".SUBCKT top \\!EN \\!EN$1 A\n"
+        "M$1 \\!EN A VGND vsubs nfet\n"
+        "M$2 \\!EN$1 A VPWR VPB pfet\n"
+    )
+    text, renames = apply_name_map(deck, net_map)
+    assert _lines(text) == [
+        ".SUBCKT top _EN _EN_1 A",
+        "M_1 _EN A VGND vsubs nfet",
+        "M_2 _EN_1 A VPWR VPB pfet",
+    ]
+    assert renames.nets == {"!EN": "_EN", "!EN$1": "_EN_1"}
+
+
+def test_an_escaped_label_obeys_the_collision_suffix_of_its_report_name():
+    """``!EN`` beside an existing ``_EN``: the rename is the map's
+    ``_EN_dup1``, never a fresh spelling minted from the writer's token."""
+    text, renames = apply_name_map(
+        ".SUBCKT t _EN \\!EN\nM$1 \\!EN _EN 0 nch\n", build_name_map(["_EN", "!EN"])
+    )
+    assert _lines(text) == [".SUBCKT t _EN _EN_dup1", "M_1 _EN_dup1 _EN 0 nch"]
+    assert renames.nets == {"!EN": "_EN_dup1"}
+    assert renames.suffixed == ("!EN",)
+
+
+def test_a_label_that_carries_a_leading_backslash_keeps_its_own_spelling():
+    """A label may itself start with a backslash, which the writer doubles:
+    ``\\x2dEN``, ``\\x41`` and ``\\x41-b`` are written ``\\\\x2dEN``,
+    ``\\\\x41`` and ``\\\\x41\\x2db``, and the first is also how ``-EN`` is
+    written. Each resolves to the spelling the map gave its own report name,
+    whichever of the two the map holds."""
+    deck = ".SUBCKT t \\\\x2dEN\nM$1 \\\\x2dEN 0 nch\n"
+    text, renames = apply_name_map(deck, build_name_map(["\\x2dEN"]))
+    assert _lines(text) == [".SUBCKT t _x2dEN", "M_1 _x2dEN 0 nch"]
+    assert renames.nets == {"\\x2dEN": "_x2dEN"}
+    text, renames = apply_name_map(deck, build_name_map(["-EN", "\\x2dEN"]))
+    assert _lines(text) == [".SUBCKT t _EN", "M_1 _EN 0 nch"]
+    assert renames.nets == {"-EN": "_EN", "\\x2dEN": "_x2dEN"}
+    for label, deck_token in (("\\x41", "\\\\x41"), ("\\x41-b", "\\\\x41\\x2db")):
+        text, renames = apply_name_map(
+            f".SUBCKT t {deck_token}\n", build_name_map([label])
+        )
+        assert _lines(text) == [f".SUBCKT t {safe_spice_name(label)}"]
+        assert renames.nets == {label: safe_spice_name(label)}
+
+
 def test_subckt_header_continuation_lines_rename_their_ports():
     net_map = build_name_map(["A|B", "\\$6"])
     deck = ".SUBCKT t A|B\n+ \\$6\nM$1 \\$6 A|B 0 nch\n"

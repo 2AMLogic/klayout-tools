@@ -9226,6 +9226,14 @@ followed by `spice_name`, exactly as it follows `name` today
 leg and hub nodes consistently with the net they join (`A|B__t0` →
 `A_B__t0`), and the `.GLOBAL` line follows.
 
+For a net the rule starts from its reported `name`, whatever the writer did
+to the label on the way to the deck: a label `NetlistSpiceWriter` escapes at
+its head (`!EN` is written `\!EN`, a leading `-EN` as `\\x2dEN`) takes the
+one spelling the rule gives that name (`_EN`, `_EN_1` for a second net
+labelled `!EN`), exactly as a `-` mid-label does. So the deck's node,
+`nets[].spice_name` and `safe_spice_names.nets` always agree, and the block's
+keys are report spellings only.
+
 **Only name positions are rewritten**: the ports of a `.SUBCKT` header and
 its `+` continuation lines, the nets of a `.GLOBAL` card, and on each element
 card its instance token and its node tokens. Model names, parameters,

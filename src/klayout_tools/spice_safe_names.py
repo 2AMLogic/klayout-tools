@@ -40,9 +40,14 @@ from typing import Any
 _SAFE_NAME_RE = re.compile(r"[A-Za-z0-9_]+\Z")
 _UNSAFE_CHAR_RE = re.compile(r"[^A-Za-z0-9_]")
 
-#: ``NetlistSpiceWriter``'s hex escape for a node-name character it will not
-#: write raw (``|``, ``-``, ``=``, a space, every non-ASCII byte, ...).
+#: ``NetlistSpiceWriter``'s escapes for a node-name character it will not
+#: write raw: ``\xHH`` for ``|``, ``-``, ``=``, a space and every non-ASCII
+#: byte, with a further backslash in front when such an escape opens the
+#: name (``-EN`` is written ``\\x2dEN``); and a backslash before a leading
+#: ``!``, ``[``, `]``, ``/``, ``#``, ``$``, ``+``, ``.`` or ``\``.
 _WRITER_HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+_WRITER_DIRECT_ESCAPE_RE = re.compile(r"\\(.)")
+_WRITER_BACKSLASH_PAIR_RE = re.compile(r"\\\\")
 _TOKEN_RE = re.compile(r"\S+")
 
 #: The writer's own provenance comment, emitted directly above every device
@@ -156,14 +161,7 @@ class SafeSpiceRenames:
         }
 
 
-def report_spelling_of_deck_token(token: str) -> str:
-    """The report spelling of a node token as ``NetlistSpiceWriter`` wrote it:
-    the writer's ``\\xHH`` escapes decoded and a dot joined to ``_`` -- the
-    same rewrites :func:`klayout_tools.extract_base.spice_safe_net_name`
-    applies to ``Net.expanded_name()``. A token carrying neither is its own
-    report spelling."""
-    if "\\" not in token and "." not in token:
-        return token
+def _decode_hex_escapes(token: str) -> str:
     raw = bytearray()
     pos = 0
     for match in _WRITER_HEX_ESCAPE_RE.finditer(token):
@@ -171,7 +169,29 @@ def report_spelling_of_deck_token(token: str) -> str:
         raw.append(int(match.group(1), 16))
         pos = match.end()
     raw += token[pos:].encode("utf-8")
-    return raw.decode("utf-8", errors="replace").replace(".", "_")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _decode_escapes(token: str) -> str:
+    """Every ``\\xHH`` as its byte, then every remaining ``\\c`` as ``c``."""
+    return _WRITER_DIRECT_ESCAPE_RE.sub(r"\1", _decode_hex_escapes(token))
+
+
+def report_spellings_of_deck_token(token: str) -> tuple[str, ...]:
+    """The report spellings a node token may stand for as
+    ``NetlistSpiceWriter`` wrote it, in the order to try them: the writer's
+    escapes decoded and a dot joined to ``_`` (the rewrites
+    :func:`klayout_tools.extract_base.spice_safe_net_name` applies to
+    ``Net.expanded_name()``). Every backslash is read as an escape first
+    (``\\!EN`` -> ``!EN``, ``a\\x2db`` -> ``a-b``, ``\\\\x2dEN`` -> ``-EN``);
+    then a ``\\\\`` pair as the leading backslash of a label that carries one
+    (``\\x2dEN``). The first spelling the map holds wins; a token with
+    neither a backslash nor a dot is its own only spelling."""
+    if "\\" not in token and "." not in token:
+        return (token,)
+    pairs = _WRITER_BACKSLASH_PAIR_RE.split(token)
+    readings = (_decode_escapes(token), "\\".join(map(_decode_escapes, pairs)))
+    return tuple(dict.fromkeys(reading.replace(".", "_") for reading in readings))
 
 
 def apply_name_map(
@@ -187,10 +207,11 @@ def apply_name_map(
     the header and its ``+`` continuation lines), every net of a ``.GLOBAL``
     card, and on an element card its leading instance token plus every
     following token that a header, a ``.GLOBAL`` card or ``net_map`` knows as
-    a node. A token the writer hex-escaped is looked up by its report
-    spelling (:func:`report_spelling_of_deck_token`). Everything else --
-    comments, the other dot-cards, a model name, a parameter, a subcircuit
-    name -- is left byte-for-byte, and so is any line with nothing to rename.
+    a node. A token the writer escaped is looked up by each report spelling
+    it may stand for (:func:`report_spellings_of_deck_token`). Everything
+    else -- comments, the other dot-cards, a model name, a parameter, a
+    subcircuit name -- is left byte-for-byte, and so is any line with nothing
+    to rename.
 
     Instance tokens are renamed as a whole in their own namespace, so a
     device's ``spice_name`` is its card token less the class letter the
@@ -430,16 +451,17 @@ def _rename_node(
     token: str, lookup: Mapping[str, str], *, exact_allowed: bool = True
 ) -> str | None:
     """The deck spelling ``lookup`` gives ``token``, or ``None`` to leave it.
-    A token the writer escaped is looked up by its report spelling; with
-    ``exact_allowed`` off (a parameter on an element card) only that path
-    runs, so ``L=1U`` the parameter is never taken for a net that is
-    *reported* as ``L=1U`` and written ``L\x3d1U``."""
+    A token the writer escaped is looked up by each report spelling it may
+    stand for; with ``exact_allowed`` off (a parameter on an element card)
+    only that path runs, so ``L=1U`` the parameter is never taken for a net
+    that is *reported* as ``L=1U`` and written ``L\x3d1U``."""
     if is_safe_spice_name(token):
         return None
     if exact_allowed and token in lookup:
         return lookup[token]
-    if "\\" in token or "." in token:
-        return lookup.get(report_spelling_of_deck_token(token))
+    for spelling in report_spellings_of_deck_token(token):
+        if spelling != token and spelling in lookup:
+            return lookup[spelling]
     return None
 
 
