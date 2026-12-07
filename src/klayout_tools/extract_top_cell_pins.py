@@ -215,16 +215,26 @@ def _remove_pins(circuit: kdb.Circuit, nets: Iterable[kdb.Net]) -> None:
 
 
 def _spice_aliases(
-    circuit: kdb.Circuit, below_top_ids: set[int]
+    circuit: kdb.Circuit,
+    below_top_ids: set[int],
+    *,
+    all_duplicates: bool,
+    reserved_ports: Set[str],
 ) -> Iterator[tuple[kdb.Net, str]]:
     """Reserve port names before assigning disambiguated internal SPICE nodes."""
     pinned = {net.name.casefold() for net in circuit.each_net() if net.pin_count()}
-    used = {net.name.casefold() for net in circuit.each_net()}
+    used = {net.expanded_name().casefold() for net in circuit.each_net()}
+    used.update(name.casefold() for name in reserved_ports)
+    seen: set[str] = set()
     next_suffix: dict[str, int] = {}
     for net in circuit.each_net():
-        name = net.name
+        name = net.expanded_name()
         key = name.casefold()
-        if net.cluster_id not in below_top_ids or net.pin_count() or key not in pinned:
+        shadows_port = (
+            net.cluster_id in below_top_ids and not net.pin_count() and key in pinned
+        )
+        if not shadows_port and not (all_duplicates and name in seen):
+            seen.add(name)
             continue
         suffix = next_suffix.get(key, 1)
         while f"{key}${suffix}" in used:
@@ -235,22 +245,41 @@ def _spice_aliases(
         yield net, alias
 
 
-@contextmanager
-def spice_port_names(netlist: kdb.Netlist) -> Iterator[None]:
-    """Give actual ports the bare spelling during serialization, in any net order.
+def spice_net_aliases(
+    netlist: kdb.Netlist,
+    *,
+    all_duplicates: bool = False,
+    reserved_ports: Set[str] = frozenset(),
+) -> list[tuple[kdb.Net, str]]:
+    """Give ports priority over below-top islands in every circuit. For a safe
+    deck, also explicitly name every duplicate so its physical net and deck
+    spelling can be associated in the report."""
+    aliases: list[tuple[kdb.Net, str]] = []
+    for circuit in netlist.each_circuit():
+        ids = circuit.property(_BELOW_TOP_IDS)
+        if ids or all_duplicates:
+            aliases.extend(
+                _spice_aliases(
+                    circuit,
+                    set(ids or ()),
+                    all_duplicates=all_duplicates,
+                    reserved_ports=reserved_ports,
+                )
+            )
+    return aliases
 
-    KLayout assigns a duplicate name to the first net it visits. A demoted
-    island can precede the real port. Temporarily alias just those internal
-    nets so the extracted graph and JSON keep the original labels.
-    """
-    originals = []
+
+@contextmanager
+def spice_port_names(
+    netlist: kdb.Netlist, *, aliases: list[tuple[kdb.Net, str]] | None = None
+) -> Iterator[None]:
+    """Apply the selected aliases only while serializing the netlist."""
+    if aliases is None:
+        aliases = spice_net_aliases(netlist)
+    originals = [(net, net.name) for net, _ in aliases]
     try:
-        for circuit in netlist.each_circuit():
-            ids = circuit.property(_BELOW_TOP_IDS)
-            if ids:
-                for net, alias in _spice_aliases(circuit, set(ids)):
-                    originals.append((net, net.name))
-                    net.name = alias
+        for net, alias in aliases:
+            net.name = alias
         yield
     finally:
         for net, name in originals:

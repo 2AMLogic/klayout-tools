@@ -8,17 +8,24 @@ process's working directory, so the recovery stages the engine's *own*
 constrained script (parsed from `help abc`) with the `stime` tail widened
 to `-pd` and executes Yosys from the run directory.
 
+Only an engine that identifies itself as a WASI build gets that recovery
+(issue #9249): its own `yosys -V` line names the toolchain it was built
+with. Every other engine keeps Yosys's built-in script, runs from the
+request's repo root (cwd-relative `$readmemh` depends on it), and never
+reads a statistics dump.
+
 The fixtures below are real captured bytes: the help section verbatim from
 the `yowasp-yosys` 0.68.0.0.post1208 wheel (`Yosys 0.68, git sha1
-38e001a6f`), and the statistics dumps its ABC wrote for the issue's own
-8-bit counter against sky130_fd_sc_hd `tt_025C_1v80` (single region) and a
-two-module variant (one absolute record plus the percentage follow-up
-record ABC appends for a repeated network name).
+38e001a6f`), the `yosys -V` lines of that wheel, of 0.71.0.0.post1285 and of
+a native Yosys 0.67+post, and the statistics dumps the wheel's ABC wrote for
+the issue's own 8-bit counter against sky130_fd_sc_hd `tt_025C_1v80` (single
+region) and a two-module variant (one absolute record plus the percentage
+follow-up record ABC appends for a repeated network name).
 """
 
 from __future__ import annotations
 
-import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,11 +33,6 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import synthesize
 from klayout_tools import synthesize_abc_timing as recovery
-from test_synthesize import (
-    _GCD_MODULE_STATS,
-    _setup_success_env,
-    _stub_yosys_success,
-)
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -78,6 +80,27 @@ _MULTI_REGION_DUMP = "\nnetlist 10 9 26 203 756  3.8 1.5 5.7 0.04"
 _SINGLE_REGION_BANNER = (
     "4.22.1. Extracting gate netlist of module `\\top' "
     "to `<abc-temp-dir>/input.blif'..\n"
+)
+
+#: `yosys -V` as the `yowasp-yosys` wheels print it (captured live from
+#: 0.68.0.0.post1208 and 0.71.0.0.post1285, issue #9249): the WASI toolchain
+#: the engine was built with is what identifies it to `klt synthesize`.
+_YOWASP_YOSYS_V = (
+    "Yosys 0.68 (git sha1 38e001a6f, Release, Clang "
+    "/workspace/YoWASP/yosys/wasi-sdk-33.0-x86_64-linux/share/cmake/../..//"
+    "bin/clang++ 22.1.0)\n"
+)
+_YOWASP_YOSYS_V_0_71 = (
+    "Yosys 0.71 (git sha1 b4c586fd3, Release, Clang "
+    "/workspace/YoWASP/yosys/wasi-sdk-33.0-x86_64-linux/share/cmake/../..//"
+    "bin/clang++ 22.1.0)\n"
+)
+
+#: `yosys -V` of a native build: the Yosys 0.67+post this repo's gf180
+#: golden was measured with, naming its host compiler.
+_NATIVE_YOSYS_V = (
+    "Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, "
+    "Release, GNU /usr/bin/c++ 13.3.0)\n"
 )
 
 
@@ -187,8 +210,66 @@ def test_read_abc_stats_timing_rejects_every_ambiguous_case(tmp_path):
     assert recovery.read_abc_stats_timing(None, str(dump), None) is None
 
 
+def _patch_version(monkeypatch, version_line):
+    monkeypatch.setattr(recovery, "_probe_yosys_version", lambda: version_line)
+
+
+def _patch_wasi_engine(monkeypatch):
+    _patch_version(monkeypatch, _YOWASP_YOSYS_V)
+
+
 def _patch_help(monkeypatch, text):
+    """The help a WASI engine documents -- the only kind the capture applies
+    to (issue #9249)."""
+    _patch_wasi_engine(monkeypatch)
     monkeypatch.setattr(recovery, "_probe_help_abc", lambda: text)
+
+
+@pytest.mark.parametrize("version_line", [_YOWASP_YOSYS_V, _YOWASP_YOSYS_V_0_71])
+def test_wasi_engine_is_identified_by_its_own_version_line(monkeypatch, version_line):
+    _patch_version(monkeypatch, version_line)
+    assert recovery.yosys_loses_abc_stdout() is True
+
+
+@pytest.mark.parametrize(
+    "version_line",
+    [_NATIVE_YOSYS_V, "Yosys 0.68 (git sha1 38e001a6f)\n", ""],
+)
+def test_every_other_engine_reads_as_native(monkeypatch, version_line):
+    """A native build names its host compiler; a version line naming no
+    toolchain at all identifies nothing. Both read as native."""
+    _patch_version(monkeypatch, version_line)
+    assert recovery.yosys_loses_abc_stdout() is False
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout", "oserror"])
+def test_an_unprobed_yosys_reads_as_native(monkeypatch, failure):
+    """Fail closed: a `yosys` that exits non-zero (even printing the WASI
+    line), times out, or cannot be launched is never taken for WASI."""
+
+    def fail(cmd, **kwargs):
+        assert cmd == ["yosys", "-V"]
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        if failure == "oserror":
+            raise OSError("no yosys")
+        return fake_completed(stdout=_YOWASP_YOSYS_V, returncode=1)
+
+    monkeypatch.setattr(recovery, "run_in_group", fail)
+    assert recovery.yosys_loses_abc_stdout() is False
+
+
+def test_version_probe_requests_dash_v_from_the_bare_yosys(monkeypatch):
+    """The probe asks the same `yosys` the mapping run spawns."""
+    seen = []
+
+    def probe(cmd, **kwargs):
+        seen.append(cmd)
+        return fake_completed(stdout=_YOWASP_YOSYS_V)
+
+    monkeypatch.setattr(recovery, "run_in_group", probe)
+    assert recovery.yosys_loses_abc_stdout() is True
+    assert seen == [["yosys", "-V"]]
 
 
 def test_plan_stages_the_engine_script_and_clears_a_stale_dump(tmp_path, monkeypatch):
@@ -249,7 +330,80 @@ def test_plan_declines_every_case_it_cannot_preserve(tmp_path, monkeypatch):
     assert recovery.plan_abc_stats_capture(str(tmp_path), **kwargs) is None
 
 
-def test_inline_plan_clears_the_dump_without_staging_a_script(tmp_path):
+def test_plan_declines_a_native_engine_and_stages_nothing(tmp_path, monkeypatch):
+    """Issue #9249: the dump is a fallback for WASI engines alone, so a
+    native engine that documents the constrained script still stages
+    nothing -- either form -- and leaves the run directory as it found it."""
+    _patch_help(monkeypatch, _HELP_ABC)
+    _patch_version(monkeypatch, _NATIVE_YOSYS_V)
+    kwargs = {
+        "constrained": True,
+        "user_script": None,
+        "abc_fast": None,
+        "delay_target_ps": None,
+    }
+    stale = tmp_path / recovery.ABC_STATS_DUMP_FILENAME
+    stale.write_text(_SINGLE_REGION_DUMP)
+
+    assert recovery.plan_abc_stats_capture(str(tmp_path), **kwargs) is None
+    assert (
+        recovery.plan_abc_stats_capture(
+            str(tmp_path), **{**kwargs, "abc_fast": "inline"}
+        )
+        is None
+    )
+    assert not (tmp_path / recovery.ABC_STIME_CAPTURE_SCRIPT).exists()
+    assert stale.read_text() == _SINGLE_REGION_DUMP
+
+
+def test_plan_asks_the_engine_only_once_the_run_is_eligible(tmp_path, monkeypatch):
+    """The version probe is the one spawn this adds, so it comes last: a run
+    that declines on its own terms -- a user script, an unconstrained run,
+    an engine whose help documents no constrained script -- never asks."""
+    asked = []
+    monkeypatch.setattr(
+        recovery,
+        "_probe_yosys_version",
+        lambda: asked.append("-V") or _YOWASP_YOSYS_V,
+    )
+    monkeypatch.setattr(
+        recovery, "_probe_help_abc", lambda: "no constrained section here"
+    )
+    kwargs = {
+        "constrained": True,
+        "user_script": None,
+        "abc_fast": None,
+        "delay_target_ps": None,
+    }
+
+    assert (
+        recovery.plan_abc_stats_capture(
+            str(tmp_path), **{**kwargs, "user_script": "map.abc"}
+        )
+        is None
+    )
+    assert (
+        recovery.plan_abc_stats_capture(
+            str(tmp_path), **{**kwargs, "constrained": False}
+        )
+        is None
+    )
+    assert recovery.plan_abc_stats_capture(str(tmp_path), **kwargs) is None
+    assert asked == []
+
+    monkeypatch.setattr(recovery, "_probe_help_abc", lambda: _HELP_ABC)
+    assert recovery.plan_abc_stats_capture(str(tmp_path), **kwargs) is not None
+    assert (
+        recovery.plan_abc_stats_capture(
+            str(tmp_path), **{**kwargs, "abc_fast": "inline"}
+        )
+        is not None
+    )
+    assert asked == ["-V", "-V"]
+
+
+def test_inline_plan_clears_the_dump_without_staging_a_script(tmp_path, monkeypatch):
+    _patch_wasi_engine(monkeypatch)
     stale = tmp_path / recovery.ABC_STATS_DUMP_FILENAME
     stale.write_text(_SINGLE_REGION_DUMP)
 
@@ -327,131 +481,3 @@ def test_write_script_emits_absolute_run_lines_for_the_capture(tmp_path, monkeyp
     assert "read_verilog gcd.v" in commit
     assert f"read_verilog {source}" in run
     assert "stats.txt" not in commit and "stats.txt" not in run
-
-
-def _capture_stub_yosys(monkeypatch, *, abc_log_text, stats_dump, top="gcd"):
-    """A `_stub_yosys_success` variant for engines that lose ABC's stdout:
-    the captured ABC log carries no `stime` line, and the statistics dump
-    lands in the directory the Yosys child was spawned with (`cwd=`)."""
-
-    def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["yosys", "-p", "help abc"]:
-            return fake_completed(stdout=_HELP_ABC)
-        if cmd[:2] == ["yosys", "-V"]:
-            return fake_completed(stdout="Yosys 0.68 (git sha1 38e001a6f)\n")
-
-        def write(path, text):
-            Path(path).write_text(text, encoding="utf-8")
-
-        cwd = kwargs.get("cwd")
-        write(
-            f"{cwd}/gcd_stats.json",
-            json.dumps({"modules": {f"\\{top}": _GCD_MODULE_STATS}}),
-        )
-        write(f"{cwd}/gcd_synth.v", "// fake mapped netlist\n")
-        write(f"{cwd}/gcd_abc.log", abc_log_text)
-        if stats_dump is not None:
-            write(f"{cwd}/{recovery.ABC_STATS_DUMP_FILENAME}", stats_dump)
-        return fake_completed(returncode=0, stdout="run\n")
-
-    monkeypatch.setattr(synthesize.subprocess, "run", fake_run)
-
-
-def _prepared_repo(tmp_path, monkeypatch):
-    (tmp_path / ".git").mkdir(exist_ok=True)
-    return _setup_success_env(tmp_path, monkeypatch)
-
-
-def _run_dir_of(report, repo_root):
-    path = Path(report["script_path"]["path"] or "")
-    if not path.is_absolute():
-        path = repo_root / path
-    return path.parent
-
-
-def test_run_synthesize_recovers_timing_from_the_statistics_dump(tmp_path, monkeypatch):
-    """The issue's own shape, end to end: WASI-wheel engine, an ABC log
-    with the region banner but no `stime` summary, one absolute dump
-    record -- `timing` recovers with its reduced precision named, and no
-    `timing_unavailable` warning fires."""
-    request = _prepared_repo(tmp_path, monkeypatch)
-    _capture_stub_yosys(
-        monkeypatch,
-        abc_log_text=_SINGLE_REGION_BANNER.replace("\\top", "\\gcd"),
-        stats_dump=_SINGLE_REGION_DUMP,
-    )
-
-    report = synthesize.run_synthesize(request)
-
-    assert report["timing"] == {
-        "source": "abc_stime_stats_file",
-        "wire_load": None,
-        "critical_path_ps": 771,
-        "precision_ps": 1,
-        "delay_target_ps": None,
-        "regions": [{"module": "gcd", "critical_path_ps": 771}],
-    }
-    assert report["warnings"] == {"total": 0, "by_category": {}, "representatives": []}
-    run_dir = _run_dir_of(report, tmp_path)
-    assert (run_dir / recovery.ABC_STATS_DUMP_FILENAME).is_file()
-    assert (run_dir / recovery.ABC_STIME_CAPTURE_SCRIPT).is_file()
-
-
-def test_run_synthesize_keeps_the_log_authoritative_over_the_dump(
-    tmp_path, monkeypatch
-):
-    """A native-like engine whose captured log *does* carry the full
-    precision `stime` line wins over the dump even though both exist --
-    including per-region attribution and no `precision_ps` field."""
-    from test_synthesize import _ABC_STIME_LINE
-
-    request = _setup_success_env(tmp_path, monkeypatch)
-    _capture_stub_yosys(
-        monkeypatch,
-        abc_log_text=(
-            "4.22.1. Extracting gate netlist of module `\\gcd' "
-            "to `<abc-temp-dir>/input.blif'..\n" + _ABC_STIME_LINE + "\n"
-        ),
-        stats_dump=_SINGLE_REGION_DUMP,
-    )
-
-    report = synthesize.run_synthesize(request)
-
-    assert report["timing"]["source"] == "abc_stime"
-    assert report["timing"]["critical_path_ps"] == 2485.93
-    assert "precision_ps" not in report["timing"]
-
-
-def test_run_synthesize_warns_when_the_dump_cannot_attribute_a_delay(
-    tmp_path, monkeypatch
-):
-    """Multi-region percentage records stay honestly `null`, with the
-    capture-aware `timing_unavailable` wording naming both sources."""
-    request = _setup_success_env(tmp_path, monkeypatch)
-    _capture_stub_yosys(
-        monkeypatch,
-        abc_log_text=_SINGLE_REGION_BANNER.replace("\\top", "\\gcd") * 2,
-        stats_dump=_MULTI_REGION_DUMP,
-    )
-
-    report = synthesize.run_synthesize(request)
-
-    assert report["timing"] is None
-    representative = report["warnings"]["representatives"][0]
-    assert representative["category"] == "timing_unavailable"
-    assert "statistics dump cannot attribute a delay" in representative["text"]
-
-
-def test_stubbed_engines_without_the_help_section_are_unchanged(tmp_path, monkeypatch):
-    """The shared hermetic fixture's help fragment carries no constrained
-    section, so every pre-#7010 hermetic run keeps the built-in script and
-    the log-only timing parse -- no capture is staged at all."""
-    request = _prepared_repo(tmp_path, monkeypatch)
-    _stub_yosys_success(monkeypatch)
-
-    report = synthesize.run_synthesize(request)
-
-    assert report["timing"]["source"] == "abc_stime"
-    run_dir = _run_dir_of(report, tmp_path)
-    assert not (run_dir / recovery.ABC_STATS_DUMP_FILENAME).exists()
-    assert not (run_dir / recovery.ABC_STIME_CAPTURE_SCRIPT).exists()

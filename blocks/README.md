@@ -343,6 +343,12 @@ public canary repo is missing from the manifest or a listed repo is no longer pu
 family from the slug. `sky130-ota-5t` is an in-repo worked example, not a
 canary repo, so it is not in the manifest.
 
+When the daily check fails, it opens or updates **Daily canary inventory check
+failed** with the latest run link and any missing or no-longer-public
+repositories the check identified. A later failure reopens the same issue.
+For manifest drift, run `--sync-manifest` as shown above and submit the diff
+for review. Close the tracker once the inventory check passes.
+
 ## Adding a canary / what the site shows
 
 [`canaries.json`](canaries.json) is the single source of truth for which
