@@ -5010,14 +5010,14 @@ def _parse_engine_measurements(log_text: str, engine: str) -> dict[str, float]:
 
 
 def _classify_engine_diagnostics(
-    log_text: str, netlist_path: str, engine: str
+    log_text: str, netlist_path: str, engine: str, analysis: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Engine-dispatched log diagnostics -- ``sim_xyce_log.DIAGNOSTIC_PATTERNS``
     for Xyce, ``_DIAGNOSTIC_PATTERNS`` (plus its netlist-aware refinement)
     for ngspice."""
     if engine == "xyce":
         return _classify_xyce_diagnostics(log_text)
-    return classify_diagnostics(log_text, netlist_path)
+    return classify_diagnostics(log_text, netlist_path, analysis=analysis)
 
 
 #: ngspice's reply to an ``alterparam`` whose target is not a ``.param`` it
@@ -5409,7 +5409,9 @@ def _run_corner(
             if engine_killed_by_signal is not None:
                 diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
-            classified = _classify_engine_diagnostics(log_text, netlist_path, engine)
+            classified = _classify_engine_diagnostics(
+                log_text, netlist_path, engine, analysis
+            )
             diagnostics.extend(classified)
             analysis_never_started = not is_xyce and _mark_analysis_not_started(
                 classified, log_text
@@ -7102,26 +7104,15 @@ def _netlist_mentions_trnoise(netlist_path: str) -> bool:
 
 
 def _timestep_too_small_diagnostic(
-    log_text: str, raw_line: str, netlist_path: str = ""
+    log_text: str, raw_line: str, netlist_path: str, analysis: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """Build the ``timestep_too_small`` diagnostic (issue #2918) from the
-    first ``Timestep too small`` line in ``log_text``: always ``error``
-    (ngspice ends the transient there -- the analysis is not recoverable),
-    with ``time_s``/``timestep_s``/``node`` carried as structured fields
-    (``None`` when ngspice's line omitted that part) and repeated in
-    ``message`` so the report names the abort without ``keep_artifacts``.
-    The message itself is :func:`sim_transient_startup.abort_message`.
-    """
+    """Report the first timestep abort, preserving ngspice's time and node evidence."""
     match = _TIMESTEP_TOO_SMALL_RE.search(log_text)
-    time_s: float | None = None
-    timestep_s: float | None = None
-    node: str | None = None
-    if match is not None:
-        if match.group("time") is not None:
-            time_s = float(match.group("time"))
-        if match.group("timestep") is not None:
-            timestep_s = float(match.group("timestep"))
-        node = match.group("node")
+    time_s = float(match["time"]) if match and match["time"] is not None else None
+    timestep_s = (
+        float(match["timestep"]) if match and match["timestep"] is not None else None
+    )
+    node = match["node"] if match else None
     where = f" at time = {time_s:g} s" if time_s is not None else ""
     culprit = f' (trouble with node "{node}")' if node is not None else ""
     hint = ""
@@ -7133,7 +7124,13 @@ def _timestep_too_small_diagnostic(
             '"Known limitation: trnoise() with non-DC control sources".'
         )
     message = sim_transient_startup.abort_message(
-        log_text, match, raw_line, where=where, culprit=culprit, hint=hint
+        log_text,
+        match,
+        raw_line,
+        where=where,
+        culprit=culprit,
+        hint=hint,
+        analysis=analysis,
     )
     return {
         "severity": "error",
@@ -7182,14 +7179,12 @@ def _par_call_cap_preflight(deck_path: str, is_xyce: bool) -> list[dict[str, str
     ]
 
 
-def classify_diagnostics(log_text: str, netlist_path: str = "") -> list[dict[str, Any]]:
-    """Classify structured diagnostics from ``log_text``, per this module's
-    ordered ``_DIAGNOSTIC_PATTERNS`` (most specific first, one match per
-    code). ``netlist_path``, when provided, also lets two codes read the
-    netlist itself: ``model_bin_range`` names a likely culprit instance
-    (:func:`_diagnose_modelname_error`, #1214) and ``netlist_title_line``
-    matches the abort's echoed line against line 1 (:func:`_title_line_cause`,
-    #5433). Omitted -- the default -- each falls back to today's behaviour.
+def classify_diagnostics(
+    log_text: str, netlist_path: str = "", *, analysis: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Classify one diagnostic per code in pattern order. The optional netlist
+    refines model and title-line errors. The resolved request analysis identifies
+    the owner of an operating-point failure when the engine log is incomplete.
     """
     diagnostics: list[dict[str, Any]] = _title_line_cause(log_text, netlist_path)
     for code, pattern in _DIAGNOSTIC_PATTERNS:
@@ -7199,7 +7194,9 @@ def classify_diagnostics(log_text: str, netlist_path: str = "") -> list[dict[str
         message = _line_containing(log_text, match.start())
         if code == "timestep_too_small":
             diagnostics.append(
-                _timestep_too_small_diagnostic(log_text, message, netlist_path)
+                _timestep_too_small_diagnostic(
+                    log_text, message, netlist_path, analysis
+                )
             )
             continue
         if code == "model_bin_range":

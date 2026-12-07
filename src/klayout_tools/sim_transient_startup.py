@@ -1,94 +1,95 @@
-"""Name the phase of ngspice's ``Timestep too small`` transient abort.
+"""Identify which analysis failed during ngspice's operating-point fallback.
 
-``Timestep too small`` ends two different failures: a transient that ran and
-then could not shrink its timestep any further, and a transient that never
-started because ngspice could not find its initial operating point. Both are
-classified as ``timestep_too_small`` (issue #2918), always at ``severity:
-"error"``, and neither is recoverable, so the code, the severity and the
-structured fields cannot tell them apart -- only the ``message`` can (issue
-#9182).
-
-The startup evidence is a pair of lines from the same analysis:
-``Warning: source stepping failed``, the last operating-point stepping method
-ngspice tries, and then the terminal ``Error: Transient op failed, timestep
-too small``. ngspice prints them in that order because it falls back to the
-plain operating-point iteration (``Note: Transient op started``) once every
-stepping method has failed. That fallback can still converge, so the stepping
-line alone says nothing: a transient that recovered may abort later at a
-positive time, with no ``Transient op failed`` line at all.
-
-Split out of sim.py to keep it under its per-file size ceiling.
+ngspice can try a transient operating-point solve during OP, AC, DC and
+other analyses. Its ``Transient op failed`` line names that solver. The
+request or the engine's own analysis trailer identifies the analysis.
 """
 
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from ._text import line_containing
+from .sim_step_evidence import _STEP_MARKER_RE
 
-#: ngspice's terminal line when an analysis could not find its operating
-#: point (issue #9182): the transient then never starts. Consumed to the end
-#: of its line so a ``Timestep too small`` match can be located inside it.
-_TRANSIENT_OP_FAILED_RE = re.compile(
-    r"^[ \t]*(?:Error|Warning):\s*Transient op failed\b[^\r\n]*",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-#: ngspice's own line when its last operating-point stepping method gives up.
-#: On its own it is not evidence of anything: the fallback iteration may
-#: still converge.
+_OP_FAILED_RE = re.compile(r"(?:Error|Warning):\s*Transient op failed\b", re.I)
 _SOURCE_STEPPING_FAILED_RE = re.compile(
-    r"^[ \t]*(?:Error|Warning|Note):\s*source stepping failed\b[^\r\n]*",
-    re.IGNORECASE | re.MULTILINE,
+    r"^[ \t]*(?:Error|Warning|Note):[ \t]*source stepping failed\b[^\r\n]*",
+    re.I | re.M,
 )
 
-#: Where one analysis ends and the next one's narration begins: the banner a
-#: run prints (once per deck-card run, again for each control-script analysis)
-#: and the line ngspice prints once an operating point was found. Stepping
-#: narration before the last of these belongs to an earlier analysis and must
-#: not explain a later startup failure.
-_ANALYSIS_END_RE = re.compile(
-    r"^[ \t]*Doing analysis at TEMP ="
-    r"|^[ \t]*Note:\s*Transient op finished successfully",
-    re.IGNORECASE | re.MULTILINE,
+# Deck-card runs can share a temperature banner. A completed or failed OP
+# solve also bounds the search, so its evidence cannot leak into the next one.
+_BOUNDARY_RE = re.compile(
+    r"^[ \t]*(?:Doing analysis at TEMP =|klt_step_(?:begin|end)\b"
+    r"|Initial Transient Solution|Operating point simulation skipped"
+    r"|Note:[ \t]*Transient op finished successfully"
+    r"|(?:Error|Warning):[ \t]*Transient op failed\b)",
+    re.I | re.M,
+)
+_ANALYSIS_TRAILER_RE = re.compile(
+    r"^[ \t]*(?:doAnalyses:[ \t]*(\w+):|(\w+) simulation\(s\) aborted"
+    r"|(DC) solution failed -)",
+    re.I | re.M,
 )
 
 
-def startup_failure(log_text: str, abort_start: int) -> tuple[str, str] | None:
-    """``(stepping_line, failure_line)`` when the ``Timestep too small`` match
-    at ``abort_start`` is ngspice's terminal ``Transient op failed`` line and
-    the same analysis logged ``source stepping failed`` before it (issue
-    #9182), else ``None``.
-
-    The two lines together are the evidence that the transient never
-    started. A ``Timestep too small`` at a positive time has no such line,
-    and an earlier analysis's stepping narration is scoped out by the last
-    :data:`_ANALYSIS_END_RE` boundary, so neither is read as a startup
-    failure.
-    """
-    failure = next(
-        (
-            candidate
-            for candidate in _TRANSIENT_OP_FAILED_RE.finditer(log_text)
-            if candidate.start() <= abort_start < candidate.end()
-        ),
-        None,
-    )
-    if failure is None:
+def _analysis_kind(
+    log: str, offset: int, analysis: dict[str, Any] | None
+) -> str | None:
+    """Use the engine trailer or, for a partial log, the active command."""
+    boundary = _BOUNDARY_RE.search(log, offset)
+    end = boundary.start() if boundary else len(log)
+    trailer = _ANALYSIS_TRAILER_RE.search(log, offset, end)
+    if trailer:
+        # ngspice calls a standalone OP a "DC solution". "run" executes
+        # deck cards and by itself identifies no particular analysis.
+        kind = (trailer[1] or trailer[2] or "op").lower()
+        if kind != "run":
+            return kind
+    if analysis is None:
         return None
-    analysis_start = 0
-    for boundary in _ANALYSIS_END_RE.finditer(log_text, 0, failure.start()):
-        analysis_start = boundary.start()
+    if "steps" not in analysis:
+        return analysis["kind"]
+    active = None
+    for marker in _STEP_MARKER_RE.finditer(log, 0, offset):
+        active = int(marker[2]) if marker[1] == "begin" else None
+    steps = analysis["steps"]
+    if active is not None and active < len(steps):
+        return steps[active]["kind"]
+    return None
+
+
+def _stepping_line(log: str, failure_start: int) -> str | None:
+    start = 0
+    for boundary in _BOUNDARY_RE.finditer(log, 0, failure_start):
+        start = boundary.end()
     stepping = None
-    for attempt in _SOURCE_STEPPING_FAILED_RE.finditer(
-        log_text, analysis_start, failure.start()
-    ):
-        stepping = attempt
-    if stepping is None:
-        return None
+    for attempt in _SOURCE_STEPPING_FAILED_RE.finditer(log, start, failure_start):
+        stepping = attempt[0].strip()
+    return stepping
+
+
+def _startup_message(kind: str | None, stepping: str, raw: str, detail: str) -> str:
+    if kind == "tran":
+        phase = (
+            f"ngspice aborted the transient at startup: timestep too small{detail}; "
+            "source stepping failed and the transient's initial operating point was "
+            "not found, so the analysis produced no result past t = 0"
+        )
+    else:
+        owner = f" for the {kind} analysis" if kind else ""
+        phase = (
+            f"ngspice could not find the initial operating point{owner} "
+            "after source stepping failed"
+        )
+        if kind is None:
+            phase += "; for a transient this means no result past t = 0"
     return (
-        line_containing(log_text, stepping.start()),
-        line_containing(log_text, failure.start()),
+        f"{phase} (engine log: {stepping}; {raw}). The log establishes the failure "
+        "phase, not the fault: before changing the circuit, compare the "
+        "engine build reported in `environment.engine_build` (version banner "
+        "and binary hash) with a run of the same deck known to start."
     )
 
 
@@ -100,33 +101,23 @@ def abort_message(
     where: str,
     culprit: str,
     hint: str,
+    analysis: dict[str, Any] | None = None,
 ) -> str:
-    """The ``timestep_too_small`` ``message`` (issue #2918) for ``match``, the
-    first ``Timestep too small`` line of ``log_text``.
-
-    ``where``/``culprit`` repeat that match's structured ``time_s``/``node``
-    evidence and ``hint`` is the optional ``trnoise`` note. When the matched
-    line is the terminal startup failure of an analysis whose source stepping
-    failed (issue #9182), the message instead says the transient aborted at
-    startup and points at the engine build to compare, without the ``trnoise``
-    note: that describes an abort at a positive time. The diagnostic's code,
-    severity and structured fields are the same either way.
-    """
-    startup = None if match is None else startup_failure(log_text, match.start())
-    if startup is None:
-        return (
-            f"ngspice aborted the transient: timestep too small{where}{culprit}; "
-            "no results exist past the abort, so measurements beyond it produce "
-            f"no value (engine log: {raw_line.strip()}).{hint}"
-        )
-    stepping_line, failure_line = startup
+    """Describe the first timestep error, using evidence local to its solve."""
+    raw = raw_line.strip()
+    if match and _OP_FAILED_RE.match(raw):
+        kind = _analysis_kind(log_text, match.end(), analysis)
+        start = log_text.rfind("\n", 0, match.start()) + 1
+        stepping = _stepping_line(log_text, start)
+        if stepping:
+            return _startup_message(kind, stepping, raw, where + culprit)
+        if kind not in (None, "tran"):
+            return (
+                f"ngspice could not find the operating point for the {kind} analysis "
+                f"(engine log: {raw})."
+            )
     return (
-        "ngspice aborted the transient at startup: timestep too small"
-        f"{where}{culprit}; source stepping failed and the transient's "
-        "initial operating point was not found, so the analysis produced no "
-        "result past t = 0 (engine log: "
-        f"{stepping_line}; {failure_line}). The log establishes the failure "
-        "phase, not the fault: before changing the circuit, compare the "
-        "engine build reported in `environment.engine_build` (version banner "
-        "and binary hash) with a run of the same deck known to start."
+        f"ngspice aborted the transient: timestep too small{where}{culprit}; "
+        "no results exist past the abort, so measurements beyond it produce "
+        f"no value (engine log: {raw}).{hint}"
     )

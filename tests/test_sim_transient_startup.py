@@ -211,14 +211,14 @@ def _request(tmp_path, request: dict) -> str:
 
 
 @pytest.mark.parametrize(
-    "log",
-    [_REPORTED_LOG, _STARTUP_ABORT_LOG, _TWO_ANALYSIS_STARTUP_ABORT_LOG],
-    ids=["reported", "klt-log", "two-analyses"],
+    ("log", "analysis"),
+    [(_REPORTED_LOG, {"kind": "tran"}), (_STARTUP_ABORT_LOG, None)],
+    ids=["reported", "klt-log"],
 )
-def test_classify_diagnostics_names_the_transient_startup_failure(log):
+def test_classify_diagnostics_names_the_transient_startup_failure(log, analysis):
     # Both codes stay, both at `error`; only the timestep message learns to
     # say that the transient never started.
-    timestep, nonconvergence = sim.classify_diagnostics(log)
+    timestep, nonconvergence = sim.classify_diagnostics(log, analysis=analysis)
 
     assert timestep["code"] == "timestep_too_small"
     assert nonconvergence["code"] == "nonconvergence"
@@ -339,15 +339,7 @@ def test_classify_diagnostics_recovered_stepping_has_no_startup_diagnosis(
     assert not any("startup" in d["message"] for d in diagnostics)
 
 
-def test_startup_module_quotes_its_evidence_and_falls_back():
-    log = _TWO_ANALYSIS_STARTUP_ABORT_LOG
-    match = sim._TIMESTEP_TOO_SMALL_RE.search(log)
-
-    assert sim_transient_startup.startup_failure(log, match.start()) == (
-        "Warning: source stepping failed",
-        "Error: Transient op failed, timestep too small",
-    )
-    assert sim_transient_startup.startup_failure(_TIMESTEP_ABORT_LOG, 0) is None
+def test_startup_module_without_timestep_match():
     # No match at all (defensive): the generic message, hint included.
     bare = sim_transient_startup.abort_message(
         "log", None, " raw line ", where="", culprit="", hint=" hint."

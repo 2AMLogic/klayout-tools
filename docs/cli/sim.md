@@ -11890,7 +11890,7 @@ measurement merely produced no value (`measurement` without
 then could not shrink its timestep any further, and a transient that never
 started because ngspice could not find its initial operating point. Both are
 `status: "error"` with `timestep_too_small` at `severity: "error"`; the
-`message` tells them apart. When the same analysis logs `Warning: source
+`message` tells them apart. When a transient logs `Warning: source
 stepping failed` and then the terminal `Error: Transient op failed, timestep
 too small`, the message says ngspice aborted the transient *at startup*:
 source stepping failed, no initial operating point was found, and the
@@ -11926,11 +11926,16 @@ What does *not* get the startup message:
   model's thermal NaN warning: it has no `timestep_too_small` at all (see
   the recovered-stepping rule above).
 
-The diagnostic describes the first `Timestep too small` line of the log, as
-before, so with `analysis_steps[]` it describes the first step that aborted;
-an earlier step's own results keep their values. It records the engine
-build; it does not judge it. For a batch run, "Transient convergence differs
-between local and batch" (above) lists the worker-side evidence to compare.
+The diagnostic describes the first `Timestep too small` line. ngspice also
+prints `Transient op failed` when its fallback solver fails during an `op`,
+`ac`, or other analysis. The report identifies the analysis from its own
+engine output or the requested command for that step. For example, when an
+`op` fails and a later `tran` succeeds, the diagnostic names the failed
+operating point and the transient measurements keep their values. With only
+a log excerpt and no identifiable analysis, the message quotes the failed
+solve and explains what it would mean for a transient. For a batch run,
+"Transient convergence differs between local and batch" (above) lists the
+worker-side evidence to compare.
 
 ### Grading a recovered diagnostic as inconclusive (`options.fail_on_diagnostic`)
 
