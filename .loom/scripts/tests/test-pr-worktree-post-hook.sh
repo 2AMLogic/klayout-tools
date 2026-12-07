@@ -66,7 +66,7 @@ assert_grep "run_post_worktree_hook\(\)" "$PR_WORKTREE_SH" \
     "pr-worktree.sh defines a run_post_worktree_hook helper"
 assert_grep '\.loom/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
     "pr-worktree.sh references .loom/hooks/post-worktree.sh"
-HOOK_CALL_COUNT="$(grep -c 'run_post_worktree_hook "\$WORKTREE_PATH"' "$PR_WORKTREE_SH" || true)"
+HOOK_CALL_COUNT="$(grep -cE '^[[:space:]]*run_post_worktree_hook([[:space:]]|$)' "$PR_WORKTREE_SH" || true)"
 if [[ "$HOOK_CALL_COUNT" -ge 2 ]]; then
     pass "run_post_worktree_hook is called at least twice (reuse path + fresh-creation path)"
 else
