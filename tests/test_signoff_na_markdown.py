@@ -108,6 +108,60 @@ def test_item6_na_markdown_needs_id_column_and_known_format(tmp_path):
     assert _item6(_na_report(tmp_path, entry))["reason"] == "invalid_evidence"
 
 
+_DECISION_RECORD = Path("decision-records") / "0001-ratify-target-spec.md"
+_DECISION_LINK = f"Ratified by [decision record 0001]({_DECISION_RECORD.as_posix()})."
+_DR_SPEC = _MD_SPEC.replace("Status: Ratified", _DECISION_LINK)
+_DR_AND_STATUS_SPEC = _MD_SPEC.replace(
+    "\r\n\r\n| Param", f"\r\n\r\n{_DECISION_LINK}\r\n\r\n| Param"
+)
+
+
+def _write_decision_record(tmp_path):
+    record = tmp_path / _DECISION_RECORD
+    record.parent.mkdir(parents=True)
+    record.write_text("# 0001 Ratify target spec\n\nApproved.\n")
+
+
+@pytest.mark.parametrize(
+    ("md", "record_exists"),
+    [
+        (_DR_SPEC, True),
+        (_DR_AND_STATUS_SPEC, True),
+        (_DR_AND_STATUS_SPEC, False),
+    ],
+    ids=["link_only", "both_forms_agree", "status_line_ratified_link_unchecked"],
+)
+def test_item6_na_markdown_ratified_by_decision_record_link_is_granted(
+    tmp_path, md, record_exists
+):
+    if record_exists:
+        _write_decision_record(tmp_path)
+    item = _item6(_na_report(tmp_path, _md_na_entry(tmp_path, md)))
+    assert item["status"] == "not_applicable"
+    assert item["not_applicable"]["spec"]["status"] == "ratified"
+
+
+def test_item6_na_markdown_decision_record_link_to_missing_file_is_invalid_evidence(
+    tmp_path,
+):
+    item = _item6(_na_report(tmp_path, _md_na_entry(tmp_path, _DR_SPEC)))
+    assert item["status"] == "unmet"
+    assert item["reason"] == "invalid_evidence"
+    assert item["detail"]["document"] == "spec"
+    assert _DECISION_RECORD.as_posix() in item["detail"]["problem"]
+
+
+def test_item6_na_markdown_status_line_disagreeing_with_decision_record_link(tmp_path):
+    _write_decision_record(tmp_path)
+    md = _MD_SPEC.replace("Status: Ratified", f"Status: draft\r\n\r\n{_DECISION_LINK}")
+    item = _item6(_na_report(tmp_path, _md_na_entry(tmp_path, md)))
+    assert item["status"] == "unmet"
+    assert item["reason"] == "invalid_evidence"
+    problem = item["detail"]["problem"]
+    assert "draft" in problem
+    assert "Ratified by decision record 0001" in problem
+
+
 def _reviewed_statement(flag):
     row = {"id": "fmax", "class": "no sigma or yield bound applies", "reason": "STA"}
     if flag:

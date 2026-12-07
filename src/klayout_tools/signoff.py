@@ -264,7 +264,7 @@ from .signoff_multi_member import (
 from .signoff_na import (
     _NA_FORMAT_MARKDOWN,
     NaScope,
-    _na_parse_markdown,
+    _na_read_markdown,
     _na_refusal,
     _NaRefusal,
     digital_na_scope,
@@ -1156,8 +1156,7 @@ def _na_load(
         )
     if ref.get("format") == _NA_FORMAT_MARKDOWN:
         try:
-            with open(ref["file"], encoding="utf-8") as handle:
-                parsed, problem = _na_parse_markdown(handle.read(), ref["id_column"])
+            parsed, problem = _na_read_markdown(ref["file"], ref["id_column"])
         except (OSError, ValueError):
             return None, _REASON_UNREADABLE_EVIDENCE, {"document": label}
         if parsed is None:
@@ -1219,7 +1218,8 @@ def _grade_not_applicable(
 
     ``spec`` may instead be a markdown document (issue #4793): add
     ``"format": "markdown-table", "id_column": "<header cell>"``; the status
-    comes from a ``Status: ratified`` line and the rows from the first pipe
+    comes from a ``Status: ratified`` line (or a ``Ratified by [decision
+    record N](<path>)`` line, issue #9257) and the rows from the first pipe
     table with that header. A statement row may carry
     ``"reviewed_not_statistical": true`` to waive the text-pattern scan (never
     the key scan) for that row id.

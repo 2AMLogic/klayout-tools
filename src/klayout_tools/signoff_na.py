@@ -10,6 +10,7 @@ the report from the rows these checks accept."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, cast
 
 from .signoff_unmet_reasons import _REASON_INVALID_EVIDENCE
@@ -99,6 +100,14 @@ _NA_MD_STATUS_RE = re.compile(
     r"^\s*(?:[-*>]\s*)?[*_]*status[*_]*\s*:\s*[*_]*\s*([A-Za-z][\w-]*)",
     re.IGNORECASE,
 )
+#: The fleet's other ratification line (issue #9257): ``Ratified by
+#: [decision record N](<path>)``. Group 1 is the record number, group 2 the
+#: link target, resolved relative to the spec file.
+_NA_MD_RATIFIED_RE = re.compile(
+    r"^\s*(?:[-*>]\s*)?[*_]*ratified\s+by[*_]*\s*"
+    r"\[\s*[*_]*decision\s+record[*_]*\s+(\d+)[*_]*\s*\]\(\s*([^)]+?)\s*\)",
+    re.IGNORECASE,
+)
 _NA_MD_PIPE_RE = re.compile(r"(?<!\\)\|")
 
 
@@ -116,18 +125,43 @@ def _na_md_is_alignment(line: str) -> bool:
 
 
 def _na_parse_markdown(
-    text: str, id_column: str
+    text: str, id_column: str, base_dir: str | Path
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Markdown spec -> ``({"status", "rows"}, None)`` or ``(None, problem)``.
 
     ``status`` is the first ``Status: <word>`` line; the rows are those of the
     first pipe table whose header has an ``id_column`` cell, each row a
     ``{header: cell}`` dict with ``id`` set from that column (issue #4793).
+    A spec with no ``Status:`` line is ``ratified`` when it carries a
+    ``Ratified by [decision record N](<path>)`` line whose record exists
+    (resolved against ``base_dir``, the spec's directory; issue #9257); a
+    missing record is a problem naming the path. With both lines present
+    the ``Status:`` line stands unless it is not ``ratified``, which
+    disagrees with the decision-record line and is a problem too.
     """
     lines = text.splitlines()
     status = next((m.group(1) for m in map(_NA_MD_STATUS_RE.match, lines) if m), None)
+    link = next((m for m in map(_NA_MD_RATIFIED_RE.match, lines) if m), None)
     if status is None:
-        return None, "no 'Status: <value>' line found"
+        if link is None:
+            return (
+                None,
+                "no 'Status: <value>' or 'Ratified by [decision record N](<path>)' "
+                "line found",
+            )
+        target = link.group(2)
+        record = Path(base_dir, target)
+        if not record.is_file():
+            return None, (
+                f"'Ratified by decision record {link.group(1)}' links to a missing "
+                f"file: {target} (resolved relative to the spec: {record})"
+            )
+        status = "ratified"
+    elif link is not None and status.lower() != "ratified":
+        return None, (
+            f"'Status: {status}' disagrees with the 'Ratified by decision "
+            f"record {link.group(1)}' line"
+        )
     for index, line in enumerate(lines[:-1]):
         if not line.lstrip().startswith("|"):
             continue
@@ -148,6 +182,15 @@ def _na_parse_markdown(
             rows.append(row)
         return {"status": status, "rows": rows}, None
     return None, f"no pipe table with an '{id_column}' header cell found"
+
+
+def _na_read_markdown(
+    spec_file: str, id_column: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """:func:`_na_parse_markdown` over the spec at ``spec_file``, whose
+    decision-record links resolve against the spec's own directory."""
+    with open(spec_file, encoding="utf-8") as handle:
+        return _na_parse_markdown(handle.read(), id_column, Path(spec_file).parent)
 
 
 def _na_reviewed_ids(statement_rows: Any) -> set[str]:
