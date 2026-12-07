@@ -143,6 +143,11 @@ from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
 from ._spice_text import fold_spice_continuations
+from .netlist_plain_r_cards import (
+    deck_plain_resistor_classes,
+    deck_two_terminal_resistor_classes,
+    is_r_value_token,
+)
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
@@ -1913,60 +1918,36 @@ def _rewrite_m_card_model(line: str, sim_model_classes: dict[str, str]) -> str:
     return " ".join(tokens)
 
 
-def _deck_plain_resistor_classes(deck: str | None) -> dict[str, str]:
-    """``deck``'s lower-cased resistor model name -> canonical device class,
-    used to give a valueless foundry-style ``R`` card its value token (issue
-    #4670). Empty without ``deck`` or for an unresolvable deck."""
-    if deck is None:
-        return {}
-    from .decks import (
-        InvalidDeckOptionError,
-        UnknownExtractionDeckError,
-        get_extraction_deck,
-    )
-    from .netlist_capacitor_recovery import resistor_classes_for_deck
-
-    try:
-        resolved = get_extraction_deck(deck)
-    except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return {}
-    return {
-        name.lower(): canonical
-        for name, canonical in resistor_classes_for_deck(resolved).items()
-    }
-
-
-def _is_r_value_token(token: str) -> bool:
-    """Whether ``token`` is an ``R`` card's value (a SPICE number or a
-    ``{expr}``/``'expr'`` expression) rather than a third terminal. The bare
-    ``0`` stays a node name: it is ground, a plausible bulk terminal."""
-    if token == "0":
-        return False
-    return token[:1] in "{'" or spice_number.parse(token) is not None
-
-
 def _convert_plain_r_card(
     line: str,
     resistor_classes: dict[str, str],
     geometry_style: str | None,
     resistor_values: dict[str, Callable[[float, float], float]],
     placeholder_value_classes: dict[str, str],
+    two_terminal_classes: frozenset[str],
 ) -> str | None:
     """Give a foundry-style ``R<name> n1 n2 [n3] <model> W=.. L=..`` card (no
     value token) the ``R... <value> <class> L= W=`` shape KLayout's reader
     needs, through the same value/placeholder logic as the ``X``-call route
     (issue #4670). A card with a value token, or whose model names no deck
-    resistor class, needs no conversion."""
+    resistor class, needs no conversion.
+
+    The bare ``0`` of ``R<name> n1 n2 0 <model>`` is a grounded bulk pin on a
+    class that has one and the explicit value zero on one that does not
+    (``two_terminal_classes``, issue #9293)."""
     tokens = tokenize(line.strip())
     positional, params = split_params(tokens)
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
         return None
-    if len(positional) == 5 and _is_r_value_token(positional[3]):
-        # `R<name> n1 n2 <value> <model>`: a valued card
-        return None
     device_class = resistor_classes.get(positional[-1].lower())
     if device_class is None:
+        return None
+    if len(positional) == 5 and (
+        is_r_value_token(positional[3])
+        or (positional[3] == "0" and device_class.lower() in two_terminal_classes)
+    ):
+        # `R<name> n1 n2 <value> <model>`: a valued card
         return None
     lookup = DeviceLookup("resistor", device_class, "l", "w")
     card, is_placeholder = _convert_geometry_card(
@@ -2030,6 +2011,7 @@ def _convert_plain_card(
     call_overrides,
     plain_resistor_classes,
     resistor_values,
+    two_terminal_classes,
 ) -> str:
     """Convert a plain device or apply the declared scale to its native geometry."""
     converted = None
@@ -2053,6 +2035,7 @@ def _convert_plain_card(
             geometry_style,
             resistor_values,
             placeholder_value_classes,
+            two_terminal_classes,
         )
     return converted or _option_scale.plain_card(line)
 
@@ -2129,7 +2112,8 @@ def convert_reference_netlist(
     geometry_style = geometry_style_for_family(deck) if deck is not None else None
     custom_device_classes = _resolve_custom_device_classes(deck)
     model_classes = sim_model_classes(deck)
-    plain_resistor_classes = _deck_plain_resistor_classes(deck)
+    plain_resistor_classes = deck_plain_resistor_classes(deck)
+    two_terminal_classes = deck_two_terminal_resistor_classes(deck)
     logical_lines = fold_spice_continuations(
         text.splitlines(), strip_continued_comment=True
     )
@@ -2188,6 +2172,7 @@ def convert_reference_netlist(
                         call_overrides,
                         plain_resistor_classes,
                         resistor_values,
+                        two_terminal_classes,
                     )
                 )
     if unknown_subckts:
