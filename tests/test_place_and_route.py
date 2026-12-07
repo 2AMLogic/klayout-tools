@@ -2946,11 +2946,10 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     # on `request.power` alone) also runs, closing every row gap safely --
     # see `_ROW_RAIL_STRAP`'s own docstring for the live-verified evidence.
     #
-    # Issue #2086's own additive `power.placed` block is compared
-    # separately below (it carries a tmp-path `def_path`, so it cannot be
-    # spelled inline here) -- this assertion still pins every *other*
-    # `power` member exactly, so a future field addition has to be
-    # deliberate.
+    # Issue #2086's own additive `power.placed` block is compared separately
+    # below (it carries a tmp-path `def_path`) -- this assertion still pins
+    # every *other* `power` member exactly, so a field addition has to be
+    # deliberate (issue #9239's `split_cuts_drc` is additive and `null` here).
     assert _power_without_placed(report) == {
         "preset": None,
         "connects_overridden": False,
@@ -2965,6 +2964,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "filler_masters": [],
         "straps": [],
         "connects": [],
+        "split_cuts_drc": None,
         "row_rail": {
             "emitted": True,
             "layer": "met1",
@@ -3194,8 +3194,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             "sky130_fd_sc_hd__fill_8",
         ],
         # issue #1133: no `spacing_um`/`connects[]` given -- echoed back as
-        # `None`/no-tuning for every strap/pair, confirming the additive
-        # fields don't fabricate anything when omitted.
+        # `None`/no-tuning; nothing is fabricated when a field is omitted.
         "straps": [
             {"layer": "met1", "spacing_um": None},
             {"layer": "met4", "spacing_um": None},
@@ -3215,6 +3214,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
                 "split_cuts": None,
             },
         ],
+        "split_cuts_drc": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own
@@ -9840,10 +9840,10 @@ def test_merge_stamps_def_net_names_on_unrouted_single_pin_nets(tmp_path):
     }
     stamped = _stamped_def_net_names(out_path)
     assert set(stamped) == {"net_hi_1", "net_hi_2"}
-    # Each marker sits at its *own* instance's placed pin centre -- the LEF
-    # `PORT` rect's centre (1.8, 0.5) um, plus that instance's placement.
-    assert stamped["net_hi_1"] == (1799, 499, 1801, 501)
-    assert stamped["net_hi_2"] == (7799, 8499, 7801, 8501)
+    # Each marker is the 2 dbu even-edged box nearest its own instance's placed
+    # pin centre (issue #9197) -- the LEF `PORT` centre (1.8, 0.5) um + its placement.
+    assert stamped["net_hi_1"] == (1800, 500, 1802, 502)
+    assert stamped["net_hi_2"] == (7800, 8500, 7802, 8502)
 
 
 def test_merge_single_pin_net_markers_survive_extraction(tmp_path):

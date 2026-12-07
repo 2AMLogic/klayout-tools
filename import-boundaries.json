@@ -664,6 +664,9 @@
         "klayout_tools.lvs_combine",
         "klayout_tools.lvs_combine_attempts",
         "klayout_tools.lvs_combine_cross_class",
+        "klayout_tools.lvs_combine_evidence",
+        "klayout_tools.lvs_combine_lineage",
+        "klayout_tools.lvs_combine_origin",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
@@ -946,6 +949,7 @@
         "klayout_tools.place_and_route_resume",
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_script",
+        "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_timing_repair",
@@ -2085,6 +2089,11 @@
     },
     {
       "consumer": "place_and_route",
+      "exporter": "drc",
+      "reason": "Issue #9239: a gf180mcu route that applied `power.connects[].split_cuts` reports `power.split_cuts_drc` by running the curated deck's seven split-cut rules on its own merged GDS through drc.run_drc, so `route_drc_violation_count: 0` (TritonRoute's signal-routing count) cannot read as deck-clean PDN; imported lazily, only for that check."
+    },
+    {
+      "consumer": "place_and_route",
       "exporter": "extract",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
@@ -2409,9 +2418,5 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": [],
-  "legacy_exceptions": {
-    "private_symbols": [],
-    "module_edges": []
-  }
+  "shared_private_permissions": []
 }

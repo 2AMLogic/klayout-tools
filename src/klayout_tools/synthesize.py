@@ -2475,7 +2475,7 @@ def _write_script(
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
     ``dfflibmap`` -> ``abc -liberty`` -> ``clean`` -> ``setundef`` ->
-    ``hilomap`` -> ``stat``/``write_verilog``) into ``script_path``.
+    ``hilomap`` -> ``clean`` -> ``stat``/``write_verilog``) into ``script_path``.
 
     The ``abc`` line carries the issue #807 additions when the resolved
     ``cell_library`` has table entries for them:
@@ -2497,8 +2497,8 @@ def _write_script(
     ``tie_cells`` (issue #854, a :data:`_TIE_CELLS` entry) adds a
     ``setundef -zero`` line (issue #1973) immediately followed by
     ``hilomap -hicell <cell> <port> -locell <cell> <port>``, mapping every
-    remaining constant driver onto a real standard cell. Both lines'
-    position is load-bearing: **after** ``clean`` (they can only rewrite the
+    remaining constant driver onto a real standard cell, then ``clean`` (#9242). The
+    pair's position is load-bearing: **after** ``clean`` (they can only rewrite the
     constants ABC/``clean`` left behind) and **before** ``stat``/
     ``write_verilog`` (the tie cells they insert are real instances, so they
     must be counted in ``instance_count``/``area_um2`` and present in the

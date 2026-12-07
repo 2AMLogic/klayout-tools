@@ -58,7 +58,7 @@ def check(path: Path, capsys, *extra: str):
     return rc, err
 
 
-def priv_exc(consumer, exporter, symbol):
+def perm_entry(consumer, exporter, symbol):
     return {
         "consumer": f"{PKG}.{consumer}",
         "exporter": f"{PKG}.{exporter}",
@@ -201,10 +201,13 @@ def test_shared_public_import_passes(tmp_path, capsys):
     assert check(p, capsys)[0] == 0
 
 
-def test_exact_exception_semantics(tmp_path, capsys):
-    exc = {"private_symbols": [priv_exc("a", "shared", "_x")]}
+def test_exact_permission_semantics(tmp_path, capsys):
+    perm = [perm_entry("a", "shared", "_x")]
     one = make_repo(
-        tmp_path, files(a="from .shared import _x"), BASE_GROUPS, legacy_exceptions=exc
+        tmp_path,
+        files(a="from .shared import _x"),
+        BASE_GROUPS,
+        shared_private_permissions=perm,
     )
     assert check(one, capsys, "--strict-stale")[0] == 0
     # lines move: still passes
@@ -212,7 +215,7 @@ def test_exact_exception_semantics(tmp_path, capsys):
         tmp_path,
         files(a="\n\n# c\nfrom .shared import _x"),
         BASE_GROUPS,
-        legacy_exceptions=exc,
+        shared_private_permissions=perm,
     )
     assert check(two, capsys)[0] == 0
     # a second symbol on the same edge fails
@@ -220,7 +223,7 @@ def test_exact_exception_semantics(tmp_path, capsys):
         tmp_path,
         files(a="from .shared import _x, _y"),
         BASE_GROUPS,
-        legacy_exceptions=exc,
+        shared_private_permissions=perm,
     )
     rc, err = check(three, capsys)
     assert rc == 1 and "`_y`" in err and "`_x`" not in err
@@ -229,7 +232,7 @@ def test_exact_exception_semantics(tmp_path, capsys):
         tmp_path,
         files(a="from .shared import _x", b="from .shared import _x"),
         BASE_GROUPS,
-        legacy_exceptions=exc,
+        shared_private_permissions=perm,
     )
     rc, err = check(four, capsys)
     assert rc == 1 and "pkg.b imports" in err and "pkg.a imports" not in err
@@ -238,45 +241,9 @@ def test_exact_exception_semantics(tmp_path, capsys):
         tmp_path,
         files(a="from . import shared\nshared._y()"),
         BASE_GROUPS,
-        legacy_exceptions=exc,
+        shared_private_permissions=perm,
     )
     assert check(five, capsys)[0] == 1
-
-
-def test_permission_is_exact_and_separate_from_exceptions(tmp_path, capsys):
-    perm = [priv_exc("a", "shared", "_x")]
-    p = make_repo(
-        tmp_path,
-        files(a="from .shared import _x, _y"),
-        BASE_GROUPS,
-        shared_private_permissions=perm,
-    )
-    rc, err = check(p, capsys)
-    assert rc == 1 and "`_y`" in err
-    both = make_repo(
-        tmp_path,
-        files(),
-        BASE_GROUPS,
-        shared_private_permissions=perm,
-        legacy_exceptions={"private_symbols": perm},
-    )
-    assert check(both, capsys)[0] == 2
-
-
-def test_module_edge_exception_is_exact(tmp_path, capsys):
-    fs = files(a="from .b import pub_b")
-    fs["b.py"] = "def pub_b(): pass\n"
-    mod_exc = {
-        "module_edges": [{"consumer": "pkg.a", "exporter": "pkg.b", "reason": "r"}]
-    }
-    p = make_repo(tmp_path, fs, BASE_GROUPS, legacy_exceptions=mod_exc)
-    assert check(p, capsys)[0] == 0
-    fs["b_helper.py"] = "from .b import pub_b\n"
-    p = make_repo(tmp_path, fs, BASE_GROUPS, legacy_exceptions=mod_exc)
-    assert check(p, capsys)[0] == 0  # b_helper is in b's own group
-    fs["a.py"] = "from .b import pub_b\nfrom .b_helper import _h"
-    p = make_repo(tmp_path, fs, BASE_GROUPS, legacy_exceptions=mod_exc)
-    assert check(p, capsys)[0] == 1
 
 
 def test_similar_names_stay_distinct_groups(tmp_path, capsys):
@@ -326,33 +293,36 @@ def test_classified_but_missing_module_is_policy_error(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("mutate", "diagnostic"),
     [
-        lambda d: d.update(schema_version=9),
-        lambda d: d["groups"]["a"]["modules"].append("pkg.b"),
-        lambda d: d["groups"]["a"]["modules"].append("pkg.a"),
-        lambda d: d.update(
-            allowed_group_edges=[{"consumer": "a", "exporter": "nope", "reason": "r"}]
+        (lambda d: d.update(schema_version=9), "schema_version must be 1"),
+        (lambda d: d["groups"]["a"]["modules"].append("pkg.b"), "is in both"),
+        (lambda d: d["groups"]["a"]["modules"].append("pkg.a"), "duplicate module"),
+        (
+            lambda d: d.update(
+                allowed_group_edges=[
+                    {"consumer": "a", "exporter": "nope", "reason": "r"}
+                ]
+            ),
+            "unknown group `nope`",
         ),
-        lambda d: d.update(allowed_group_edges=[{"consumer": "a", "exporter": "b"}]),
-        lambda d: d.update(
-            legacy_exceptions={"private_symbols": [priv_exc("a", "shared", "*")]}
+        (
+            lambda d: d.update(
+                allowed_group_edges=[{"consumer": "a", "exporter": "b"}]
+            ),
+            "`reason` is required",
         ),
-        lambda d: d.update(
-            legacy_exceptions={"private_symbols": [priv_exc("a", "shared", "pub")]}
-        ),
-        lambda d: d.update(
-            legacy_exceptions={"private_symbols": [priv_exc("a", "shared", "_x")] * 2}
-        ),
-        lambda d: d["groups"]["a"].update(kind="bogus"),
+        (lambda d: d.update(legacy_exceptions={}), "`legacy_exceptions` is retired"),
+        (lambda d: d["groups"]["a"].update(kind="bogus"), "`kind` must be one of"),
     ],
 )
-def test_invalid_policy_rejected(tmp_path, capsys, mutate):
+def test_invalid_policy_rejected(tmp_path, capsys, mutate, diagnostic):
     p = make_repo(tmp_path, files(), BASE_GROUPS)
     d = json.loads(p.read_text())
     mutate(d)
     p.write_text(json.dumps(d))
-    assert check(p, capsys)[0] == 2
+    rc, err = check(p, capsys)
+    assert rc == 2 and "invalid import-boundary policy" in err and diagnostic in err
 
 
 def test_malformed_json_and_missing_source_root(tmp_path, capsys):
@@ -381,10 +351,10 @@ def test_internal_star_import_rejected_external_ok(tmp_path, capsys):
 
 
 def test_stale_entries_note_and_strict(tmp_path, capsys):
-    exc = {"private_symbols": [priv_exc("a", "shared", "_x")]}
-    p = make_repo(tmp_path, files(), BASE_GROUPS, legacy_exceptions=exc)
+    perm = [perm_entry("a", "shared", "_x")]
+    p = make_repo(tmp_path, files(), BASE_GROUPS, shared_private_permissions=perm)
     rc, err = check(p, capsys)
-    assert rc == 0 and "stale legacy private-symbol exception" in err
+    assert rc == 0 and "stale shared_private_permissions:" in err
     assert check(p, capsys, "--strict-stale")[0] == 1
 
 
@@ -428,7 +398,7 @@ def test_real_policy_covers_known_seeds():
     k = "klayout_tools."
     assert ("erc", "extract") in pol.group_edges
     retired = (k + "erc", k + "extract", "_resistor_body_region")
-    assert retired not in pol.private_exceptions
+    assert retired not in pol.permissions
     g = pol.group_of
     assert g[k + "cli.sta_cmd"] == g[k + "post_route_sta"] != g[k + "stats"]
     assert g[k + "cli.yield_cmd"] == g[k + "yield_analysis"]
@@ -454,8 +424,7 @@ def test_real_policy_grants_no_private_import_from_promoted_shared_helpers():
             "socket_check",
         )
     }
-    grants = pol.permissions | pol.private_exceptions
-    assert not sorted(t for t in grants if t[1] in exporters)
+    assert not sorted(t for t in pol.permissions if t[1] in exporters)
 
 
 def test_ci_runs_gate_without_continue_on_error():

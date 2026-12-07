@@ -15,14 +15,17 @@ deck" -- which two gf180mcu shapes are:
   libraries, transcribed from ORFS) against the deck's 15 um 5 V/6 V
   ``comp.tap_distance.{nwell,psub}.mv.1`` tap reach (#3793).
 
-:func:`deck_warnings` derives one string per trigger from the validated
-request and its ``power`` echo alone -- no DRC run, no refusal, no default
-change -- so ``status``, exit code and ``route_drc_violation_count`` keep
-their meanings, and the CLI mirrors the entries to stderr like every other
-``warnings[]`` string. Whether the deck misfires on merged via arrays or
-``pdngen`` is genuinely off-grid is deliberately left open (#4348): these
-strings only make the known-dirty configurations visible. The module lives
-outside ``place_and_route.py`` to keep that file under its size ceiling
+:func:`deck_warnings` derives the static entries from the validated request
+and its ``power`` echo alone -- no refusal, no default change -- so
+``status``, exit code and ``route_drc_violation_count`` keep their meanings,
+and the CLI mirrors the entries to stderr like every other ``warnings[]``
+string. Issue #9239 adds the measured counterpart of the first shape: when a
+run applied ``split_cuts`` on a gf180mcu library and reached the ``"route"``
+stage, :mod:`klayout_tools.place_and_route_split_cuts` runs the deck's seven
+split-cut rules on the merged GDS (``power.split_cuts_drc``) and
+:func:`split_cuts_deck_warning` carries the result in place of the static
+entry, which stays only while the deck evidence is unavailable. The module
+lives outside ``place_and_route.py`` to keep that file under its size ceiling
 (the ``place_and_route_unconstrained.py`` precedent).
 """
 
@@ -56,6 +59,18 @@ SPLIT_CUTS_DRC_RULES = (
     "via2.width.1",
     "via3.width.1",
 )
+
+#: ``power.split_cuts_drc`` statuses that are a *measured* deck verdict
+#: (issue #9239): ``deck_warnings` then leaves out the static ``-split_cuts``
+#: entry, whose "other split_cuts values are unverified" claim the measured
+#: result answers, and the measured entry (``place_and_route_split_cuts.
+#: deck_warning``) takes its place. ``not_checked`` -- a deck error, a split
+#: outside the selected rules' scope, a rule that did not run -- keeps the
+#: static entry as the fallback.
+SPLIT_CUTS_MEASURED_STATUSES = frozenset({"violations", "clean_partial"})
+
+_SPLIT_CUTS_DECK_WARNING = "split_cuts deck warning (issue #9239): "
+
 
 #: The deck's 5 V/6 V tap-reach rules (DRM ``DF.13_MV``/``DF.14_MV``, added by
 #: #3793) that apply to the 5 V cells both libraries above are made of.
@@ -139,16 +154,52 @@ def _tap_distance_warning(
     return tap_distance_warning(distance_um, limit_um, power["tapcell_distance_um"])
 
 
+def split_cuts_deck_warning(result: dict[str, Any] | None) -> str | None:
+    """The ``warnings[]`` entry for a ``power.split_cuts_drc`` block (issue
+    #9239, built by :mod:`klayout_tools.place_and_route_split_cuts`): the
+    measured per-rule counts for ``"violations"``, the reason for
+    ``"not_checked"``, and nothing for ``"clean_partial"`` or ``None``."""
+    if result is None or result["status"] == "clean_partial":
+        return None
+    if result["status"] == "not_checked":
+        return (
+            f"{_SPLIT_CUTS_DECK_WARNING}power.split_cuts_drc is not_checked: "
+            f"{result['reason']}"
+        )
+    counts = ", ".join(
+        f"{rule} {count}" for rule, count in result["rule_counts"].items() if count
+    )
+    return (
+        f"{_SPLIT_CUTS_DECK_WARNING}power.split_cuts_drc measured "
+        f"{result['violation_count']} hits on the routed gds_path with klt drc "
+        f"--deck {GF180MCU_DECK} --rules {' '.join(SPLIT_CUTS_DRC_RULES)} "
+        f"({counts}); route_drc_violation_count covers signal routing only, so it "
+        "does not include the PDN -- omit power.connects[].split_cuts to restore "
+        "ordinary via arrays"
+    )
+
+
+def _split_cuts_measured(power_info: dict[str, Any]) -> bool:
+    """``True`` when ``power.split_cuts_drc`` (issue #9239) carries a
+    measured verdict for this run's ``-split_cuts`` -- absent (``None``:
+    pre-route stage or non-gf180mcu library) and ``not_checked`` are not."""
+    result = power_info.get("split_cuts_drc") or {}
+    return result.get("status") in SPLIT_CUTS_MEASURED_STATUSES
+
+
 def deck_warnings(
     cell_library: str,
     power: dict[str, Any] | None,
     power_info: dict[str, Any],
 ) -> list[str]:
-    """Static, request-derived ``warnings[]`` entries for one run: the
-    ``-split_cuts`` entry for every ``power.connects[]`` echo entry that
-    carries one, then the tap-pitch entry when the effective pitch exceeds
-    the deck's MV reach. ``[]`` unless ``cell_library`` is a
-    :data:`GF180MCU_MV_LIBRARIES` entry and ``request.power`` was supplied.
+    """The gf180mcu ``warnings[]`` entries for one run: for every
+    ``power.connects[]`` echo entry that carries ``split_cuts``, the static
+    #7311 entry -- unless ``power.split_cuts_drc`` measured the deck (issue
+    #9239), in which case that block's own entry
+    (:func:`split_cuts_deck_warning`) takes its place -- then the tap-pitch
+    entry when the effective pitch exceeds the deck's MV reach. ``[]`` unless
+    ``cell_library`` is a :data:`GF180MCU_MV_LIBRARIES` entry and
+    ``request.power`` was supplied.
 
     ``power`` is the validated ``request.power`` block (``None`` when the
     request omitted it) and ``power_info`` the response's ``power`` echo, so
@@ -156,6 +207,7 @@ def deck_warnings(
     tapcell_distance_um`` report for the same run."""
     if power is None or cell_library not in GF180MCU_MV_LIBRARIES:
         return []
+    measured = _split_cuts_measured(power_info)
     warnings = [
         split_cuts_warning(
             connect["split_cuts"]["layer"],
@@ -163,8 +215,11 @@ def deck_warnings(
             *connect["layers"],
         )
         for connect in power_info["connects"]
-        if connect.get("split_cuts") is not None
+        if connect.get("split_cuts") is not None and not measured
     ]
+    deck_warning = split_cuts_deck_warning(power_info.get("split_cuts_drc"))
+    if deck_warning is not None:
+        warnings.append(deck_warning)
     tap_warning = _tap_distance_warning(power, power_info)
     if tap_warning is not None:
         warnings.append(tap_warning)
