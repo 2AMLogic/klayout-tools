@@ -32,10 +32,11 @@ from .lvs_base import (
 )
 from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
 from .lvs_combine_cross_class import (
-    _cross_class_folds,
-    _cross_class_membership_fold,
+    _cross_class_folds,  # noqa: F401 -- tests/test_lvs.py reads lvs_combine._cross_class_folds
+    _cross_class_rejection,
     _device_class_membership,
 )
+from .lvs_combine_origin import carry_origin
 from .lvs_mismatch import _mismatch
 
 if TYPE_CHECKING:
@@ -646,6 +647,7 @@ def _move_devices_to_class(
             if old_class.name != from_class_name:
                 continue
             replacement = circuit.create_device(to_class, device.name)
+            carry_origin(device, replacement)  # issue #9208: keep the retained name
             for terminal in old_class.terminal_definitions():
                 net = _net_for_terminal_or_none(device, terminal.name)
                 if net is not None:
@@ -728,6 +730,7 @@ def _combine_devices_safely(
     max_attempts: int = _COMBINE_DEVICES_MAX_ATTEMPTS,
     *,
     device_classes: list[str] | None = None,
+    lineage: Any = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.combine_devices()``, retrying against independent
     netlist copies to counter its run-to-run nondeterminism, and degrading
@@ -836,31 +839,24 @@ def _combine_devices_safely(
     carries) -- any other ``RuntimeError``, on any attempt, propagates
     unchanged immediately (no retry), so an unrelated failure is never
     silently swallowed or masked as this issue's shape.
+
+    ``lineage`` (issue #9208), when given, records the accepted attempt's fold
+    (``lvs_combine_lineage``) before ``assign()`` drops KLayout's record of it.
     """
 
-    # Issue #2374: captured before attempt 0 mutates `netlist` in place, so
-    # every *retry* below copies from the pristine pre-combine state rather
-    # than from a partially-merged one. Skipped entirely when there is no
-    # retry budget to spend (`max_attempts == 1`), which keeps the
-    # single-attempt path allocation-for-allocation identical to the
-    # pre-#1185 behaviour.
+    # Issue #2374: captured before attempt 0 mutates `netlist`, so every retry
+    # below copies the pristine pre-combine state.
     pre_combine_signatures = _device_class_net_signatures(netlist)
-    # Issue #3019: classes with devices on the same nets must not be copies of
-    # each other's identity -- rebuild all but one (before the snapshot, so the
-    # retries below start from the rebuilt classes too).
+    # Issue #3019: classes with devices on the same nets must not be identity
+    # copies -- rebuild all but one, before the snapshot so retries start from them.
     _renew_conflicting_device_classes(netlist, pre_combine_signatures)
     snapshot = netlist.dup() if max_attempts > 1 else None
     last_error = ""
     cross_class_fold = False
     for attempt in range(max_attempts):
-        # Attempt 0 runs directly against `netlist` -- the ordering KLayout
-        # produces for a netlist walked in the order it was built, which is
-        # the one that combines correctly (issue #2374). Only the retries,
-        # reached solely after attempt 0 raised, resample against independent
-        # copies of the pristine snapshot (issue #1185's mitigation).
-        # `snapshot` is never `None` here: `attempt > 0` implies
-        # `max_attempts > 1`, which is exactly the condition it was taken
-        # under.
+        # Attempt 0 runs directly against `netlist`, the ordering that combines
+        # correctly (issue #2374); only the retries resample copies of the
+        # pristine snapshot (issue #1185), which exists whenever `attempt > 0`.
         candidate = netlist if attempt == 0 or snapshot is None else snapshot.dup()
         if candidate is not netlist:
             # A `Netlist.dup()` clone carries copied (uninitialised) class
@@ -870,6 +866,8 @@ def _combine_devices_safely(
             )
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
+        if lineage is not None:
+            lineage.before(candidate, device_classes)
         # Issue #9223: counted on this attempt's own candidate, so the totals
         # compared after the combine measure only what this call changed.
         membership = _device_class_membership(candidate)
@@ -881,32 +879,22 @@ def _combine_devices_safely(
             last_error = str(exc)
             cross_class_fold = False
             continue
-        folds = _cross_class_folds(
-            pre_combine_signatures, _device_class_net_signatures(candidate)
+        rejection = _cross_class_rejection(
+            pre_combine_signatures,
+            _device_class_net_signatures(candidate),
+            membership,
+            candidate,
         )
-        if folds:
-            # Issue #3019: no exception, but devices of one class were
+        if rejection:
+            # Issues #3019, #9223: no exception, but devices of one class were
             # absorbed into another class's survivor -- a wrong combined
             # netlist that would be compared as if it were right. Treated
             # like the partial-match error: resample on a fresh copy.
-            circuit_name, _nets, lost = folds[0]
-            last_error = (
-                f"device class(es) {', '.join(lost)} were folded into a "
-                f"different device class in circuit {circuit_name!r} "
-                f"({len(folds)} net group(s) affected)"
-            )
+            last_error = rejection
             cross_class_fold = True
             continue
-        membership_fold = _cross_class_membership_fold(
-            membership, _device_class_membership(candidate)
-        )
-        if membership_fold:
-            # Issue #9223: a series fold empties the absorbed class's own
-            # nets, which hides it from the signature check above -- same
-            # treatment as any other cross-class fold.
-            last_error = membership_fold
-            cross_class_fold = True
-            continue
+        if lineage is not None:
+            lineage.after(side, candidate)
         if candidate is not netlist:
             netlist.assign(candidate)
         return None

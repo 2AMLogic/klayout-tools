@@ -147,28 +147,13 @@ from .gen_layer_params import (
 from .gen_layer_params import _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES
 from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS
 from .gen_layer_params import (
-    _MOS_ARRAY_WELL_TAP_FAMILIES as _MOS_ARRAY_WELL_TAP_FAMILIES,
-)
-from .gen_layer_params import (
     _MOS_ARRAY_WELL_TAP_NET_LABEL as _MOS_ARRAY_WELL_TAP_NET_LABEL,
-)
-from .gen_layer_params import (
-    _PDK_CAP_GEOMETRY_MIN_UM as _PDK_CAP_GEOMETRY_MIN_UM,
 )
 from .gen_layer_params import (
     _PDK_CUT_FIXED_SIZE_UM as _PDK_CUT_FIXED_SIZE_UM,
 )
 from .gen_layer_params import (
     _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM as _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM,
-)
-from .gen_layer_params import (
-    _PDK_METAL_RES_LEVELS as _PDK_METAL_RES_LEVELS,
-)
-from .gen_layer_params import (
-    _PDK_RES_FLAVOR_LAYERS as _PDK_RES_FLAVOR_LAYERS,
-)
-from .gen_layer_params import (
-    _PDK_VOLTAGE_FLAVOR_LAYERS as _PDK_VOLTAGE_FLAVOR_LAYERS,
 )
 from .gen_layer_params import (
     CAP_BOTTOM_PLATE_MARGIN_UM,

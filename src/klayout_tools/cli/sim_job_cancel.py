@@ -13,6 +13,7 @@ additionally carries ``error.hint`` (issue #8359) -- JSON only, as with
 from __future__ import annotations
 
 import argparse
+import shlex
 
 from ..sim import SimError, load_request
 from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job
@@ -67,12 +68,30 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
         )
     except SimError as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)
-    emit_success(result, args.format, _print_job_cancel_text)
+    emit_success(
+        result,
+        args.format,
+        lambda payload: _print_job_cancel_text(payload, args.request),
+    )
     return EXIT_PASS
 
 
-def _print_job_cancel_text(payload: dict) -> None:
+def _print_job_cancel_text(payload: dict, request: str | None = None) -> None:
     print(f"cancelled: {payload['job_id']}")
     print(f"job: {payload['job_uri']}  (s3 prefix left in place)")
     for line in payload.get("warnings") or []:
         print(f"warning: {line}")
+    if instances := payload.get("unterminated_instances"):
+        # ``--list-jobs`` takes its fleet profile and region from the request
+        # when given one, so the recovery command repeats the request file
+        # ``--cancel`` was run with; a bare one could query a different fleet.
+        list_jobs = (
+            "klt sim --list-jobs"
+            if request is None
+            else f"klt sim {shlex.quote(str(request))} --list-jobs"
+        )
+        print(
+            "The job is marked cancelled, but the fleet could not terminate "
+            f"{', '.join(instances)}, so check `{list_jobs}` and "
+            "manually terminate any of these instances still running."
+        )

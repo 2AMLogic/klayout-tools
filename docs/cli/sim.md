@@ -1773,6 +1773,15 @@ itself. The job's S3 prefix and partial results are left in place. Like
 | `job_id`, `state` | The cancelled job; `state` is `"cancelled"` |
 | `bucket`, `region`, `job_uri` | Where the job lived |
 | `warnings` | Additive: the fleet script's stderr lines (bucket redacted), only when it warned — e.g. an instance it could not terminate |
+| `unterminated_instances` | Instance IDs the fleet script reported it could not terminate, listed once each in warning order. Present only when a warning names an affected instance. |
+
+The job is marked `cancelled` even when a termination call fails.
+Check the reported IDs with `klt sim --list-jobs` and manually terminate any
+that are still running. If you gave `--cancel` a request file, pass the same
+file to `--list-jobs` (`klt sim request.json --list-jobs`): its `batch`
+profile and region select the fleet, and a bare `--list-jobs` can query a
+different one and show an empty inventory while the instance still runs. The
+text output prints this command with your request path filled in.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
@@ -3120,6 +3129,16 @@ report a pass. Policy: **reject before simulating**.
   shards already in flight finish and the client skips the remaining submissions
   for that run. Each held-back deck reports the mismatch and names the refused
   shard, and the shard map marks the held-back shards as `failed`.
+- In a synchronous corner or Monte Carlo run, a confirmed
+  `batch_runner_version_mismatch` from a job launched by this invocation
+  stops queued submissions, launches, and capacity retries. Jobs already in
+  flight finish and their results are collected. Each held-back unit counts
+  toward `unrun_units` and reports `lost_shard` with the mismatch
+  `runner_code`, the refused shard's job ID, and its remedy. The shard map
+  preserves each job's last state, including `pending` for planned uploads
+  and `submitted` for jobs awaiting launch.
+  After correcting the version mismatch, use `--resume` with the same output
+  directory to retry outstanding units and reuse completed results.
 - When the preflight actually refused the job (exit `87`) and the post-run
   identity is a `mismatch`, the report's top-level `diagnostics[]` also
   carries exactly one `batch_runner_version_mismatch` entry (severity

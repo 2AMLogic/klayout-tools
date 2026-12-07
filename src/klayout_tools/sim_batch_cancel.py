@@ -52,6 +52,8 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
 
+_FAILED_TERMINATION = re.compile(r"\bcould not terminate (i-[a-z0-9]+)(?=\s|[.,:]|$)")
+
 _S3_READ_ERROR = re.compile(
     r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
     r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
@@ -127,8 +129,9 @@ def cancel_job(
     be ``{}`` for a request-less ``klt sim --cancel``. Returns the cancel
     envelope: ``schema_version``, ``job_id``, ``state: "cancelled"``,
     ``bucket``, ``region``, ``job_uri``, plus ``warnings`` -- the script's
-    stderr lines, bucket redacted -- when it warned (e.g. an instance it
-    could not terminate). Raises :class:`SimError` with
+    stderr lines, bucket redacted -- when it warned. If the script names
+    instances it could not terminate, ``unterminated_instances`` lists their
+    ids in warning order. Raises :class:`SimError` with
     :data:`sim_batch_async.BATCH_JOB_ID_INVALID_CODE` for a malformed id
     (before any subprocess), :class:`BatchCancelNothingToCancel` when the
     fleet reports nothing live to cancel (its ``hint`` set when one status
@@ -188,13 +191,17 @@ def cancel_job(
         "region": config.region,
         "job_uri": sim_batch.job_uri(config, job_id),
     }
+    stderr = result.stderr or ""
     warnings = [
         line.strip().replace(config.bucket, "<bucket>")
-        for line in (result.stderr or "").splitlines()
+        for line in stderr.splitlines()
         if line.strip()
     ]
     if warnings:
         payload["warnings"] = warnings
+    instance_ids = _FAILED_TERMINATION.findall(stderr)
+    if instance_ids:
+        payload["unterminated_instances"] = list(dict.fromkeys(instance_ids))
     return payload
 
 

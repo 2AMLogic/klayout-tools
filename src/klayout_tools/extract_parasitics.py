@@ -122,9 +122,6 @@ from .extract_terminal_topology import (
 )
 from .extract_terminal_topology import _tag_slice_hub as _tag_slice_hub
 from .extract_terminal_topology import _tag_slice_origin as _tag_slice_origin
-from .extract_terminal_topology import (
-    _terminal_star_weights as _terminal_star_weights,
-)
 from .extract_terminal_topology import _unique_net_name as _unique_net_name
 from .parasitic_integrity import (
     GROUND_OWNER,
