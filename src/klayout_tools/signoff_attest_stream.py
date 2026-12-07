@@ -307,9 +307,30 @@ def build_stream_attestation(
     The inventory's ``description``, when declared non-empty, is carried as
     ``attestation.description`` (issue #5573) -- an item-2 scope disclosure
     therefore requires ``--inventory``.
-    ``committed_checks`` is passed only by :func:`check_stream_attestation`
-    (``local_only`` commands skip). Without an inventory the envelope is
-    unchanged."""
+    With ``committed_checks``, ``local_only`` commands carry their recorded
+    outcomes."""
+    envelope = _build_stream_envelope(
+        stream_path,
+        generator=generator,
+        regenerated_hash=regenerated_hash,
+        hash_kind=hash_kind,
+        inventory_path=inventory_path,
+        committed_checks=committed_checks,
+    )
+    refuse_bare_stream_hash(regenerated_hash, envelope)
+    return envelope
+
+
+def _build_stream_envelope(
+    stream_path: str | Sequence[str],
+    *,
+    generator: str | None,
+    regenerated_hash: str | None,
+    hash_kind: str | None,
+    inventory_path: str | None,
+    committed_checks: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Recompute checks and input bindings, carrying the given regeneration claim."""
     if hash_kind is None:
         hash_kind = _HASH_KIND_BYTES
     _validate_regeneration_claim(generator, regenerated_hash, hash_kind)
@@ -349,7 +370,6 @@ def build_stream_attestation(
         input_binding, stream_hash = bound_input(
             [(rel, h) for _g, _a, rel, h in streams], declared_inputs
         )
-        refuse_bare_stream_hash(regenerated_hash, stream_hash)
     else:
         input_binding = _input_binding(streams, multi, stream_hash)
     provenance = attestation_provenance(
@@ -403,13 +423,7 @@ def _adopted_regeneration_claim(
     committed. ``(None, None, None)`` when there is no claim, so a claim-less
     envelope checks exactly as it did before.
 
-    Whether the claim is *true* is not decided here and never was: the grader
-    compares ``regenerated_hash`` against the bound stream
-    (:func:`~.signoff._regeneration_claim`, ``stale_artifact``). This only
-    refuses a claim too malformed to re-attest from, so a bad committed block
-    can never read as ``status: "match"``. The one falseness the rebuild does
-    refuse is a claim that is not the set digest of an ``inputs`` inventory
-    (issue #9285, :func:`~.signoff_attest_item2_inputs.refuse_bare_stream_hash`)."""
+    The caller validates a set-bound claim against the recorded input digest."""
     provenance = committed.get("provenance")
     if not isinstance(provenance, Mapping):
         return None, None, None
@@ -459,10 +473,11 @@ def check_stream_attestation(
     built from the arguments alone exactly as before, which makes passing
     them an explicit cross-check of the committed claim."""
     committed = _load_committed_attestation(committed_path)
-    if generator is None and regenerated_hash is None and hash_kind is None:
+    adopt_claim = generator is None and regenerated_hash is None and hash_kind is None
+    if adopt_claim:
         generator, regenerated_hash, hash_kind = _adopted_regeneration_claim(committed)
     committed_checks = (committed.get("attestation") or {}).get("checks")
-    fresh = build_stream_attestation(
+    fresh = _build_stream_envelope(
         stream_path,
         generator=generator,
         regenerated_hash=regenerated_hash,
@@ -470,4 +485,5 @@ def check_stream_attestation(
         inventory_path=inventory_path,
         committed_checks=committed_checks if isinstance(committed_checks, list) else [],
     )
+    refuse_bare_stream_hash(regenerated_hash, committed if adopt_claim else fresh)
     return drift_result(committed_path, committed, fresh)

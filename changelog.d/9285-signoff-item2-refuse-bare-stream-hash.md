@@ -8,8 +8,9 @@
   situation. The attestation now exits `1` and writes nothing, naming both the
   supplied hash and the expected set digest; the mirror of the existing
   `--hash-kind geometry` refusal (#6382). `--check` fails the same way, both
-  for a mismatched hash passed explicitly and for one adopted from a committed
-  envelope by a flag-less `--check` — an envelope attested before this change
-  must be re-attested with the set digest. No `inputs` (no inventory, or one
-  declaring only `checks`): a bare stream hash is still accepted. No grader or
+  for an explicit hash that differs from the current set digest and for a
+  stored claim that differs from the recorded set digest. If a stored claim
+  was valid, later input changes produce a drift report and exit `3` as usual.
+  A bare stream hash is still accepted without an inventory or with an
+  inventory declaring only `checks`. No grader or
   schema change. Docs: `docs/cli/signoff.md`, "Pinning the generator's inputs".

@@ -262,6 +262,33 @@ def _set_digest(stream: str, inv: str) -> str:
     return _hash(build_stream_attestation(stream, inventory_path=inv))
 
 
+def test_check_reports_input_drift_for_a_valid_committed_claim(tmp_path, capsys):
+    repo, stream = _inputs_repo(tmp_path)
+    inv = _inv(repo, inputs=["tools/gen.py"])
+    digest = _set_digest(stream, inv)
+    committed = repo / "evidence" / "layout.json"
+    args = ["signoff", "--attest", "2", "--input", stream, "--inventory", inv]
+    claim = ["--generator", _GENERATOR, "--regenerated-hash", digest]
+    assert main([*args, *claim, "--output", str(committed)]) == 0
+    capsys.readouterr()
+
+    (repo / "tools" / "gen.py").write_text("print(2)\n")
+    check = [*args, "--check", str(committed), "--format", "json"]
+    assert main(check) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "drifted"
+    changes = {entry["field"]: entry for entry in report["drift"]}
+    assert changes["provenance.input.content_hash"]["committed"] == digest
+    assert "provenance.input.paths.1.content_hash" in changes
+    assert report["fresh"]["provenance"]["regeneration"]["regenerated_hash"] == digest
+
+    # Retyping that digest makes a claim about the current inputs.
+    assert main([*check, *claim]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert digest in error
+    assert changes["provenance.input.content_hash"]["fresh"] in error
+
+
 def test_cli_refuses_bare_stream_hash_with_inputs(tmp_path, capsys):
     """Issue #9285: the grader compares a ``bytes`` claim against the set
     digest, so a bare stream hash could only ever grade ``stale_artifact`` --

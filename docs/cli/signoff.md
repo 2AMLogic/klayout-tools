@@ -2602,12 +2602,12 @@ above) — `--check` never runs the generator, so its own comparison of this
 block could only ever echo what the caller typed. A committed claim too
 malformed to re-attest from (not an object, or a non-string `generator`,
 `regenerated_hash` or `hash_kind`) is a usage error on a flag-less `--check`,
-never a `match`. One mismatch *is* caught there: with an inventory declaring
-`inputs` the claim has to be the input set digest, so a bare stream hash —
-typed again on the command line or adopted from the committed envelope — is a
-usage error on `--check` as well (exit `1`, issue #9285; see
-[Item 2 declared checks](#item-2-declared-checks-optional---inventory-issue-4767)
-below).
+never a `match`. For inventories declaring `inputs`, an explicit claim must
+match the freshly computed set digest. An adopted claim must match the set
+digest recorded in the committed envelope. Either mismatch exits `1` (#9285).
+If the recorded claim was valid and an input has since changed, the flag-less
+check reports the changed fields in `drift` and exits `3`. See
+[Item 2 declared checks](#item-2-declared-checks-optional---inventory-issue-4767).
 
 ##### Item 2 over several streams (repeat `--input`, issue #4935)
 
@@ -2711,11 +2711,11 @@ claim against that digest, so `klt signoff --attest 2` refuses (exit `1`,
 nothing written) a `--regenerated-hash` that differs from it, naming both
 hashes: a bare stream hash — the value you have right after regenerating the
 stream and comparing it byte-for-byte — would otherwise grade `unmet` /
-`stale_artifact` (issue #9285). `--check` applies the same refusal, both to a
-mismatched `--regenerated-hash` passed explicitly and to one adopted from the
-committed envelope by a flag-less `--check`: an envelope attested before this
-refusal existed fails (exit `1`) rather than reporting `match`, so re-attest
-it with the set digest. `--hash-kind geometry` with an inventory declaring
+`stale_artifact` (issue #9285). A flag-less `--check` also refuses a legacy
+envelope whose claim differs from its recorded set digest. Re-attest that
+envelope with the set digest. A claim that matched when recorded preserves
+the usual drift report for edits to the stream or its declared inputs.
+`--hash-kind geometry` with an inventory declaring
 `inputs` is refused the same way (exit `1`). Without `inputs` — no inventory,
 or one declaring only `checks` — a bare stream hash is still the right claim.
 

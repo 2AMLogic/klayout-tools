@@ -22,6 +22,7 @@ from .signoff_attest import (
     _path_list,
     _validated_command_checks,
 )
+from .signoff_attest_shape import _input_binding
 from .signoff_base import input_set_digest
 
 #: ``role`` of a stream member of ``provenance.input.paths`` / of an input's check.
@@ -95,16 +96,15 @@ def bound_input(
     return {"paths": paths, "content_hash": digest}, digest
 
 
-def refuse_bare_stream_hash(regenerated_hash: str | None, set_digest: str) -> None:
-    """Refuse (issue #9285) a ``--regenerated-hash`` that is not the set
-    digest of an inventory that declares ``inputs``. The grader compares a
-    ``bytes`` claim against ``provenance.input.content_hash``, so any other
-    value -- typically the bare stream hash, the one a user has right after
-    regenerating the stream and comparing it byte-for-byte -- could only
-    grade ``unmet`` / ``stale_artifact``. Refused at build time, as
-    ``--hash-kind geometry`` already is (that refusal runs first, so only a
-    ``bytes`` claim reaches this)."""
-    if regenerated_hash is not None and regenerated_hash != set_digest:
+def refuse_bare_stream_hash(
+    regenerated_hash: str | None, envelope: Mapping[str, Any]
+) -> None:
+    """Check a regeneration claim against the set binding it was made for."""
+    binding = _input_binding(envelope)
+    if regenerated_hash is None or binding is None or "paths" not in binding:
+        return
+    set_digest = binding.get("content_hash")
+    if regenerated_hash != set_digest:
         raise AttestationError(
             f"--regenerated-hash {regenerated_hash} is not the set digest "
             f"{set_digest} of the inventory set binding: the grader compares a "
