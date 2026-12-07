@@ -192,7 +192,12 @@ def add_extract_parser(
             "additionally extract first-order lumped RC parasitics (one "
             "series R + one ground C per net, from the deck's curated "
             "sheet-resistance/capacitance table) as extra R/C cards in the "
-            "written netlist and a `parasitics` block in the JSON. Off by "
+            "written netlist and a `parasitics` block in the JSON. Each "
+            "`parasitics.nets[]` entry's `spice_name` and `hub_net` are the "
+            "written deck's own node spellings (issue #9314), so a label "
+            "drawn on several disconnected nets is reported as the distinct "
+            "nodes the deck carries (`NAME`, `NAME$1`, ...; `NAME_1` under "
+            "--safe-spice-names) rather than one bare label. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
         ),

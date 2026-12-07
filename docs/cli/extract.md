@@ -6805,8 +6805,10 @@ general multigraph search so later adapters can reuse it
   deterministic for identical input. Each result echoes `net` so a caller
   can confirm the selected net.
 - `FROM`/`TO` — exact emitted node IDs, i.e. that net's own
-  `terminals[].leg_net` values (the written netlist's node spellings). No
-  coordinate snapping, no device-pin aliasing.
+  `terminals[].leg_net` values (the written netlist's node spellings; the
+  ladder's middle node keeps the label's report spelling, whose deck node
+  `hub_net` names, issue #9314). No coordinate snapping, no device-pin
+  aliasing.
 - `--resistance-path-max-nodes N` / `--resistance-path-max-resistors N` —
   positive integers, default `10000` each, applied to every query. A
   ladder over `N` terminals has `N` nodes and `N - 1` resistors.
@@ -7505,7 +7507,7 @@ carry. Per `parasitics.nets[]` entry it drops:
   `integrity.capacitance` (the net's own declared-vs-emitted
   reconciliation) is always kept.
 
-Everything else is untouched: `net`/`net_id`, `resistance_ohm`,
+Everything else is untouched: `net`/`net_id`/`spice_name`, `resistance_ohm`,
 `capacitance_ff`, `inductance_nh`, the `--parasitics-top-cell-only` shares,
 `by_layer`, `resistance_graph` (`--resistance-graph`), every summary scalar
 and the whole `metrics` block. Two additive fields tell a reader which
@@ -8301,6 +8303,21 @@ total and verdict keeps its exact meaning, and the diagnostics are
 reported finding never changes `status` or adds a warning. See "Parasitic
 network integrity" below.
 
+**Additive field and a corrected value, no `schema_version` bump (issue
+#9314):** each `nets[]` entry gains `spice_name` — the written deck's
+spelling of that entry's net, beside the unchanged bare-label `net`. One
+label drawn on several disconnected nets is written as the distinct nodes
+`NAME`, `NAME$1`, `NAME$2`, ... (`NAME_1`, ... under
+`--safe-spice-names`), and `spice_name` names each entry's own node, so a
+reader attaching the report's per-net R/C to the deck no longer collapses
+those nets. `hub_net` becomes the deck's spelling of the hub node the same
+way (it was the bare label for every one of them, while the deck carried
+several). **Given** a label the writer escapes or the safe-name pass
+renames, `hub_net` now follows the deck where it used to keep the report
+spelling — a net whose label is plain and unique is unchanged apart from
+the new field. `terminals[].leg_net`, `segments[]` and `coupled[].net` keep
+the report spelling they had (see the `hub_net` row below).
+
 ```json
 "parasitics": {
   "r_count": 6,
@@ -8315,6 +8332,7 @@ network integrity" below.
     {
       "net": "Y",
       "net_id": 42,
+      "spice_name": "Y",
       "resistance_ohm": 1169.7827,
       "capacitance_ff": 1.910204,
       "inductance_nh": 0.0,
@@ -8492,10 +8510,11 @@ Each `nets[]` entry:
 | ---------------- | --------------- | ------------------------------------------------------------------------------------------------------ |
 | `net`            | string          | The schematic-equivalent net name. **Not guaranteed unique across `nets[]`** — two electrically distinct nets can carry the identical layout label (e.g. separate un-strapped `VGND` islands nothing straps together); use `net_id` to disambiguate (issue #765). |
 | `net_id`         | integer         | Additive field (issue #765). A stable identifier, unique across every entry in this response, that disambiguates same-named entries — the net object's own KLayout cluster id. Build `{entry["net_id"]: entry}` instead of `{entry["net"]: entry}` if the layout may have same-labelled distinct nets (real layouts routinely do — 105 out of 908 distinct `VGND`/`VPWR`/... labels on the `gcd` corpus). |
+| `spice_name`     | string          | Additive field (issue #9314). The **written deck's** spelling of this entry's net — the node its cards name, where `net` is the bare layout label. Equal to `net` for a plainly labelled, uniquely named net; a label drawn on several disconnected nets is reported as the distinct nodes the deck carries (`NAME`, `NAME$1`, `NAME$2`, ... — KLayout's own write-time disambiguation, issue #1540; `NAME_1`, ... under `--safe-spice-names`), and a label the writer escapes or the safe-name pass renames follows the deck. Present with or without `--safe-spice-names`; on a flagged report it is the `nets[]` entry's own `spice_name` for the same `net_id`. |
 | `resistance_ohm` | number          | The net's total computed series resistance (ohms) — the star's total "budget", distributed across `terminals[]`. |
 | `capacitance_ff` | number          | The net's total lumped **ground** capacitance (femtofarads), hung off `hub_net` — with any area coupled to another net on an adjacent metal level already removed (issue #760, see `coupled[]`). Can be `0.0` for a net whose whole area term moved to coupling; the entry (and its hub) still exists. |
 | `inductance_nh`  | number          | Additive field (issue #988). This net's series inductor (nanohenries) — `0.0` unless `--mom-rlc-net`/`--mom-rlc-inductance-nh` named this net. |
-| `hub_net`        | string          | The star's hub node name (or, for a distributed net, the ladder's middle leg — see "Distributed (multi-segment) RC ladder for critical nets" above). Equal to `net` itself whenever the net has at least one device terminal (the common case — the pin/subcircuit connectivity that already lived on `net` stays there, at zero resistance from the hub). Only a fresh `<net>__par`-style node (or a collision-suffixed variant) when the net has **no** device terminal to fan a star out to. |
+| `hub_net`        | string          | The hub node — the star's centre (or, for a distributed net, the ladder's middle leg — see "Distributed (multi-segment) RC ladder for critical nets" above) — **spelled the way the written deck spells it** (issue #9314), so it addresses the node the deck actually has: the node the net's ground `C` card and any coupling `cc_*` card attach to. The hub is the net itself whenever the net has at least one device terminal (the common case — the pin/subcircuit connectivity that already lived on `net` stays there, at zero resistance from the hub), so `hub_net` equals `spice_name`: `NAME$1` on the second of two nets labelled `NAME`, where before issue #9314 every such entry said the bare label. Only a net with **no** device terminal to fan a star out to gets a fresh `<net>__par`-style hub node (or a collision-suffixed variant), unique by construction. `terminals[].leg_net`, `segments[].net_a`/`.net_b` and `coupled[].net` are unchanged: they keep the report spelling of the label (`NAME__t0`, or the bare `NAME` for a terminal left on the hub by `--parasitic-variant drop-r` or the ladder's middle leg), which is also what `--resistance-path FROM/TO` takes — under `--safe-spice-names`, `safe_spice_names.nets` maps each of those to its deck spelling. |
 | `rc_model`       | string          | Additive field (issue #977). `"lumped"` (the star/Gamma-shunt model above, every net unless the next field applies) or `"distributed"` (the `--distributed-rc` ladder — see "Distributed (multi-segment) RC ladder for critical nets" above). |
 | `segments`       | array\<object\> | Additive field (issue #977). The ladder's per-segment resistors, in node order: `{"net_a", "net_b", "resistance_ohm"}`. `[]` unless `rc_model == "distributed"`. |
 | `pin_order`      | integer \| null | Additive field (issue #3937). For `rc_model == "distributed"`, the `order` of the terminal whose `leg_net` is the net's own name (the subcircuit pin) — the ladder's middle node, `N // 2`; the ends are `order` 0 and N-1. `null` for `"lumped"`. |
@@ -9271,6 +9290,10 @@ current `spice_name` at run time, rather than hard-coding `n_6`.
   entry under the flag. Two distinct nets labelled `Y` both report
   `name: "Y"`. Their respective `spice_name` values (for example, `Y` and
   `Y_1`) identify the physical nodes even when both are internal.
+  `parasitics.nets[].spice_name` and `.hub_net` carry the same deck
+  spellings for the parasitic hub of each net (issue #9314); unlike the two
+  fields above they are present on an unflagged report too, where they
+  follow the writer's own `Y`/`Y$1` disambiguation.
 - `safe_spice_names.nets` — every renamed node, report spelling → deck
   spelling: the `nets[]` entries plus every name only the deck carries
   (parasitic leg/hub nodes, duplicate-net aliases such as `Y$1`).
@@ -9683,7 +9706,7 @@ Every field in this report falls into exactly one of four classes:
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
 | **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
-| **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
+| **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name`/`.hub_net` (issue #9314 — deck spellings, so they carry the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |
 

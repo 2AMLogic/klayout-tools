@@ -10,7 +10,9 @@ safe_spice_renames)`` -- the last ``None`` unless ``--safe-spice-names``
 The writer appends its diagnostics to the supplied ``warnings`` list. A
 persistent device-only deck is screened for case-equivalent node names just
 before it is opened (issue #9279), on the spellings the writer itself gives
-the nets (:func:`written_node_spellings`).
+the nets (:func:`written_node_spellings`). Given a ``parasitics_report``, it
+also re-spells that report's nets to the deck's nodes before the deck is
+opened (issue #9314, :mod:`klayout_tools.extract_deck_net_names`).
 """
 
 from __future__ import annotations
@@ -158,12 +160,22 @@ def _write_nc_safe_netlist(
     _restore_nc_prefix(netlist_path, placeholder)
 
 
-def _record_writer_spellings(netlist: Any) -> dict[str, list[str]]:
-    """``{circuit name: [spelling of each of its nets]}`` exactly as
-    ``NetlistSpiceWriter`` writes them (issue #9279): its ``$<n>`` suffix on a
-    repeated name and its ``\\xHH`` escapes are KLayout's own, read back through
-    the delegate's ``net_to_string`` during a write of a *copy* of ``netlist``
-    into a scratch directory -- never re-derived here.
+def _record_writer_spellings(netlist: Any) -> dict[str, list[tuple[int, str, str]]]:
+    """``{circuit name: [(cluster_id, name spelling, deck token), ...]}``, one
+    item per net in ``circuit.each_net()`` order. The token is exactly what
+    ``NetlistSpiceWriter`` writes for that net (issue #9279): its ``$<n>``
+    suffix on a repeated name and its ``\\xHH`` escapes are KLayout's own, read
+    back through the delegate's ``net_to_string`` during a write of a *copy*
+    of ``netlist`` into a scratch directory -- never re-derived here. The
+    writer hands out that suffix by a net's position among its circuit's
+    same-named nets, whatever order the cards name them in, so the token read
+    at the circuit's first device is the one every card carries.
+
+    ``(cluster_id, name spelling)`` lets a caller tell one token list's nets
+    apart (issue #9314): ``cluster_id`` is nonzero for an extracted net, ``0``
+    for a parasitic leg/hub node minted after extraction; the spelling is
+    :func:`spice_safe_net_name` of the net's name as the copy received it
+    (alias included, so an extracted net is keyed by ``cluster_id`` alone).
 
     A circuit with no device never reaches ``write_device``, so each gets a
     placeholder one in the copy. A net starting with ``nc_`` is written under
@@ -176,7 +188,12 @@ def _record_writer_spellings(netlist: Any) -> dict[str, list[str]]:
     device_class = kdb.DeviceClassResistor()
     device_class.name = "KLT_SPELLING_PROBE"
     probe.add(device_class)
+    identities: dict[str, list[tuple[int, str]]] = {}
     for circuit in probe.each_circuit():
+        identities[circuit.name] = [
+            (net.cluster_id, spice_safe_net_name(net.expanded_name()))
+            for net in circuit.each_net()
+        ]
         if not any(True for _ in circuit.each_device()):
             circuit.create_device(device_class, "KLT_PROBE")
 
@@ -199,10 +216,14 @@ def _record_writer_spellings(netlist: Any) -> dict[str, list[str]]:
         )
     return {
         name: [
-            _NC_NET_PREFIX + token[len(placeholder) :]
-            if token.startswith(placeholder)
-            else token
-            for token in tokens
+            (
+                net_id,
+                spelling,
+                _NC_NET_PREFIX + token[len(placeholder) :]
+                if token.startswith(placeholder)
+                else token,
+            )
+            for (net_id, spelling), token in zip(identities[name], tokens, strict=True)
         ]
         for name, tokens in spellings.items()
     }
@@ -221,7 +242,10 @@ def written_node_spellings(
     ``--tie-declared-pins`` ports :func:`_apply_pin_ties_to_spice` appends to
     the ``top_name`` header afterwards, and -- with ``net_map`` -- the rename
     ``--safe-spice-names`` applies last."""
-    spellings = _record_writer_spellings(netlist)
+    spellings = {
+        name: [token for _, _, token in nets]
+        for name, nets in _record_writer_spellings(netlist).items()
+    }
     if top_name in spellings:
         spellings[top_name].extend(tie_pins)
     if net_map is None:
@@ -311,6 +335,16 @@ def write_flat_netlist(
                 net_map=net_map,
             )
         refuse_device_only_case_fold_nets(spellings.values())
+    if parasitics_report is not None and parasitics_report["nets"]:
+        # Issue #9314: the deck disambiguates a label drawn on several
+        # disconnected nets (`NAME`, `NAME$1`, ...; `NAME_1` under
+        # --safe-spice-names); name the report's nets the same way, before
+        # the deck is opened, so a failure raises with no output file.
+        from .extract_deck_net_names import resolve_parasitics_deck_net_names
+
+        resolve_parasitics_deck_net_names(
+            netlist, circuit, aliases, net_map, parasitics_report
+        )
     try:
         with stage("netlist_write"):
             write_spice_netlist(
