@@ -1773,6 +1773,15 @@ itself. The job's S3 prefix and partial results are left in place. Like
 | `job_id`, `state` | The cancelled job; `state` is `"cancelled"` |
 | `bucket`, `region`, `job_uri` | Where the job lived |
 | `warnings` | Additive: the fleet script's stderr lines (bucket redacted), only when it warned — e.g. an instance it could not terminate |
+| `unterminated_instances` | Instance IDs the fleet script reported it could not terminate, listed once each in warning order. Present only when a warning names an affected instance. |
+
+The job is marked `cancelled` even when a termination call fails.
+Check the reported IDs with `klt sim --list-jobs` and manually terminate any
+that are still running. If you gave `--cancel` a request file, pass the same
+file to `--list-jobs` (`klt sim request.json --list-jobs`): its `batch`
+profile and region select the fleet, and a bare `--list-jobs` can query a
+different one and show an empty inventory while the instance still runs. The
+text output prints this command with your request path filled in.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
@@ -7339,6 +7348,20 @@ declaration returns the whole ordered list instead:
 | `from`/`to` | no    | Window, inclusive, in seconds: a number or a SPICE time literal (`"10n"`). A crossing outside it is not counted. |
 | `max`    | no       | Cap on the returned times, integer in `[1, 100000]`; default `1000`. |
 | `value_from` | no   | `"period.mean"`, `"frequency"` or `"pulse_width.max"` (issues #6913, #9115): the entry's graded `value` becomes that reduction of the series instead of the crossing count. Refused on `dc` and for any other value, before any run — see "Grading a reduction (`crossings.value_from`)". |
+
+**Bracketed node names (issue [#9210](https://github.com/2AMLogic/klayout-tools/issues/9210)).**
+A node whose name carries brackets — `Q[0]`, as a bus-indexed schematic
+nets it — is legal in a `.meas ... FIND v(Q[0])` card, and is legal in
+`signal` too: `"v(Q[0])"`, `"v(Q[0]) - v(qref)"`, `"v(Q[0],qref)"`. The
+generated `let` quotes the node (`v("Q[0]")`, `v("Q[0]") - v(qref)`),
+because ngspice's control language would otherwise read `Q` as a vector and
+index it, leaving the signal unresolved. Spell the name unquoted or in
+double quotes as you prefer; an already double-quoted name is not quoted
+again. Only `v(...)` references are quoted (derivative suffixes such as
+`vdb(Q[0])` included); an index *after* the closing parenthesis
+(`v(Q[0])[2]`) indexes the vector, not the node. The quoting is for that
+`let` only: `options.save_vectors` discovery and the `save` card, the
+diagnostics and the report all keep your spelling.
 
 **Sampled-offset `level`.** `{"sample_at": "50n", "offset": -0.9}` is the
 signal's own value at `sample_at` (a number of seconds or a SPICE time literal),
