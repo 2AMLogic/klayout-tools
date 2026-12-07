@@ -1,0 +1,70 @@
+"""``klt liberty`` argument parser (kept out of ``parser.py``: it is at its
+file-size ratchet ceiling and may not grow). Parser registration lives here;
+``run_check`` stays in :mod:`.liberty_cmd`. See docs/cli/liberty.md."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable
+from typing import Any
+
+from .. import liberty_cmd
+
+CHECK_DESCRIPTION = (
+    "Parse each Liberty (.lib) file with the shared reader in strict mode "
+    "and report what it declares: the library name against the file stem, "
+    "units, nom_* attributes, operating conditions, every cell's pins and "
+    "bus bits, and every timing() group with its tables. Findings cover "
+    "malformed Liberty (an unclosed group, a missing ';', a repeated "
+    "attribute), timing tables whose entries are not finite numbers or "
+    "whose values do not match index_1 x index_2, and -- with --lef -- the "
+    "pin names a LEF MACRO and the cell of the same name do not share. "
+    "Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the report "
+    "contains a finding. See docs/cli/liberty.md."
+)
+
+
+def add_liberty_parser(
+    subparsers: argparse._SubParsersAction,
+    _no_subcommand_handler: Callable[..., Any],
+    _add_format_arg: Callable[..., Any],
+) -> None:
+    """Register the ``liberty`` verb with its nested ``check`` subcommand
+    (issue #9384), mirroring ``pdk``/``mcp``'s grouped-verb pattern."""
+    liberty_parser = subparsers.add_parser(
+        "liberty",
+        help="validate standalone Liberty (.lib) files offline",
+        description=(
+            "Check Liberty (.lib) files on their own -- no netlist, no PDK "
+            "and no OpenROAD, which is what every other verb that reads "
+            "Liberty needs. `check` parses each file, reports what it "
+            "declares, and exits 1 on a finding. See docs/cli/liberty.md."
+        ),
+    )
+    liberty_sub = liberty_parser.add_subparsers(
+        dest="liberty_command", metavar="<subcommand>"
+    )
+    liberty_parser.set_defaults(func=_no_subcommand_handler(liberty_parser))
+
+    check_parser = liberty_sub.add_parser(
+        "check",
+        help="parse Liberty files, report their cells and timing, flag defects",
+        description=CHECK_DESCRIPTION,
+    )
+    check_parser.add_argument(
+        "files",
+        metavar="FILE",
+        nargs="+",
+        help="path to a Liberty (.lib) file; the files are checked in argument order",
+    )
+    check_parser.add_argument(
+        "--lef",
+        metavar="MACRO.lef",
+        default=None,
+        help=(
+            "path to a LEF file; each MACRO in it is compared with the "
+            "Liberty cell of the same name in every file, pin by pin"
+        ),
+    )
+    _add_format_arg(check_parser)
+    check_parser.set_defaults(func=liberty_cmd.run_check)

@@ -13,6 +13,14 @@ pin scan and dont-use validation (:mod:`klayout_tools.restructure`,
 :mod:`klayout_tools.liberty_compare` re-exports every public name here under
 the module they were split out of (issue #8444).
 
+The default mode is deliberately forgiving about two defects, because those
+callers read a file they already trust for the few fields they use: a
+missing ``;`` after either attribute form is tolerated, and a repeated
+attribute keeps its last value. ``strict=True`` (issue #9384) opts out of
+both -- :mod:`klayout_tools.liberty_check`, behind ``klt liberty check``,
+is the strict caller -- and leaves the default untouched for every caller
+above.
+
 Stdlib-only, with no ``klayout_tools`` imports, so it sits in shared core
 and any verb group may import it.
 """
@@ -22,12 +30,34 @@ from __future__ import annotations
 import functools
 import re
 from dataclasses import dataclass, field
+from typing import NoReturn
+
+#: Attributes Liberty lets appear more than once in one group: a timing arc's
+#: ``related_pin`` (one arc that is the same for several input pins) and a
+#: bundle's ``pins``. Every other attribute is a singleton within its group.
+REPEATABLE_ATTRIBUTES = frozenset({"related_pin", "pins"})
 
 
 class LibertyParseError(Exception):
     """Raised when a file cannot be read or parsed as Liberty: an unreadable
     file, no ``library()`` group, an unclosed group, or a malformed
-    attribute. The parse never returns a partial tree."""
+    attribute. The parse never returns a partial tree.
+
+    ``group`` is the ``/``-joined path of the group the error was found in
+    (``library(x)/cell(A)``, ``None`` outside any group) and ``attribute``
+    the offending attribute's name; both are there for a caller that
+    reports structured findings, and neither is part of the message."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        group: str | None = None,
+        attribute: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.group = group
+        self.attribute = attribute
 
 
 @dataclass
@@ -48,36 +78,43 @@ _TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[(){}:;,]|[^\s(){}:;,"]+')
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
-def parse_liberty(path: str) -> Group:
+def parse_liberty(path: str, *, strict: bool = False) -> Group:
     """Parse ``path`` into its top-level ``library`` :class:`Group`; see
-    the module docstring for what is and is not read."""
+    the module docstring for what is and is not read, and what ``strict``
+    adds."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError as exc:
         raise LibertyParseError(f"could not read '{path}': {exc}") from exc
-    return parse_liberty_text(text, source=path)
+    return parse_liberty_text(text, source=path, strict=strict)
 
 
-def parse_liberty_text(text: str, source: str = "<liberty text>") -> Group:
+def parse_liberty_text(
+    text: str, source: str = "<liberty text>", *, strict: bool = False
+) -> Group:
     """Parse already-read Liberty ``text`` into its top-level ``library``
     :class:`Group`; ``source`` only names the text in error messages.
 
     The text entry point for callers that hold the file contents rather than
     a path (:func:`parse_liberty` itself reads the file, then calls this).
     Raises :class:`LibertyParseError` for text with no ``library()`` group
-    or an unclosed group -- never returns a partial tree.
+    or an unclosed group -- never returns a partial tree. With ``strict``,
+    also for a missing ``;`` after either attribute form or a repeated
+    singleton attribute within one group (the module docstring).
     """
+    if strict:
+        return _parse_text(text, source, strict=True)
     try:
         return _parse_text_cached(text)
     except LibertyParseError:
         return _parse_text(text, source)  # re-parse so the error names ``source``
 
 
-def _parse_text(text: str, source: str) -> Group:
+def _parse_text(text: str, source: str, *, strict: bool = False) -> Group:
     text = _COMMENT_RE.sub(" ", text).replace("\\\r\n", " ").replace("\\\n", " ")
     tokens = _TOKEN_RE.findall(text)
-    return _Parser(tokens, source).library()
+    return _Parser(tokens, source, strict=strict).library()
 
 
 @functools.lru_cache(maxsize=2)
@@ -90,10 +127,13 @@ def _parse_text_cached(text: str) -> Group:
 
 
 class _Parser:
-    def __init__(self, tokens: list[str], path: str) -> None:
+    def __init__(self, tokens: list[str], path: str, strict: bool = False) -> None:
         self.tokens = tokens
         self.pos = 0
         self.path = path
+        self.strict = strict
+        #: The groups currently open, outermost first -- the error context.
+        self.opened: list[Group] = []
 
     def _peek(self) -> str | None:
         return self.tokens[self.pos] if self.pos < len(self.tokens) else None
@@ -105,6 +145,17 @@ class _Parser:
         self.pos += 1
         return token
 
+    def _fail(self, message: str, attribute: str | None = None) -> NoReturn:
+        """Raise the parse error, located in the innermost open group."""
+        raise LibertyParseError(
+            f"'{self.path}': {message}",
+            group=self._where() or None,
+            attribute=attribute,
+        )
+
+    def _where(self) -> str:
+        return "/".join(group_label(g.kind, g.args) for g in self.opened)
+
     def library(self) -> Group:
         """Find the first top-level ``library (name) { ... }`` group."""
         while self._peek() is not None:
@@ -114,6 +165,7 @@ class _Parser:
                 if self._peek() == "{":
                     self.pos += 1
                     group = Group(kind="library", args=args)
+                    self.opened.append(group)
                     self.group_body(group)
                     return group
         raise LibertyParseError(f"'{self.path}' contains no library() group")
@@ -122,12 +174,12 @@ class _Parser:
         while True:
             token = self._peek()
             if token is None:
-                raise LibertyParseError(
-                    f"'{self.path}': group {group.kind}({', '.join(group.args)}) "
-                    "is never closed"
+                self._fail(
+                    f"group {group_label(group.kind, group.args)} is never closed"
                 )
             if token == "}":
                 self.pos += 1
+                self.opened.pop()
                 return
             if token == ";":
                 self.pos += 1
@@ -135,26 +187,64 @@ class _Parser:
             name = self._next()
             follower = self._next()
             if follower == ":":
-                value_tokens = self._attribute_value_tokens()
-                if self._peek() == ";":
-                    self.pos += 1
-                group.attributes[name] = _unquote(" ".join(value_tokens))
+                self._simple_attribute(group, name)
             elif follower == "(":
-                args = self._args()
-                if self._peek() == "{":
-                    self.pos += 1
-                    child = Group(kind=name, args=args)
-                    self.group_body(child)
-                    group.groups.append(child)
-                else:
-                    if self._peek() == ";":
-                        self.pos += 1
-                    group.complex_attributes[name] = args
+                self._complex_attribute(group, name)
             else:
-                raise LibertyParseError(
-                    f"'{self.path}': expected ':' or '(' after '{name}', got "
-                    f"'{follower}'"
-                )
+                self._fail(f"expected ':' or '(' after '{name}', got '{follower}'")
+
+    def _simple_attribute(self, group: Group, name: str) -> None:
+        value_tokens = self._attribute_value_tokens()
+        unterminated = (
+            f"attribute '{name}' in {self._where()} is missing its terminating ';'"
+        )
+        # A ':' inside the value belongs to the next attribute -- this one's
+        # ';' was never written -- and only strict mode says so.
+        if self.strict and ":" in value_tokens:
+            self._fail(unterminated, attribute=name)
+        if self._peek() == ";":
+            self.pos += 1
+        elif self.strict:
+            self._fail(unterminated, attribute=name)
+        self._store(group, group.attributes, name, _unquote(" ".join(value_tokens)))
+
+    def _complex_attribute(self, group: Group, name: str) -> None:
+        args = self._args()
+        if self._peek() == "{":
+            self.pos += 1
+            child = Group(kind=name, args=args)
+            self.opened.append(child)
+            self.group_body(child)
+            group.groups.append(child)
+            return
+        if self._peek() == ";":
+            self.pos += 1
+        elif self.strict:
+            self._fail(
+                f"complex attribute '{name}' in {self._where()} is missing its "
+                "terminating ';'",
+                attribute=name,
+            )
+        self._store(group, group.complex_attributes, name, args)
+
+    def _store(self, group: Group, target: dict, name: str, value: object) -> None:
+        """Record an attribute, or in strict mode refuse a repeated one.
+
+        The check comes before the insertion: in strict mode a duplicate is
+        refused before it can replace its predecessor, while lenient mode
+        goes on replacing (the last value wins) as its callers rely on. An
+        attribute Liberty lets repeat keeps all its values, comma-joined, in
+        strict mode."""
+        if name not in target:
+            target[name] = value
+        elif not self.strict:
+            target[name] = value
+        elif name not in REPEATABLE_ATTRIBUTES:
+            self._fail(
+                f"duplicate attribute '{name}' in {self._where()}", attribute=name
+            )
+        else:
+            target[name] = f"{target[name]}, {value}"
 
     def _attribute_value_tokens(self) -> list[str]:
         """Read a simple attribute's value tokens, stopping at ``;``/``}``/``{``.
@@ -205,6 +295,11 @@ def _trailing_group_header(tokens: list[str]) -> int:
         if tokens[index] == "(":
             return len(tokens) - index + 1
     return 0
+
+
+def group_label(kind: str, args: list[str]) -> str:
+    """One group as a reader recognises it: ``cell(inv)``, ``timing()``."""
+    return f"{kind}({', '.join(args)})"
 
 
 def _unquote(text: str) -> str:

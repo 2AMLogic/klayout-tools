@@ -1,0 +1,295 @@
+# `klt liberty`
+
+Check Liberty (`.lib`) files on their own -- no netlist, no PDK, no design and
+no OpenROAD. Everything else in `klt` that reads a Liberty file needs more
+than the file: `klt sta` wants a placed design and a resolved PDK, `klt
+characterize` writes rather than reads, and `klt synthesize` / `klt techmap`
+read a library only to map with it. A repo that generates a Liberty view
+therefore had nothing to check it with, and ended up hand-writing a parser or
+starting OpenROAD only to `read_liberty` (issue #9384).
+
+```
+klt liberty check FILE... [--lef MACRO.lef] [--format text|json]
+```
+
+- `FILE...` -- one or more paths to Liberty files, checked in argument order.
+  A file that cannot be read or parsed gets its own finding; the other files
+  are still checked.
+- `--lef` -- optional. A path to a LEF file. Each `MACRO` in it selects the
+  Liberty cell of the same name in every file, and the two pin sets are
+  compared (see [LEF pin comparison](#lef-pin-comparison---lef)). A LEF that
+  cannot be read is an error (exit `1`, no report).
+- `--format` -- `text` (default, one line per finding) or `json` (the
+  contract below).
+
+The command is read-only and offline: it opens nothing but the files it is
+given and launches no process. A report that is going to be committed should
+be produced from repo-relative paths, since each file's `path` is echoed
+exactly as given.
+
+## What is checked
+
+### Strict parsing
+
+Each file is parsed by the shared reader (`liberty_parse.py`'s
+`parse_liberty_text`) with its strict mode on. The default mode stays
+forgiving for the callers that read a library they already trust (`klt
+characterize --compare-to`, `klt synthesize`'s pin scan); strict mode refuses:
+
+- an unclosed group;
+- a missing `;` after either attribute form -- `name : value` and
+  `name (args)` -- including one whose value would otherwise swallow the next
+  attribute;
+- a repeated attribute within one group. Repeated groups are not attributes:
+  two `timing()` groups on one pin pair stay two arcs. The two attributes
+  Liberty lets repeat, a timing arc's `related_pin` and a bundle's `pins`,
+  keep every value.
+
+A syntax error ends the check of its file: there is no tree to walk, so the
+file's record carries no library, cells or timing.
+
+### Library header
+
+The report records the declared `library` name, every library-level
+attribute ending in `_unit` as declared, every `nom_*` attribute as declared,
+and the `operating_conditions` groups with the one `default_operating_conditions`
+selects. **The library name must equal the file's stem** (`inv` for
+`inv.lib`); otherwise the file gets a `library_name_mismatch` finding. This
+is the convention `klt characterize` writes (`<library name>.lib`), and what
+makes a Liberty view self-identifying when a flow selects it by file name. A
+library shipped under a corner-suffixed name
+(`sky130_fd_sc_hd__tt_025C_1v80.lib` declaring `library (sky130_fd_sc_hd)`)
+does fail here, by design: rename the file or the library so they agree.
+
+### Pins, bus bits and timing
+
+Each `cell` records its `pin`, `bus`, `pg_pin` and `bundle` groups. A bus
+carries the bits its `bus_type` expands to (`D[7]` ... `D[0]` from a `type`
+group's `bit_range`, or from `bit_width` and `downto`); a bus whose type
+cannot be expanded gets an `undefined_bus_type` finding and no bits.
+
+Each `timing()` group -- in a `pin`, a `bus` or a `bundle` -- is one entry,
+in document order, with its owning pin, `timing_type`, `timing_sense`,
+`related_pin`, `when` and the tables it holds. Two conditional arcs on the
+same pin pair are two entries, told apart by `when`; nothing is keyed by pin
+pair, so no arc shadows another.
+
+### Timing tables
+
+Every group with a `values` attribute is checked the same way -- a delay,
+transition or power table in a `timing()` or `internal_power()` group, a
+pin's `max_capacitance` table -- along with every `index_1` / `index_2` /
+`index_3` a group declares:
+
+- every entry must be a finite number (`non_numeric_value`,
+  `non_finite_value`);
+- the rows must fill the shape the indices declare (`table_shape`). The axis
+  lengths come from the table's own `index_N` where it declares them, and
+  otherwise from the template it names (`lu_table_template`,
+  `power_lut_template`, `constraint_template` or `template`; `scalar` is
+  predefined and takes exactly one value). One row per `index_1` value and
+  one value its own row are both accepted; a 1-D table may also carry its
+  whole axis in one row.
+- an axis that resolves nowhere is a finding only when it is needed
+  (`unresolved_template`, `unresolved_dimension`): a table naming a template
+  the library does not define is checked anyway when it carries both
+  `index_1` and `index_2` itself.
+
+### LEF pin comparison (`--lef`)
+
+OpenROAD reports a Liberty/LEF pin mismatch only once a design links the two
+(ORD-2001 / ORD-2002). `--lef` makes the same comparison from the two files
+alone. For every `MACRO` in the LEF, the Liberty cell with that name in each
+file is compared pin by pin against the MACRO's `PIN` declarations. The
+Liberty side is the cell's physical pin set: `pin` names, declared `pg_pin`
+names and a bus's expanded bits (a LEF `MACRO` declares each bus bit as its
+own `PIN D[0]`). A bundle adds none, since its members are already pins.
+
+- `lef_no_macro` -- the LEF declares no `MACRO` at all.
+- `lef_cell_missing` -- a `MACRO` has no cell of that name in the library.
+- `liberty_only_pins`, `lef_only_pins` -- the names present on one side and
+  not the other, reported separately per cell. The comparison is recorded on
+  the cell either way (`lef` in the cell record below).
+
+A Liberty cell with no `MACRO` in the LEF is not a finding: the LEF may
+deliberately cover a subset of the library.
+
+## `--format json`
+
+One report on stdout, on pass and on fail alike. It is deterministic for the
+same inputs -- no timestamp, no resolved paths, no host information -- so it
+can be committed as evidence and diffed against a later run.
+
+```json
+{
+  "schema_version": 1,
+  "status": "fail",
+  "lef": "inv.lef",
+  "file_count": 2,
+  "finding_count": 1,
+  "files": [
+    {
+      "path": "inv.lib",
+      "status": "pass",
+      "finding_count": 0,
+      "library": "inv",
+      "file_stem": "inv",
+      "units": {"time_unit": "1ns", "voltage_unit": "1V", "capacitive_load_unit": "1, pf"},
+      "nominal": {"nom_process": "1", "nom_temperature": "25", "nom_voltage": "1.8"},
+      "operating_conditions": {
+        "default": "tt",
+        "conditions": [{"name": "tt", "process": "1", "temperature": "25", "voltage": "1.8"}]
+      },
+      "cells": [
+        {
+          "name": "inv",
+          "pins": [
+            {"name": "A", "kind": "pin", "direction": "input"},
+            {"name": "D", "kind": "bus", "direction": "input", "bus_type": "bus8",
+             "bits": ["D[7]", "D[6]", "D[5]", "D[4]", "D[3]", "D[2]", "D[1]", "D[0]"]},
+            {"name": "VPWR", "kind": "pg_pin", "pg_type": "primary_power"}
+          ],
+          "lef": {"macro": "inv", "liberty_only": [], "lef_only": []},
+          "timing": [
+            {
+              "pin": "Y",
+              "timing_type": "combinational",
+              "timing_sense": "negative_unate",
+              "related_pin": "A",
+              "when": null,
+              "tables": [
+                {"name": "cell_rise(tpl)", "template": "tpl",
+                 "value_count": 4, "dimension": 2, "shape": [2, 2]}
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {"path": "broken.lib", "status": "fail", "finding_count": 1}
+  ],
+  "findings": [
+    {
+      "code": "syntax",
+      "message": "attribute 'area' in library(x)/cell(A) is missing its terminating ';'",
+      "path": "broken.lib",
+      "cell": null,
+      "pin": null,
+      "group": "library(x)/cell(A)",
+      "attribute": "area"
+    }
+  ]
+}
+```
+
+### Top-level fields
+
+- `schema_version` -- `1`.
+- `status` -- `pass` when `findings` is empty, otherwise `fail`. The verdict
+  of record; the exit code is derived from it.
+- `lef` -- the `--lef` path as given, or `null`.
+- `file_count`, `finding_count` -- number of files checked and of findings.
+- `files` -- one record per input, in argument order.
+- `findings` -- every finding, in file order, each carrying its own `path`.
+
+### `files[]` entries
+
+- `path` -- the input exactly as given on the command line.
+- `status` -- `pass` or `fail` for this file alone.
+- `finding_count` -- how many of the findings belong to this file.
+- `library`, `file_stem` -- the declared library name and the file name
+  without its last suffix.
+- `units` -- every library-level `*_unit` attribute as declared: a simple
+  attribute's string (`"1ns"`), or a complex one's arguments joined
+  (`"1, pf"`).
+- `nominal` -- every library-level `nom_*` attribute as declared.
+- `operating_conditions` -- `default` (the `default_operating_conditions`
+  name, or `null`) and one `conditions` entry per group.
+- `cells` -- one record per `cell` group, in document order.
+
+A file that could not be read or parsed has only `path`, `status` and
+`finding_count`: there is nothing to report about its contents.
+
+### `cells[]` entries
+
+- `name` -- the cell name.
+- `pins` -- the cell's pin-carrying groups in document order. Every entry has
+  `name` and `kind`; the rest depends on `kind`: a `pin` has `direction`; a
+  `pg_pin` has `pg_type`; a `bus` has `direction`, `bus_type` and `bits`
+  (empty when the type cannot be expanded); a `bundle` has `direction` and
+  `members`.
+- `lef` -- present only with `--lef`, on a cell the LEF names: the `macro`
+  compared and the `liberty_only` / `lef_only` name lists (both empty on a
+  match).
+- `timing` -- one entry per `timing()` group under a `pin`, `bus` or
+  `bundle`: the owning `pin`, `timing_type`, `timing_sense`, `related_pin`,
+  `when` (each `null` when the group does not declare it) and `tables`. A
+  table summary carries the group's `name`, the `template` it names (or
+  `null`), how many `value_count` entries it holds, and the `dimension` and
+  `[rows, columns]` `shape` its indices declare (`null` when an axis could
+  not be resolved).
+
+### `findings[]` entries
+
+- `code` -- one of the codes below.
+- `message` -- one sentence locating the problem; for anything inside a
+  group it starts with the group's `/`-joined path
+  (`library(inv)/cell(inv)/pin(Y)/timing()/cell_rise(tpl)`).
+- `path` -- the input the finding belongs to.
+- `cell`, `pin`, `group` -- the cell name, the pin name and the group path it
+  belongs to, each `null` where none applies.
+- Further fields name what the finding is about: `attribute` (syntax),
+  `values` (the offending entries), `template` (the table's template),
+  `pins` (the mismatched names), `lef` (the LEF path), `library` and
+  `file_stem`.
+
+| `code` | Meaning |
+| --- | --- |
+| `syntax` | The strict parser refused the file: an unclosed group, a missing `;`, a repeated attribute, a malformed attribute or no `library()` group. |
+| `unreadable` | The file could not be read. |
+| `library_name_mismatch` | The `library` name differs from the file stem. |
+| `undefined_bus_type` | A `bus` names a `bus_type` the library does not define (or declares none, or one with no usable range). |
+| `non_numeric_value` | An `index_N` or `values` entry is not a number. |
+| `non_finite_value` | An entry is `inf`, `nan` or overflows to one of them. |
+| `table_shape` | The `values` rows do not fill the shape the indices declare. |
+| `unresolved_template` | A table's shape depends on a template the library does not define, or names none. |
+| `unresolved_dimension` | A table declares an `index_N` with no `index_1` to start from, or its template declares no index. |
+| `lef_no_macro` | The `--lef` file declares no `MACRO`. |
+| `lef_cell_missing` | A LEF `MACRO` has no Liberty cell of that name. |
+| `liberty_only_pins` | Pins the Liberty cell has and the LEF `MACRO` does not (`pins`). |
+| `lef_only_pins` | Pins the LEF `MACRO` declares and the Liberty cell does not (`pins`). |
+
+## `--format text`
+
+A summary line, then one line per finding with its code, the input path and
+the group or pin it belongs to:
+
+```
+2 file(s) checked: fail
+  table_shape  inv.lib: library(inv)/cell(inv)/pin(Y)/timing()/cell_rise(tpl): values is 1 row(s) of width 2, expected 2 row(s) of width 2 (index_1 x index_2)
+  lef_only_pins  inv.lib: library(inv)/cell(inv): pins only in the LEF MACRO: EXTRA
+```
+
+The exact layout of the text rendering is not part of the contract.
+
+## Exit codes
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The report was emitted and contains no finding. |
+| `1` | The report was emitted and contains at least one finding -- or, when `--lef` cannot be read, the command failed before there was a report, and the usual [error envelope](../json-contract.md#error-shape) is on stderr with nothing on stdout. |
+| `2` | Usage error: no `FILE`, or `klt liberty` without a subcommand. |
+
+Unlike most verbs, where exit `1` means no report was written, a `1` here
+normally does come with the full report on stdout: the report *is* the
+finding. A consumer that needs to tell the two apart reads `status` from the
+parsed JSON, or checks whether stdout is empty.
+
+## Out of scope
+
+- Full Liberty specification conformance. A construct the shared reader does
+  not know is not reported, and is never a finding by itself.
+- Evaluation of advanced timing models such as CCS or ECSM.
+- PDK resolution, STA or OpenROAD integration, rewriting a Liberty file, and
+  any change to how `klt synthesize` or `klt characterize` read one: they
+  keep the reader's default mode, and their behaviour is unchanged.
