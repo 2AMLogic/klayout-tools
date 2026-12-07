@@ -11,6 +11,10 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-06
 
+- **PR #9165**: docs: record the live SG13CMOS5L emulator extract and as-routed LVS run at klt v0.10.0
+- **PR #9159**: fix(lvs): report a reference stub pin an abstracted cell lacks
+- **PR #9161**: fix: write the outline's lower-left corner as the lef-abstract FOREIGN point
+- **PR #9162**: fix(socket-check): find power-port conductor on sibling datatypes
 - **PR #9152**: feat(lvs): derive net anchors from the compared circuits
 - **PR #9150**: feat(lvs): declare missing abstract-cell pin labels in the request
 - **PR #9151**: fix(pex): errored delta rows reference remote jobs, not the job record

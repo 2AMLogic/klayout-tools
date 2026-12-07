@@ -31,6 +31,11 @@ from .lvs_base import (
     LvsError,
 )
 from .lvs_combine_attempts import _combine_attempts_disclosure, _combine_attempts_remedy
+from .lvs_combine_cross_class import (
+    _cross_class_folds,
+    _cross_class_membership_fold,
+    _device_class_membership,
+)
 from .lvs_mismatch import _mismatch
 
 if TYPE_CHECKING:
@@ -629,35 +634,6 @@ def _device_class_net_signatures(
     return signatures
 
 
-def _cross_class_folds(
-    pre_combine: Mapping[tuple[Any, ...], set[str]],
-    post_combine: Mapping[tuple[Any, ...], set[str]],
-) -> list[tuple[str, tuple[str, ...], list[str]]]:
-    """Every signature where a device class present before combining is gone
-    afterwards while another class's device still sits on the same nets, as
-    ``(circuit, nets, lost class names)``.
-
-    A parallel fold always leaves one survivor of the *same* class on the
-    group's nets, and a series fold only removes a class from a signature whose
-    interior net carried nothing else -- so a class that vanishes from a
-    signature that is still occupied can only have been absorbed by a device of
-    a different class. KLayout's ``Netlist.combine_devices()`` does exactly
-    that, intermittently, on the netlist the device extractors built in place
-    (two capacitor classes in parallel, ``tl::id_of`` of the classes
-    apparently colliding): the lost class's devices are summed into the other
-    class's survivor. See :func:`_combine_devices_safely`.
-    """
-    found: list[tuple[str, tuple[str, ...], list[str]]] = []
-    for key, classes in pre_combine.items():
-        remaining = post_combine.get(key)
-        if not remaining:
-            continue
-        lost = sorted(classes - remaining)
-        if lost:
-            found.append((key[0], key[1], lost))
-    return found
-
-
 def _move_devices_to_class(
     netlist: kdb.Netlist, from_class_name: str, to_class: Any
 ) -> None:
@@ -839,6 +815,14 @@ def _combine_devices_safely(
     *before* that restriction is applied to ``netlist``, so a retry restricts
     its own copy from the same unrestricted starting point attempt 0 had.
 
+    **A combine that returns normally can still be rejected** (issues #3019,
+    #9223): on a ``Netlist.dup()`` copy KLayout can fold a device of one class
+    into a survivor of another without raising. Each attempt's result is
+    checked two ways before it is adopted -- see
+    :mod:`klayout_tools.lvs_combine_cross_class` -- and either finding is
+    treated exactly like the ``RuntimeError`` above: the attempt is discarded
+    and the budget resampled.
+
     Returns a ``severity: "warning"`` ``mismatches[]`` entry
     (``category: "device.combine_incomplete"``) to append to the report when
     every attempt hit the error, or ``None`` when some attempt (usually the
@@ -886,6 +870,9 @@ def _combine_devices_safely(
             )
         if device_classes is not None:
             _restrict_device_combination(candidate, device_classes)
+        # Issue #9223: counted on this attempt's own candidate, so the totals
+        # compared after the combine measure only what this call changed.
+        membership = _device_class_membership(candidate)
         try:
             candidate.combine_devices()
         except RuntimeError as exc:
@@ -910,6 +897,16 @@ def _combine_devices_safely(
             )
             cross_class_fold = True
             continue
+        membership_fold = _cross_class_membership_fold(
+            membership, _device_class_membership(candidate)
+        )
+        if membership_fold:
+            # Issue #9223: a series fold empties the absorbed class's own
+            # nets, which hides it from the signature check above -- same
+            # treatment as any other cross-class fold.
+            last_error = membership_fold
+            cross_class_fold = True
+            continue
         if candidate is not netlist:
             netlist.assign(candidate)
         return None
@@ -926,9 +923,9 @@ def _combine_devices_safely(
     )
     failure_description = (
         "KLayout's Netlist.combine_devices() folded devices of one class into a "
-        "different device class sitting on the same nets (a wrong combined "
-        "netlist, not an error KLayout raised), so the combined result was "
-        f"discarded ({last_error})"
+        "different device class, whether or not the two sat on the same nets "
+        "(a wrong combined netlist, not an error KLayout raised), so the "
+        f"combined result was discarded ({last_error})"
         if cross_class_fold
         else "KLayout's Netlist.combine_devices() hit an internal-consistency error "
         "on a partial-match device group (instances sharing only "

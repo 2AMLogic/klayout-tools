@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.decks import get_deck
 from klayout_tools.drc import run_drc
@@ -18,8 +19,9 @@ from test_gen import (
     _assert_gds_geometry_equal,
     _make_install,
 )
-from test_gen import _isolate as _isolate
 from test_gen import both_pdk_root as both_pdk_root
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _CAP_CLASS = "cap_mim_2f0_m4m5_noshield"
 _GF180_VIA3_LAYER = (40, 0)

@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import macros as macro_spec
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import (
-    _isolate_pdk,
     _make_pdk_install,
     _setup_success_env,
     _setup_verilog_success_env,
