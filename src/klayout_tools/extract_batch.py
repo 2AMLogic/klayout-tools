@@ -14,7 +14,8 @@ extract-specific:
    the layout's repository (``--batch-root`` to narrow), plus a generated
    ``request.json`` -- a ``klt.extract.request/1`` document the runner executes
    verbatim. The layout and every input-file field (``def_pins``,
-   ``def_net_connections``, ``abstract_cell_lef``) must be tracked files under
+   ``def_net_connections``, ``net_names_from_lvs``, ``abstract_cell_lef``)
+   must be tracked files under
    the root; host-path outputs (``pdk_root``, ``spef``, ``subcircuit_output``)
    are refused, since nothing but the netlist and report come back.
 2. **What runs.** ``klt extract request.json`` on the runner, wrapped in
@@ -76,7 +77,7 @@ BATCH_NETLIST_FILENAME = "netlist.spice"
 BATCH_JOB_TOOL = "klayout"
 
 #: Request fields that name an input file: must be git-tracked under the root.
-_INPUT_FILE_FIELDS = ("def_net_connections", "def_pins")
+_INPUT_FILE_FIELDS = ("def_net_connections", "def_pins", "net_names_from_lvs")
 _INPUT_FILE_LIST_FIELDS = ("abstract_cell_lef",)
 #: Request fields that name a host path whose content never comes back.
 _REFUSED_PATH_FIELDS = ("pdk_root", "spef", "subcircuit_output")
