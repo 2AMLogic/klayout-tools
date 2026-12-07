@@ -5954,9 +5954,17 @@ device classes that have devices on the very same nets on freshly constructed
 classes before combining (the emptied original is renamed
 `<class>__renewed`, so the comparer may add one `topology` warning for a class
 with no devices), and checks the combined result for a class that vanished
-from nets another class still occupies. If every attempt still folds, the side
-is reported here (the `description` names the folded class) rather than
-compared. No JSON field changes.
+from nets another class still occupies. A series fold can empty the folded
+class's own nets, leaving no such signature (issue #9223: on a retry copy an
+inductor was folded through a series capacitor, and the result was adopted as
+a clean combine), so each attempt's devices-per-class totals are also compared
+before and after the combine — every surviving device plus one per device it
+absorbed, which a same-class series or parallel fold always conserves. A
+circuit whose totals moved is treated the same way: the attempt is discarded
+and resampled. If every attempt still folds, the side is reported here (the
+`description` names the folded class, or the circuit and the before/after
+counts) rather than compared. An exchange between two classes that keeps
+every total unchanged is not detected. No JSON field changes.
 
 **Exhaustion rate scales with netlist size and shape — no retry budget
 generalizes (issues #1412, #8977).** A compound-probability figure for a
