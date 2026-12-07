@@ -397,7 +397,7 @@
     },
     {
       "path": "src/klayout_tools/post_route_sta.py",
-      "lines": 3908
+      "lines": 3430
     },
     {
       "path": "src/klayout_tools/power_intent.py",

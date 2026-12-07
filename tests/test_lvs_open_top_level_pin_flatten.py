@@ -185,14 +185,21 @@ _EXTRA_STUB = (
     + "".join(f"X{index} BUS BUS LEAF\n" for index in range(4))
     + ".ends PROBE\n"
 )
+_MATCHING_STUB = (
+    ".subckt LEAF WL\n.ends LEAF\n.subckt PROBE BUS\n"
+    + "".join(f"X{index} BUS LEAF\n" for index in range(4))
+    + ".ends PROBE\n"
+)
 _FLATTENED_LAYOUT = {"flatten_layout": True, "flatten_reference": ["LEAF"]}
 
 
-def _array_request(tmp_path, options: dict) -> dict:
+def _array_request(
+    tmp_path, options: dict, *, reference_text: str = _EXTRA_STUB
+) -> dict:
     gds = str(tmp_path / "array.gds")
     apa._write_array(gds, "abut")
     reference = tmp_path / "reference.spice"
-    reference.write_text(_EXTRA_STUB)
+    reference.write_text(reference_text)
     request = apa._array_request(gds, str(reference))
     request["options"] = options
     return request
@@ -220,20 +227,25 @@ def _open_errors(report: dict) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    ("flatten_reference", "status", "errors"),
-    [(["LEAF"], "mismatch", {"topology": 2}), (True, "match", {})],
+    ("flatten_reference", "reference_text", "status", "errors"),
+    [
+        (["LEAF"], _EXTRA_STUB, "mismatch", {"topology": 2}),
+        (True, _MATCHING_STUB, "match", {}),
+    ],
     ids=["keep-list", "flat"],
 )
 def test_an_abstracted_cell_flattened_out_of_the_layout_leaves_no_open_pin(
-    tmp_path, flatten_reference, status, errors
+    tmp_path, flatten_reference, reference_text, status, errors
 ):
     """`LEAF` is abstracted, so its layout circuit is pin-only: flattening it
     into `PROBE` leaves `BUS` with no subcircuit pin, which was read as a cut
     wire. The run keeps the comparer's own verdict -- a hierarchy mismatch
-    against a kept stub, a match against a flattened one -- and carries no
-    ``pin.open``."""
+    against a kept stub, a match against a flattened one with matching pins
+    -- and carries no ``pin.open``."""
     request = _array_request(
-        tmp_path, {"flatten_layout": True, "flatten_reference": flatten_reference}
+        tmp_path,
+        {"flatten_layout": True, "flatten_reference": flatten_reference},
+        reference_text=reference_text,
     )
 
     report = run_lvs(json.dumps(request))

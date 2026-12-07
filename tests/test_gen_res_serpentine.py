@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import gen, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import gen
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators
@@ -24,18 +25,11 @@ from klayout_tools.gen_res_serpentine import _res_serpentine_layout
 from klayout_tools.layout_plan_execute import execute_layout_plan_document
 from klayout_tools.lvs import run_lvs
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
+
 #: `res_generic_po`'s deck sheet rho (`decks/sky130.py`), transcribed as a
 #: literal so a deck-value drift fails loudly (see test_gen.py's twin).
 _RES_GENERIC_PO_SHEET_RHO_OHM_SQ = 48.2
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    """Scrub PDK env vars and empty the host search space -- see test_gen.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 def _install(tmp_path, *variants):

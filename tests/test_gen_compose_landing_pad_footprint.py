@@ -8,6 +8,7 @@ spacing exactly was rejected. Synthetic gf180mcuA cell, flat, 0.001 um DBU."""
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_compose import (
     GenComposeError,
     _draw_routed_entry,
@@ -19,7 +20,8 @@ from klayout_tools.gen_compose_via_cuts import (
     landing_pad_half_dbu,
     via_drop_cut_side_um,
 )
-from test_gen_compose import _isolate as _isolate
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 VARIANT = "gf180mcuA"
 DBU = 0.001

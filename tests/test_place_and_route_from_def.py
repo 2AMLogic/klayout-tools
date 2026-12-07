@@ -21,10 +21,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import _openroad_engine, place_and_route, place_and_route_merge_only
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
-from test_place_and_route import _isolate_pdk
 from test_place_and_route_def_drcfill import (
     _write_cell_gds,
     _write_cell_lef,
