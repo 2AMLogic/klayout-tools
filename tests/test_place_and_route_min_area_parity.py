@@ -1,4 +1,4 @@
-"""Min-area repair patches keep even source-dbu edges (#9260).
+"""Min-area repair patch depth is even, so the far edge keeps its parity (#9260).
 
 `klt gen-compose` moves a block onto a twice-as-coarse stream dbu only when
 every coordinate halves exactly (#6062), and `gen_compose_dbu
@@ -10,6 +10,10 @@ far edge `depth` dbu past the polygon's bounding box, and `depth` is
 `ceil(shortfall / span)` -- an arbitrary integer, so an odd depth against an
 even bbox edge emitted an odd coordinate that took the block down with it.
 The depth is now rounded up to the next even value.
+
+The cases use an even-edged rectangular victim, whose span edges are already
+even, so they pin the depth term only: a span edge taken from a polygon's own
+odd boundary is not adjusted and is not covered here (#9272).
 
 Split out of `tests/test_place_and_route_min_area.py` so the new coverage
 carries no entry in that file's own per-file size ratchet
@@ -108,9 +112,10 @@ def test_candidate_patch_rounds_an_odd_width_floor_up_to_even():
 def test_repair_patches_halve_exactly_under_the_composers_2x_dbu_coarsening(
     tmp_path, direction, blockers
 ):
-    """The refusal #9260 reports, on the repair pass's own output: every
-    coordinate of the patched layout halves exactly under the composer's
-    2x dbu coarsening, whichever direction the patch grew in."""
+    """The refusal #9260 reports, on the repair pass's own output for an
+    even-edged victim: every coordinate of the patched layout halves exactly
+    under the composer's 2x dbu coarsening, whichever direction the patch
+    grew in."""
     layout, top = _one_layer_layout([_VICTIM, *blockers])
     index = layout.find_layer(*_MET1)
 
