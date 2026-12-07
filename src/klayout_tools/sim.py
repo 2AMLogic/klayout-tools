@@ -117,6 +117,7 @@ from . import (
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
+    sim_model_bins,
     sim_noise,
     sim_noise_mechanism,
     sim_noise_spectrum,
@@ -7237,31 +7238,6 @@ def _title_line_cause(log_text: str, netlist_path: str) -> list[dict[str, Any]]:
     return [{"severity": "error", "code": "netlist_title_line", "message": message}]
 
 
-#: An ``M`` (plain-element) or ``X`` (subcircuit-call) MOS-shaped instance
-#: line: ``<name> node node node node <model-or-subckt> [params...]``. Both
-#: card kinds share this 4-terminal-then-model shape -- gf180mcu's own
-#: netlists instantiate library cells like ``nfet_06v0`` via the ``X`` form
-#: (see ``decks/gf180mcu.py``), while a normalized reference netlist uses
-#: the plain ``M`` form (``netlist_normalize.py``). Best-effort: a 5+
-#: terminal subckt call can still match (the trailing text is just parsed
-#: as params, harmlessly), since this diagnostic only ever *suggests* a
-#: culprit, it never rejects a netlist.
-_MOS_INSTANCE_RE = re.compile(r"^\s*([MX]\S+)\s+(?:\S+\s+){4}(\S+)(.*)$", re.IGNORECASE)
-
-_PARAM_ASSIGN_RE = re.compile(r"(\w+)\s*=\s*(\S+)")
-
-
-def _parse_width_um(raw: str, bare_is_um: bool = False) -> float | None:
-    """Parse a SPICE ``W``/``L``-style geometry literal (``50u``, ``5e-5``,
-    ``100n``) to micrometres (``None`` for non-numerics); ``bare_is_um``
-    reads a bare literal as micrometres (#5802 X-card PDK wrappers)."""
-    match = spice_number.NUMBER_RE.match(raw.strip().strip("'\""))
-    if match is None:
-        return None
-    value = float(match.group(1)) * spice_number.suffix_scale(match.group(2))
-    return value * (1 if match.group(2) == "" and bare_is_um else 1e6)
-
-
 def _find_width_ceiling_culprit(
     netlist_text: str,
 ) -> tuple[str, str, float, float] | None:
@@ -7273,6 +7249,10 @@ def _find_width_ceiling_culprit(
     instance already using ``m=`` (with its own ``w=`` inside the bin
     range) is never the failure's cause (issue #1214).
 
+    Cards and the bare-literal unit rule come from
+    :func:`sim_model_bins.iter_mos_cards` -- the same reader
+    :func:`sim_model_bins.find_miss` uses (issue #9229).
+
     Returns ``(instance_name, model_name, w_um, nf)`` for the worst
     offender at or above :data:`sim_bin_range.MODEL_WIDTH_CEILING_UM`, or
     ``None`` if no instance meets that bar (ngspice's failure has some other
@@ -7280,31 +7260,24 @@ def _find_width_ceiling_culprit(
     """
     worst: tuple[str, str, float, float] | None = None
     worst_w_um = -1.0
-    for line in netlist_text.splitlines():
-        match = _MOS_INSTANCE_RE.match(line)
-        if match is None:
+    for card in sim_model_bins.iter_mos_cards(netlist_text):
+        width = card.geometry("w")
+        if width is None:
             continue
-        inst_name, model_name = match.group(1), match.group(2)
-        params = dict(_PARAM_ASSIGN_RE.findall(match.group(3)))
-        w_raw = params.get("w") or params.get("W")
-        if w_raw is None:
-            continue
-        w_um = _parse_width_um(w_raw, bare_is_um=inst_name[:1].upper() == "X")
-        if w_um is None:
-            continue
-        m_raw = params.get("m") or params.get("M")
+        w_um = width.um
+        m_raw = card.params.get("m")
         m_count = _parse_plain_number(m_raw) if m_raw is not None else 1.0
         if m_count is None:
             m_count = 1.0
         if m_count > 1.0:
             continue  # already parallelized outside the width-bin check
-        nf_raw = params.get("nf") or params.get("NF")
+        nf_raw = card.params.get("nf")
         nf_count = _parse_plain_number(nf_raw) if nf_raw is not None else 1.0
         if nf_count is None:
             nf_count = 1.0
         if w_um >= sim_bin_range.MODEL_WIDTH_CEILING_UM and w_um > worst_w_um:
             worst_w_um = w_um
-            worst = (inst_name, model_name, w_um, nf_count)
+            worst = (card.instance, card.model, w_um, nf_count)
     return worst
 
 
