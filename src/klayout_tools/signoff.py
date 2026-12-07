@@ -1136,10 +1136,9 @@ _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
 
 
 def _na_load(
-    ref: dict[str, Any], label: str
+    ref: dict[str, Any], label: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
-    """Hash-check and parse one referenced document -> ``(doc, reason,
-    detail)``; ``doc`` is a JSON object on success."""
+    """Hash-check and parse a referenced document into ``(doc, reason, detail)``."""
     digest = sha256_file(ref["file"])
     if digest is None:
         return None, _REASON_UNREADABLE_EVIDENCE, {"document": label}
@@ -1156,7 +1155,9 @@ def _na_load(
         )
     if ref.get("format") == _NA_FORMAT_MARKDOWN:
         try:
-            parsed, problem = _na_read_markdown(ref["file"], ref["id_column"])
+            parsed, problem = _na_read_markdown(
+                ref["file"], ref["id_column"], repo_root
+            )
         except (OSError, ValueError):
             return None, _REASON_UNREADABLE_EVIDENCE, {"document": label}
         if parsed is None:
@@ -1181,7 +1182,7 @@ def _na_load(
 
 
 def _na_load_documents(
-    form: Any,
+    form: Any, repo_root: str | Path | None
 ) -> tuple[tuple[dict, dict, dict, dict] | None, _NaRefusal | None]:
     """Validate the form and load both documents -> ``((spec_ref,
     statement_ref, spec_doc, statement_doc), None)`` or ``(None, refusal)``."""
@@ -1197,7 +1198,7 @@ def _na_load_documents(
         refs.append(ref)
     docs = []
     for ref, label in zip(refs, ("spec", "statement"), strict=True):
-        doc, reason, detail = _na_load(ref, label)
+        doc, reason, detail = _na_load(ref, label, repo_root)
         if doc is None:
             return None, _na_refusal(reason, detail)
         docs.append(doc)
@@ -1205,7 +1206,10 @@ def _na_load_documents(
 
 
 def _grade_not_applicable(
-    form: Any, partition_kind: str, scope: NaScope | None = None
+    form: Any,
+    partition_kind: str,
+    scope: NaScope | None = None,
+    repo_root: str | Path | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None, dict[str, Any]]:
     """Grade item 6's ``not_applicable`` form (issue #2865) ->
     ``(status, reason, not_applicable_block, detail)``.
@@ -1216,13 +1220,9 @@ def _grade_not_applicable(
             "spec":      {"file": "spec.json", "content_hash": "sha256:..."},
             "statement": {"file": "na.json",   "content_hash": "sha256:..."}}}
 
-    ``spec`` may instead be a markdown document (issue #4793): add
-    ``"format": "markdown-table", "id_column": "<header cell>"``; the status
-    comes from a ``Status: ratified`` line (or a ``Ratified by [decision
-    record N](<path>)`` line, issue #9257) and the rows from the first pipe
-    table with that header. A statement row may carry
-    ``"reviewed_not_statistical": true`` to waive the text-pattern scan (never
-    the key scan) for that row id.
+    For a Markdown spec, use ``format: markdown-table`` and ``id_column``
+    (see :func:`_na_read_markdown`). ``reviewed_not_statistical: true`` waives
+    the text-pattern scan for a statement row.
 
     ``spec`` is the block's ratified target spec (``{"status": "ratified",
     "rows": [{"id": ...}, ...]}``); ``statement`` is the committed claim that
@@ -1239,7 +1239,7 @@ def _grade_not_applicable(
         return _na_refusal(
             _REASON_NOT_APPLICABLE_WRONG_PARTITION, {"partition": partition_kind}
         )
-    loaded, refusal = _na_load_documents(form)
+    loaded, refusal = _na_load_documents(form, repo_root)
     if loaded is None:
         return cast(_NaRefusal, refusal)
     spec_ref, statement_ref, spec_doc, statement_doc = loaded
@@ -5379,7 +5379,7 @@ def _build_tier_item(
             reason = _REASON_INVALID_EVIDENCE
         else:
             status, reason, not_applicable, failure_detail = _grade_not_applicable(
-                raw_entry["not_applicable"], partition_kind, na_scope
+                raw_entry["not_applicable"], partition_kind, na_scope, repo_root
             )
     elif (
         report_list

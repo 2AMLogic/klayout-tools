@@ -5454,11 +5454,14 @@ markdown document cites it directly, with no JSON projection:
   `ratified`, else `not_applicable_spec_unratified`. A spec with no such
   line is `ratified` through a header line `Ratified by [decision record
   N](<path>)` instead (issue #9257; list-item and emphasis forms match the
-  same way) when the linked record exists, with `<path>` resolved relative
-  to the spec file; a missing record is `invalid_evidence` naming the path.
-  With both lines present the `Status:` line stands and the link is not
-  checked, unless its value is not `ratified` -- the two lines then
-  disagree, which is `invalid_evidence` (`detail.problem`).
+  same way). Place the declaration before the first body heading, pipe
+  table, or code fence. The relative link destination can contain balanced
+  parentheses and must resolve from the spec's directory to a file inside
+  its Git checkout. For a source archive, use `--repo-root` to supply that
+  boundary. Invalid or missing targets give `invalid_evidence` naming the
+  path. An explicit `Status: ratified` satisfies the check on its own. A
+  different status paired with the header declaration gives
+  `invalid_evidence` (`detail.problem`).
 - Rows come from the first pipe table whose header has an `id_column` cell
   (followed by an alignment row such as `|---|:--:|`). Row ids are that
   column's cells (whitespace trimmed); each row is scanned like a JSON row

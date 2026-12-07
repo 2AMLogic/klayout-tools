@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
+from .env_provenance import repo_root_for
 from .signoff_unmet_reasons import _REASON_INVALID_EVIDENCE
 
 _NA_STATISTICAL_KEY_RE = re.compile(
@@ -100,15 +101,71 @@ _NA_MD_STATUS_RE = re.compile(
     r"^\s*(?:[-*>]\s*)?[*_]*status[*_]*\s*:\s*[*_]*\s*([A-Za-z][\w-]*)",
     re.IGNORECASE,
 )
-#: The fleet's other ratification line (issue #9257): ``Ratified by
-#: [decision record N](<path>)``. Group 1 is the record number, group 2 the
-#: link target, resolved relative to the spec file.
-_NA_MD_RATIFIED_RE = re.compile(
-    r"^\s*(?:[-*>]\s*)?[*_]*ratified\s+by[*_]*\s*"
-    r"\[\s*[*_]*decision\s+record[*_]*\s+(\d+)[*_]*\s*\]\(\s*([^)]+?)\s*\)",
+# Match the declaration through the opening parenthesis. The destination
+# parser handles nested parentheses in the filename.
+_NA_MD_RATIFIED_PREFIX_RE = re.compile(
+    r"^ {0,3}(?:[-*>][ \t]*)?[*_]*ratified\s+by[*_]*\s*"
+    r"\[\s*[*_]*decision\s+record[*_]*\s+(\d+)[*_]*\s*\]\(",
     re.IGNORECASE,
 )
+_NA_MD_TITLE_RE = re.compile(r"^ {0,3}#(?:[ \t]|$)")
+_NA_MD_BODY_START_RE = re.compile(
+    r"^ {0,3}(?:[-*>][ \t]*)?(?:#{1,6}(?:[ \t]|$)|\||`{3,}|~{3,}|<!--|[-=]{3,}[ \t]*$)"
+)
+_NA_MD_LINK_PARENS_RE = re.compile(r"\\[\\()]|[()]")
+_NA_MD_PATH_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _NA_MD_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+
+def _na_md_link_destination(text: str) -> str | None:
+    """Read a bare Markdown destination through its matching closing delimiter."""
+    depth = 0
+    for match in _NA_MD_LINK_PARENS_RE.finditer(text):
+        if match[0] == "(":
+            depth += 1
+        elif match[0] == ")":
+            if depth == 0:
+                target = text[: match.start()].strip()
+                if (
+                    target
+                    and not target.startswith("<")
+                    and not re.search(r"\s", target)
+                ):
+                    return re.sub(r"\\([\\()])", r"\1", target)
+                return None
+            depth -= 1
+    return None
+
+
+def _na_md_ratification_link(lines: list[str]) -> tuple[str, str] | None:
+    """Find a decision-record declaration in the metadata before the body."""
+    for index, line in enumerate(line for line in lines if line.strip()):
+        if index == 0 and _NA_MD_TITLE_RE.match(line):
+            continue
+        if _NA_MD_BODY_START_RE.match(line):
+            break
+        prefix = _NA_MD_RATIFIED_PREFIX_RE.match(line)
+        if prefix and (target := _na_md_link_destination(line[prefix.end() :])):
+            return prefix[1], target
+    return None
+
+
+def _na_md_record_problem(
+    target: str, spec_dir: Path, repo_root: str | Path | None
+) -> str | None:
+    if target.startswith(("/", "\\")) or _NA_MD_PATH_SCHEME_RE.match(target):
+        return f"decision record path must be relative to the spec: {target}"
+    if repo_root is None:
+        return f"cannot locate the repository root for decision record: {target}"
+    try:
+        record = (spec_dir / target).resolve()
+        if not record.is_relative_to(Path(repo_root).resolve()):
+            return f"decision record path is outside the repository: {target}"
+        if not record.is_file():
+            return f"decision record links to a missing file: {target}"
+    except (OSError, RuntimeError, ValueError):
+        return f"cannot resolve decision record path: {target}"
+    return None
 
 
 def _na_md_cells(line: str) -> list[str]:
@@ -125,7 +182,7 @@ def _na_md_is_alignment(line: str) -> bool:
 
 
 def _na_parse_markdown(
-    text: str, id_column: str, base_dir: str | Path
+    text: str, id_column: str, spec_dir: Path, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Markdown spec -> ``({"status", "rows"}, None)`` or ``(None, problem)``.
 
@@ -133,15 +190,15 @@ def _na_parse_markdown(
     first pipe table whose header has an ``id_column`` cell, each row a
     ``{header: cell}`` dict with ``id`` set from that column (issue #4793).
     A spec with no ``Status:`` line is ``ratified`` when it carries a
-    ``Ratified by [decision record N](<path>)`` line whose record exists
-    (resolved against ``base_dir``, the spec's directory; issue #9257); a
-    missing record is a problem naming the path. With both lines present
-    the ``Status:`` line stands unless it is not ``ratified``, which
-    disagrees with the decision-record line and is a problem too.
+    header ``Ratified by [decision record N](<path>)`` whose relative path
+    resolves from ``spec_dir`` to a file under ``repo_root`` (issue #9257).
+    An invalid or missing record is a problem naming the path. With both
+    lines present, a ``Status: ratified`` line suffices. Any other status
+    disagrees with the decision-record line.
     """
     lines = text.splitlines()
     status = next((m.group(1) for m in map(_NA_MD_STATUS_RE.match, lines) if m), None)
-    link = next((m for m in map(_NA_MD_RATIFIED_RE.match, lines) if m), None)
+    link = _na_md_ratification_link(lines)
     if status is None:
         if link is None:
             return (
@@ -149,18 +206,13 @@ def _na_parse_markdown(
                 "no 'Status: <value>' or 'Ratified by [decision record N](<path>)' "
                 "line found",
             )
-        target = link.group(2)
-        record = Path(base_dir, target)
-        if not record.is_file():
-            return None, (
-                f"'Ratified by decision record {link.group(1)}' links to a missing "
-                f"file: {target} (resolved relative to the spec: {record})"
-            )
+        if problem := _na_md_record_problem(link[1], spec_dir, repo_root):
+            return None, problem
         status = "ratified"
     elif link is not None and status.lower() != "ratified":
         return None, (
             f"'Status: {status}' disagrees with the 'Ratified by decision "
-            f"record {link.group(1)}' line"
+            f"record {link[0]}' line"
         )
     for index, line in enumerate(lines[:-1]):
         if not line.lstrip().startswith("|"):
@@ -185,12 +237,16 @@ def _na_parse_markdown(
 
 
 def _na_read_markdown(
-    spec_file: str, id_column: str
+    spec_file: str, id_column: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """:func:`_na_parse_markdown` over the spec at ``spec_file``, whose
-    decision-record links resolve against the spec's own directory."""
+    decision-record links resolve against the spec's own directory and must
+    stay inside its checkout or the designated repository root."""
+    root = repo_root if repo_root is not None else repo_root_for(spec_file)
     with open(spec_file, encoding="utf-8") as handle:
-        return _na_parse_markdown(handle.read(), id_column, Path(spec_file).parent)
+        return _na_parse_markdown(
+            handle.read(), id_column, Path(spec_file).parent, root
+        )
 
 
 def _na_reviewed_ids(statement_rows: Any) -> set[str]:
