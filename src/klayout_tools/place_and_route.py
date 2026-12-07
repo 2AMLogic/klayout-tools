@@ -1363,6 +1363,11 @@ def _run_single_corner(
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
                     macros=macros,
+                    # Issue #9323: the PDK this corner already resolved -- the
+                    # install the liberty and the LEFs above were pinned to, so
+                    # a macro's LEF `PORT` is probed on its own declared layer.
+                    pdk_variant=pdk_info["variant"],
+                    pdk_root=pdk_info["root"],
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,

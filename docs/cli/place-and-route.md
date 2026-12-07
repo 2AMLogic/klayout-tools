@@ -2099,6 +2099,23 @@ so it is left flat as before rather than failing the pass. The routed GDS is
 read an extra time, by the pass itself, only to look for those labels on a
 macro whose LEF gave no box.
 
+When a macro's LEF is that pin source, the same extraction is also given the
+PDK the request already resolved — `--pdk <variant> --pdk-root <root>`, the
+install the liberty and the LEFs came from, never a re-search — so each
+`PORT` box is probed on its own declared `LAYER` (issue #2658) instead of
+bottom-up through the deck's metals. Without it a `PORT` on an upper metal
+whose centre sits over the macro's own interior `li1`/`met1` wiring resolves
+onto that wiring's synthesized net: in issue #9323's live run, a 123-pin
+sky130 SRAM with `met3`/`met4` ports had about 15 signal pins of its `X` card
+in `<top>_route_parasitics.spice` bound to `net25`..`net40` instead of their
+DEF nets. The SPEF's `*CONN` entries never had that fault; they come from the
+DEF. Two limits. A resolved PDK also binds device models, so on such a request
+the by-product deck's `M` cards become PDK-bound `X` cards, exactly as `klt
+extract --pdk` writes them (the SPEF and every `spef_sta` field are
+unchanged), while a request with no macro keeps its extraction call exactly as
+before. And `asap7` is excluded, because `klt extract` refuses `--pdk` on a
+FinFET deck.
+
 What this does **not** change:
 
 - The macro's own routing metal stays in the layout. Abstraction keeps a
