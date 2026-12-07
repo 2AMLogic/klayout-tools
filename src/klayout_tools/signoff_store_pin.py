@@ -23,7 +23,7 @@ from typing import Any
 
 from ._git_tracked import is_untracked_working_tree_file
 from .artifact_verify import URI_SCHEME, ArtifactError, load_manifest
-from .env_provenance import repo_root_for
+from .env_provenance import find_repo_root, repo_root_for
 
 #: ``citation.content_hash_basis`` when the live hash is the ``sha256`` a
 #: committed store manifest records for the pinned companion (issue #5963):
@@ -220,22 +220,38 @@ def _resolve_relative_to_checkout(path: str, spec: Mapping[str, Any]) -> str | N
 
 
 def _checkout_root(spec: Mapping[str, Any]) -> str | None:
-    """The checkout a **file-backed** evidence entry's own report lives in
+    """The checkout being graded -- the one basis the envelope-companion
+    lookups name.
+
+    For a **file-backed** entry it is the checkout its own report lives in
     (issue #8822): the root :func:`env_provenance.repo_root_for` discovers
-    from the report's own location.
+    from the report's own location. A fleet checkout may link to a report
+    produced in another checkout; the real report's checkout is the one that
+    counts.
 
-    The one spelling of "the checkout being graded" for the envelope-
-    companion lookups: :func:`_resolve_relative_to_checkout` resolves
-    against it, and ``signoff._yield_samples_content_hash`` names it as the
-    index basis for the samples candidates (issue #9292 -- a candidate
-    outside it is disclosed alike on every host, whatever repository sits
-    above it there). A fleet checkout may link to a report produced in
-    another checkout; the real report's checkout is the one that counts.
+    For a **command-backed** entry it is the checkout its command runs in
+    (issue #9309): ``spec["cwd"]``, or this process's own cwd when none is
+    recorded -- the directory ``signoff._resolve_evidence`` launches the
+    command in, the command-backed analogue of "the report's own directory".
+    That is the anchor :func:`~._git_tracked.repo_scoped_candidates` already
+    gives such an entry's ``scope: "repo"`` inputs, so the two cannot drift.
+    It is not a recorded path of some other host read against this one:
+    the command is launched in that directory before any companion is looked
+    up, and a ``cwd`` missing on the grading host fails the launch
+    (``command_failed``) instead of reaching a lookup -- so the checkout
+    discovered from it belongs to the very run being graded.
 
-    ``None`` when there is none: the entry is command-backed, names no
-    report file, or cites an artifact-store URI rather than a file on disk
-    (a fetched envelope has no checkout to anchor on), or the report has
-    no ``.git`` ancestor."""
+    The one spelling of "the checkout being graded":
+    :func:`_resolve_relative_to_checkout` resolves against it, and
+    ``signoff._yield_samples_content_hash`` names it as the index basis for
+    the samples candidates (issue #9292 -- a candidate outside it is
+    disclosed alike on every host, whatever repository sits above it there).
+
+    ``None`` when there is none: the entry names no report file, cites an
+    artifact-store URI rather than a file on disk (a fetched envelope has no
+    checkout to anchor on), or its anchor has no ``.git`` ancestor."""
+    if spec.get("kind") == "command":
+        return find_repo_root(spec.get("cwd") or os.getcwd())
     file = spec.get("file")
     if spec.get("kind") != "file" or not file or file.startswith(f"{URI_SCHEME}:"):
         return None
@@ -274,13 +290,15 @@ def _index_filtered_companion_candidates(path: str, spec: dict[str, Any]) -> lis
     track (#6139, #7195): the `klt yield` ``samples`` candidates that may be
     hashed, and the ones disclosed in ``content_hash_unresolved["searched"]``.
 
-    The index asked is the report's own checkout's (:func:`_checkout_root`)
-    and no other repository's (issue #9292). A candidate outside that
-    checkout is kept whatever repository happens to sit above the path on
-    the grading host, so a fresh clone and a developer box render alike --
-    kept when it cannot be read, hashed when it exists. A report with no
-    checkout has no basis to name, and the predicate discovers one from the
-    path itself, as every input artifact does.
+    The index asked is the one of the checkout being graded
+    (:func:`_checkout_root`: the report's own for a file-backed entry, the
+    command's ``cwd`` for a command-backed one) and no other repository's
+    (issues #9292 and #9309). A candidate outside that checkout is kept
+    whatever repository happens to sit above the path on the grading host,
+    so a fresh clone and a developer box render alike -- kept when it cannot
+    be read, hashed when it exists. An entry with no checkout has no basis
+    to name, and the predicate discovers one from the path itself, as every
+    input artifact does.
     """
     checkout_root = _checkout_root(spec)
     return [

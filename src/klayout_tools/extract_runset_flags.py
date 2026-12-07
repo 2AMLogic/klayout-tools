@@ -138,6 +138,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "omit_dead_metal": "--omit-dead-metal",
     "deck_options": "--deck-option",
     "label_layers": "--label-layer",
+    "label_scope": "--label-scope",
     "abstract_cell_patterns": "--abstract-cells",
     "abstract_cell_lef_paths": "--abstract-cell-lef",
     "mom_net": "--mom-net",

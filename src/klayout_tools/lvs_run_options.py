@@ -32,6 +32,7 @@ from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
+from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
@@ -153,6 +154,11 @@ def _parse_lvs_run_options(
     # -- see `_parse_layout_label_layers` for the shape and the
     # extraction-only rule. `None` when omitted/`null`.
     label_layers = _parse_layout_label_layers(layout_spec)
+    # Issue #9298: `layout.label_scope` is validated here for every request
+    # shape -- it rejects the pre-extracted `layout.netlist` shape outright,
+    # so it must not be silently dropped there the way the pin options are.
+    # The resolved value is read by `parse_layout_pin_options` inline.
+    _parse_layout_label_scope(layout_spec)
     # Issue #2853: `layout.abstract_cells`/`abstract_cell_lef` mirror `klt
     # extract --abstract-cells`/`--abstract-cell-lef`. `abstract_cells` is
     # inline-extraction only; `abstract_cell_lef` is also accepted alone on

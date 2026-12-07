@@ -378,6 +378,7 @@ def run(args: argparse.Namespace) -> int:
             # curated default. `None` when the flag was never given,
             # unchanged from every call site that predates it.
             label_layers=label_layers,
+            label_scope=args.label_scope,  # issue #9298
             # `--device-model` (issue #4234): caller-named PDK model for a
             # bipolar class with no curated binding. `None` when never given.
             device_models=device_models,
@@ -528,7 +529,6 @@ def run(args: argparse.Namespace) -> int:
         return rc
 
     emit_success(report, args.format, _print_text)
-
     return EXIT_OK
 
 
