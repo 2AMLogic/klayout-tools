@@ -55,13 +55,9 @@ def _control(tmp_path: Path, **layout_and_scope) -> dict:
 
 
 def _stable(report: dict) -> dict:
-    """The report minus the fields that name this run's own files and
-    timings, so two runs of equal layouts compare equal."""
-    return {
-        key: value
-        for key, value in report.items()
-        if key not in ("file", "netlist_path", "timing")
-    }
+    """The report without the per-run output path and timings."""
+    per_run_fields = ("netlist_path", "timing")
+    return {key: value for key, value in report.items() if key not in per_run_fields}
 
 
 def _warning(report: dict, *needles: str) -> str:
@@ -88,8 +84,12 @@ def test_default_recursive_scope_gathers_child_pin_names_into_the_top(tmp_path):
     setting the net joining ``inv1.Y`` and ``inv2.A`` is named ``A|Y`` and
     promoted, ``A``/``Y`` each name two nets, and the report carries no
     ``label_scope`` field whether the parameter is omitted or ``None``."""
-    report = _extract(tmp_path, "default")
-    explicit_none = _extract(tmp_path, "explicit_none", scope={"label_scope": None})
+    # A second GDS write can embed different timestamps and change the input hash.
+    path = write_buf_gds(tmp_path / "buf.gds")
+    report = run_extract(path, "sky130", output=str(tmp_path / "default.spice"))
+    explicit_none = run_extract(
+        path, "sky130", output=str(tmp_path / "explicit_none.spice"), label_scope=None
+    )
     assert _stable(explicit_none) == _stable(report)
 
     assert buf_pin_names(report) == [
