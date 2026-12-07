@@ -7,6 +7,7 @@ that drives no load is removed before `stat` and `write_verilog`, while one
 that has a load is kept -- the ordering `setundef -zero` -> `hilomap` from
 issues #1973/#5074 is untouched."""
 
+import re
 import shutil
 
 import pytest
@@ -15,6 +16,7 @@ from klayout_tools.synthesize import run_synthesize
 from test_synthesize import (
     _GCD_RTL,
     _REAL_SKY130_VARIANT,
+    _TIE_CONST_RTL,
     _X_CONSTANT_RE,
     _abs_path,
     _base_request,
@@ -68,18 +70,23 @@ endmodule
 _PRE_FIX_INSTANCE_COUNT = 518
 _FLOP_COUNT = 64
 
-#: A tie cell that *has* a load: the upper four flops' `D` pins are a
-#: constant 0, so `hilomap` emits one tie cell per constant bit and the
-#: post-`hilomap` `clean` must keep every one of them.
-_LIVE_TIE_RTL = """\
-module live_tie (
-    input  wire       clk,
-    input  wire [3:0] d,
-    output reg  [7:0] q
-);
-    always @(posedge clk) q <= {4'b0000, d};
-endmodule
-"""
+#: The live-tie control reuses `test_synthesize._TIE_CONST_RTL`, which needs
+#: exactly two constant ties and gives each a different kind of load:
+#: `q[0]`'s resettable flop has a constant-1 `D` pin (an internal net), and
+#: `q[5]` is a constant-0 output port bit. Measured on Yosys 0.67 + sky130 HD
+#: `tt_025C_1v80`: `conb_1 .HI(<net>)` feeds that flop's `.D(<net>)` and
+#: `conb_1 .LO(q[5])` drives the port, both before and after this fix (two
+#: `conb_1`, five `dfrtp_1`). It is a control for "a tie cell that has a load
+#: is kept", so each tie is checked against where it connects, not just
+#: counted.
+_LIVE_TIE_COUNT = 2
+_LIVE_FLOP_COUNT = 5
+
+#: One mapped sky130 instance in `write_verilog -noattr` text:
+#: `<cell> <name> ( .PIN(net), ... );`. The `module` header never matches
+#: because its name is not a `sky130_fd_sc_hd__*` cell.
+_INSTANCE_RE = re.compile(r"(sky130_fd_sc_hd__\w+)\s+\S+\s*\((.*?)\);", re.DOTALL)
+_PIN_RE = re.compile(r"\.(\w+)\(([^)]*)\)")
 
 
 @pytest.fixture
@@ -120,6 +127,16 @@ def _netlist(report, tmp_path):
         return handle.read()
 
 
+def _instances(netlist):
+    """`[(cell, {pin: net})]` for every mapped instance in the netlist text,
+    so a test compares a driver's net with its sink's without depending on
+    the wire name Yosys generated for it."""
+    return [
+        (cell, {pin: net.strip() for pin, net in _PIN_RE.findall(body)})
+        for cell, body in _INSTANCE_RE.findall(netlist)
+    ]
+
+
 @requires_engine
 @pytest.mark.skipif(shutil.which("sv2v") is None, reason="needs sv2v")
 def test_dead_tie_cells_are_removed_after_hilomap(tmp_path, monkeypatch):
@@ -158,14 +175,35 @@ def test_dead_tie_cells_are_removed_after_hilomap(tmp_path, monkeypatch):
 @requires_engine
 def test_tie_cells_with_a_load_survive_the_post_hilomap_clean(tmp_path, monkeypatch):
     """The `clean` removes only what nothing reads: a constant bit that
-    drives a real pin keeps its tie cell -- one per constant bit."""
-    _write(tmp_path / "live_tie.v", _LIVE_TIE_RTL)
-    report = _run(tmp_path, monkeypatch, "live_tie.v", "live_tie")
+    drives a real load keeps its tie cell -- one per constant bit, each still
+    connected to that load. The count alone would pass with a tie left
+    dangling, so both loads are checked: the constant-1 tie's net is the
+    `q[0]` flop's `D` net, and the constant-0 tie is written on the `q[5]`
+    output port bit itself."""
+    _write(tmp_path / "tie_const.v", _TIE_CONST_RTL)
+    report = _run(tmp_path, monkeypatch, "tie_const.v", "tie_const")
 
     assert report["status"] == "ok"
-    assert report["instance_counts_by_type"][_TIE_CELL] == 4
-    assert report["instance_counts_by_type"]["sky130_fd_sc_hd__dfxtp_1"] == 4
-    assert _netlist(report, tmp_path).count(_TIE_CELL) == 4
+    counts = report["instance_counts_by_type"]
+    assert counts[_TIE_CELL] == _LIVE_TIE_COUNT
+    assert counts["sky130_fd_sc_hd__dfrtp_1"] == _LIVE_FLOP_COUNT
+
+    netlist = _netlist(report, tmp_path)
+    assert netlist.count(_TIE_CELL) == _LIVE_TIE_COUNT
+    instances = _instances(netlist)
+    ties = [pins for cell, pins in instances if cell == _TIE_CELL]
+    assert len(ties) == _LIVE_TIE_COUNT
+
+    # Constant 1 -> the `q[0]` flop's `D` pin, through an internal net.
+    hi_nets = [pins["HI"] for pins in ties if "HI" in pins]
+    assert len(hi_nets) == 1
+    q0_flop = [pins for cell, pins in instances if pins.get("Q") == "q[0]"]
+    assert len(q0_flop) == 1
+    assert q0_flop[0]["D"] == hi_nets[0]
+    assert hi_nets[0] != "q[0]"
+
+    # Constant 0 -> the `q[5]` output port bit, written on the bit itself.
+    assert [pins["LO"] for pins in ties if "LO" in pins] == ["q[5]"]
 
 
 def test_script_runs_clean_after_hilomap_and_before_stat(tmp_path, monkeypatch):
