@@ -124,6 +124,7 @@ _REQUEST_FIELD_DESTS = {
             "mom_rlc_inductance_nh",
             "def_net_names",
             "def_net_connections",
+            "net_names_from_lvs",
             "top_cell_pins",
             "pins",
             "def_pins",
@@ -157,8 +158,8 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     its fields in place of the argv flags they mirror (issue #1867).
 
     Relative paths inside the document (``file``, ``output``, ``spef``,
-    ``def_pins``, ``def_net_connections``, ``abstract_cell_lef``,
-    ``subcircuit_output``,
+    ``def_pins``, ``def_net_connections``, ``net_names_from_lvs``,
+    ``abstract_cell_lef``, ``subcircuit_output``,
     ``pdk_root``) resolve against the document's own directory for the file
     form, or the current working directory for the stdin/inline forms --
     ``klt lvs``'s convention, implemented by the same shared helper.
@@ -272,6 +273,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "mom_rlc_inductance_nh": _number("mom_rlc_inductance_nh"),
             "def_net_names": _bool("def_net_names"),
             "def_net_connections": _path("def_net_connections"),
+            "net_names_from_lvs": _path("net_names_from_lvs"),
             "top_cell_pins": _bool("top_cell_pins"),
             "pins": _comma_joined("pins"),
             "def_pins": _path("def_pins"),

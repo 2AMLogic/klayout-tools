@@ -406,7 +406,8 @@
         "klayout_tools.extract_preflight",
         "klayout_tools.extract_rerun_replay",
         "klayout_tools.spice_safe_names",
-        "klayout_tools.cli._extract_request"
+        "klayout_tools.cli._extract_request",
+        "klayout_tools.extract_net_renames"
       ]
     },
     "formal": {

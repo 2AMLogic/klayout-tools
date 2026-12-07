@@ -402,11 +402,11 @@ def run(args: argparse.Namespace) -> int:
             # of the bulk resistance between this net's substrate taps. `None` when the
             # flag was never given, unchanged from every call site that predates it.
             substrate_spreading_net=args.substrate_spreading,
-            # `--def-net-names` (issue #951): names routed nets from the DEF
-            # net name their geometry carries as a GDS shape property instead
-            # of from text labels. `False` when the flag was never given,
-            # unchanged from every call site that predates it.
+            # `--def-net-names` (issue #951): names routed nets from the DEF net
+            # name their geometry carries as a GDS shape property instead of from
+            # labels. `False` when never given, as for every predating call site.
             def_net_names=args.def_net_names,
+            lvs_report=args.net_names_from_lvs,
             # `--critical-net` (issue #976, Epic #709 Phase 2a): scopes the lateral
             # (same-layer sidewall) coupling pass onto these net names. `None` when the
             # flag was never given, unchanged from every call site that predates it.
