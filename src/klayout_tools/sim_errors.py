@@ -1,6 +1,10 @@
-"""``SimError`` -- split out of sim.py so sim_validate can raise it without a cycle."""
+"""``SimError`` -- split out of sim.py so sim_validate can raise it without a
+cycle -- and the small input helpers, free of that same cycle, that raise it."""
 
 from __future__ import annotations
+
+import errno
+import os
 
 
 class SimError(Exception):
@@ -39,3 +43,27 @@ def request_options(request: dict) -> dict:
         kind = type(options).__name__
         raise SimError(f"request.options must be an object (got {kind})")
     return options
+
+
+def ensure_outdir(outdir: str) -> None:
+    """Create the output directory ``outdir`` when it is missing, or raise
+    :class:`SimError` naming it when it cannot be (issue #9320).
+
+    An existing directory, or a symlink to one, is left alone. A path that
+    exists but is not a directory -- a regular file, or a symlink whose
+    target is absent -- is refused: ``os.makedirs(..., exist_ok=True)``
+    absorbs ``EEXIST`` only for a directory, and the ``FileExistsError`` it
+    lets through otherwise reached the ``klt sim`` caller as a traceback
+    instead of the error envelope. Every other ``OSError`` from the creation
+    is reported the same way, with the cause preserved.
+    """
+    try:
+        os.makedirs(outdir, exist_ok=True)
+    except OSError as exc:
+        detail = (
+            "the path exists but is not a directory (a regular file, or a "
+            "symlink whose target is missing)"
+            if exc.errno == errno.EEXIST
+            else exc.strerror or str(exc)
+        )
+        raise SimError(f"cannot create output directory {outdir!r}: {detail}") from exc
