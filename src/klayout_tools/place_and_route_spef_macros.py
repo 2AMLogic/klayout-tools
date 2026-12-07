@@ -114,6 +114,52 @@ def abstract_cell_args(
     return tuple(patterns), tuple(lef_paths)
 
 
+def abstract_cell_kwargs(
+    macros: Sequence[Mapping[str, Any]] | None,
+    gds_path: str | None = None,
+    deck_name: str | None = None,
+    pdk_info: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The macro-abstraction keyword arguments ``run_extract`` takes:
+    :func:`abstract_cell_args`'s two tuples, plus (issue #9323) the PDK the
+    caller already resolved.
+
+    ``pdk_info`` is the ``variant``/``root`` record ``_run_single_corner``
+    resolved the liberty and the LEFs against -- never the raw ``--pdk``
+    flags, whose ``None`` resolves nothing here and whose default search can
+    land on another PDK family. It reaches ``run_extract`` as
+    ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source
+    (``abstract_cell_lef_paths`` non-empty -- the condition under which
+    ``run_extract`` builds its LEF layer-role lookup), and only for a deck
+    ``klt extract`` takes ``--pdk`` on. Given then, each ``PORT`` is probed on
+    its own declared ``LAYER`` (``lef_layer_probe_roles``, issue #2658) rather
+    than bottom-up, which on a macro whose ports sit on an upper metal over
+    its own interior wiring bound signal pins to synthesized nets in the
+    by-product deck. Withheld otherwise, because a resolved PDK is more than
+    that lookup: it also binds the deck's device models to PDK subcircuits
+    (the ``M`` cards of the same by-product deck become ``X`` cards, as ``klt
+    extract --pdk`` writes them; the SPEF and every field the pass returns
+    are unchanged), so a request with no macro keeps its extraction call
+    exactly as before. A FinFET deck (asap7) is refused ``--pdk`` by
+    ``run_extract`` and never consults the lookup, so the PDK is withheld
+    there rather than failing the pass.
+    """
+    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
+    kwargs: dict[str, Any] = {
+        "abstract_cell_patterns": patterns,
+        "abstract_cell_lef_paths": lef_paths,
+    }
+    if lef_paths and pdk_info is not None:
+        # Lazy, like `_masters_with_pin_labels`: this module is imported on
+        # every `klt place-and-route` run, the FinFET registry on very few.
+        from .extract_finfet import is_finfet_deck_name
+
+        if not is_finfet_deck_name(deck_name):
+            kwargs["pdk_variant"] = pdk_info["variant"]
+            kwargs["pdk_root"] = pdk_info["root"]
+    return kwargs
+
+
 def _masters_with_pin_labels(
     gds_path: str | None, deck_name: str | None, masters: Sequence[str]
 ) -> frozenset[str]:
