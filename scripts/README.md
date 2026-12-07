@@ -606,15 +606,13 @@ mismatches are explicit (`sta` -> `post_route_sta`, `yield` ->
 (`shared-core`, `pdk`) may be imported publicly by anyone. Cross-group public
 imports need `allowed_group_edges`. Importing a *private* (leading underscore)
 symbol across groups needs an exact `(consumer, exporter, symbol)` entry in
-`shared_private_permissions` (intended) or `legacy_exceptions.private_symbols`
-(grandfathered debt); `legacy_exceptions.module_edges` is the equivalent for
-module-edge debt. Privacy follows the original name, never the alias.
-Line numbers are not part of an exception's identity.
+`shared_private_permissions`. Privacy follows the original name, never the
+alias. Line numbers are not part of a permission's identity.
 
 **Maintenance.** Edit the JSON by hand and review it; CI never regenerates
-it. When a legacy import is cleaned up, delete its entry (`--strict-stale`
-lists entries that no longer match anything). Adding a new exception is a
-policy change that needs explicit review.
+it. When a permitted import is cleaned up, delete its entry (`--strict-stale`
+lists entries that no longer match anything). Adding a new permission or
+group edge is a policy change that needs explicit review.
 
 **Limits.** Static and best-effort, not a sandbox or runtime dependency
 proof: `importlib`/`__import__`/`getattr`, values copied through variables
