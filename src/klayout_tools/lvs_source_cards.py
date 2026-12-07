@@ -318,10 +318,28 @@ def quote_includes_for_read(
 
     Moved here from :mod:`klayout_tools.lvs` (size-ratcheted) unchanged:
     :func:`prepare_reference_text` runs it after the source-card removal.
+
+    A ``"subckt-call"`` reference's quoted *relative* `.include`/`.inc` paths
+    are absolutized too (issue #9313): its converter consumes ``text`` and the
+    converted netlist is read from a scratch file in the temp directory, from
+    which KLayout would resolve them against the wrong directory.
+
+    That scratch-file read is also the only one whose base is the file the
+    reference *resolves to* (``realpath``): KLayout reads a relative
+    ``.include`` of a reference it opens in place from there, whether the
+    reference itself or a directory above it is a symlink, so any other base
+    would load a different library. Every other form keeps the directory of
+    the path as given (``abspath``), as before the issue: the layout-plan port
+    recovery reads such a reference's unquoted includes from there
+    (``test_symlinked_root_uses_reader_include_for_ports``).
     """
     if form == "gate-level-verilog":
         return text, path, None
-    quoted = quote_spice_includes(text, os.path.dirname(os.path.abspath(path)))
+    subckt_call = form == "subckt-call"
+    resolved = os.path.realpath(path) if subckt_call else os.path.abspath(path)
+    quoted = quote_spice_includes(
+        text, os.path.dirname(resolved), resolve_quoted=subckt_call
+    )
     if quoted is text:
         return text, path, None
     if form == "subckt-call":

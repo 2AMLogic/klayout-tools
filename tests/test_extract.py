@@ -13077,6 +13077,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         assert set(entry) == {
             "net",
             "net_id",
+            "spice_name",  # issue #9314
             "resistance_ohm",
             "capacitance_ff",
             "inductance_nh",
@@ -13162,7 +13163,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         # star's hub (issue #592); the fallback `<net>__par` node only
         # appears for a net with zero terminals (none in this fixture).
         if entry["terminals"]:
-            assert entry["hub_net"] == entry["net"]
+            assert entry["hub_net"] == entry["spice_name"]  # issue #9314
         else:
             assert entry["hub_net"].startswith(f"{entry['net']}__par")
     # Every net here has real device terminals to fan a star out to.
@@ -16753,7 +16754,7 @@ def test_parasitics_disjoint_same_label_nets_get_distinct_instance_names(tmp_pat
     # to the zero-terminal Gamma-shunt fallback despite sharing a net name.
     for entry in para_nets:
         assert len(entry["terminals"]) == 1
-        assert entry["hub_net"] == "VGND"
+        assert entry["hub_net"] == entry["spice_name"]  # issue #9314
         assert entry["capacitance_ff"] > 0.0
         assert entry["resistance_ohm"] > 0.0
     owning_devices = {entry["terminals"][0]["device"] for entry in para_nets}
@@ -16807,10 +16808,9 @@ def test_parasitics_three_disjoint_same_label_nets_all_get_distinct_names(tmp_pa
     )
 
     para_nets = [n for n in report["parasitics"]["nets"] if n["net"] == "VGND"]
-    assert len(para_nets) == 3
-    assert len({n["net_id"] for n in para_nets}) == 3  # all distinct
+    assert len(para_nets) == len({n["net_id"] for n in para_nets}) == 3  # distinct
     for entry in para_nets:
-        assert entry["hub_net"] == "VGND"
+        assert entry["hub_net"] == entry["spice_name"]  # issue #9314
         assert len(entry["terminals"]) == 1
     owning_devices = {entry["terminals"][0]["device"] for entry in para_nets}
     assert len(owning_devices) == 3  # three distinct nmos devices

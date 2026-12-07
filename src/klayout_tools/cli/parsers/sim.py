@@ -76,6 +76,20 @@ def add_sim_parser(
         ),
     )
     sim_parser.add_argument(
+        "--retry-interrupted",
+        dest="retry_interrupted",
+        type=int,
+        default=None,
+        help=(
+            "with --batch-set, resume a request whose Spot instance the fleet "
+            "reclaimed mid-run (its units report batch_job_interrupted) up to N "
+            "more times with doubling backoff, re-running only that request "
+            "with --resume from its own directory (finished requests are "
+            "untouched; default: 0, off); no other failure is retried "
+            "(issue #9310)"
+        ),
+    )
+    sim_parser.add_argument(
         "--submit-only",
         dest="submit_only",
         action="store_true",
