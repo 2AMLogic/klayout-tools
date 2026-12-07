@@ -952,6 +952,7 @@
         "klayout_tools.place_and_route_resume",
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_script",
+        "klayout_tools.place_and_route_spef_macros",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_output",
