@@ -142,6 +142,8 @@ class SafeSpiceRenames:
     instances: dict[str, str]
     devices: dict[str, str]
     suffixed: tuple[str, ...]
+    # Pre-sanitization deck aliases for same-labelled nets in the report circuit.
+    top_net_aliases: dict[tuple[int, str], str] = field(default_factory=dict)
 
     def report_block(self) -> dict[str, Any]:
         """The report's additive ``safe_spice_names`` block: every rename by

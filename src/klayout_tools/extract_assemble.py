@@ -257,7 +257,9 @@ def assemble_extract_report(
     # `netlist_normalized_sha256` above was taken over the plain entries, so
     # that numbering-independent digest is the same with and without the flag.
     if safe_spice_renames is not None:
-        result["nets"] = _with_spice_names(nets, safe_spice_renames.nets)
+        result["nets"] = _with_spice_names(
+            nets, safe_spice_renames.nets, safe_spice_renames.top_net_aliases
+        )
         result["devices"] = _with_spice_names(devices, safe_spice_renames.devices)
         result["safe_spice_names"] = safe_spice_renames.report_block()
 
@@ -387,17 +389,21 @@ def _pin_ties_field(tie_declared_pins: bool, pin_ties: list[Any]) -> dict[str, A
 
 
 def _with_spice_names(
-    entries: list[dict[str, Any]], renames: Mapping[str, str]
+    entries: list[dict[str, Any]],
+    renames: Mapping[str, str],
+    net_aliases: Mapping[tuple[int, str], str] | None = None,
 ) -> list[Any]:
     """``entries`` with ``spice_name`` inserted after ``name`` (issue #9207):
     the deck's spelling of that name under ``--safe-spice-names`` -- the
-    renamed spelling, or ``name`` itself when it was already safe. The input
-    entries are copied, never mutated."""
-    return [
-        {
-            "name": entry["name"],
-            "spice_name": renames.get(entry["name"], entry["name"]),
-            **{key: value for key, value in entry.items() if key != "name"},
-        }
-        for entry in entries
-    ]
+    physical net alias when labels repeat, or the original entry name,
+    with any unsafe characters renamed."""
+    result = []
+    for entry in entries:
+        name = entry["name"]
+        deck_name = (
+            net_aliases.get((entry["net_id"], name), name) if net_aliases else name
+        )
+        result.append(
+            {"name": name, "spice_name": renames.get(deck_name, deck_name), **entry}
+        )
+    return result

@@ -9198,7 +9198,7 @@ hash, so `netlist_sha256` covers the renamed deck — that renames every
 
 - a leading `\$` or `$` becomes `n_`: the net `\$6` → `n_6`;
 - every other character outside `[A-Za-z0-9_]` becomes `_`: the net `A|B` →
-  `A_B`, the demoted-island port alias `Y$1` → `Y_1`, the device card
+  `A_B`, the duplicate-net alias `Y$1` → `Y_1`, the device card
   `M$1` → `M_1` (an instance token starts with its class letter, so its `$`
   is never the leading character).
 
@@ -9252,12 +9252,12 @@ current `spice_name` at run time, rather than hard-coding `n_6`.
 ```
 
 - `nets[].spice_name` / `devices[].spice_name` — the deck's spelling of that
-  entry under the flag: renamed, or equal to `name` when the name was
-  already safe. `name` itself never changes, and neither does any other
-  field.
+  entry under the flag. Two distinct nets labelled `Y` both report
+  `name: "Y"`. Their respective `spice_name` values (for example, `Y` and
+  `Y_1`) identify the physical nodes even when both are internal.
 - `safe_spice_names.nets` — every renamed node, report spelling → deck
   spelling: the `nets[]` entries plus every name only the deck carries
-  (parasitic leg/hub nodes, the `Y$1` port alias).
+  (parasitic leg/hub nodes, duplicate-net aliases such as `Y$1`).
 - `safe_spice_names.devices` — every renamed `devices[]` entry, `name` →
   `spice_name`.
 - `safe_spice_names.instances` — every renamed card instance token as it
@@ -9298,6 +9298,10 @@ backend").
 is no deck to rename), `--subcircuit`/`--subcircuit-output` (the sub-circuit
 deck is written by its own pass, which does not rename), and
 `--engine klayout-runset` (its deck is not written by this writer).
+
+When `--spef` is also enabled, the SPEF file keeps its original net names.
+For example, the merged label `A|B` can appear as `A\|B` in SPEF and `A_B` in
+SPICE. Read `nets[].spice_name` when probing the SPICE deck.
 
 `klt extract --check <report> --rerun` replays the flag from the presence of
 the `safe_spice_names` block, so a flagged report reruns flagged and
@@ -9642,7 +9646,7 @@ scope (see [`../design/metric-namespace.md`](../design/metric-namespace.md)'s
 | Field          | Type    | Description                                                                 |
 | -------------- | ------- | ------------------------------------------------------------------------------ |
 | `name`         | string  | The net's name, byte-identical to how the written netlist's `.SUBCKT`/instance lines reference it as a node — a labelled name, or an anonymous net's KLayout-synthesized `$N` placeholder backslash-escaped to `\$N` (issue #1162 — see "Anonymous nets are backslash-escaped" below) — a net two labels merged is `\|`-joined (e.g. `"Y\|Y2"`), not KLayout's own un-escaped, comma-joined `Net.expanded_name()` form (issue #696 — see "Merged net labels" below). |
-| `spice_name`   | string (optional) | Additive field (issue #9207), present only under `--safe-spice-names`. The net's node name as the written deck now spells it: `\$6` → `n_6`, `A\|B` → `A_B`, or equal to `name` when it was already safe. `name` itself is unchanged. For an anonymous net it carries the same unstable `$N` counter its `name` does (bookkeeping class, below), so pin a probe on `structural_id`, not on the number. See "Safe SPICE names" above. |
+| `spice_name`   | string (optional) | Additive field (issue #9207), present only under `--safe-spice-names`. The net's node name as the written deck now spells it: `\$6` → `n_6`, `A\|B` → `A_B`, or `Y_1` for a second physical net labelled `Y`. `name` itself is unchanged. For an anonymous net it carries the same unstable `$N` counter its `name` does (bookkeeping class, below), so pin a probe on `structural_id`, not on the number. See "Safe SPICE names" above. |
 | `pin`          | boolean | Whether this net is promoted to a top-cell pin (a named net at the top level). |
 | `device_count` | integer | Number of device terminals connected to this net.                             |
 | `net_id`       | integer | Additive field (issue #1540). The net's KLayout `cluster_id` — unique across every net *object* in this circuit, unlike `name` (see "Net-name collisions from internally-repeated sub-cells" below). The same identity `parasitics.nets[].net_id` already reports for the identical "several distinct nets share one label" shape (issue #765/#811). |

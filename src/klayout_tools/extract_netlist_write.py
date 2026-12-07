@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import replace
 from typing import Any
 
 from .extract_base import (
@@ -23,7 +24,7 @@ from .extract_base import (
     spice_safe_net_name,
 )
 from .extract_netlist_target import _finish_netlist_write
-from .extract_top_cell_pins import _BELOW_TOP_IDS, _spice_aliases, spice_port_names
+from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
 from .spice_safe_names import SafeSpiceRenames, apply_name_map, build_name_map
 
@@ -100,10 +101,15 @@ def _restore_nc_prefix(netlist_path: str, placeholder: str) -> None:
 
 
 def write_spice_netlist(
-    netlist: Any, netlist_path: str, writer: Any, description: str
+    netlist: Any,
+    netlist_path: str,
+    writer: Any,
+    description: str,
+    *,
+    aliases: list[tuple[Any, str]] | None = None,
 ) -> None:
     """Serialize SPICE while keeping physical ports and internal labels distinct."""
-    with spice_port_names(netlist):
+    with spice_port_names(netlist, aliases=aliases):
         _write_nc_safe_netlist(netlist, netlist_path, writer, description)
 
 
@@ -196,9 +202,24 @@ def write_flat_netlist(
         netlist_description += "".join(
             "\n* " + note for note in fixed_value_capacitor_note
         )
+    pin_ties = (pin_renames or {}).get("ties") or []
+    tied_ports = (
+        {pin for tie in pin_ties for pin in tie["tied_pins"]}
+        if safe_spice_names
+        else set()
+    )
     try:
         with stage("netlist_write"):
-            write_spice_netlist(netlist, netlist_path, writer, netlist_description)
+            aliases = (
+                spice_net_aliases(
+                    netlist, all_duplicates=True, reserved_ports=tied_ports
+                )
+                if safe_spice_names
+                else None
+            )
+            write_spice_netlist(
+                netlist, netlist_path, writer, netlist_description, aliases=aliases
+            )
     except Exception as exc:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
@@ -206,7 +227,6 @@ def write_flat_netlist(
 
     warnings.extend(_substitution_notes(model_delegates))
 
-    pin_ties = (pin_renames or {}).get("ties") or []
     _apply_pin_ties_if_circuit(netlist_path, circuit, pin_ties)
 
     # Issue #5255: `--pins` order defines the top `.SUBCKT` pin order.
@@ -216,7 +236,9 @@ def write_flat_netlist(
     # Issue #9207: strictly last, after every other post-pass (pin ties, pin
     # order) and before the hash, so `netlist_sha256` covers the renamed deck.
     safe_spice_renames = (
-        _apply_safe_spice_names(netlist_path, netlist) if safe_spice_names else None
+        _apply_safe_spice_names(netlist_path, netlist, circuit, aliases, tied_ports)
+        if aliases is not None
+        else None
     )
 
     with stage("netlist_hash"):
@@ -226,38 +248,39 @@ def write_flat_netlist(
     return reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames
 
 
-def _deck_node_names(netlist: Any) -> set[str]:
-    """Every node spelling the deck can carry, in report spelling: each net
-    of every circuit plus the ``<name>$<n>`` aliases ``spice_port_names``
-    swaps in while the writer runs (issue #9207)."""
+def _apply_safe_spice_names(
+    netlist_path: str,
+    netlist: Any,
+    top: Any,
+    aliases: list[tuple[Any, str]],
+    tied_ports: Set[str],
+) -> SafeSpiceRenames:
+    """Allocate safe spellings for all physical nodes and added tie ports together."""
     names = {
         spice_safe_net_name(net.expanded_name())
         for circuit in netlist.each_circuit()
         for net in circuit.each_net()
-        if net.expanded_name()
     }
-    for circuit in netlist.each_circuit():
-        below_top_ids = circuit.property(_BELOW_TOP_IDS)
-        if below_top_ids:
-            names.update(
-                alias for _, alias in _spice_aliases(circuit, set(below_top_ids))
-            )
-    return names
-
-
-def _apply_safe_spice_names(netlist_path: str, netlist: Any) -> SafeSpiceRenames:
-    """Issue #9207: rename every node and instance token of the written deck
-    to ``[A-Za-z0-9_]+`` so an ngspice ``.control`` block can name it; see
-    :mod:`klayout_tools.spice_safe_names` for the rule and the positions it
-    touches."""
-    net_map = build_name_map(_deck_node_names(netlist))
+    names.update(tied_ports)
+    names.update(spice_safe_net_name(alias) for _, alias in aliases)
+    net_map = build_name_map(names)
     circuit_names = [circuit.name for circuit in netlist.each_circuit()]
     with open(netlist_path, encoding="utf-8", newline="") as handle:
         text = handle.read()
     renamed, renames = apply_name_map(text, net_map, circuit_names=circuit_names)
     with open(netlist_path, "w", encoding="utf-8", newline="") as handle:
         handle.write(renamed)
-    return renames
+    return replace(
+        renames,
+        top_net_aliases={
+            (
+                net.cluster_id,
+                spice_safe_net_name(net.expanded_name()),
+            ): spice_safe_net_name(alias)
+            for net, alias in aliases
+            if net.circuit() == top
+        },
+    )
 
 
 #: Resistance of the ties ``--tie-declared-pins`` writes (issue #4383): a

@@ -39,6 +39,7 @@ from test_extract import (
     _write_gds,
     _write_report,
 )
+from test_extract_top_cell_pins import _island
 
 SAFE_RE = re.compile(r"[A-Za-z0-9_]+\Z")
 
@@ -180,6 +181,106 @@ def test_every_node_and_instance_token_matches_the_safe_pattern(tmp_path):
     inverter_text = (tmp_path / "inv.spice").read_text()
     assert ".SUBCKT TOP A_B VGND VPB VPWR Y Y_1 vsubs" in inverter_text.splitlines()
     assert "* device instance $1 r0 *1 1,0.5 nfet" in inverter_text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"top_cell_pins_only": True},
+        {"def_pins": {"A", "B", "VGND", "VPB", "VPWR"}},
+        {"declared_pins": {"A", "B", "VGND", "VPB", "VPWR"}},
+        {"declared_pins": {"A", "B"}, "rename_declared_pins": True},
+        {"declared_pins": {"A", "B"}, "tie_declared_pins": True},
+        {"declared_pins": {"A", "B"}, "tie_declared_pins": True, "parasitics": True},
+    ],
+)
+def test_duplicate_net_spice_names_identify_the_physical_drains(tmp_path, options):
+    path = _write_gds(_make_inverter_layout(extra_a_label="B"), tmp_path / "inv.gds")
+    out = tmp_path / "inv.spice"
+    report = _extract(path, out, safe_spice_names=True, **options)
+    text = out.read_text()
+    assert all(SAFE_RE.fullmatch(token) for token in _name_tokens(text))
+    assert report["safe_spice_names"]["nets"]["Y$1"] == "Y_1"
+
+    # Match each physical Y label to its MOS drain, following the series
+    # resistor to the reported hub when parasitic extraction split the node.
+    drains = {
+        card[5]: card[1]
+        for card in map(str.split, text.splitlines())
+        if card and card[0].startswith("M")
+    }
+    if options.get("parasitics"):
+        hubs = {
+            card[1]: card[2]
+            for card in map(str.split, text.splitlines())
+            if card and card[0].startswith("R")
+        }
+        drains = {model: hubs[leg] for model, leg in drains.items()}
+    assert set(drains.values()) == {"Y", "Y_1"}
+    assert {
+        net["label_positions_um"][0]["y_um"]: net["spice_name"]
+        for net in report["nets"]
+        if net["name"] == "Y"
+    } == {0.5: drains["nfet"], 2.5: drains["pfet"]}
+
+
+def test_top_port_keeps_its_bare_name_when_an_island_shares_its_label(tmp_path):
+    report = _island(
+        tmp_path,
+        "VPWR",
+        with_device=True,
+        top_cell_pins_only=True,
+        safe_spice_names=True,
+    )
+    assert {
+        n["pin"]: n["spice_name"] for n in report["nets"] if n["name"] == "VPWR"
+    } == {True: "VPWR", False: "VPWR_1"}
+    lines = (tmp_path / "island.spice").read_text().splitlines()
+    header = next(line for line in lines if line.startswith(".SUBCKT")).split()
+    assert "VPWR" in header and "VPWR_1" not in header
+    assert any("VPWR_1" in line.split() for line in lines if line.startswith("M"))
+
+
+def test_tied_port_cannot_take_an_internal_nets_safe_name(tmp_path):
+    layout = _make_inverter_layout(extra_a_label="D-S")
+    labels = layout.top_cell().shapes(layout.layer(67, 5))
+    for shape in labels.each():
+        label = shape.text
+        if label.string == "Y" and label.y == 2500:
+            label.string = "D_S"
+            shape.text = label
+    path = _write_gds(layout, tmp_path / "tie.gds")
+    out = tmp_path / "tie.spice"
+    report = _extract(
+        path,
+        out,
+        safe_spice_names=True,
+        declared_pins={"A", "D-S"},
+        tie_declared_pins=True,
+    )
+    assert report["safe_spice_names"]["nets"]["D-S"] == "D_S_dup1"
+    assert "D-S" in report["safe_spice_names"]["collisions"]
+    cards = out.read_text().splitlines()
+    assert any(line.startswith("M_2 D_S ") for line in cards)
+    assert "Rtie_D_S D_S_dup1 A 1u" in cards
+
+
+def test_duplicate_alias_skips_a_spelling_used_by_a_tie_port(tmp_path):
+    path = _write_gds(_make_inverter_layout(extra_a_label="Y$1"), tmp_path / "inv.gds")
+    out = tmp_path / "inv.spice"
+    report = _extract(
+        path,
+        out,
+        safe_spice_names=True,
+        declared_pins={"A", "Y$1"},
+        tie_declared_pins=True,
+    )
+    assert {n["spice_name"] for n in report["nets"] if n["name"] == "Y"} == {"Y", "Y_2"}
+    lines = out.read_text().splitlines()
+    assert ".SUBCKT TOP A Y_1" in lines
+    assert "Rtie_Y_1 Y_1 A 1u" in lines
+    assert any(line.startswith("M_2 Y_2 ") for line in lines)
 
 
 def test_models_parameters_and_comments_stay_as_written(tmp_path):

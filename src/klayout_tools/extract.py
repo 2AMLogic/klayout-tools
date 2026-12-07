@@ -1448,7 +1448,7 @@ def run_extract(
                     "name": str, "pin": bool, "device_count": int,
                     # Issue #9207: present only under --safe-spice-names --
                     # the node name as the deck spells it ("\\$2" -> "n_2",
-                    # "A|B" -> "A_B"; equal to "name" when already safe).
+                    # "A|B" -> "A_B"; duplicate labels get distinct aliases).
                     "spice_name": str,
                     # Issue #1540: unique across every net *object* in this
                     # circuit, unlike "name" (several distinct nets can
