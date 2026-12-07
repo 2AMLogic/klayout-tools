@@ -631,8 +631,8 @@ def _mos_unit_layout(
     ``"sd_implant"`` box -- present only when this margin is positive --
     covering the unit's own ``active`` box grown by that margin on every
     side, so `produce_impl` can lay a source/drain implant mask over the
-    device body (see :func:`_device_layer_params`'s ``sd_implant_layer``/
-    ``sd_implant_present``, resolved off ``params.flavor``).
+    device body (see :func:`~klayout_tools.gen_layer_params._device_layer_params`'s
+    ``sd_implant_layer``/``sd_implant_present``, resolved off ``params.flavor``).
 
     ``mos_cap`` (issue #3283) turns the unit into a MOS capacitor: gate over
     diffusion with every source/drain segment tied into one terminal. It
@@ -1691,12 +1691,12 @@ def _res_array_layout(
     row-transition jumper is the *reverse* of the left-to-right case --
     ``direction`` lets :func:`_res_array_describe`'s port-naming swap which
     physical pad (``a_xy``/``b_xy``) reports as ``_A``/``_B`` so ``R<i>_B``
-    stays physically next to ``R<i + 1>_A`` in every row, not just even
-    ones.
+    stays physically next to ``R<i + 1>_A`` in every row, not just even ones.
 
     ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, forwarded to
     :func:`_res_unit_layout`) and ``min_spacing_um`` are ``metal_level``'s own
-    per-level geometry floors (:data:`_PDK_METAL_RES_LEVEL_MIN_UM`);
+    per-level geometry floors
+    (:data:`~klayout_tools.gen_res_metal_floors._PDK_METAL_RES_LEVEL_MIN_UM`);
     ``min_spacing_um`` (end vias and, issue #8363, landing pads) is applied as
     ``max(spacing_um, min_spacing_um)`` and reported back as ``spacing_um`` for
     :func:`_res_array_describe`'s widening note. All default ``0.0`` (no change).
@@ -3322,7 +3322,7 @@ def _produce(
     ``spec.layer_params`` so a PDK-aware generator (every phase-2 generator
     except ``resistor_strip``) can resolve its hidden layer params against
     the *resolved* PDK family rather than a fixed default -- see
-    :func:`_device_layer_params` and friends.
+    :func:`~klayout_tools.gen_layer_params._device_layer_params` and friends.
 
     The output dbu comes from ``pdk_info`` via
     :func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu` (#5721: the

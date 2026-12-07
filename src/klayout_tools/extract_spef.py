@@ -276,7 +276,8 @@ def _write_spef(
     node, or (for an unambiguously-named port net) the port's own bare name
     -- never a bare *non-port* net name (issue #961's root-cause fix and its
     own residual, both live-verified against a real OpenSTA session).** See
-    :func:`_spef_net_topology_nodes`'s and :func:`_spef_port_node_name`'s own
+    :func:`~klayout_tools.extract_spef_rc._spef_net_topology_nodes`'s and
+    :func:`~klayout_tools.extract_spef_def._spef_port_node_name`'s own
     docstrings for the exact node-planning rule and the live reproductions
     that pinned it down: a bare (single-token, no ``:``) *non-port* net name
     is never a valid two-node endpoint, but a bare *port* name is -- through
@@ -306,7 +307,8 @@ def _write_spef(
     name -- the survey's own §4.1 "Risk" paragraph), it additionally emits
     one ``*I <inst>:<pin> B`` entry per real cell-instance connection **and**
     wires each into the RC network with a zero-ohm ``*RES`` leg from the
-    net's own primary node (``net_node``, see :func:`_spef_net_topology_nodes`)
+    net's own primary node (``net_node``, see
+    :func:`~klayout_tools.extract_spef_rc._spef_net_topology_nodes`)
     -- the same node every device-terminal leg and Gamma-shunt fallback
     resistor already originates from. This does not distribute resistance
     *between* DEF-level pins (this model has no notion of which pin drives
@@ -344,7 +346,8 @@ def _write_spef(
 
     **Internal (non-port) nodes are numbered ``<net>:<N>``, scoped to their
     own ``*D_NET`` block (issue #961's root-cause fix), not named after the
-    model's own internal net names.** :func:`_spef_net_topology_nodes` plans
+    model's own internal net names.**
+    :func:`~klayout_tools.extract_spef_rc._spef_net_topology_nodes` plans
     each block's ``net_node`` (where device-terminal legs, DEF-instance-pin
     legs, and the Gamma-shunt resistor all originate) and ``hub_node`` (where
     self- and coupling-capacitance attach); each lumped net's device terminal's
@@ -362,7 +365,8 @@ def _write_spef(
 
     **Coupling ``*CAP`` entries reference the coupled net's own ``hub_node``
     (issue #961 defect 2), which is the coupled port's own bare name when it
-    qualifies for :func:`_spef_port_node_name` (issue #961's residual fix) --
+    qualifies for :func:`~klayout_tools.extract_spef_def._spef_port_node_name`
+    (issue #961's residual fix) --
     never a bare *non-port* net name.** A Gamma-shunt-fallback net's
     ``hub_node`` differs from its own ``net_node``; referencing the bare
     ``net`` name (or even the bare ``hub_net`` name) of a *non-port* net from
@@ -372,7 +376,8 @@ def _write_spef(
     lookup built from every entry's own planned topology (first occurrence
     wins for a duplicated net name, the same tolerance this function's other
     duplicate-name handling already applies, and the same reason a
-    duplicated *port* name never gets :func:`_spef_port_node_name`'s bare
+    duplicated *port* name never gets
+    :func:`~klayout_tools.extract_spef_def._spef_port_node_name`'s bare
     form) resolves each coupling partner to its real, SPEF-legal hub node
     before it is written -- live-verified this resolves correctly even when
     the coupling partner's own ``*D_NET`` block has not been written yet
@@ -387,7 +392,8 @@ def _write_spef(
     ``$``/``|``/``[``/``]`` routinely, and a real OpenSTA ``read_spef``
     aborts on the first such line unescaped. The one exception is a
     unique-named port net's own bare-name ``*RES``/``*CAP`` node (this
-    function's ``net_node``/``hub_node`` when :func:`_spef_port_node_name`
+    function's ``net_node``/``hub_node`` when
+    :func:`~klayout_tools.extract_spef_def._spef_port_node_name`
     applies), which is rendered through *that* function instead -- it
     escapes the same reserved characters *except* ``[``/``]``, see its own
     docstring for why a bus-indexed port specifically needs its brackets
