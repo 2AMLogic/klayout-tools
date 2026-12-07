@@ -2279,7 +2279,11 @@ own minimum-*spacing* rule away from every other shape already on that layer
 (including patches this same pass drew earlier), be at least the layer's own
 minimum-*width* thick along a shared boundary at least that wide, and be
 *verified* to produce one merged polygon of at least the required area. A
-violation with no passing candidate is reported in
+patch's depth is also rounded up to an even number of dbu (issue #9260), so
+its far edge keeps the parity of the edge it grows from and a stream at
+twice the source dbu — a `0.0005` um gf180mcu DEF composed at the family's
+`0.001` um — takes the patched block exactly instead of `klt gen-compose`
+refusing it. A violation with no passing candidate is reported in
 `min_area_repair.unrepaired[]` rather than repaired unsafely.
 
 **Known limits.** The pass reasons about area, width and spacing only: a

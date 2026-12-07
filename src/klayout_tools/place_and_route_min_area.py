@@ -60,7 +60,10 @@ pass all of:
   boundary with the polygon it repairs is at least that wide too, so the
   repair can never itself author a sliver;
 * the polygon it produces really is one merged polygon of at least the
-  required area (verified, not assumed).
+  required area (verified, not assumed);
+* its depth is an even number of database units, so a patch never puts the
+  merged block off the ratio-2 stream grid ``klt gen-compose`` coarsens it
+  onto only when every coordinate halves exactly (#9260).
 
 A violation with no passing candidate is reported in ``unrepaired`` rather
 than repaired unsafely -- the other half of this issue's requirement: the
@@ -176,6 +179,17 @@ def _candidate_patch(
     deep enough that ``span * depth`` covers ``shortfall_dbu2``. It lies
     strictly outside the polygon's bounding box, so the merged area is
     exactly ``polygon.area() + span * depth`` -- no overlap to discount.
+
+    ``depth`` is rounded *up* to an even number of database units, so the
+    patch's far edge keeps the parity of the bbox edge it is offset from.
+    ``klt gen-compose`` coarsens a block onto a twice-as-coarse stream dbu
+    only when every coordinate halves exactly (``gen_compose_dbu
+    .reconcile_block_dbu``, #6062), and ``ceil(shortfall / span)`` is an
+    arbitrary integer: an odd depth against an even bbox edge emitted one
+    odd coordinate that made the whole routed block uncomposable (#9260 --
+    the same failure the single-pin net markers had in #9197). Rounding up
+    never rounds down, so the patch still covers the shortfall, and the one
+    extra dbu of depth goes through :func:`_patch_is_safe` like the rest.
     """
     dx, dy = direction
     bbox = polygon.bbox()
@@ -186,6 +200,7 @@ def _candidate_patch(
         return None
 
     depth = max(min_width_dbu, int(math.ceil(shortfall_dbu2 / span)), 1)
+    depth += depth & 1
     if dx > 0:
         return kdb.Box(bbox.right, touch.bottom, bbox.right + depth, touch.top)
     if dx < 0:
