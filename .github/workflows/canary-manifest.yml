@@ -12,12 +12,14 @@ permissions:
 
 concurrency:
   group: canary-manifest-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   inventory:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      drift: ${{ steps.drift.outputs.details }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -25,6 +27,65 @@ jobs:
           # Keep this check from saving another uv cache alongside main CI.
           enable-cache: false
       - name: Canary manifest matches the forge
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-canary-manifest.sh
+        run: |
+          set -o pipefail
+          scripts/ci-canary-manifest.sh 2>&1 | tee "$RUNNER_TEMP/canary-inventory.log"
+
+      - name: Collect drift for the tracking issue
+        id: drift
+        if: failure() && github.event_name == 'schedule' && steps.check.outcome == 'failure'
+        run: |
+          {
+            echo 'details<<EOF'
+            awk '/^ingest-canary: (public canary repo |listed repo )/ {
+              if (++count > 100) { print "- See the run log for more entries."; exit }
+              sub(/^ingest-canary: /, "- "); print
+            }' "$RUNNER_TEMP/canary-inventory.log"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+  report-failure:
+    needs: inventory
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.inventory.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Create or reopen the canary inventory tracker
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRIFT: ${{ needs.inventory.outputs.drift }}
+          # Read issues directly so a retry can find a tracker before search indexes it.
+          ISSUES_QUERY: |
+            query($owner: String!, $repo: String!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) {
+                issues(first: 100, after: $endCursor, states: [OPEN, CLOSED]) {
+                  nodes { number title }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+        run: |
+          set -o pipefail
+          title="Daily canary inventory check failed"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          body="The [daily canary inventory check]($run_url) failed.
+
+          ${DRIFT:-See the run log for the failing step.}
+
+          Close this issue once the inventory check passes."
+
+          tracker=$(gh api graphql --paginate -f owner="$GITHUB_REPOSITORY_OWNER" \
+            -f repo="${GITHUB_REPOSITORY#*/}" -f query="$ISSUES_QUERY" | jq -sr --arg title "$title" \
+                '[.[].data.repository.issues.nodes[] | select(.title == $title) | .number] | min // empty')
+
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          if [[ -n "$tracker" ]]; then
+            gh api --method PATCH "$issues/$tracker" -f state=open -f body="$body" --jq .html_url
+          else
+            gh api --method POST "$issues" -f title="$title" -f body="$body" --jq .html_url
+          fi

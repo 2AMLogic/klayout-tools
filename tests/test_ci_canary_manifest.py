@@ -1,5 +1,6 @@
 """Exercise the live inventory gate from the lint and scheduled workflows."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -83,10 +84,118 @@ def test_scheduled_and_manual_inventory_share_a_read_only_job():
     assert workflow[True]["schedule"] == [{"cron": "43 5 * * *"}]
     assert "workflow_dispatch" in workflow[True]
     assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in workflow["jobs"]["inventory"]
     assert workflow["concurrency"] == {
         "group": "canary-manifest-${{ github.ref }}",
-        "cancel-in-progress": True,
+        "cancel-in-progress": False,
     }
+    assert set(_workflow("refresh-canaries.yml")[True]) == {"workflow_dispatch"}
+
+
+def test_only_a_failed_scheduled_inventory_can_write_the_tracker():
+    workflow = _workflow("canary-manifest.yml")
+    report = workflow["jobs"]["report-failure"]
+    assert report["needs"] == "inventory"
+    assert report["if"] == (
+        "${{ !cancelled() && github.event_name == 'schedule' "
+        "&& needs.inventory.result == 'failure' }}"
+    )
+    assert report["permissions"] == {"issues": "write"}
+    assert (
+        workflow["jobs"]["inventory"]["outputs"]["drift"]
+        == "${{ steps.drift.outputs.details }}"
+    )
+    assert report["steps"][0]["env"]["DRIFT"] == "${{ needs.inventory.outputs.drift }}"
+
+
+def test_failed_check_passes_only_inventory_drift_to_the_report(checkout):
+    missing = "public canary repo Org/new is not in the manifest"
+    removed = "listed repo Org/old is no longer public"
+    (checkout / "uv").write_text(
+        f"#!/bin/sh\necho 'ingest-canary: {missing}' >&2\n"
+        f"echo 'ingest-canary: {removed}' >&2\necho 'unrelated log line'\nexit 1\n"
+    )
+    steps = _workflow("canary-manifest.yml")["jobs"]["inventory"]["steps"]
+    by_id = {step["id"]: step for step in steps if "id" in step}
+    output = checkout / "output"
+    env = dict(
+        os.environ,
+        PATH=f"{checkout}{os.pathsep}{os.environ['PATH']}",
+        GITHUB_EVENT_NAME="schedule",
+        GITHUB_OUTPUT=str(output),
+        RUNNER_TEMP=str(checkout),
+    )
+    check = subprocess.run(
+        ["bash", "-ec", by_id["check"]["run"]], cwd=checkout, env=env
+    )
+    assert check.returncode == 1
+    subprocess.run(
+        ["bash", "-ec", by_id["drift"]["run"]], cwd=checkout, env=env, check=True
+    )
+    assert output.read_text().splitlines() == [
+        "details<<EOF",
+        f"- {missing}",
+        f"- {removed}",
+        "EOF",
+    ]
+
+
+@pytest.mark.parametrize("lookup", ["missing", "found", "lookup-error"])
+def test_report_creates_updates_or_reopens_the_exact_tracker(tmp_path, lookup):
+    title = "Daily canary inventory check failed"
+    issues = [{"number": 17, "title": title + " yesterday"}]
+    matching = [{"number": 42, "title": title}] if lookup == "found" else []
+    pages = [
+        {"data": {"repository": {"issues": {"nodes": nodes}}}}
+        for nodes in (issues, matching)
+    ]
+    (tmp_path / "pages").write_text("\n".join(map(json.dumps, pages)))
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/bash
+set -eu
+if [[ $1 == api && $2 == graphql ]]; then
+  [[ "$*" == *--paginate* && "$*" == *'states: [OPEN, CLOSED]'* ]]
+  cat pages
+  [[ "$LOOKUP" != lookup-error ]]
+else
+  printf '%s\\0' "$@" >> mutation
+fi
+"""
+    )
+    gh.chmod(0o755)
+    drift = "- listed repo Org/old is no longer public" if matching else ""
+    step = _workflow("canary-manifest.yml")["jobs"]["report-failure"]["steps"][0]
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        LOOKUP=lookup,
+        GITHUB_SERVER_URL="https://github.com",
+        GITHUB_REPOSITORY="Org/repo",
+        GITHUB_REPOSITORY_OWNER="Org",
+        GITHUB_RUN_ID="123",
+        GITHUB_RUN_ATTEMPT="2",
+        DRIFT=drift,
+        ISSUES_QUERY=step["env"]["ISSUES_QUERY"],
+    )
+    result = subprocess.run(["bash", "-ec", step["run"]], cwd=tmp_path, env=env)
+    mutation = tmp_path / "mutation"
+    if lookup == "lookup-error":
+        assert result.returncode != 0
+        assert not mutation.exists()
+        return
+    assert result.returncode == 0
+    args = mutation.read_text().split("\0")
+    assert args.count("api") == 1
+    if lookup == "missing":
+        assert args[:4] == ["api", "--method", "POST", "repos/Org/repo/issues"]
+        assert f"title={title}" in args
+    else:
+        assert args[:4] == ["api", "--method", "PATCH", "repos/Org/repo/issues/42"]
+        assert "state=open" in args
+    body = next(arg for arg in args if arg.startswith("body="))
+    assert "https://github.com/Org/repo/actions/runs/123/attempts/2" in body
+    assert (drift or "See the run log") in body
 
 
 def test_unavailable_diff_falls_back_to_live_check(checkout):
@@ -110,6 +219,7 @@ def _run_gate(checkout, event, base, head):
     env = dict(
         os.environ,
         GITHUB_EVENT_NAME=event,
+        RUNNER_TEMP=str(checkout),
         CALL_LOG=str(checkout / "calls"),
         PATH=f"{checkout}{os.pathsep}{os.environ['PATH']}",
     )
