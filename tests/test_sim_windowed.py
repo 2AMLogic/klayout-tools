@@ -163,6 +163,32 @@ def test_refusal_names_the_first_windowed_entry():
         expand_request(request)
 
 
+@pytest.mark.parametrize("reduce", ["min", "max", "avg", "rms", "pp"])
+def test_refusal_remedy_card_keeps_the_requested_reduction(reduce):
+    # A MAX/MIN/RMS/PP entry graded through an AVG card is a different quantity
+    # (a 0-2 V ramp peaks at 2.0 V but averages 1.0 V), so the suggested plain
+    # card must carry the entry's own reduction, never a fixed AVG.
+    request = _request(reduce=reduce)
+    request["options"] = {"save_mode": "netlist"}
+    with pytest.raises(sim.SimError) as refused:
+        expand_request(request)
+    message = str(refused.value)
+    assert f"plain .meas tran <name> {reduce.upper()} v(<node>) FROM=<from>" in message
+    for other in {"MIN", "MAX", "AVG", "RMS", "PP"} - {reduce.upper()}:
+        assert f".meas tran <name> {other} " not in message
+
+
+@pytest.mark.parametrize("body", [{"reduce": "sum"}, {"reduce": []}, {"reduce": None}])
+def test_refusal_remedy_card_uses_a_placeholder_for_an_unusable_reduction(body):
+    request = _request(**body)
+    request["options"] = {"save_mode": "netlist"}
+    with pytest.raises(sim.SimError) as refused:
+        expand_request(request)
+    message = str(refused.value)
+    assert "plain .meas tran <name> <REDUCE> v(<node>) FROM=<from>" in message
+    assert "AVG" not in message
+
+
 @pytest.mark.parametrize("options,declared", _EXPLICIT_SAVE_SETS)
 def test_cli_dry_run_exits_one_naming_the_remedies(tmp_path, capsys, options, declared):
     path = _write_options_request(tmp_path, options)

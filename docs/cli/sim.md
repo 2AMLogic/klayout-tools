@@ -6598,7 +6598,11 @@ would error on every corner. `klt sim` refuses `options.save_mode: "netlist"`
 or `options.save_vectors` beside a windowed entry at request time (exit 1,
 `--dry-run` included) and names the measurement. Keep the default `save_mode`
 (or `"all"`), or expose the expression as a named node in the netlist and
-grade that node with a plain card, which works under an explicit save set:
+grade that node with a plain card, which works under an explicit save set.
+Keep the entry's own reduction in that card (`MIN` below, for a `min`
+entry): swapping in another one, such as `AVG` for a `max` entry, grades a
+different quantity and can flip a verdict. The refusal message shows the card
+with the entry's reduction filled in:
 
 ```spice
 Bisum xisum 0 V = i(vdd1)+i(vdd2)

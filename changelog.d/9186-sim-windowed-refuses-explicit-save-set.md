@@ -10,7 +10,10 @@
   included, before any corner or batch job), naming the measurement and two
   remedies: omit the option (the default `save all` keeps the helper
   vector), or expose the expression as a named node (`B` source plus
-  `.save v(<node>)`) and grade it with a plain card. A windowed entry with
+  `.save v(<node>)`) and grade it with a plain card that keeps the entry's
+  own reduction (`MIN`, `MAX`, `AVG`, `RMS` or `PP`; the refusal message
+  fills it in, since an `AVG` card for a `max` entry grades a different
+  quantity). A windowed entry with
   the default options or `save_mode: "all"` is unchanged, plain `.meas`
   cards beside either option are not linted, and the Xyce and
   `analysis_steps[]` refusals keep their messages. See `docs/cli/sim.md`,

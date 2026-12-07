@@ -95,7 +95,19 @@ def _explicit_save_set(options: Any) -> list[str]:
     return declared
 
 
-def _explicit_save_refusal(name: Any, declared: list[str]) -> SimError:
+def _plain_reduction(body: Any) -> str:
+    """The .meas keyword for the entry's own reduction, so the remedy card
+    grades the same quantity. The save-set refusal runs before body validation,
+    so an unusable ``reduce`` falls back to a placeholder."""
+    reduction = body.get("reduce") if isinstance(body, dict) else None
+    if isinstance(reduction, str) and reduction in _REDUCTIONS:
+        return reduction.upper()
+    return "<REDUCE>"
+
+
+def _explicit_save_refusal(spec: dict[str, Any], declared: list[str]) -> SimError:
+    name = spec.get("name")
+    keyword = _plain_reduction(spec.get("windowed"))
     return SimError(
         f"measurement '{name}': windowed cannot be combined with "
         f"{' and '.join(declared)}: the expanded par('...') card reads an "
@@ -105,7 +117,8 @@ def _explicit_save_refusal(name: Any, declared: list[str]) -> SimError:
         "options.save_vectors (the default save all keeps the helper vector), "
         "or expose the expression as a named node in the netlist (a "
         "behavioral B source plus a .save v(<node>) card) and grade it with a "
-        "plain .meas tran <name> AVG v(<node>) FROM=<from> TO=<to> card"
+        f"plain .meas tran <name> {keyword} v(<node>) FROM=<from> TO=<to> card "
+        "(keep the entry's own reduction and window)"
     )
 
 
@@ -128,7 +141,7 @@ def expand_windowed(request: dict[str, Any]) -> dict[str, Any]:
         )
     explicit = _explicit_save_set(request.get("options"))
     if explicit:
-        raise _explicit_save_refusal(entries[0].get("name"), explicit)
+        raise _explicit_save_refusal(entries[0], explicit)
     measurements = []
     for spec in request["measurements"]:
         if isinstance(spec, dict) and is_windowed(spec):
