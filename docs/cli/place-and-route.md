@@ -523,6 +523,39 @@ IHP-Open-PDK v0.3.0 and `--pdk-root` pointed at it. The `request.power`
 `Metal1` followpin geometry needs no different width/via strategy on this
 platform.
 
+### Hard macro with `post_route_spef` (issue #9312)
+
+Run 2026-12-07 with OpenROAD `26Q3-1510-g6cb3f2b704` (the pinned
+`openroad/orfs` image via the wrapper recipe above) against a real sky130A
+install (`--pdk sky130A`), on a hand-mapped `top`: 120 `sky130_fd_sc_hd`
+instances (`dfrtp_1`, `buf_1`, `inv_1`, `conb_1`) around one
+`sky130_sram_1kbyte_1rw1r_32x256_8` declared in `request.macros` with its
+`lef`, `gds` and `lib` — explicit 700 × 560 µm die, `halo: 3`, 20 ns clock,
+no `request.power`, `post_route_spef: true`, `post_route_sdf: true`. A
+manual run on a shared host, not automated.
+
+**Routing result**: `status: "ok"`, `stage_reached: "route"`; floorplan
+through route about 30 s, the 17-corner sweep about 30 s, the DEF→GDS merge
+about 10 s.
+
+**The SPEF pass**: the extraction took **44 min** with the macro abstracted
+— its 161-cell hierarchy (137,724 shapes in its own cell definitions)
+contributed none of the 920 recognised devices, and the merged GDS also
+carries about 17,000 filler instances — then the OpenSTA session about 2 s.
+`spef_sta.design_nets_annotated` 157 / 157, `annotation_complete: true`; the
+SPEF has 155 `*D_NET` blocks and 89 `*I u_sram:<pin>` `*CONN` entries, and
+the SDF 250 `INTERCONNECT` entries, 89 of them to `u_sram.<pin>`. No flat
+baseline was run for this design; the 44 minutes is why the pass's runtime
+is tracked separately in #9324. The `post-route-sta-live` lane runs a small
+version of the same shape (one macro, one inverter, two top-level ports;
+`tests/test_place_and_route_spef_macro_extraction.py`) and asserts the SDF's
+`INTERCONNECT` endpoints: the top-level port and both macro pins appear in
+the three driver-to-load connections. The run also showed two things #9312
+does not change: the session reads no `macros[].lib`, so `u_sram` has no `CELL`
+block in the SDF (#9322), and the by-product SPICE black box binds about 15
+of the macro's pins to synthesized nets because the pass's `run_extract`
+call carries no PDK layer map (#9323).
+
 ## Stage granularity and invocation shape
 
 The contract names exactly four stages, in execution order:
@@ -1220,9 +1253,15 @@ to the request’s repository. The response’s `macros[].lef` identifies the so
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
 | `cell` | string \| omitted | Netlist module name. Omitting it uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
-| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) at whichever corner each stage runs — a macro `lib` map with no entry for that corner (and no `"default"`) is a request error naming the macro, the corner, and the keys that are available. Omitted leaves every stage script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
+| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs — a macro `lib` map with no entry for that corner (and no `"default"`) is a request error naming the macro, the corner, and the keys that are available. Omitted leaves every stage script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
+
+`post_route_spef` consumes the same `lef`: its extraction abstracts every
+declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
+hierarchy a `gds` view merged is never searched for devices and only the
+block around it is extracted flat — see "Hard macros are abstracted" under
+"Post-route SPEF STA" below.
 
 **Macro-pin routability cross-check (#464).** A macro LEF pin that `klt
 lef-abstract` emitted with no `PORT` geometry at all (a pin whose declared
@@ -2012,7 +2051,13 @@ a replacement of it:
    parasitics source. Both sessions emit the violator reports from the same
    shared helper, so `spef_sta`'s counts cover the same check families
    (data + recovery/removal + clock-gating, issue #2741) as the top-level
-   ones.
+   ones. That session also reads every `macros[].lib` resolved for the
+   run's corner, in request order, right after the standard-cell liberty
+   (issue #9322) — the same reload each stage script makes after its own
+   `read_db`, which restores no library state — so a hard macro is timed
+   there too: through `spef_sta`, and in the SDF `post_route_sdf` writes
+   from the same session. A request with no `macros`, or none declaring a
+   `lib`, gets the script it got before #9322, byte for byte.
 3. **Net-name correlation is explicitly checked, not assumed** (the survey's
    own flagged open risk: does `klt extract`'s net naming correlate with
    OpenSTA's own flat linked-design net list?) — before `read_spef` runs,
@@ -2038,6 +2083,49 @@ a replacement of it:
    (`null`, with `annotation_complete: true`, only on a full design-side
    match). A caller comparing `spef_sta`'s timing numbers against the
    top-level ones **must** check the design-side pair first.
+
+### Hard macros are abstracted (`request.macros`, issue #9312)
+
+The extraction in step 1 abstracts every `request.macros[]` entry whose pins
+`klt extract` can resolve (see "Hard-macro placement" above). A black box's
+pins come from **either** source: pin labels drawn on the macro's own cell in
+the routed GDS, or `PORT` `RECT`/`POLYGON` geometry of its LEF `MACRO` (a
+port drawn as `PATH` gives the LEF reader no box). Such a macro is handed to
+`klt extract` as `--abstract-cells <master>` with `--abstract-cell-lef
+<lef>` — the master is `macros[].cell`, the LEF is `macros[].lef`, and there
+is no request knob. The macro's interior is never
+searched for devices (a real hard macro's GDS is a hierarchy of thousands of
+leaf cells, and flat device recognition over one does not complete in any
+practical bound), and **everything else is extracted flat**, exactly as
+before: standard cells are not abstracted, so the SPEF-side ratio above still
+counts their internal nodes. The macro's pins reach the written SPEF's
+`*CONN` entries through the routed DEF's own `NETS` section
+(`def_net_connections`, issue #961) exactly as any other instance's do, and
+the top-level nets keep their `*D_NET` blocks. With no `request.macros`, the
+extraction call is unchanged. A macro with neither pin source — no readable
+LEF `PORT` box and no label on its GDS cell — gives a black box no pin to
+bind (`klt extract` refuses it, after device recognition has already run),
+so it is left flat as before rather than failing the pass. The routed GDS is
+read an extra time, by the pass itself, only to look for those labels on a
+macro whose LEF gave no box.
+
+What this does **not** change:
+
+- The macro's own routing metal stays in the layout. Abstraction keeps a
+  matched cell's routing, via and label layers (a parent's connection to a
+  black-boxed pin has to reach through them) and erases only its
+  device-recognition layers, so the pass's cost still scales with the metal
+  that remains. Abstracting the macro alone does **not** make the pass
+  quick: on `main` with this change, a 120-cell top with one 1 kB sky130
+  SRAM still spent 44 min in the extraction ("Hard macro with
+  `post_route_spef`" under "Live verification"), and in the issue's own klt
+  0.9.2 measurements the macro alone abstracted was still in
+  `device_extraction` at 4 minutes when killed, while the run that also
+  abstracted the standard cells completed in 1,431 s. The runtime question
+  is tracked in #9324.
+- The session in step 2 still reads only the standard-cell liberty, never
+  `macros[].lib`: the macro instance is untimed there, so the SDF carries no
+  timing arc through the macro itself.
 
 ### Net-name correlation: measured, and it is now complete
 
@@ -2651,6 +2739,22 @@ model.
   `SDF WARNING` and `vvp` still exits `0`
   ([`docs/design/sdf-annotate-feasibility-spike.md`](../design/sdf-annotate-feasibility-spike.md)
   §3.3).
+- **A hard macro has a `CELL` block only when its `lib` is read** (issue
+  #9322): `write_sdf` emits arcs only for instances whose liberty the
+  session loaded. The session reads every `macros[].lib` for the run's
+  corner right after the standard-cell liberty (step 2 above), so a macro
+  that declares one gets its `IOPATH`s, and one that declares none stays an
+  untimed black box that appears only as `INTERCONNECT` endpoints. Measured
+  live on 2026-12-07 (OpenROAD `26Q3-1510-g6cb3f2b704`, the pinned
+  `openroad/orfs` image): the pass's own session over a real ODB with one
+  `sky130_sram_1kbyte_1rw1r_32x256_8` and one inverter wrote no `CELL` for
+  `u_sram` without the macro's liberty (878 bytes), and a `CELL` block with
+  64 `IOPATH` arcs (`clk0 → dout0[*]`, `clk1 → dout1[*]`) with
+  `sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib` read (10,577 bytes).
+  That is the session alone, on a hand-written DEF and a fixture SPEF; the
+  full flow's extraction over the SRAM's own GDS was not run. The one-arc
+  form of the same A/B is the `live_openroad` test in
+  `tests/test_place_and_route_spef_macro_lib_live.py`.
 
 The artifact's consumer is [`klt functional-verification`](functional-verification.md)'s
 own `options.sdf` block — hand it `spef_sta.sdf_path` and the design's
@@ -2840,7 +2944,7 @@ live re-measurement above.
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
-| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). |
+| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312) — see "Hard macros are abstracted" above. |
 | `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). |
 | `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. |
 | `outputs` | object \| omitted | Additive field (issue #4231), mirroring `klt synthesize`'s `outputs.dir`. `{"dir": "<path>"}` replaces `.klt/place-and-route/` as the directory every artifact (DEF/GDS/Verilog/SPEF, Tcl, ODB, metrics) is written to; relative paths resolve against the request file's directory. Multi-corner requests write `<dir>/<corner>/` and `corner_runs[].output_dir` names it. Response paths are produced from this directory, so they name the committed location and `portable_paths` rewrites them as usual. Unknown keys and a non-string/empty `dir` are rejected, as is a `dir` that already exists and is non-empty (prior evidence is retained); an existing empty directory is accepted. The output-dir lock is held on this directory. `--check --rerun` reuses the directory in place (overwriting its own artifacts), so the non-empty refusal does not apply to a re-run. Not supported with `--backend batch` (rejected with an error). Omitting `outputs` leaves behaviour and JSON unchanged. |

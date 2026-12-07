@@ -326,11 +326,17 @@ def _coordinate_um(nm: int) -> float:
     return um
 
 
+def case_orientations(case: Case) -> dict[str, str]:
+    """The orientation each footprint is placed at: its first declared choice."""
+    return {i: fp.orientations[0] for i, fp in case.footprints.items()}
+
+
 def explicit(case: Case, rows: list[Placement]) -> dict:
     # Compose applies the orientation before aligning the actual local bbox.
     # Its four legal transforms all preserve an axis-aligned rectangle's spans.
+    chosen = case_orientations(case)
     return {
-        "orientations": {p.id: case.footprints[p.id].orientations[0] for p in rows},
+        "orientations": {p.id: chosen[p.id] for p in rows},
         "placement": {
             "strategy": "explicit",
             "order": [p.id for p in rows],
@@ -420,13 +426,7 @@ def main() -> None:
             nets = load_nets(args.pins)
             if any(i not in case.footprints for net in nets for i, _, _ in net):
                 raise ValueError("pin CSV references an unknown footprint")
-            scorer = partial(
-                hpwl_nm,
-                nets,
-                orientations={
-                    i: fp.orientations[0] for i, fp in case.footprints.items()
-                },
-            )
+            scorer = partial(hpwl_nm, nets, orientations=case_orientations(case))
         result = search(
             case,
             initial=initial,

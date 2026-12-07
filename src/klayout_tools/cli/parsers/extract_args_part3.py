@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 
 from ... import _batch_tree, extract_batch
+from ...extract_label_scope import LABEL_SCOPES
 from .._extract_passthrough_args import add_shared_arg
 
 
@@ -43,8 +44,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "name an internal node voltage or a device current that today only "
             "parses. Model names, parameters, subcircuit names and comments are "
             "never touched; a rename landing on an existing name takes a "
-            "_dup<n> suffix. Each nets[]/devices[] entry gains spice_name and "
-            "the additive safe_spice_names block lists every rename; the "
+            "_dup<n> suffix. Each nets[]/devices[] entry gains spice_name "
+            "(parasitics.nets[] carries it with or without the flag) and the "
+            "additive safe_spice_names block lists every rename; the "
             "$N-numbering caveat applies to the renamed nets too (pin a probe "
             "with nets[].structural_id). Cannot be combined with --no-netlist "
             "or --subcircuit/--subcircuit-output. Off by default -- "
@@ -128,6 +130,26 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "existed. The mapping is echoed in the JSON response's "
             "`label_layers` field. See docs/cli/extract.md's 'Overriding a "
             "deck's label layers' section."
+        ),
+    )
+    extract_parser.add_argument(
+        "--label-scope",
+        dest="label_scope",
+        choices=list(LABEL_SCOPES),
+        default=None,
+        help=(
+            "name nets from the pin labels drawn directly in the top cell "
+            "only (issue #9298): text inside instanced sub-cells is ignored "
+            "instead of landing on whatever parent net touches it and joining "
+            "its string onto that net's name (A|Y between two labelled child "
+            "pins, a promoted A|Y pin, split-label findings for A and Y). "
+            "Extraction stays flat -- conductors, vias and devices are still "
+            "read recursively and the layout is inlined -- and a warning "
+            "says so; compare the result against a flat reference or klt lvs "
+            "options.flatten_reference. Echoed as the response's label_scope "
+            "field and replayed by --check --rerun. Omitted by default: "
+            "labels are read recursively, byte-identical to before this flag "
+            "existed. See docs/cli/extract.md, 'Top-cell label scope'."
         ),
     )
     add_shared_arg(
