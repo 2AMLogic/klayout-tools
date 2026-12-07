@@ -297,29 +297,34 @@ def test_with_deck_net_names_resolves_hub_and_leaves_legs_alone():
 
 
 def test_renamed_puts_every_token_through_the_final_safe_name_map():
-    """``--safe-spice-names`` mints a spelling for an escaped port on the spot,
-    so the writer's tokens are renamed with the map the pass *ended* with --
-    ``SafeSpiceRenames.nets`` -- and not the one it started from (issue #9314).
-    Both the extracted-net and the minted-node spellings follow it; a token the
-    map does not know is the deck's own spelling."""
+    """``--safe-spice-names`` mints a spelling on the spot for an unsafe token
+    nothing before it knew, so the writer's tokens are renamed with the map the
+    pass *ended* with -- ``SafeSpiceRenames.nets`` -- and not the one it started
+    from (issue #9314). Both the extracted-net and the minted-node spellings
+    follow it; a token the map does not know is the deck's own spelling.
+
+    A token the writer escapes at its head is *not* such a token: it resolves
+    through the map the pass started from, to the spelling that map already
+    gave its report name (issue #9333), so only ``\\!EN$1`` -- a spelling the
+    started map holds nowhere -- waits on the final map here."""
     spellings = DeckNetSpellings(
         extracted={1: "\\!EN", 3: "\\!EN$1", 5: "plain"},
         minted={"!EN__par": "\\!EN__par", "q__par": "q__par"},
         repeated=frozenset({1, 3}),
     )
     started_from = {"!EN": "_EN", "!EN__par": "_EN__par"}
-    ended_with = {**started_from, "\\!EN": "__EN", "\\!EN$1": "__EN_1"}
+    ended_with = {**started_from, "\\!EN$1": "__EN_1"}
 
-    # What the pass started from does not know the escaped tokens...
-    assert spellings.renamed(started_from).extracted == {
-        1: "\\!EN",
-        3: "\\!EN$1",
-        5: "plain",
-    }
-    # ...what it ended with does, for the nets and for the minted nodes.
+    # What the pass started from reads the escaped tokens it holds a report
+    # spelling for (`\!EN` is `!EN`)...
+    began = spellings.renamed(started_from)
+    assert began.extracted == {1: "_EN", 3: "\\!EN$1", 5: "plain"}
+    assert began.minted == {"!EN__par": "_EN__par", "q__par": "q__par"}
+    # ...but not a token it holds none for: that waits on what the pass
+    # ended with, for the nets and for the minted nodes.
     final = spellings.renamed(ended_with)
-    assert final.extracted == {1: "__EN", 3: "__EN_1", 5: "plain"}
-    assert final.minted == {"!EN__par": "\\!EN__par", "q__par": "q__par"}
+    assert final.extracted == {1: "_EN", 3: "__EN_1", 5: "plain"}
+    assert final.minted == {"!EN__par": "_EN__par", "q__par": "q__par"}
     assert final.repeated == spellings.repeated
     assert spellings.renamed(None) is spellings
 
@@ -389,14 +394,14 @@ def test_repeated_label_ladder_hub_is_the_ladder_middle_node(tmp_path):
 def test_repeated_escaped_label_pairs_with_the_written_cards_by_net_id(
     tmp_path, label, safe_spice_names
 ):
-    """Issue #9314 review: a repeated label the writer escapes is, under
-    ``--safe-spice-names``, renamed on the spot where it heads the deck's
-    ``.SUBCKT`` (``\\!EN`` -> ``__EN``, ``\\!EN$1`` -> ``__EN_1``) -- a spelling
-    the rename map the pass started from never held. ``spice_name`` and
-    ``hub_net`` must be the nodes the deck's own cards carry, not that map's
-    guess, and each island's must pair with *its* capacitor. The second
-    island's li1 is widened, so the two islands' capacitances differ and a
-    swapped pairing cannot pass."""
+    """Issue #9314 review: a repeated label the writer escapes (``\\!EN``,
+    ``\\!EN$1``) is, under ``--safe-spice-names``, read through the rename map
+    to the spelling the report already announced (``_EN``, ``_EN_1``; issue
+    #9333) -- not renamed on the spot to a second one (``__EN``, ``__EN_1``)
+    where it heads the deck's ``.SUBCKT``. ``spice_name`` and ``hub_net`` must
+    be the nodes the deck's own cards carry, and each island's must pair with
+    *its* capacitor. The second island's li1 is widened, so the two islands'
+    capacitances differ and a swapped pairing cannot pass."""
     layout = _relabelled(
         _make_two_disjoint_nmos_shared_label_layout(
             second_source_li1_extension_dbu=300

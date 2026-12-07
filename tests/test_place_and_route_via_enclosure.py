@@ -7,6 +7,7 @@ import pytest
 
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
+from klayout_tools.place_and_route_via_enclosure import repair_m1_v1_enclosures
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 
 
@@ -123,6 +124,52 @@ def test_repair_does_not_depend_on_placement_order(lower_first):
         top.shapes(metal).insert(box)
     assert _repair(layout, top) == (2, 0)
     assert _repair(layout, top) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["M1 neighbor", "V0", "V1", "resistor", "capacitor", "label"],
+)
+def test_only_a_spacing_refusal_blocks_a_landing(mode):
+    """The third return value names the paired case of issue #9335: a landing
+    an admissible addition was refused for by the local M1 spacing. A landing
+    that is repaired, one refused by a protected site or a second conductor,
+    and a bare pad are all left out, so no wire tip is ever retracted on
+    their behalf."""
+    layout, top, _, trans = _layout()
+    local = [kdb.Box(19, 7, 20, 11), kdb.Box(7, -2, 11, -1), kdb.Box(7, 19, 11, 20)]
+    if mode == "label":
+        for box in local:
+            anchor = trans * box.center()
+            top.shapes(layout.layer(19, 251)).insert(
+                kdb.Text("other", anchor.x, anchor.y)
+            )
+    else:
+        layer = {
+            "M1 neighbor": 19,
+            "V0": 18,
+            "V1": 21,
+            "resistor": 112,
+            "capacitor": 113,
+        }[mode]
+        for box in local:
+            top.shapes(layout.layer(layer, 0)).insert(box.transformed(trans))
+    assert repair_m1_v1_enclosures(kdb, layout, top, {"M1": (19, 0)}) == (0, 2, [])
+
+
+def test_landing_refused_by_a_tip_marker_in_its_window_blocks():
+    layout, top, _, _ = _layout()
+    metal = layout.layer(19, 0)
+    # An M1.S.2 pair of its own 20 nm from a 22 nm landing face: inside the
+    # enclosure check's window, clear of every candidate box.
+    top.shapes(metal).insert(kdb.Box(130, 240, 148, 258))
+    top.shapes(metal).insert(kdb.Box(168, 230, 300, 290))
+    repaired, remaining, blocked = repair_m1_v1_enclosures(
+        kdb, layout, top, {"M1": (19, 0)}
+    )
+    assert (repaired, remaining) == (0, 2)
+    # The routed landing only: its bare sibling is refused for carrying no route.
+    assert blocked == [(kdb.Box(100, 200, 118, 218), kdb.Box(100, 200, 118, 218))]
 
 
 @pytest.mark.skipif(
