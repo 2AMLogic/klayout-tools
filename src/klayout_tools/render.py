@@ -18,7 +18,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
-from .render_fit import geometry_dbox
+from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
 
 if TYPE_CHECKING:
     import klayout.lay as lay
@@ -37,14 +37,10 @@ _OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
 
-#: ``fit`` modes (issue #8729): ``layout`` is KLayout's own ``zoom_fit()``
-#: (today's default, unchanged), whose extent includes every text anchor;
-#: ``geometry`` fits the viewport to the bounding box of the non-text
-#: shapes only, so a label anchored far from the drawn geometry cannot
-#: shrink the layout in the frame.
-FIT_LAYOUT = "layout"
-FIT_GEOMETRY = "geometry"
-FIT_MODES = (FIT_LAYOUT, FIT_GEOMETRY)
+#: Supersampling factors ``oversampling`` accepts (issue #9382), passed to
+#: ``LayoutView.save_image_with_options``. Its docstring lists 1-3, but 4
+#: renders a distinct image on the pinned klayout, so it stays in range.
+OVERSAMPLING_VALUES = (1, 2, 3, 4)
 
 #: Hex ``#rrggbb`` (or ``#rgb``) color accepted by ``--background``.
 _BACKGROUND_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -74,6 +70,8 @@ def render_report(
     bbox: tuple[float, float, float, float] | None = None,
     labels: bool = True,
     fit: str = FIT_LAYOUT,
+    oversampling: int = 1,
+    margin_um: float = 0.0,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -120,6 +118,20 @@ def render_report(
             image aspect ratio exactly as ``bbox`` is. A layout with no
             non-text shapes falls back to ``zoom_fit()``. Ignored when
             ``bbox`` is given -- an explicit crop always wins.
+        oversampling: supersampling factor for every output pixel, one of
+            1-4 (issue #9382). ``1`` (the default, unchanged) is KLayout's
+            plain ``save_image`` output, byte for byte; higher values make
+            it average more samples per pixel, so sub-micron routes stay
+            legible on a full-die render, at a run-time cost. The image
+            stays ``width x height``.
+        margin_um: micrometres of empty frame added on all four sides of the
+            viewport (issue #9382). ``0.0`` (the default, unchanged) keeps
+            every fit path exactly as before this option existed. A positive
+            value is added to the *unpadded* box of the chosen path -- the
+            ``bbox`` request, the ``"geometry"`` box, or for ``"layout"`` the
+            rendered cell's own bounding box (the ``top`` cell when given) --
+            before the image's aspect padding, so the frame grows on the
+            binding axis and stays centred. Must not be negative.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -147,6 +159,8 @@ def render_report(
                                "right": float, "top": float},
             "labels": bool,
             "fit": "layout" | "geometry",
+            "oversampling": int,
+            "margin_um": float,
             "layers": [
                 {
                     "layer": int,
@@ -165,8 +179,9 @@ def render_report(
     ``docs/json-contract.md``); it starts at ``1``. ``requested_layers``,
     ``requested_bbox``, and ``actual_extent`` are additive fields (issue
     #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
-    so are ``labels`` and ``fit`` (issue #8729), which echo the display
-    options the images were drawn with.
+    so are ``labels``, ``fit`` (issue #8729), ``oversampling`` and
+    ``margin_um`` (issue #9382), which echo the display options the images
+    were drawn with.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), or excluded by a caller-supplied ``layers`` set,
@@ -193,10 +208,13 @@ def render_report(
     Raises :class:`RenderError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the
     stream, ``width``/``height`` is not positive, ``layers`` is an empty
-    (but non-``None``) list, or ``bbox`` does not satisfy
-    ``right > left and top > bottom``.
+    (but non-``None``) list, ``bbox`` does not satisfy ``right > left and
+    ``top > bottom``, ``oversampling`` is not one of 1-4, or ``margin_um``
+    is negative.
     """
-    _validate_render_args(width, height, background, fit, layers, bbox)
+    _validate_render_args(
+        width, height, background, fit, layers, bbox, oversampling, margin_um
+    )
 
     try:
         report = layers_report(path, top=top)
@@ -225,10 +243,10 @@ def render_report(
         raise RenderError(f"could not read layout '{path}': {exc}") from exc
 
     try:
-        actual_extent = _prepare_view(view, top, width, height, bbox, fit)
+        actual_extent = _prepare_view(view, top, width, height, bbox, fit, margin_um)
         nodes = _index_layer_nodes(view, selected_pairs)
         overview_path = _render_overview(
-            view, nodes, resolved_output_dir, width, height
+            view, nodes, resolved_output_dir, width, height, oversampling
         )
         rendered = _render_per_layer(
             view,
@@ -238,6 +256,7 @@ def render_report(
             resolved_output_dir,
             width,
             height,
+            oversampling,
         )
     finally:
         view.destroy()
@@ -270,6 +289,8 @@ def render_report(
         "actual_extent": actual_extent,
         "labels": labels,
         "fit": fit,
+        "oversampling": oversampling,
+        "margin_um": margin_um,
         "layers": rendered,
     }
 
@@ -281,6 +302,8 @@ def _validate_render_args(
     fit: str,
     layers: list[tuple[int, int]] | None,
     bbox: tuple[float, float, float, float] | None,
+    oversampling: int = 1,
+    margin_um: float = 0.0,
 ) -> None:
     if width <= 0 or height <= 0:
         raise RenderError(f"invalid image size: {width}x{height}")
@@ -301,6 +324,13 @@ def _validate_render_args(
                 "invalid --bbox: right/top must exceed left/bottom, got "
                 f"({bbox_left}, {bbox_bottom}, {bbox_right}, {bbox_top})"
             )
+    if oversampling not in OVERSAMPLING_VALUES:
+        raise RenderError(
+            f"invalid --oversampling {oversampling!r} (expected one of: "
+            f"{', '.join(str(value) for value in OVERSAMPLING_VALUES)})"
+        )
+    if not margin_um >= 0:
+        raise RenderError(f"invalid --margin-um: must be >= 0, got {margin_um!r}")
 
 
 def _prepare_view(
@@ -310,6 +340,7 @@ def _prepare_view(
     height: int,
     bbox: tuple[float, float, float, float] | None,
     fit: str,
+    margin_um: float = 0.0,
 ) -> dict[str, float]:
     """Select the hierarchy and return the extent KLayout actually displays."""
     if top is not None:
@@ -327,7 +358,7 @@ def _prepare_view(
     view.add_missing_layers()
     view.max_hier()
     view.resize(width, height)
-    _set_viewport(view, bbox, fit)
+    set_viewport(view, bbox, fit, margin_um)
 
     actual_box = view.box()
     return {
@@ -355,19 +386,29 @@ def _index_layer_nodes(
 
 
 def _save_image(
-    view: lay.LayoutView, path: str, width: int, height: int, subject: str
+    view: lay.LayoutView,
+    path: str,
+    width: int,
+    height: int,
+    subject: str,
+    oversampling: int,
 ) -> None:
     try:
-        view.save_image(path, width, height)
+        view.save_image_with_options(path, width, height, 0, oversampling, 0.0)
     except Exception as exc:
         raise RenderError(f"could not render {subject}: {exc}") from exc
 
 
 def _render_overview(
-    view: lay.LayoutView, nodes: _LayerNodes, output_dir: str, width: int, height: int
+    view: lay.LayoutView,
+    nodes: _LayerNodes,
+    output_dir: str,
+    width: int,
+    height: int,
+    oversampling: int,
 ) -> str:
     path = os.path.join(output_dir, OVERVIEW_FILENAME)
-    _save_image(view, path, width, height, "overview")
+    _save_image(view, path, width, height, "overview", oversampling)
     # Start each per-layer capture with only its own display nodes visible.
     for matches in nodes.values():
         for node in matches:
@@ -383,6 +424,7 @@ def _render_per_layer(
     output_dir: str,
     width: int,
     height: int,
+    oversampling: int,
 ) -> list[dict[str, Any]]:
     rendered = []
     for entry in entries:
@@ -396,35 +438,13 @@ def _render_per_layer(
 
         layer, datatype = pair
         path = os.path.join(output_dir, _layer_image_filename(layer, datatype))
-        _save_image(view, path, width, height, f"layer {layer}/{datatype}")
+        _save_image(
+            view, path, width, height, f"layer {layer}/{datatype}", oversampling
+        )
         for node in matches:
             node.visible = False
         rendered.append({**entry, "path": path, "rendered": True})
     return rendered
-
-
-def _set_viewport(
-    view: Any, bbox: tuple[float, float, float, float] | None, fit: str
-) -> None:
-    """Zoom ``view`` to an explicit ``bbox``, else to the ``fit`` mode's
-    extent (issue #8729), else to KLayout's whole-layout fit."""
-    import klayout.db as kdb
-
-    if bbox is not None:
-        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
-        # `zoom_box()` already expands the requested box to the canvas's
-        # pixel aspect ratio (padding the shorter axis, centered on the
-        # request) rather than stretching the image to fit -- verified
-        # against the installed klayout package, 2026-08-11 -- so no
-        # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
-        # existing whole-layout behaviour.
-        view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
-    else:
-        geometry = geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
-        if geometry is not None:
-            view.zoom_box(geometry)
-        else:
-            view.zoom_fit()
 
 
 def _clear_owned_files(output_dir: str) -> None:
