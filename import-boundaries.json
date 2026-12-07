@@ -1390,6 +1390,7 @@
         "klayout_tools.sim_search_analysis",
         "klayout_tools.sim_search_param",
         "klayout_tools.sim_set",
+        "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
         "klayout_tools.sim_settled",
         "klayout_tools.sim_slug",

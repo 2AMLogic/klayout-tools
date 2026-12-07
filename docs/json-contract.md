@@ -3311,6 +3311,18 @@ so the "a report was emitted" rule below holds. See
 [`docs/cli/sim.md`](cli/sim.md) "Submitting a set of requests" and
 `docs/schemas/sim-set-report.schema.json`.
 
+Entries carry additive fields that appear only when they apply, never a
+renamed or retyped one: `interrupted: true` (the client stopped the member),
+`shards[]` (per-shard summary), `expected_report` (a `not_launched` member
+holding a job) and, with `klt sim --batch-set --retry-interrupted`
+([#9310](https://github.com/2AMLogic/klayout-tools/issues/9310)), the integer
+`interrupted_retries` -- how many Spot-interruption resumes the set spent on
+that member, present only when at least one was used (a recovered member reads
+`status: "pass"` with `interrupted_retries: 1`; a member still interrupted
+after the budget reads `status: "error"`, `exit_code: 4` and the budget's
+count). Without the flag (or with `N = 0`) no entry carries `interrupted_retries`
+and the payload is unchanged.
+
 `klt sim-merge` (issue #3045) emits a single `klt sim` report over the union of
 several per-request reports, plus an additive `merge` block; it defines the
 refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout carries a
