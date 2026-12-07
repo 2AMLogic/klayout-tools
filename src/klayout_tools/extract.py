@@ -144,7 +144,7 @@ from typing import TYPE_CHECKING, Any
 # Imported as modules, never by name: extract_runset (issue #5481) defers
 # its imports of this module's own helpers to call time.
 from . import extract_dead_metal as _dead_metal
-from . import extract_rerun_replay, extract_runset
+from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_split_terminal as _split_terminal
 from ._annotation import is_reserved_annotation_layer
 from ._jsonnum import is_int
@@ -716,6 +716,7 @@ def run_extract(
     apply_resistor_fixed_offset: bool = True,
     deck_options: Mapping[str, str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
+    label_scope: str | None = None,
     device_models: Mapping[str, str] | None = None,
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_cell_lef_paths: tuple[str, ...] = (),
@@ -862,6 +863,19 @@ def run_extract(
     response's own ``label_layers`` field, so a committed report records
     which purposes a run actually read -- and ``--check --rerun`` replays
     them instead of drifting on every net name at once.
+
+    ``label_scope`` (``klt extract --label-scope top``, issue #9298) narrows
+    the text that may name a net to the labels drawn *directly* in the
+    resolved top cell. Extraction is flat, so by default a label inside an
+    instanced sub-cell joins its string onto whatever parent net touches it
+    (``A|Y`` between two labelled child pins, a promoted ``A|Y`` pin,
+    split-label findings); ``top_cell_pins_only`` can only demote the result.
+    Conductors, vias and devices stay recursive and the layout is still
+    inlined -- a ``warnings`` entry says so, and the applied scope is echoed
+    as the response's ``label_scope`` field (absent when unset), which
+    ``--check --rerun`` replays. ``None`` (the default) is the recursive
+    policy, byte-identical to before the parameter existed; any other value,
+    the ``klayout-runset`` engine or a FinFET deck raise :class:`ExtractError`.
 
     ``top_cell_pins_only`` (the ``--top-cell-pins`` flag) controls how
     labelled nets become top-level pins (issue #291). Extraction is flat, so
@@ -2094,6 +2108,7 @@ def run_extract(
     # decision there (`tests/test_extract_runset_check.py` checks the
     # table in both directions). `--backend batch` never reaches here, and
     # `--check`/`--rerun` run no engine at all.
+    extract_label_scope.validate_label_scope(label_scope, error_cls=ExtractError)
     extract_runset.validate_engine(engine)
     extract_runset.require_deck_file(engine, deck_file)
     extract_runset.require_runset_engine_for_deck_vars(engine, deck_vars)
@@ -2248,6 +2263,7 @@ def run_extract(
         apply_resistor_fixed_offset=apply_resistor_fixed_offset,
         deck_options=deck_options,
         label_layers=label_layers,
+        label_scope=label_scope,
         abstract_cell_patterns=abstract_cell_patterns,
         abstract_cell_lef_paths=abstract_cell_lef_paths,
         mom_net=mom_net,
@@ -2541,6 +2557,7 @@ def run_extract(
     )
 
     result.update(device_census)
+    result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
     return result
 
 
@@ -2939,8 +2956,8 @@ def rerun_extract_report(
     Re-runs :func:`run_extract` against the ``file``/``deck``/``top`` the
     committed report itself names, plus ``provenance.deck.options`` (issue
     #595's ``--deck-option`` selections) when present, ``label_layers``
-    (issue #2656's ``--label-layer`` override) when present, and the
-    declared-pin sets (issue #2854) -- ``rename_declared_pins`` replayed
+    (issue #2656's ``--label-layer`` override), ``label_scope`` (issue #9298)
+    and the declared-pin sets (issue #2854) -- ``rename_declared_pins`` replayed
     together with the ``--pins``/``--def-pins`` sets the ``pin_renames``
     block's own ``declared_pins``/``def_pins`` echoes record (each ``null``
     for "flag not given" versus a list, ``[]`` included, for "flag given";
@@ -3103,6 +3120,7 @@ def rerun_extract_report(
             # drifts on its own omission. Absent/non-`true` runs unflagged.
             omit_dead_metal=bool(committed.get("dead_metal_omitted")),
             safe_spice_names=extract_rerun_replay._replay_safe_spice_names(committed),
+            label_scope=committed.get("label_scope"),  # issue #9298
         )
     finally:
         if scratch_dir is not None:
@@ -3122,6 +3140,7 @@ def extract_netlist_from_layout(
     apply_resistor_fixed_offset: bool = True,
     deck_options: Mapping[str, str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
+    label_scope: str | None = None,
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_cell_lef_paths: tuple[str, ...] = (),
     abstract_cell_pins: DeclaredPins | None = None,
@@ -3249,6 +3268,11 @@ def extract_netlist_from_layout(
     label role, the GDS purpose this deck reads net/pin name text from, for
     this call only. ``None``/empty resolves the deck unchanged.
 
+    ``label_scope`` (issue #9298): ``"top"`` names nets from the labels drawn
+    directly in the resolved top cell only; ``None`` is the recursive policy.
+    An invalid value is an :class:`ExtractError`, and a FinFET deck refuses
+    the setting by name (``refuse_options``).
+
     ``def_net_names`` (issue #951): forwarded to ``_extract_netlist`` --
     ``True`` names routed nets from the DEF net name KLayout's LEF/DEF reader
     left on their geometry as GDS shape property
@@ -3350,6 +3374,7 @@ def extract_netlist_from_layout(
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
     """
     # The preflight checks are shared with the engine-free PEX dry run.
+    extract_label_scope.validate_label_scope(label_scope, error_cls=ExtractError)
     deck, layout, top_cell = preflight_layout(
         path,
         deck_name,
@@ -3374,10 +3399,11 @@ def extract_netlist_from_layout(
             "--hierarchical-cells": bool(hierarchical_cells),
             "--substrate-spreading": substrate_spreading_net is not None,
             "--pdk": pdk_info is not None,
+            "--label-scope": label_scope is not None,
         },
     )
 
-    capture_layout_coverage(layout_coverage, layout, top_cell, deck)
+    capture_layout_coverage(layout_coverage, layout, top_cell, deck, label_scope)
     _validate_probes(deck, probes)
 
     # `--hierarchical-cells` (issue #2722): selection validated against the
@@ -3524,6 +3550,7 @@ def extract_netlist_from_layout(
         top_cell_pins_only=top_cell_pins_only,
         declared_pins=declared_pins,
         apply_resistor_fixed_offset=apply_resistor_fixed_offset,
+        label_scope=label_scope,
         abstract_cell_patterns=abstract_cell_patterns,
         abstract_instances=abstract_instances,
         lef_macros=lef_macros,
@@ -5134,6 +5161,7 @@ def _extract_netlist(
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     join_same_named_nets: bool = False,
     detect_dead_metal: bool = True,
+    label_scope: str | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5378,8 +5406,12 @@ def _extract_netlist(
     # top-level net name -- left in the flat label collection it would
     # rename (or comma-merge into) whatever net the parent's routing happens
     # to touch at that point (issue #620). No-op (same as `_texts`) when
-    # `abstract_cell_patterns` is empty, the default.
+    # `abstract_cell_patterns` is empty, the default. `label_scope="top"`
+    # (issue #9298) is narrower still -- only text drawn directly in the top
+    # cell is registered, which already excludes every abstracted cell.
     def _label_texts(layer: tuple[int, int] | None) -> kdb.Texts:
+        if label_scope == extract_label_scope.LABEL_SCOPE_TOP:
+            return extract_label_scope.top_cell_texts(layout, top_cell, layer)
         if abstract_cell_patterns:
             return _texts_excluding_abstract_cells(
                 layout, top_cell, layer, abstract_cell_patterns
@@ -6813,54 +6845,18 @@ def _extract_netlist(
         warnings = warnings + abstract_cell_warnings
 
     # Flat extraction (`begin_shapes_rec`) means `make_top_level_pins()` would
-    # promote *every* named net to a top-level pin -- including nets that are
-    # only named because a label sits inside an instanced sub-cell, which are
-    # ordinary internal nodes once instanced (issue #291). Identify those
-    # below-top labels *before* promotion: strings present in the recursive
-    # flatten of a label layer but never drawn directly in the top cell.
-    #
-    # That is a *string* difference, so it cannot see a label drawn both in
-    # the top cell (a genuine port) and inside an instanced sub-cell (an
-    # internal island): the string never enters the set and the island became
-    # a second pin of the same name (issue #8236). With the flag on,
-    # `_reconcile_below_top_pins` therefore also demotes by net *identity* --
-    # a label-named net none of whose own labels is drawn directly in the top
-    # cell, resolved by probing each top-cell label to its net.
-    label_layers = [deck.well_label, deck.poly_label, *deck.metal_labels]
-    top_label_strings = _label_layer_strings(
-        layout, top_cell, label_layers, recursive=False
-    )
-    all_label_strings = _label_layer_strings(
-        layout, top_cell, label_layers, recursive=True
-    )
-    below_top_labels = all_label_strings - top_label_strings
-
-    # Issue #1385: a layout that carries zero text on every one of `deck`'s
-    # own label layers (`well_label`/`poly_label`/`metal_labels`) anywhere in
-    # the whole cell tree cannot name a single net -- `make_top_level_pins()`
-    # below promotes only *named* nets, so this silently zeroes out the
-    # entire top-level pin interface with no error of any kind (extraction
-    # itself succeeds; DRC against the same layout is unaffected). The
-    # observed real-world trigger is a `klt place-and-route` request whose
-    # `io.layer_h`/`io.layer_v` choice lands on a GDS layer/datatype `deck`
-    # does not scan for pin-name text at all -- but this check is
-    # cause-agnostic: it fires for any layout, from any source, that reaches
-    # this point with no recognisable pin-name text.
-    if not all_label_strings:
-        scanned = ", ".join(
-            f"{layer[0]}/{layer[1]}" for layer in label_layers if layer is not None
+    # promote *every* named net to a top-level pin -- including nets only
+    # named because a label sits inside an instanced sub-cell (issue #291);
+    # with `top_cell_pins_only` the reconciliation also demotes by net
+    # identity, since a string difference cannot see a label drawn both in the
+    # top cell and inside a sub-cell (issue #8236). The inventory is
+    # label-scope aware (issue #9298); see `extract_label_scope.label_inventory`.
+    below_top_labels, all_label_strings, inventory_warnings = (
+        extract_label_scope.label_inventory(
+            layout, top_cell, deck, label_scope=label_scope
         )
-        warnings.append(
-            "found 0 pin-name label(s) on any of this deck's label layers "
-            f"({scanned}) anywhere in '{top_cell.name}' -- no net can be "
-            "named, so 0 top-level pins will be promoted below and `klt "
-            "lvs` will have no net/device anchor to seed a match against a "
-            "reference netlist. Compare the layers `klt layers` reports for "
-            "this GDS against the list above; for a `klt place-and-route` "
-            "layout in particular, check that request.io.layer_h/layer_v "
-            "chose a layer this --deck actually scans for pin labels "
-            "(issue #1385)"
-        )
+    )
+    warnings.extend(inventory_warnings)
 
     netlist.make_top_level_pins()
     _promote_orphan_named_nets(netlist)

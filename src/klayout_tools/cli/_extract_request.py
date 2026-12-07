@@ -133,6 +133,7 @@ _REQUEST_FIELD_DESTS = {
             "pin_source_cells",
             "deck_options",
             "label_layers",
+            "label_scope",
             "device_models",
             "device_params",
             "probes",
@@ -293,6 +294,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
                 flag="--label-layer",
                 error_cls=ExtractError,
             ),
+            "label_scope": _str("label_scope"),
             "device_models": reqdoc.get_str_map_as_pairs(
                 request,
                 "device_models",
