@@ -33,10 +33,18 @@ def capture_layout_coverage(
     layout: kdb.Layout,
     top: kdb.Cell,
     deck: ExtractionDeck,
+    label_scope: str | None = None,
 ) -> None:
+    """Fill ``target`` -- ``klt lvs``'s ``ignored_layers``/``warnings``/
+    ``substrate_net`` coverage block -- for the stream under ``top``; a no-op
+    for ``None``. ``warnings`` carries the "top cell has no label text"
+    notice and, under ``label_scope="top"`` (issue #9298), the disclosure
+    that extraction is flat and named nets from top-cell labels alone."""
     if target is None:
         return
     import klayout.db as kdb
+
+    from .extract_label_scope import LABEL_SCOPE_TOP, flat_extraction_notice
 
     label_layers = {deck.well_label, deck.poly_label, *deck.metal_labels}
     text_layers = set()
@@ -52,6 +60,10 @@ def capture_layout_coverage(
         warnings.append(
             f"Top cell '{top.name}' has no text on the deck's pin label layers. "
             f"Text is drawn on {pairs}. Check layout.label_layers."
+        )
+    if label_scope == LABEL_SCOPE_TOP:
+        warnings.append(
+            flat_extraction_notice(layout, top, deck, flag="layout.label_scope")
         )
     target.update(
         ignored_layers=layers_in_set(layout, deck.connectivity_layers, invert=True),

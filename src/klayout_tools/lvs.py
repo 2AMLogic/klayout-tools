@@ -2439,7 +2439,6 @@ def _resolve_layout(
     from .lvs_layout_form import _parse_layout_form, _prepared_layout_netlist
 
     layout_form = _parse_layout_form(layout_spec)
-
     if has_file:
         layout_file = resolve_relative(layout_spec["file"], request_dir)
         if not os.path.isfile(layout_file):
@@ -2512,6 +2511,7 @@ def _resolve_layout(
                 deck_name,
                 layout_coverage=coverage,
                 join_same_named_nets=join_same_named_nets,
+                label_scope=pin_options.label_scope,  # issue #9298
                 top=layout_spec.get("top"),
                 top_cell_pins_only=pin_options.top_cell_pins_only,
                 declared_pins=pin_options.declared_pins,
