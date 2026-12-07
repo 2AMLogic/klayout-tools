@@ -24,8 +24,8 @@
 set -o pipefail
 
 # Determine main repo root via git-common-dir (works from worktrees)
-MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)" || \
-MAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd 2>/dev/null || echo ".")"
+MAIN_ROOT="$(CDPATH='' cd -- "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)" || \
+MAIN_ROOT="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd 2>/dev/null || echo ".")"
 
 HOOK_ERROR_LOG="${MAIN_ROOT}/.loom/logs/hook-errors.log"
 

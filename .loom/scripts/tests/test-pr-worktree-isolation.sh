@@ -828,6 +828,58 @@ else
     fail "builder-held branch: expected rc=1 and no new hook record (rc=$RC8K, records=$(hook_count)): $PR_OUT8K"
 fi
 
+# 8l: the consumer-owned .loom-project/hooks/ location (#16396) runs on its
+#     own, with no legacy .loom/hooks/ copy present. This is the layout a
+#     linked install requires: .loom/hooks/ becomes a read-only symlink that
+#     cannot hold the repo's hook. The project-tier hook tags its record.
+mkdir -p .loom-project/hooks
+cat > .loom-project/hooks/post-worktree.sh <<'HOOKEOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s|%s|%s|PROJECT\n' "$(pwd)" "$1" "$2" "$3" "$(git rev-parse HEAD)" >> "${LOOM_TEST_HOOK_LOG:?}"
+exit 0
+HOOKEOF
+chmod +x .loom-project/hooks/post-worktree.sh
+mv .loom/hooks/post-worktree.sh .loom/hooks/post-worktree.sh.hidden
+git checkout -q -b fix/hook-project
+git commit --allow-empty -q -m "pr 976 change"
+git checkout -q main
+BEFORE8L="$(hook_count)"
+set +e
+PR_OUT8L=$(PATH="$MOCKBIN5:$PATH" LOOM_DEFAULT_BRANCH=main LOOM_TEST_HOOK_LOG="$HOOK_LOG" \
+    LOOM_TEST_HEAD_BRANCH=fix/hook-project LOOM_TEST_CHECKOUT_MODE=real "$PR_WORKTREE_SH" 976 2>"$TMP/err-8l")
+RC8L=$?
+set -e
+WT976="$(cd .loom/worktrees/pr-976 && pwd)"
+if [[ "$RC8L" -eq 0 ]] && [[ "$(hook_count)" -eq $((BEFORE8L + 1)) ]] \
+    && tail -n1 "$HOOK_LOG" | grep -qF "${WT976}|${WT976}|fix/hook-project|976|" \
+    && tail -n1 "$HOOK_LOG" | grep -q '|PROJECT$'; then
+    pass "project-tier hook alone: runs once from .loom-project/hooks/"
+else
+    fail "project-tier hook alone: expected one PROJECT record from $WT976 (rc=$RC8L, records=$(hook_count)): $(tail -1 "$HOOK_LOG") / $PR_OUT8L / $(cat "$TMP/err-8l")"
+fi
+
+# 8m: both locations present -> the .loom-project/ copy wins, the legacy copy
+#     never runs, and the shadowed copy is named on stderr.
+mv .loom/hooks/post-worktree.sh.hidden .loom/hooks/post-worktree.sh
+git checkout -q -b fix/hook-both
+git commit --allow-empty -q -m "pr 975 change"
+git checkout -q main
+BEFORE8M="$(hook_count)"
+set +e
+PR_OUT8M=$(PATH="$MOCKBIN5:$PATH" LOOM_DEFAULT_BRANCH=main LOOM_TEST_HOOK_LOG="$HOOK_LOG" \
+    LOOM_TEST_HEAD_BRANCH=fix/hook-both LOOM_TEST_CHECKOUT_MODE=real "$PR_WORKTREE_SH" 975 2>"$TMP/err-8m")
+RC8M=$?
+set -e
+if [[ "$RC8M" -eq 0 ]] && [[ "$(hook_count)" -eq $((BEFORE8M + 1)) ]] \
+    && tail -n1 "$HOOK_LOG" | grep -q '|PROJECT$' \
+    && grep -q "Both .loom-project/hooks/post-worktree.sh and .loom/hooks/post-worktree.sh exist" "$TMP/err-8m"; then
+    pass "both present: the .loom-project/ copy wins and the legacy copy is named"
+else
+    fail "both present: expected one PROJECT record and the shadow warning (rc=$RC8M, records=$(hook_count)): $(tail -1 "$HOOK_LOG") / $PR_OUT8M / $(cat "$TMP/err-8m")"
+fi
+# Back to the legacy-only layout the later tests were written against.
+rm -rf .loom-project
+
 # --- Test 9: builder_holder compares physical paths (#15121) ---
 echo ""
 echo "Test 9: pr-worktree.sh re-enters its own attached pr-<N> through a symlinked repo path (#15121)"
@@ -1090,7 +1142,12 @@ SELECT="$TMP/selection"
 mkdir -p "$SELECT/bin"
 cat > "$SELECT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in
+if [[ "$1 $2" = "repo view" ]]; then
+    [[ "$3" = "$(git remote get-url origin)" && "$FIXTURE_JSON" != unreadable-origin ]] || exit 1
+    echo "fixture.test/fixture/loom"
+    exit 0
+fi
+case "${*//fixture.test\//}" in
     "pr view 71 --repo fixture/loom --json isCrossRepository,headRefName,headRepository")
         [[ "$FIXTURE_JSON" != unreadable ]] || exit 1
         printf '%s\n' "$FIXTURE_JSON"
@@ -1209,6 +1266,7 @@ for role in judge doctor; do
 done
 run_selection judge existing-managed "$same" present ready 'entered issue-71'
 run_selection judge missing-managed "$same" absent ready $'PR helper\nentered pr-71'
+run_selection doctor missing-origin-metadata unreadable-origin present ready ''
 run_selection doctor managed "$same" absent ready $'issue helper\ncheckout issue-71\nentered issue-71'
 run_selection judge detached "$ad_hoc" absent detached $'PR helper\nentered pr-71'
 run_selection doctor detached "$ad_hoc" absent detached 'PR helper'

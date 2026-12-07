@@ -456,24 +456,44 @@ launch-configuration bug.
 *Pattern provenance.* Each entry in the classifier's table records whether it
 was captured from real harness output or transcribed from provider
 documentation. The captured `provider.auth`/401 event above is real (OpenCode
-2.0.10, `run --format json`, observed 2026-09-20); **no live Z.ai coding-plan
-*exhaustion* string has been captured yet**, so those rows remain documented
-shapes and a unit test keeps that labelling honest. Fold each new capture in
-as it is observed.
+2.0.10, `run --format json`, observed 2026-09-20). So are the three Z.ai
+coding-plan refusals the fleet met on 2026-11-16 through OpenCode 1.18.31
+(#12395): provider code `1310`, *Weekly/Monthly Limit Exhausted* — the weekly
+cap; `1308`, *Usage limit reached for 5 hour* — the 5-hour window, both
+classified `exhausted`; and `1302`, *Rate limit reached for requests*,
+classified `rate-limited`. The sanitized events are committed under
+`docs/experiments/` as
+`zai-exhaustion-capture-opencode-{exhausted,rate-limited}-2026-11-16.txt`,
+and a unit test asserts each JSON line there is byte-for-byte the tested
+constant, so the two cannot drift apart. The generic exhaustion rows
+(`insufficient balance`, `quota exceeded`, …) remain documented shapes, and a
+unit test keeps that labelling honest. Fold each new capture in as it is
+observed.
 
 *Reset-aligned cooldowns (#11286).* An automatic mark (log ingest, in-run
 watch, or the egress proxy) lasts until, in order: a reset instant the
 provider printed (a JSON `reset_at`-style field, `retry-after`, or a prose
-`… will reset at <timestamp>`; a timezone-less timestamp is read as UTC, the
-late side for providers east of UTC); else, for an exhaustion, the account's
+`… will reset at <timestamp>`); else, for an exhaustion, the account's
 declared plan window — `api-keys limit <provider> <name> --exhaustion-window
 7d` for a weekly-capped Z.ai seat; else the old defaults (6 h exhausted, 60 s
 rate-limited). A parsed instant in the past or more than 8 days out is
-ignored. These shapes are generic HTTP conventions, **not** captures from a
-real exhausted Z.ai seat — the tests that exercise them are labelled
-synthetic. `--plan-token-limit <tokens>` declares the plan's allowance per
-window; it is exported (`loom.pool.plan_token_limit`) for the dashboard's
-utilization figure and is not enforced.
+ignored. A timezone-less timestamp is read as UTC — the late side for
+providers east of UTC — unless the event proves its own wall clock: the real
+Z.ai events stamp the reset in the provider's clock, **UTC+8**, which the
+response itself attests (its `x-log-id` opens with the request time in that
+clock while its `date` header gives the same instant in GMT). Read that way
+the weekly `1310` reset (`2026-11-17 01:52:07`) is 17:52:07Z the same day,
+about an hour after the 16:49:39Z refusal, and the 5-hour `1308` reset
+(`19:09:58`) is 11:09:58Z, under three minutes after the 11:07:07Z refusal;
+read as UTC, each would have held the seat eight hours past its reset. The
+`1302` rate limit names no reset and keeps the **60 s** default; **6 h**
+applies only to an exhaustion with neither a usable reset nor a configured
+window. The three Z.ai events are live captures; the other reset shapes
+(RFC 3339 instants, epoch fields, `retry-after`) are generic HTTP
+conventions whose tests are labelled synthetic. `--plan-token-limit <tokens>`
+declares the plan's allowance per window; it is exported
+(`loom.pool.plan_token_limit`) for the dashboard's utilization figure and is
+not enforced.
 
 *Model-class scoping.* `--model-class <model-id>` (e.g. `glm-5.3-flash`, an
 `#effort` suffix is stripped) scopes a mark to one allowance, mirroring the

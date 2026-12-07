@@ -81,7 +81,7 @@ After printing the overview, do a lightweight accuracy check against what is act
    - anything ending in `-patterns` or `-reference` (e.g. `architect-patterns`, `loom-reference`)
    - the builder sub-docs: `builder-pr`, `builder-worktree`, `builder-complexity`
    - the champion helper docs: `champion-common`, `champion-epic`, `champion-issue-promo`, `champion-pr-merge` (any `champion-*` other than `champion` itself)
-   - `sweep-*` sub-docs, plus `cargo-target-isolation`, `comment-body-literal-path`, `probe-protocol`
+   - `sweep-*` sub-docs, plus `cargo-target-isolation`, `comment-body-literal-path`
    - reference sub-docs are marked: their file starts with `disable-model-invocation: true` frontmatter, which keeps them out of the model-facing skill listing (#13960) while `/loom:<name>` and Read-by-path keep working
 4. Compare the surviving set against the curated command names above.
    - If an installed primary command is **missing** from the curated list, warn: `Note: /loom:<name> is installed here but not described above — this help text may be out of date (please report).`

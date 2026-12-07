@@ -16,7 +16,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-GUARD="$(cd "$SCRIPT_DIR/.." && pwd)/guard-loom-workflow.sh"
+GUARD="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/guard-loom-workflow.sh"
 
 PASS=0
 FAIL=0

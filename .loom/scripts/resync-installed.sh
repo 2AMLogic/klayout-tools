@@ -37,9 +37,13 @@
 # It is idempotent (a no-op when already in sync), reports per-file
 # updated/created/removed/unchanged/skipped, only ever touches files that
 # either exist in the source tree or are explicitly declared retired (see
-# "RETIRED PAYLOAD FILES" below) — repo-specific files with no source
-# counterpart and no retirement entry are left alone — never clobbers a
-# symlinked install target, and supports --dry-run.
+# "RETIRED PAYLOAD FILES" below) — a repo-specific file with no source
+# counterpart is never clobbered: under .loom/hooks/ or .loom/roles/ it is
+# moved, intact, to the consumer-owned .loom-project/ (#16396), and anywhere
+# else it is left alone — never clobbers a
+# symlinked install target, never writes through a symlinked managed DIRECTORY
+# either (linked install mode, #16390: it is reported as linked and skipped),
+# and supports --dry-run.
 #
 # Surfaces resynced (#4239 widened this from hooks+scripts to the full pure-copy
 # surface map — note the asymmetric source->target mapping):
@@ -192,9 +196,9 @@
 # present or not — this script's gate above is the stricter one),
 # `.claude/biome.jsonc`, the managed `.gitignore` block, the Loom-managed
 # block of `.github/labels.yml` (#11033), the retired-payload
-# sweep, and `.loom/CLAUDE.md` / `.loom/AGENTS.md` (re-rendered from the
-# template with the install date the file carries, which this script does not
-# do). It honors `.loom/resync-ignore` in the forms this script reports.
+# sweep, and `.loom/CLAUDE.md` / `.loom/AGENTS.md` (written as the template
+# renders, which this script does not do). It honors `.loom/resync-ignore` in
+# the forms this script reports.
 #
 # Still done ONLY here or by the installer, never by the daemon resync: the
 # package.json stub `version` removal (#4285), the root CLAUDE.md version
@@ -502,6 +506,11 @@
 #       FILES above; or one or more files WOULD be blocked by the
 #       local-divergence protection, #7864).
 #       Lets callers (e.g. the #3770 warning) use --dry-run as a cheap check.
+#       Also, in a linked consumer (#16399; dry run or not): the host channel's
+#       layout_version differs from the consumer's, a recorded link is not a
+#       symlink into that channel, or the channel is not on this host. Nothing
+#       was written; re-link the consumer. When the layouts agree the run
+#       prints `linked: nothing to refresh` and exits 0.
 #   3 - Applied, but one or more files were HELD BACK by the local-divergence
 #       protection (#7864) and --force was not given (#14434). Everything else
 #       synced; install-metadata.json records the held paths under
@@ -691,6 +700,72 @@ fi
 if [[ -z "$REPO_ROOT" || ! -d "$REPO_ROOT/.loom" ]]; then
     err "Could not resolve the installed repo root (no .loom/ found)."
     exit 1
+fi
+
+# ---------- linked install mode (L7, #16399) ----------
+#
+# A linked consumer holds no payload of its own: every managed directory is a
+# symlink into the host install's channel, and its .loom/install-metadata.json
+# says so with "mode": "linked" (docs/design/linked-install-mode.md). Nothing
+# here could refresh it: the #16390 guards below would only skip the linked
+# directories, and the single-file surfaces would come back as copies beside
+# the links. So the run ends here, before anything is written:
+#   * the consumer's layout_version equals the host channel's, and every link
+#     is a symlink into that channel -> `linked: nothing to refresh`, exit 0;
+#   * otherwise -> what differs, exit 2, and the operator re-links.
+# grep and sed only: this gate must work on a host with neither jq nor python3.
+LINKED_METADATA="$REPO_ROOT/.loom/install-metadata.json"
+if [[ -f "$LINKED_METADATA" ]] \
+    && grep -Eq '^[[:space:]]*"mode"[[:space:]]*:[[:space:]]*"linked"' "$LINKED_METADATA"; then
+    # _linked_field <name>: one top-level scalar of the marker, as written.
+    _linked_field() {
+        sed -nE "s/^[[:space:]]*\"$1\"[[:space:]]*:[[:space:]]*(\"([^\"]*)\"|([0-9]+))[[:space:]]*,?[[:space:]]*\$/\2\3/p" \
+            "$LINKED_METADATA" | head -n1
+    }
+    # _linked_links: the marker's "links" array, one repo-relative path per line.
+    _linked_links() {
+        sed -n '/^[[:space:]]*"links"[[:space:]]*:/,/^[[:space:]]*\]/p' "$LINKED_METADATA" \
+            | grep -oE '"[^"]+"' | tail -n +2 | tr -d '"'
+    }
+    _lk_root="$(_linked_field link_root)"
+    _lk_channel="$(_linked_field channel)"
+    _lk_layout="$(_linked_field layout_version)"
+    _lk_host_dir="${_lk_root%/}/loom/$_lk_channel"
+    _lk_host_layout=""
+    [[ -r "$_lk_host_dir/layout_version" ]] && _lk_host_layout="$(tr -dc '0-9' < "$_lk_host_dir/layout_version")"
+    _lk_problems=()
+    if [[ -z "$_lk_root" || -z "$_lk_channel" || -z "$_lk_layout" ]]; then
+        _lk_problems+=("the marker does not record link_root, channel and layout_version")
+    elif [[ -z "$_lk_host_layout" ]]; then
+        _lk_problems+=("host channel $_lk_host_dir is not on this host (its layout_version cannot be read)")
+    elif [[ "$_lk_host_layout" != "$_lk_layout" ]]; then
+        _lk_problems+=("this consumer is layout_version $_lk_layout; host channel $_lk_channel serves layout_version $_lk_host_layout")
+    fi
+    _lk_nlinks=0
+    while IFS= read -r _lk_link; do
+        [[ -n "$_lk_link" ]] || continue
+        _lk_nlinks=$((_lk_nlinks + 1))
+        if [[ ! -L "$REPO_ROOT/$_lk_link" ]]; then
+            _lk_problems+=("$_lk_link is not a symlink")
+        elif [[ "$(readlink "$REPO_ROOT/$_lk_link")" != "$_lk_host_dir/"* ]]; then
+            _lk_problems+=("$_lk_link points at $(readlink "$REPO_ROOT/$_lk_link"), outside $_lk_host_dir")
+        elif [[ ! -d "$REPO_ROOT/$_lk_link" ]]; then
+            _lk_problems+=("$_lk_link is a dangling link: its target is not a directory under $_lk_host_dir")
+        fi
+    done < <(_linked_links)
+    if (( _lk_nlinks == 0 )); then
+        _lk_problems+=("the marker records no links, so nothing proves this consumer is linked to the host")
+    fi
+    if (( ${#_lk_problems[@]} > 0 )); then
+        err "This is a linked consumer and its layout no longer matches this host's install. Nothing was written."
+        for _lk_problem in "${_lk_problems[@]}"; do
+            err "  - $_lk_problem"
+        done
+        err "Re-link it with: install.sh --link (or loom-daemon init --link)"
+        exit 2
+    fi
+    note "linked: nothing to refresh (layout $_lk_layout via $_lk_host_dir)"
+    exit 0
 fi
 
 # ---------- loom-tools / loom-daemon payload identity (#12939) ----------
@@ -1351,6 +1426,16 @@ PLANNED_REMOVAL_PATHS=()
 # collect_resync_dirt() cannot tell its deletion from a stray it must never
 # commit (#6613) by looking at defaults/ alone -- it asks this list instead.
 RESYNC_REMOVED_PATHS=()
+# #16396: the repo-relative paths migrate_repo_owned_to_project() wrote this
+# run -- both halves of each move, the `.loom-project/<dir>/<file>` it created
+# and the `.loom/<dir>/<file>` it emptied. `.loom-project/` is NOT a resync
+# surface (the repo owns it), so collect_resync_dirt() would class the new
+# file as foreign dirt and print the do-not-widen warning instead of a recipe
+# that stages the move; and the emptied legacy path, having no defaults/
+# counterpart, would be taken for a retirement and left out. It asks this list
+# for both, so exactly this run's moves are staged and nothing else under
+# `.loom-project/` ever is.
+RESYNC_MIGRATED_PATHS=()
 # #4669: files that could not be staged/renamed into place. A non-empty list
 # means the refresh is PARTIAL and must be reported as such (exit 1), never
 # swallowed into a "success" summary.
@@ -1873,6 +1958,76 @@ trap 'cleanup_on_exit; exit 130' INT
 trap 'cleanup_on_exit; exit 143' TERM
 trap 'cleanup_on_exit; exit 129' HUP
 
+# ---------- linked managed directories (#16390) ----------
+#
+# Linked install mode (#16387): a consumer commits a managed directory as a
+# symlink into a shared, immutable host install tree. Every writer below must
+# treat such a directory as read-only — no clean, copy, mkdir, mktemp, rename
+# or rm may go through it, or one consumer's resync would mutate the host
+# install for every consumer sharing it. `-L` is lstat, so it catches a
+# DANGLING link as well as a live one; `-d` alone would silently skip the
+# dangling case instead of reporting it.
+#
+# Every linked directory already reported this run, space-delimited, so a
+# link that sits above several surfaces (`.loom/hooks` over `hooks/` and
+# `hooks/tests/`) is reported once rather than once per surface.
+LINKED_REPORTED=" "
+
+# symlink_resolves_in_repo <link>
+#   Returns 0 when the symlink <link> is a live directory link whose physical
+#   target lies inside $WRITE_ROOT (and not inside .git). That is the in-repo
+#   layout #11426 supports (`.claude/commands -> ../.agents/commands`): a write
+#   through it lands in the consumer's own tree, so it is NOT a linked install.
+#   Dangling links, loops, file links and links leaving the repo return 1.
+symlink_resolves_in_repo() {
+    local real root
+    [[ -d "$1" ]] || return 1
+    real="$(abs_path "$1")" || return 1
+    root="$(abs_path "$WRITE_ROOT")" || return 1
+    [[ -n "$real" && -n "$root" ]] || return 1
+    case "$real" in
+        "$root"/.git|"$root"/.git/*) return 1 ;;
+        "$root"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# symlink_ancestor_under_write_root <path>
+#   Prints the first path component of <path>, walking up from <path> to
+#   $WRITE_ROOT (exclusive — the write root itself and everything above it are
+#   never consulted), that is a symlink. Returns 0 and prints it when found;
+#   returns 1 and prints nothing otherwise (including when <path> does not
+#   exist yet, or lies outside $WRITE_ROOT).
+symlink_ancestor_under_write_root() {
+    local cur="$1"
+    while [[ -n "$cur" && "$cur" != "$WRITE_ROOT" && "$cur" == "$WRITE_ROOT"/* ]]; do
+        if [[ -L "$cur" ]] && ! symlink_resolves_in_repo "$cur"; then
+            printf '%s\n' "$cur"
+            return 0
+        fi
+        # One component up, no fork: the shortest `/*` suffix. An empty result
+        # (a path with no separator left) ends the loop through `-n` above.
+        cur="${cur%/*}"
+    done
+    return 1
+}
+
+# skip_linked_dir <dst_dir>
+#   Returns 0 when <dst_dir>, or any directory between $WRITE_ROOT and it, is
+#   a symlink — reporting the link once as `skipped ... (linked -> target)` and
+#   counting it in N_SKIPPED — so the caller must not walk into it. Returns 1
+#   when the path is safe to write. Reads only: --dry-run reports the same.
+skip_linked_dir() {
+    local link
+    link="$(symlink_ancestor_under_write_root "$1")" || return 1
+    if [[ "$LINKED_REPORTED" != *" $link "* ]]; then
+        LINKED_REPORTED+="$link "
+        note "  ${YELLOW}skipped${NC}   ${link#"$WRITE_ROOT/"} ${YELLOW}(linked -> $(readlink "$link" 2>/dev/null))${NC}"
+        N_SKIPPED=$((N_SKIPPED + 1))
+    fi
+    return 0
+}
+
 # ---------- per-file sync ----------
 #
 # sync_one <src_file> <dst_file> <rel_label> [link_in_dogfood]
@@ -1907,6 +2062,15 @@ sync_one() {
     if is_ignored "$rel"; then
         note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
         N_SKIPPED=$((N_SKIPPED + 1))
+        return 0
+    fi
+
+    # #16390: defense in depth behind the per-walk skip_linked_dir() guards —
+    # a directory above this file is a symlink, so the staged copy would be
+    # renamed into the linked host install. Never reached for a surface whose
+    # own directory is linked (the walk stopped before it); catches a linked
+    # SUBDIRECTORY inside a real one, e.g. `.loom/scripts/lib -> ...`.
+    if skip_linked_dir "$(dirname "$dst")"; then
         return 0
     fi
 
@@ -2143,6 +2307,9 @@ resync_tree() {
     local src_dir="$1" dst_dir="$2" report_prefix="$3" defaults_prefix="$4"
     local link_in_dogfood="${5:-0}"
     [[ -d "$src_dir" ]] || return 0
+    # #16390: a linked destination directory (or a linked directory above it)
+    # is never walked into — reported once, and nothing below it is synced.
+    skip_linked_dir "$dst_dir" && return 0
     info "Resyncing ${dst_dir#"$WRITE_ROOT/"}/ from ${src_dir#"$REPO_ROOT/"}/ ..."
     local src rel
     while IFS= read -r -d '' src; do
@@ -2174,6 +2341,10 @@ resync_tree() {
 resync_agent_skills() {
     local src_dir="$1" dst_dir="$2"
     [[ -d "$src_dir" ]] || return 0
+    # #16390: an UNCONDITIONAL surface — `.agents/skills` is force-populated —
+    # so a linked (or dangling-linked) root must stop the walk here, before the
+    # marker pre-filter reads and sync_one() writes through the link.
+    skip_linked_dir "$dst_dir" && return 0
     info "Resyncing ${dst_dir#"$WRITE_ROOT/"}/ from ${src_dir#"$REPO_ROOT/"}/ (marker-gated, #8673) ..."
     local src rel dst first_line
     while IFS= read -r -d '' src; do
@@ -2218,6 +2389,10 @@ RETIRED_AGENT_SKILL_PATHS=()
 retire_agent_skills() {
     local src_dir="$1" dst_dir="$2"
     [[ -d "$src_dir" && -d "$dst_dir" ]] || return 0
+    # #16390: never `rm` a "retired" skill out of a linked host install. The
+    # per-skill `! -L` test on each `loom-*/` entry below already steps over a
+    # linked skill directory; this covers a linked root or ancestor.
+    skip_linked_dir "$dst_dir" && return 0
 
     local s valid=0
     for s in "$src_dir"/loom-*/SKILL.md; do
@@ -2336,6 +2511,12 @@ remove_retired_files() {
         if is_ignored "$rel"; then
             note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
             N_SKIPPED=$((N_SKIPPED + 1))
+            continue
+        fi
+
+        # #16390: a directory above the retired file is a symlink — the `rm -f`
+        # below would unlink inside the linked host install.
+        if skip_linked_dir "$(dirname "$dst")"; then
             continue
         fi
 
@@ -2476,7 +2657,10 @@ clear_resync_marker() {
 
 # ---------- walk hooks (top-level *.sh, matching the installer) ----------
 
-if [[ -d "$DEFAULTS_DIR/hooks" && -d "$INSTALLED_HOOKS" ]]; then
+# #16390: skip_linked_dir runs BEFORE the `-d` test on each destination so a
+# DANGLING link (which `-d` rejects) is still reported as linked rather than
+# silently skipped; the same shape guards every `-d`-gated surface below.
+if [[ -d "$DEFAULTS_DIR/hooks" ]] && ! skip_linked_dir "$INSTALLED_HOOKS" && [[ -d "$INSTALLED_HOOKS" ]]; then
     info "Resyncing .loom/hooks/ from ${DEFAULTS_DIR#"$REPO_ROOT/"}/hooks/ ..."
     shopt -s nullglob
     for src in "$DEFAULTS_DIR/hooks/"*.sh; do
@@ -2520,7 +2704,9 @@ fi
 # The top-level walk above never reached defaults/hooks/tests/. Synced when the
 # repo already has the directory (not force-populated); otherwise, and for any
 # file a pin or a symlink kept back, the drift is named instead of silent.
-if [[ -d "$DEFAULTS_DIR/hooks/tests" && -d "$INSTALLED_HOOKS" ]]; then
+# #16390: a linked `.loom/hooks` or `.loom/hooks/tests` is reported as linked,
+# not as un-synced drift, and nothing is written into it.
+if [[ -d "$DEFAULTS_DIR/hooks/tests" && -d "$INSTALLED_HOOKS" ]] && ! skip_linked_dir "$INSTALLED_HOOKS/tests"; then
     if [[ -d "$INSTALLED_HOOKS/tests" && ! -L "$INSTALLED_HOOKS/tests" ]]; then
         resync_tree "$DEFAULTS_DIR/hooks/tests" "$INSTALLED_HOOKS/tests" "hooks/tests" "hooks/tests"
     else
@@ -2536,7 +2722,7 @@ fi
 
 # ---------- walk scripts (recursive, matching the installer's verify walk) ----------
 
-if [[ -d "$DEFAULTS_DIR/scripts" && -d "$INSTALLED_SCRIPTS" ]]; then
+if [[ -d "$DEFAULTS_DIR/scripts" ]] && ! skip_linked_dir "$INSTALLED_SCRIPTS" && [[ -d "$INSTALLED_SCRIPTS" ]]; then
     info "Resyncing .loom/scripts/ from ${DEFAULTS_DIR#"$REPO_ROOT/"}/scripts/ ..."
     while IFS= read -r -d '' src; do
         rel="${src#"$DEFAULTS_DIR/scripts/"}"
@@ -2551,10 +2737,10 @@ fi
 # (custom roles, repo-specific skills) have no source counterpart and are left
 # untouched — the same rule that protects repo-specific hooks/scripts.
 
-if [[ -d "$WRITE_ROOT/.loom/roles" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/roles" && [[ -d "$WRITE_ROOT/.loom/roles" ]]; then
     resync_tree "$DEFAULTS_DIR/roles" "$WRITE_ROOT/.loom/roles" "roles" "roles"
 fi
-if [[ -d "$WRITE_ROOT/.loom/docs" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/docs" && [[ -d "$WRITE_ROOT/.loom/docs" ]]; then
     # `1` = opt this surface into the #8841 dogfood NEW-FILE symlink path: in
     # THIS source repo every `.loom/docs/*.md` is a symlink to its
     # `defaults/docs/` counterpart (#7752, enforced by
@@ -2575,18 +2761,16 @@ fi
 # sufficient to both create `.loom/runtimes/` on hosts that never had it and
 # keep it fresh on hosts that already do.
 resync_tree "$DEFAULTS_DIR/runtimes" "$WRITE_ROOT/.loom/runtimes" "runtimes" "runtimes"
-if [[ -d "$WRITE_ROOT/.loom/bin" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/bin" && [[ -d "$WRITE_ROOT/.loom/bin" ]]; then
     resync_tree "$DEFAULTS_DIR/.loom/bin" "$WRITE_ROOT/.loom/bin" "bin" ".loom/bin"
 fi
-if [[ -d "$WRITE_ROOT/.claude/commands/loom" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.claude/commands/loom" && [[ -d "$WRITE_ROOT/.claude/commands/loom" ]]; then
     resync_tree "$DEFAULTS_DIR/.claude/commands/loom" "$WRITE_ROOT/.claude/commands/loom" "commands/loom" ".claude/commands/loom"
 fi
 # `.claude/agents/` (#11033): the subagent definitions. A symlinked directory is
 # the dogfood link (loom-daemon/src/init/git.rs) and its target is the source.
-if [[ -L "$WRITE_ROOT/.claude/agents" ]]; then
-    note "  ${YELLOW}skipped${NC}   .claude/agents ${YELLOW}(symlink)${NC}"
-    N_SKIPPED=$((N_SKIPPED + 1))
-elif [[ -d "$WRITE_ROOT/.claude/agents" ]]; then
+# #16390: any symlink here or above it is reported as linked and never walked.
+if ! skip_linked_dir "$WRITE_ROOT/.claude/agents" && [[ -d "$WRITE_ROOT/.claude/agents" ]]; then
     resync_tree "$DEFAULTS_DIR/.claude/agents" "$WRITE_ROOT/.claude/agents" "agents" ".claude/agents"
 fi
 # `.agents/skills/` (#8673): deliberately UNCONDITIONAL, like `.loom/runtimes/`
@@ -2851,6 +3035,326 @@ refresh_labels_block
 # which the walks above already leave untouched by construction.
 remove_retired_files
 
+read_installed_files() {
+    local meta="$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -r '.installed_files // [] | if type == "array" then .[] | strings else error("invalid installed_files") end' "$meta"
+    else
+        python3 -c 'import json, sys
+with open(sys.argv[1]) as f:
+    entries = json.load(f).get("installed_files", [])
+if not isinstance(entries, list):
+    sys.exit(1)
+for entry in entries:
+    if isinstance(entry, str):
+        print(entry)' "$meta"
+    fi
+}
+
+# A partial source can omit shipped files. Only a directory with all the
+# top-level files named by this release can identify a consumer-owned file.
+migration_source_complete() {
+    local dir="$1" inventory="$2" entry found=0
+    while IFS= read -r entry; do
+        [[ "$entry" == "$dir/"* ]] || continue
+        [[ -f "$DEFAULTS_DIR/$entry" && -r "$DEFAULTS_DIR/$entry" ]] || return 1
+        found=1
+    done <<<"$inventory"
+    [[ "$found" == 1 ]]
+}
+
+# Find repo-owned layout that won't be moved with the regular files. A staged
+# resync must also preserve helpers present only in a checkout receiving it.
+migration_layout_hold() {
+    local dir="$1" inventory="$2" root path name reason legacy="$WRITE_ROOT/.loom/$1"
+    shift 2
+    for root in "$@"; do
+        while IFS= read -r -d '' path; do
+            name="${path##*/}"
+            if [[ -L "$path" ]]; then
+                if [[ "$dir" == hooks && ! -e "$DEFAULTS_DIR/$dir/$name" ]]; then
+                    printf 'symlink .loom/%s/%s may be a relative hook helper' "$dir" "$name"
+                    return
+                fi
+            elif [[ -d "$path" && ! -d "$DEFAULTS_DIR/$dir/$name" ]]; then
+                printf 'repo-owned subdirectory .loom/%s/%s may hold relative helpers' "$dir" "$name"
+                return
+            elif [[ "$dir" == hooks && "$name" != .gitignore && -f "$path" && ! -e "$DEFAULTS_DIR/$dir/$name" ]]; then
+                if [[ ! -e "$legacy/$name" ]]; then
+                    printf 'local hook helper .loom/%s/%s is absent from staging' "$dir" "$name"
+                    return
+                fi
+                # Read the release inventory first, then look for references to
+                # its hooks. Template comments often mention shipped filenames.
+                reason="$(LC_ALL=C awk '
+                    NR == FNR { if (sub(/^hooks\//, "")) shipped[$0] = 1; next }
+                    index($0, "../") || index($0, "scripts/lib/") { print "parent-relative path"; exit }
+                    /^[[:space:]]*#/ { next }
+                    { for (hook in shipped) if (index($0, hook)) { print "reference to shipped " hook; exit } }
+                ' - "$path" <<<"$inventory")" || reason="unreadable hook"
+                if [[ -n "$reason" ]]; then
+                    printf '%s in .loom/%s/%s' "$reason" "$dir" "$name"
+                    return
+                fi
+            fi
+        done < <(find "$root/.loom/$dir" -mindepth 1 -maxdepth 1 \
+                    ! -name '.DS_Store' ! -name '*.log' ! -name '*.sock' -print0 2>/dev/null)
+    done
+}
+
+# Report repository Markdown links whose source or target depends on this role
+# file's legacy path. Git enumerates working files, including untracked docs,
+# while excluding ignored build trees. NULs delimit filenames and line numbers.
+migration_role_links() {
+    local root="$1" rel="$2" doc line match target parent resolved
+    local -a docs=(':(icase)*.md' ':(icase)*.markdown')
+    local link_re='(\]\(|^[[:space:]]*\[[^]]+\]:)[[:space:]]*(<[^>]+>|([^()[:space:]]|\([^()[:space:]]*\))+)'
+    git -C "$root" grep --untracked --no-color --no-column --no-heading --no-break --full-name \
+        -z -InoE -e "$link_re" -- "${docs[@]}" |
+        while IFS= read -r -d '' doc && IFS= read -r -d '' line && IFS= read -r match; do
+            if [[ "$match" == ']('* ]]; then
+                target="${match:2}"
+            else
+                target="${match#*\]:}"
+            fi
+            target="${target#"${target%%[![:space:]]*}"}"
+            target="${target#<}"
+            target="${target%>}"
+            target="${target%%[#?]*}"
+            case "$target" in ''|//*|*://*|mailto:*) continue ;; esac
+            # Markdown destinations may spell a filename space as %20.
+            target="${target//%20/ }"
+            parent="${doc%/*}"
+            [[ "$parent" != "$doc" ]] || parent=.
+            if [[ "$target" == /* ]]; then
+                resolved="$root$target"
+            else
+                resolved="$root/$parent/$target"
+            fi
+            if [[ "$resolved" -ef "$root/$rel" ||
+                  ( "$doc" == "$rel" && "$target" != /* && -e "$resolved" && ! "$resolved" -ef "$root/.loom-project/roles/$target" ) ]]; then
+                printf '%s:%s -> %s\n' "$doc" "$line" "$target"
+            fi
+        done
+    local -a status=("${PIPESTATUS[@]}")
+    [[ "${status[0]}" -le 1 && "${status[1]}" == 0 ]]
+}
+
+migration_duplicate() {
+    local from="$1" to="$2" mode
+    [[ ! -L "$to" && -f "$to" ]] &&
+        mode="$(file_mode "$from")" && [[ -n "$mode" && "$mode" == "$(file_mode "$to")" ]] &&
+        cmp -s "$from" "$to"
+}
+
+# ---------- migrate repo-owned hooks and roles to .loom-project/ (#16396) ----------
+#
+# `.loom/hooks/` and `.loom/roles/` are Loom-managed, but a repo may keep its
+# own files there: `post-worktree.sh` (which worktree.sh runs), a customized
+# copy of guard-readonly-dirs.sh.template, a custom role. A linked install
+# (epic #16387) replaces both directories with read-only symlinks, so those
+# files get a consumer-owned home instead: `.loom-project/hooks/` and
+# `.loom-project/roles/`, which every resolver reads FIRST. This step moves a
+# repo-owned file there, so the layout is right whether or not the repo is
+# ever linked. It runs after remove_retired_files, so a file Loom retired
+# upstream is already gone and cannot be mistaken for the repo's.
+#
+# Repo-owned means what the walks above already treat it as: a top-level
+# regular file with no source counterpart under $DEFAULTS_DIR. A shipped name
+# is Loom's and stays; a symlinked directory is skipped whole, because a link
+# is read-only and holds none. Registered repo-owned files are left in place,
+# and named, because something is wired to that exact path: a PINNED file (a
+# pin is a per-path contract, and whatever names the file would break if it
+# moved), a slash command symlink target, or a file named in Claude settings (the
+# readonly-dirs template wires its copy that way; move it and a guard silently
+# stops firing — #5971 in a new costume).
+# Idempotent, and never overwrites: no copy at the new location -> move; the
+# regular copy with the same bytes and mode -> drop the legacy copy; otherwise keep
+# both and say so. Best-effort by design: a file that cannot move stays where
+# it is and still resolves (the legacy path is the second lookup), so this
+# step never records a failure and never changes the run's exit status.
+migrate_repo_owned_to_project() {
+    local dir legacy name target rel settings root registration inventory tracked ignore_path ignore_reason ignore_rc installed="" split_reason link
+    local count index action dest parent links
+    local -a names actions tracked_sources
+    local -a reference_roots=("$WRITE_ROOT")
+    if [[ "$WRITE_ROOT" != "$REPO_ROOT" ]]; then
+        reference_roots+=("$REPO_ROOT")
+        if [[ -n "$WORKTREE_TOP" && "$WORKTREE_TOP" != "$REPO_ROOT" && "$WORKTREE_TOP" != "$WRITE_ROOT" ]]; then
+            reference_roots+=("$WORKTREE_TOP")
+        fi
+    fi
+    local meta="$WRITE_ROOT/.loom/install-metadata.json"
+    if ! inventory="$(cat "$DEFAULTS_DIR/.loom-hook-role-files" 2>/dev/null)"; then
+        note "  skipped   hook and role migration (source has no readable .loom-hook-role-files inventory)"
+        return 0
+    fi
+    if [[ -e "$meta" || -L "$meta" ]] && ! installed="$(read_installed_files "$meta" 2>/dev/null)"; then
+        warn "Skipping hook and role migration: could not read installed_files from $meta."
+        return 0
+    fi
+    for dir in hooks roles; do
+        legacy="$WRITE_ROOT/.loom/$dir"
+        [[ -d "$legacy" && ! -L "$legacy" ]] || continue
+        if [[ -L "$WRITE_ROOT/.loom-project" || -L "$WRITE_ROOT/.loom-project/$dir" ]]; then
+            note "  skipped   .loom/$dir migration (project destination is a symlink)"
+            continue
+        fi
+        if ! migration_source_complete "$dir" "$inventory"; then
+            note "  skipped   .loom/$dir migration (source inventory for defaults/$dir is incomplete)"
+            continue
+        fi
+        split_reason="$(migration_layout_hold "$dir" "$inventory" "${reference_roots[@]}")"
+        names=() actions=() tracked_sources=() count=0
+        while IFS= read -r -d '' name; do
+            name="${name##*/}"
+            [[ -f "$DEFAULTS_DIR/$dir/$name" ]] && continue
+            rel=".loom/$dir/$name"
+            target="$WRITE_ROOT/.loom-project/$dir/$name"
+            count=$((count + 1))
+            if is_ignored "$dir/$name"; then
+                note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore — left in place; its home is .loom-project/$dir/$name, move it by hand and drop the pin)${NC}"
+                continue
+            fi
+            if grep -Fxq -- "$rel" <<<"$installed"; then
+                continue
+            fi
+            # A tracked source needs a stageable replacement. An ignored
+            # local source must never become a candidate for staging.
+            tracked=0
+            if git -C "$WRITE_ROOT" --literal-pathspecs ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+                tracked=1
+                ignore_path=".loom-project/$dir/$name"
+                ignore_reason="Git ignored destination $ignore_path; kept tracked source"
+            elif [[ $? == 1 ]]; then
+                ignore_path="$rel"
+                ignore_reason="Git ignores the source; kept local file"
+            else
+                warn "Could not read the Git index for $rel; left it in place."
+                continue
+            fi
+            # The staged commit can replace an ignored file when fast-forwarded.
+            # Check what Git and the filesystem see in each receiving checkout.
+            for root in "${reference_roots[@]}"; do
+                ignore_rc=0
+                git -C "$root" check-ignore -q -- "$ignore_path" || ignore_rc=$?
+                case "$ignore_rc" in
+                    0) note "  skipped   $rel ($ignore_reason in $root)"; continue 2 ;;
+                    1) ;;
+                    *) warn "Could not check Git ignore rules for $ignore_path in $root; kept $rel."; continue 2 ;;
+                esac
+                if [[ "$root" != "$WRITE_ROOT" ]]; then
+                    dest="$root/.loom-project/$dir/$name"
+                    for parent in "$root/.loom-project" "$root/.loom-project/$dir"; do
+                        if [[ -L "$parent" || ( -e "$parent" && ! -d "$parent" ) ]]; then
+                            note "  skipped   $rel (cannot migrate through $parent)"
+                            continue 3
+                        fi
+                    done
+                    if [[ -e "$dest" || -L "$dest" ]] && ! migration_duplicate "$legacy/$name" "$dest"; then
+                        warn "$rel: a different entry exists at $dest; kept the legacy file."
+                        continue 2
+                    fi
+                fi
+                if [[ "$root" != "$WRITE_ROOT" ]] && (IGNORE_FILE="$root/.loom/resync-ignore"; is_ignored "$dir/$name"); then
+                    note "  skipped   $rel (pinned in $root/.loom/resync-ignore — left in place)"
+                    continue 2
+                fi
+                for settings in .claude/settings.json .claude/settings.local.json; do
+                    if [[ -f "$root/$settings" ]] && grep -qF -- "$rel" "$root/$settings"; then
+                        note "  skipped   $rel (named by a command in $settings — left in place)"
+                        continue 3
+                    fi
+                done
+                while IFS= read -r -d '' link; do
+                    if [[ "$link" -ef "$root/$rel" ]]; then
+                        note "  skipped   $rel (symlink .loom/$dir/${link##*/} points at it — left in place)"
+                        continue 3
+                    fi
+                done < <(find "$root/.loom/$dir" -maxdepth 1 -type l -print0 2>/dev/null)
+                if [[ "$dir" == roles && "$name" == *.md ]]; then
+                    while IFS= read -r -d '' registration; do
+                        if [[ "$registration" -ef "$root/$rel" ]]; then
+                            note "  skipped   $rel (registered by ${registration#"$root/"} — left in place)"
+                            continue 3
+                        fi
+                    done < <(find -L "$root/.claude/commands" -type f -name '*.md' -print0 2>/dev/null)
+                fi
+                # A tracked or untracked symlink anywhere (a skill entry, a
+                # hooks path) that resolves to this file would dangle.
+                while IFS= read -r -d '' link; do
+                    [[ -L "$root/$link" && "$root/$link" -ef "$root/$rel" ]] || continue
+                    note "  skipped   $rel (symlink $link points at it — left in place)"
+                    continue 3
+                done < <(git -C "$root" ls-files -z --cached --others --exclude-standard 2>/dev/null)
+                if ! links="$(migration_role_links "$root" "$rel")"; then
+                    warn "Could not check Markdown links in $root; kept $rel."
+                    continue 2
+                elif [[ -n "$links" ]]; then
+                    note "  skipped   $rel (update Markdown links before moving: $links)"
+                    continue 2
+                fi
+            done
+            if [[ ! -e "$target" && ! -L "$target" ]]; then
+                action=move
+            elif migration_duplicate "$legacy/$name" "$target"; then
+                action=deduplicate
+            else
+                warn "$rel: a DIFFERENT file is already at .loom-project/$dir/$name. Both were kept; delete the other once you have confirmed which is right."
+                continue
+            fi
+            names+=("$name") actions+=("$action") tracked_sources+=("$tracked")
+        done < <(find "$legacy" -maxdepth 1 -type f \
+                    ! -name '.gitignore' ! -name '.DS_Store' ! -name '*.log' ! -name '*.sock' \
+                    -print0 2>/dev/null | sort -z)
+
+        # A hook's relative includes can be computed at runtime. Keep the
+        # consumer hook files together if one of them must stay behind.
+        [[ -n "${names[0]+x}" ]] || continue
+        if [[ -z "$split_reason" && "$dir" == hooks && "$count" -gt "${#names[@]}" ]]; then
+            split_reason="another hook file must stay in .loom/hooks"
+        fi
+        for index in "${!names[@]}"; do
+            name="${names[index]}"
+            rel=".loom/$dir/$name"
+            target="$WRITE_ROOT/.loom-project/$dir/$name"
+            if [[ -n "$split_reason" ]]; then
+                note "  skipped   $rel ($split_reason — left in place)"
+                continue
+            fi
+            if [[ "${actions[index]}" == move ]]; then
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    printf '%b\n' "  ${BOLD}would move${NC}    $rel ${YELLOW}-> .loom-project/$dir/$name${NC}"
+                else
+                    mkdir -p "${target%/*}" 2>/dev/null
+                    if ! mv -n "$legacy/$name" "$target" 2>/dev/null || [[ -e "$legacy/$name" ]]; then
+                        warn "$rel: could not move it to .loom-project/$dir/$name; left in place, where it still resolves."
+                        continue
+                    fi
+                    printf '%b\n' "  ${GREEN}moved${NC}     $rel ${YELLOW}-> .loom-project/$dir/$name${NC}"
+                    RESYNC_MIGRATED_PATHS+=("$rel" ".loom-project/$dir/$name")
+                fi
+            elif migration_duplicate "$legacy/$name" "$target"; then
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    printf '%b\n' "  ${BOLD}would remove${NC} $rel ${YELLOW}(identical copy already at .loom-project/$dir/$name)${NC}"
+                elif rm -f "$legacy/$name" 2>/dev/null; then
+                    printf '%b\n' "  ${GREEN}removed${NC}   $rel ${YELLOW}(identical copy already at .loom-project/$dir/$name)${NC}"
+                    RESYNC_MIGRATED_PATHS+=("$rel")
+                    # A tracked deletion also needs its identical replacement in Git.
+                    if [[ "${tracked_sources[index]}" == 1 ]]; then RESYNC_MIGRATED_PATHS+=(".loom-project/$dir/$name"); fi
+                else
+                    warn "$rel: identical to .loom-project/$dir/$name but could not be removed."
+                    continue
+                fi
+            else
+                warn "Destination changed during migration; kept $rel."
+                continue
+            fi
+            N_UPDATED=$((N_UPDATED + 1))
+        done
+    done
+}
+migrate_repo_owned_to_project
 # ---------- install the deferred self-copy, now that every surface settled ----
 #
 # The scripts walk above records (rather than applies) a sync of the script this
@@ -3158,15 +3662,7 @@ prune_stale_manifest_entries() {
     # Classify every entry first, edit second -- one write, only when needed.
     local p src entries
     local -a prunable=()
-    if command -v jq >/dev/null 2>&1; then
-        entries="$(jq -r '.installed_files // [] | .[]' "$meta" 2>/dev/null)" || entries=""
-    else
-        entries="$(META="$meta" python3 -c 'import json, os
-data = json.load(open(os.environ["META"]))
-arr = data.get("installed_files")
-if isinstance(arr, list):
-    print("\n".join(e for e in arr if isinstance(e, str)))' 2>/dev/null)" || entries=""
-    fi
+    entries="$(read_installed_files "$meta" 2>/dev/null)" || entries=""
     while IFS= read -r p; do
         [[ -z "$p" ]] && continue
         src="$(_manifest_prune_source_path "$p" 2>/dev/null)" || continue
@@ -3268,10 +3764,12 @@ PY
 # authoritative, non-prefix-injected record of the installed version.
 #
 # Only the version line is removed. The "**Installation Date**" header and any
-# "Last updated:" footer are deliberately left alone — the former records the
-# ORIGINAL install date, and re-stamping the latter would reintroduce a
-# per-resync mutable token in a prefix-injected file, which is the very thing
-# this change exists to eliminate.
+# "Last updated:" footer an install made before #16398 still carries are
+# deliberately left alone — the former records the ORIGINAL install date, and
+# re-stamping the latter would reintroduce a per-resync mutable token in a
+# prefix-injected file, which is the very thing this change exists to
+# eliminate. (Since #16398 the template has neither line; the daemon resync,
+# which writes the guide as the template renders, is what retires them.)
 strip_claude_md_version_header() {
     local rel="$1" issue_ref="$2"
     local target="$WRITE_ROOT/$rel"
@@ -3318,9 +3816,15 @@ strip_claude_md_version_header "CLAUDE.md" "#6612 -> #8147"
 #   The root AGENTS.md managed block points at `.loom/AGENTS.md`, but an install
 #   that predates that file and was only ever resynced never got it, leaving a
 #   dangling pointer for Codex and other AGENTS.md-aware runtimes. Create it,
-#   rendered like a fresh install, ONLY when it is absent AND the repo has a root
-#   AGENTS.md (so a non-Codex install does not gain a file it never had). A
-#   present copy is never touched. Honors `.loom/resync-ignore`.
+#   copied from the template exactly as a fresh install writes it, ONLY when it
+#   is absent AND the repo has a root AGENTS.md (so a non-Codex install does not
+#   gain a file it never had). A present copy is never touched. Honors
+#   `.loom/resync-ignore`.
+#
+#   The template is installed byte for byte (#16398): it carries no
+#   placeholder and its link targets are already relative to `.loom/`, so
+#   there is nothing to substitute here and the created file does not depend
+#   on the install date, the repo or this host.
 create_loom_agents_md_if_missing() {
     local rel=".loom/AGENTS.md"
     local target="$WRITE_ROOT/$rel"
@@ -3336,27 +3840,16 @@ create_loom_agents_md_if_missing() {
     fi
 
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf '%b\n' "  ${BOLD}would create${NC} $rel (absent; rendered from defaults/.loom/AGENTS.md, #13576)"
+        printf '%b\n' "  ${BOLD}would create${NC} $rel (absent; copied from defaults/.loom/AGENTS.md, #13576)"
         N_UPDATED=$((N_UPDATED + 1))
         return 0
     fi
 
-    # Install date: the recorded one, else today (matches a fresh install).
-    local install_date="" meta
-    for meta in "$WRITE_ROOT/.loom/install-metadata.json" "$REPO_ROOT/.loom/install-metadata.json"; do
-        [[ -f "$meta" ]] || continue
-        install_date="$(sed -n 's/.*"install_date" *: *"\([^"]*\)".*/\1/p' "$meta" 2>/dev/null | head -1)"
-        [[ -n "$install_date" ]] && break
-    done
-    [[ -n "$install_date" ]] || install_date="$(date +%Y-%m-%d)"
-
     mkdir -p "$(dirname "$target")"
     local tmp="${target}.tmp.$$"
-    if sed -e "s|{{INSTALL_DATE}}|${install_date}|g" \
-           -e 's|](\.loom/|](|g' \
-           -e 's|](\.github/|](../.github/|g' "$tmpl" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+    if cat "$tmpl" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
         mv "$tmp" "$target"
-        printf '%b\n' "  ${GREEN}created${NC}   $rel (was absent; rendered from defaults/.loom/AGENTS.md, #13576)"
+        printf '%b\n' "  ${GREEN}created${NC}   $rel (was absent; copied from defaults/.loom/AGENTS.md, #13576)"
         N_UPDATED=$((N_UPDATED + 1))
     else
         rm -f "$tmp"
@@ -3366,115 +3859,13 @@ create_loom_agents_md_if_missing() {
 
 create_loom_agents_md_if_missing
 
-# normalize_source_remote <url>
-#   Canonical `https://<host>/<owner>/<repo>.git` form of a git remote URL
-#   (#11680). Hosts whose Loom checkout was cloned over SSH stamped
-#   `git@github.com:o/r.git` while the rest stamped `https://github.com/o/r.git`,
-#   so the tracked loom_source_remote flipped whenever consecutive resyncs came
-#   from different hosts -- the same per-host-field churn #9174 removed for
-#   loom_commit. Handles the scp form (`[user@]host:owner/repo[.git]`),
-#   `ssh://[user@]host[:port]/owner/repo[.git]` and `http(s)://` (userinfo is
-#   dropped, so a token embedded in an https remote never reaches the file).
-#   Anything else -- a local path, `file://` -- is returned unchanged, and an
-#   empty remote stays empty.
-normalize_source_remote() {
-    local url="$1" rest hostpart host path
-    case "$url" in
-        "")
-            return 0
-            ;;
-        ssh://*|http://*|https://*)
-            rest="${url#*://}"
-            [[ "$rest" == */* ]] || { printf '%s' "$url"; return 0; }
-            hostpart="${rest%%/*}"
-            path="${rest#*/}"
-            host="${hostpart##*@}"
-            # An ssh:// port is transport detail, not part of the repo identity.
-            [[ "$url" == ssh://* ]] && host="${host%%:*}"
-            ;;
-        *://*)
-            printf '%s' "$url"
-            return 0
-            ;;
-        *:*)
-            hostpart="${url%%:*}"
-            # `./a:b` or `/tmp/x:y` is a path, not scp syntax.
-            [[ "$hostpart" == */* ]] && { printf '%s' "$url"; return 0; }
-            host="${hostpart##*@}"
-            path="${url#*:}"
-            ;;
-        *)
-            printf '%s' "$url"
-            return 0
-            ;;
-    esac
-    path="${path#/}"
-    path="${path%/}"
-    path="${path%.git}"
-    if [[ -z "$host" || -z "$path" ]]; then
-        printf '%s' "$url"
-        return 0
-    fi
-    printf 'https://%s/%s.git' "$host" "$path"
-}
-
-# canonicalize_source_remote <normalized-url>
-#   After the org transfer (#14170) a clone whose `origin` still names the old
-#   owner stamped that stale URL into every consumer's tracked
-#   loom_source_remote. Git never rewrites the remote, so only the forge knows
-#   the current name: the REST `repos/<o>/<r>` endpoint follows the transfer
-#   redirect and reports the canonical `full_name` (#14222).
-#   Only `https://github.com/<o>/<r>.git` is looked up. Inputs never looked up
-#   (other hosts, local paths, non-slug paths) are returned unchanged with
-#   status 0. When a github.com lookup gets no clean answer (`gh` missing,
-#   non-zero exit, timeout, malformed `full_name`), the input URL is printed
-#   silently with status 3 so callers can avoid overwriting an already-tracked
-#   canonical owner while staying fail-open (#16127). When the canonical name
-#   differs (case-insensitively) the rebuilt URL is printed, ONE warning goes
-#   to stderr, and status is 0.
-canonicalize_source_remote() {
-    local url="$1" slug owner repo canonical canonical_lc slug_lc
-    if [[ "$url" != https://github.com/*/*.git ]]; then
-        printf '%s' "$url"
-        return 0
-    fi
-    slug="${url#https://github.com/}"
-    slug="${slug%.git}"
-    if [[ ! "$slug" =~ ^[^/]+/[^/]+$ ]]; then
-        printf '%s' "$url"
-        return 0
-    fi
-    if ! command -v gh >/dev/null 2>&1; then
-        printf '%s' "$url"
-        return 3
-    fi
-    owner="${slug%%/*}"
-    repo="${slug#*/}"
-    # A non-zero exit discards whatever was printed: only a clean answer counts.
-    canonical="$(
-        {
-            # shellcheck source=lib/bounded-run.sh
-            source "$(dirname "${BASH_SOURCE[0]}")/lib/bounded-run.sh" &&
-                bounded_run 10 gh api "repos/$owner/$repo" --jq .full_name
-        } 2>/dev/null </dev/null
-    )" || canonical=""
-    if [[ ! "$canonical" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]]; then
-        printf '%s' "$url"
-        return 3
-    fi
-    # Lower-case via tr, not ${var,,}: the script must also run under stock
-    # macOS /bin/bash 3.2 (#7749), which has no case-modifier expansion and
-    # aborts the helper (writing an empty loom_source_remote) on one.
-    canonical_lc="$(printf '%s' "$canonical" | tr '[:upper:]' '[:lower:]')"
-    slug_lc="$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$canonical_lc" != "$slug_lc" ]]; then
-        warn "The Loom source clone's origin remote is stale: it names $slug but GitHub now reports $canonical. Stamping the canonical URL into loom_source_remote; update the clone with: git -C \"$SOURCE_ROOT\" remote set-url origin https://github.com/$canonical.git"
-        printf 'https://github.com/%s.git' "$canonical"
-        return 0
-    fi
-    printf '%s' "$url"
-    return 0
-}
+# normalize_source_remote (#11680) and canonicalize_source_remote (#14222) live
+# in lib/source-remote.sh, shared with the install-time stamp in
+# scripts/install/loom-source-path.sh (#16118): the two writers of the tracked
+# loom_source_remote field go through one implementation, so a form one of them
+# corrects can no longer be stamped raw by the other and flip back here.
+# shellcheck source=lib/source-remote.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/source-remote.sh"
 
 # remote_same_host_and_repo <normalized-a> <normalized-b>
 #   Returns 0 when both URLs are `https://<host>/<owner>/<repo>.git` with the
@@ -3550,7 +3941,19 @@ restamp_metadata() {
     # actually resolved to, so it tracks a repointed sidecar rather than
     # freezing whatever was recorded at install time. Best-effort: empty when
     # SOURCE_ROOT isn't a git checkout or has no `origin` configured.
-    remote="$(normalize_source_remote "$(git -C "$SOURCE_ROOT" remote get-url origin 2>/dev/null || true)")"
+    # #16118: the normalizers are shared with the installer through
+    # lib/source-remote.sh. A tree that lost it keeps the recorded remote
+    # rather than stamping an empty one into this tracked file.
+    local keep_remote=0
+    if declare -F normalize_source_remote >/dev/null 2>&1; then
+        remote="$(normalize_source_remote "$(git -C "$SOURCE_ROOT" remote get-url origin 2>/dev/null || true)")"
+    else
+        # Leave the parsed JSON field untouched in both writers below; a
+        # line-oriented sed cannot read a value on the line after its key.
+        keep_remote=1
+        remote=""
+        warn "loom_source_remote left as recorded: lib/source-remote.sh is missing next to resync-installed.sh (#16118)."
+    fi
     # #10717: requires_daemon (the compatibility contract, #10716) travels with
     # the files, so it is read from the tree they came from, the same way
     # scripts/install/loom-source-path.sh reads it at install time. A source
@@ -3603,17 +4006,21 @@ restamp_metadata() {
     else
         # #14222: resolve a transferred origin only when refreshing the stamp.
         # The no-op path preserves loom_source_remote and needs no forge lookup.
-        remote="$(canonicalize_source_remote "$remote")" || remote_rc=$?
-        # #16127: when the forge lookup produced no clean answer (rc 3), prefer
-        # the already-tracked loom_source_remote if it differs only in owner
-        # (same host and repo name) so a host with a stale pre-transfer origin
-        # does not revert a canonical value across hosts. Normalize the tracked
-        # value first so embedded userinfo is never re-stamped.
-        if [[ "$remote_rc" -eq 3 ]]; then
-            prev_remote="$(sed -n 's/.*"loom_source_remote"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$meta" 2>/dev/null | head -1)"
-            prev_remote="$(normalize_source_remote "$prev_remote")"
-            if remote_same_host_and_repo "$prev_remote" "$remote"; then
-                remote="$prev_remote"
+        # Guarded like the lookup above: a missing lib keeps the recorded remote.
+        if declare -F canonicalize_source_remote >/dev/null 2>&1; then
+            remote="$(canonicalize_source_remote "$remote")" || remote_rc=$?
+            # #16127: when the forge lookup produced no clean answer (rc 3),
+            # prefer the already-tracked loom_source_remote if it differs only
+            # in owner (same host and repo name) so a host with a stale
+            # pre-transfer origin does not revert a canonical value across
+            # hosts. Normalize the tracked value first so embedded userinfo is
+            # never re-stamped.
+            if [[ "$remote_rc" -eq 3 ]]; then
+                prev_remote="$(sed -n 's/.*"loom_source_remote"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$meta" 2>/dev/null | head -1)"
+                prev_remote="$(normalize_source_remote "$prev_remote")"
+                if remote_same_host_and_repo "$prev_remote" "$remote"; then
+                    remote="$prev_remote"
+                fi
             fi
         fi
     fi
@@ -3627,8 +4034,8 @@ restamp_metadata() {
     tmp="${meta}.tmp.$$"
 
     if command -v jq >/dev/null 2>&1; then
-        if jq --arg v "$version" --arg c "$commit" --arg r "$today" --arg src "$remote" --arg q "$req" --arg n "$noop" --argjson h "$held_json" \
-              '(if $n == "1" then . else .loom_version=$v | .loom_commit=$c | .last_resync=$r | .loom_source_remote=$src end) | del(.loom_source) | if $q == "" then del(.requires_daemon) else .requires_daemon=$q end | if ($h | length) == 0 then del(.held_back) else .held_back=$h end' \
+        if jq --arg v "$version" --arg c "$commit" --arg r "$today" --arg src "$remote" --arg q "$req" --arg n "$noop" --arg k "$keep_remote" --argjson h "$held_json" \
+              '(if $n == "1" then . else .loom_version=$v | .loom_commit=$c | .last_resync=$r | (if $k == "1" then . else .loom_source_remote=$src end) end) | del(.loom_source) | if $q == "" then del(.requires_daemon) else .requires_daemon=$q end | if ($h | length) == 0 then del(.held_back) else .held_back=$h end' \
               "$meta" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
             if jq -n -e --slurpfile a "$meta" --slurpfile b "$tmp" '$a == $b' >/dev/null 2>&1; then
                 rm -f "$tmp"
@@ -3644,7 +4051,7 @@ restamp_metadata() {
 
     if command -v python3 >/dev/null 2>&1; then
         local py_rc=0
-        META="$meta" VERSION="$version" COMMIT="$commit" TODAY="$today" REMOTE="$remote" REQ="$req" NOOP="$noop" HELD="$held_lines" \
+        META="$meta" VERSION="$version" COMMIT="$commit" TODAY="$today" REMOTE="$remote" REQ="$req" NOOP="$noop" KEEP_REMOTE="$keep_remote" HELD="$held_lines" \
            python3 - "$tmp" <<'PY' 2>/dev/null || py_rc=$?
 import json, os, sys
 with open(os.environ["META"]) as f:
@@ -3654,7 +4061,8 @@ if os.environ["NOOP"] != "1":
     data["loom_version"] = os.environ["VERSION"]
     data["loom_commit"] = os.environ["COMMIT"]
     data["last_resync"] = os.environ["TODAY"]
-    data["loom_source_remote"] = os.environ["REMOTE"]
+    if os.environ["KEEP_REMOTE"] != "1":
+        data["loom_source_remote"] = os.environ["REMOTE"]
 data.pop("loom_source", None)
 data.pop("requires_daemon", None)
 if os.environ["REQ"]:
@@ -4376,6 +4784,27 @@ _resync_removed_this_run() {
     return 1
 }
 
+# #16396: whether `path` (repo-relative) is one of this run's migration
+# outputs -- see RESYNC_MIGRATED_PATHS.
+_resync_migrated_this_run() {
+    local needle="$1" e
+    for e in ${RESYNC_MIGRATED_PATHS[@]+"${RESYNC_MIGRATED_PATHS[@]}"}; do
+        [[ "$e" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+# #16396: whether any of this run's migration outputs lies under the
+# directory prefix `dir/` (the collapsed form git reports an untracked
+# directory in).
+_resync_migrated_under() {
+    local dir="$1" e
+    for e in ${RESYNC_MIGRATED_PATHS[@]+"${RESYNC_MIGRATED_PATHS[@]}"}; do
+        [[ "$e" == "$dir"* ]] && return 0
+    done
+    return 1
+}
+
 collect_resync_dirt() {
     [[ "$RESYNC_DIRT_COLLECTED" -eq 1 ]] && return 0
     RESYNC_DIRT_COLLECTED=1
@@ -4391,7 +4820,7 @@ collect_resync_dirt() {
     local -a status_records=()
     while IFS= read -r -d '' line; do
         status_records+=("$line")
-    done < <(git -C "$WRITE_ROOT" status --porcelain=v1 -z 2>/dev/null)
+    done < <(git -C "$WRITE_ROOT" status --porcelain=v1 -z -unormal 2>/dev/null)
     [[ "${#status_records[@]}" -eq 0 ]] && return 0
 
     local i=0
@@ -4407,6 +4836,31 @@ collect_resync_dirt() {
         # reads the FIRST `case` in this function as the managed-path list.)
         if [[ "${line:0:2}" == *R* || "${line:0:2}" == *C* ]]; then
             i=$((i + 1))
+        fi
+        # #16396: a path this run's migration wrote (either half of a move)
+        # is its own output, whatever directory it sits in -- checked before
+        # the pure-copy-surface branch, which would read the emptied legacy
+        # path as a retirement and leave the move half-committed.
+        if _resync_migrated_this_run "$path"; then
+            RESYNC_DIRT_PATHS+=("$path")
+            continue
+        fi
+        # Git reports an untracked DIRECTORY collapsed (`?? .loom-project/`).
+        # When this run's migration wrote under it, classify its files one by
+        # one: the recipe stages exactly the moved files, and anything else the
+        # repo keeps there stays the foreign dirt it always was. Staging the
+        # collapsed directory instead would sweep those in (#9141).
+        if [[ "${line:0:2}" == "??" && "$path" == */ ]] && _resync_migrated_under "$path"; then
+            local sub subpath
+            while IFS= read -r -d '' sub; do
+                subpath="${sub:3}"
+                if _resync_migrated_this_run "$subpath"; then
+                    RESYNC_DIRT_PATHS+=("$subpath")
+                else
+                    RESYNC_FOREIGN_DIRT=1
+                fi
+            done < <(git -C "$WRITE_ROOT" status --porcelain=v1 -z -uall -- "$path" 2>/dev/null)
+            continue
         fi
         if _is_loom_pure_copy_surface_path "$path"; then
             # #6613 (mirrored from audit_untracked_loom_paths() above): a path
@@ -4501,6 +4955,9 @@ suggest_commit_if_resync_only_dirt() {
     if [[ -n "$OUTPUT_DIR" ]]; then
         note "${BLUE}[resync] The staging worktree is dirty with only resync output above — stage and commit it there:${NC}"
         printf '%b\n' "    ${BOLD}cd $OUTPUT_DIR && git add -- $(_resync_quote_paths "${RESYNC_DIRT_PATHS[@]}") && git commit -m 'chore: resync installed Loom surfaces'${NC}"
+    elif [[ -n "${RESYNC_MIGRATED_PATHS[0]+x}" ]]; then
+        note "${BLUE}[resync] Review the migrated consumer files and stage these paths on your PR branch:${NC}"
+        printf '    git add -- %s\n' "$(_resync_quote_paths "${RESYNC_DIRT_PATHS[@]}")"
     else
         note "${BLUE}[resync] The tree is dirty with only resync output above (would be: git add -- $(_resync_quote_paths "${RESYNC_DIRT_PATHS[@]}")) — land it so the main-health gate doesn't skip on it. This commits AND pushes (never rebasing or bypass-pushing — see .loom/docs/troubleshooting.md \"Landing a resync commit on the primary clone (#6646)\"):${NC}"
         printf '%b\n' "    ${BOLD}./.loom/scripts/land-resync-commit.sh${NC}"

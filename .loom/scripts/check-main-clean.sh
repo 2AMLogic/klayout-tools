@@ -107,9 +107,10 @@
 #     written, and it exits 3. Without a baseline there is no notion of
 #     "pre-existing", so stashing everything would move operator-owned untracked
 #     files. `--allow-no-baseline` opts back in to quarantining ALL non-Loom-owned
-#     dirt (the manual builder recipe, where no sweep baseline exists); it can
-#     sweep up operator-owned untracked files. It is a usage error with
-#     `--snapshot`.
+#     dirt; it can sweep up operator-owned untracked files, so it is only for
+#     paths provably written by this session — a Builder takes a pre-work
+#     snapshot instead (builder.md § "Pre-Work Validation"), so it has a
+#     baseline. It is a usage error with `--snapshot`.
 #   - Immediately before the `git stash push`, the offending path set is
 #     RE-DERIVED from a fresh `git status` (#5185). The first snapshot is taken
 #     earlier in the run, and on a busy host the dirt it describes can be
@@ -262,6 +263,17 @@ LOOM_OWNED_PREFIXES=(
     # match in is_loom_owned covers every file either writer produces.
     ".loom/claims/"
     ".loom/metrics/"
+    # Codex quota-release ledger (#17110): the token pool writes
+    # `.loom/codex-quota-releases.json` under the workspace when neither the
+    # shared accounts root nor the home directory resolves. In a consumer repo
+    # whose managed .gitignore block predates its rule it is `?? <path>`:
+    # exit 3 naming the daemon's ledger as builder contamination, and
+    # `--quarantine` stashed it — the evidence that a plan-exhaustion hold was
+    # already released, so released holds were applied again with no signal.
+    # An exact path: a sibling such as `.loom/codex-quota-releases-old.json`
+    # stays visible as dirt. Machine-checked against DAEMON_RUNTIME_PATTERNS
+    # in loom-daemon/src/init/post_init.rs, like the entries above.
+    ".loom/codex-quota-releases.json"
 )
 
 # ---- Loom-owned stash producers (#5185) ----------------------------------
@@ -831,7 +843,8 @@ if [[ -n "$effective_status" && "$QUARANTINE" -eq 1 && "$ALLOW_NO_BASELINE" -ne 
     for p in "${candidate_paths[@]}"; do
         echo "         $p" >&2
     done
-    echo "       If these are all yours to move (manual builder recipe), re-run with --allow-no-baseline." >&2
+    echo "       Re-run with --allow-no-baseline only if every path here is provably your own write from this session." >&2
+    echo "       Otherwise leave the paths in place and report them: a file you cannot account for may be one its owner still needs where it is (#17110)." >&2
     exit "$EXIT_MAIN_DIRTY"
 fi
 
