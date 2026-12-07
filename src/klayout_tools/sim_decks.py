@@ -2055,11 +2055,7 @@ def _run_decks_offhost(
         from . import sim_decks_resume
 
         sim_decks_resume._apply_resume(report, units, resumed)
-    apply_engine_host(
-        report.setdefault("environment", {}),
-        backend=backend,
-        client_ngspice_binary=ngspice_binary,
-    )
+    apply_engine_host(report.setdefault("environment", {}), backend=backend)
     return report
 
 
@@ -2177,7 +2173,5 @@ def run_deck_request(
     report["environment"].update(pool_env)
     if resume:
         sim_decks_resume._apply_resume(report, units, resumed)
-    apply_engine_host(
-        report["environment"], backend=backend, client_ngspice_binary=None
-    )
+    apply_engine_host(report["environment"], backend=backend)
     return add_deck_init_hints(report, ngspice_init_lines)

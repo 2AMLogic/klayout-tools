@@ -763,10 +763,8 @@ class _FakeRemoteLauncher:
             "provider": "aws",
             "region": self.kwargs["region"],
             "instance_type": "c7i.xlarge",
-            "instance_id": "i-fake",
             "spot": True,
             "estimated_hourly_cost_usd": 0.1785,
-            "ami_id": "ami-fake",
             "pdk_snapshot": "sky130A-fake",
             "spin_up_s": 1.0,
         }
@@ -956,7 +954,7 @@ class TestRemoteDispatch:
         assert report["status"] == "error"
         assert report["backend"] == "remote"
         assert report["schema_version"] == sim.SCHEMA_VERSION
-        assert report["environment"]["remote"]["instance_id"] == "i-fake"
+        assert {"instance_id", "ami_id"}.isdisjoint(report["environment"]["remote"])
         outdir = Path(report["outdir"])
         unit = report["units"][0]
         diagnostic = unit["diagnostics"][0]

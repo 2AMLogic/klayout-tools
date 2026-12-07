@@ -283,7 +283,7 @@ def test_provision_fleet_launches_one_instance_per_shard(manifest_path):
     ) as fleet:
         infos = fleet.provision_fleet()
         assert len(infos) == 3
-        assert {info["instance_id"] for info in infos} == {"i-0", "i-1", "i-2"}
+        assert all("instance_id" not in info for info in infos)
         # Identical sizing across the fleet, from the largest shard (5).
         assert all(info["instance_type"] == "c7i.12xlarge" for info in infos)
         run_instances_calls = [

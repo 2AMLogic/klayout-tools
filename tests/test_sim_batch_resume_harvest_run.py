@@ -199,7 +199,7 @@ def test_run_sim_resume_harvests_a_retained_shard_map(
     assert set(first_jobs) & {entry["job_id"] for entry in fleet} == {harvested_job}
     assert [entry["resumed"] for entry in fleet] == [True, False, False]
     assert len({entry["job_id"] for entry in fleet}) == 3
-    assert fleet[0]["instance_id"] == "i-0fake"
+    assert all("instance_id" not in entry for entry in fleet)
     assert fleet[0]["worker_environment"]["cpu_model"] == harvested_job
     assert all(entry["worker_environment"]["capture"] == "ok" for entry in fleet)
     assert fleet[0]["client_submitted_at"] is None
@@ -286,7 +286,7 @@ def test_run_sim_resume_with_every_shard_done_dispatches_nothing(
     assert all(entry["client_collected_at"] for entry in fleet)
     assert all(entry["client_submitted_at"] is None for entry in fleet)
     assert all(entry["client_launched_at"] is None for entry in fleet)
-    assert all(entry["instance_id"] == "i-0fake" for entry in fleet)
+    assert all("instance_id" not in entry for entry in fleet)
     assert all(entry["worker_environment"]["capture"] == "ok" for entry in fleet)
     assert all(
         entry["worker_environment"]["cpu_model"] == entry["job_id"] for entry in fleet
