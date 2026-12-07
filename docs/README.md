@@ -128,6 +128,7 @@ docs/
     mom-validation.md
     mutation-testing-spike.md
     native-extension-freshness.md
+    native-legalizer-spike-results.md
     native-routing-survey.md
     netlist-driven-layout-spike.md
     numeric-fixture-comparison-convention.md

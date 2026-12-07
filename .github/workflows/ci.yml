@@ -391,10 +391,9 @@ jobs:
     # Each pyo3 extension has its own Rust tests and end-to-end Python tests.
     # Keep the check names stable for branch protection when changing this matrix.
     #
-    # `native/legalize/` and `native/statime/` are intentionally NOT in this
-    # matrix -- `native/statime/` has its own pyo3-extension job below
-    # (`native-statime`, issue #925) and `native/legalize/` has no CI job
-    # yet; both are out of scope for issue #929.
+    # `native/statime/` is intentionally NOT in this matrix -- it has its
+    # own pyo3-extension job below (`native-statime`, issue #925), and is
+    # out of scope for issue #929.
     #
     # No toolchain-install step: ubuntu-latest images ship a rustup-managed
     # stable Rust, so `cargo` is already on PATH (matching how this repo
@@ -869,9 +868,9 @@ jobs:
     needs: [main-coverage, native-changes]
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/techmap/` (issue #874, Epic #704 Phase 2b) is a plain `cargo
-    # build`/`cargo test` binary crate -- no `pyo3` extension, following
-    # `native/legalize/`'s own precedent (`native/statime/` followed it too
-    # until issue #925 promoted that crate to a pyo3 extension), so this job
+    # build`/`cargo test` binary crate -- no `pyo3` extension, the same
+    # spike-crate shape `native/statime/` kept until issue #925 promoted
+    # that crate to a pyo3 extension, so this job
     # only needs the Rust-only checks (fmt/clippy/test); the real end-to-end
     # exercise of the compiled `klt-techmap` binary (issue #875's
     # `--verify-equivalence` gate) happens in the `test` job below, which
