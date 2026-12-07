@@ -4735,7 +4735,7 @@ def test_run_sim_stubbed_pass(tmp_path, monkeypatch):
 
     report = sim.run_sim(str(request))
 
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert report["status"] == "pass"
     assert report["passed"] == 1
     assert report["environment"]["engine_version"] == "99"
@@ -10515,7 +10515,7 @@ def test_examples_sim_worked_example_passes():
 
     report = sim.run_sim(str(request_path))
 
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert report["status"] == "pass"
     assert report["corner_count"] == 8
     assert report["measurements"][0]["name"] == "vout"
