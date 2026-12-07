@@ -359,6 +359,7 @@ from .sim_pin_settle import (
     check_local_engine_version_pin,
     check_offhost_engine_version_pin,
     check_pdk_version_pin_early,
+    settle_deck_engine_version_pin,
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
@@ -1539,8 +1540,8 @@ def run_sim(
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
-      ``id``, ``deck`` and ``outputs``. Local version checks still probe
-      the engine when the request pins ``engine_version``.
+      ``id``, ``deck`` and ``outputs``. A local ``engine_version`` pin is
+      still probed; an off-host deck plan defers it under ``warnings`` (#9181).
 
     Returns a dict matching the documented JSON schema -- the corner
     report, or one carrying ``mode: "decks"`` or ``"commands"`` -- except
@@ -1834,11 +1835,8 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
     )
-    check_offhost_engine_version_pin(
-        engine_version_pin,
-        resolved_backend,
-        "ngspice",
-        (report.get("environment") or {}).get("engine_version"),
+    settle_deck_engine_version_pin(
+        engine_version_pin, resolved_backend, report, dry_run, submit_only
     )
     return report
 

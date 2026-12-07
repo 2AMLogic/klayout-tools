@@ -143,7 +143,13 @@ this document (and the code) win.
   `batch.runner_version_check: "warn"` finds a feature the fleet runner
   predates, as a corner dry-run reports it
   ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)) -- and it
-  is refused with `--submit-only` / `--attach`. The corner JSON response is the shared envelope
+  is refused with `--submit-only` / `--attach`. `warnings[]` has one entry
+  when the request pins `engine_version` and the backend is off-host: the
+  plan cannot see that runner's engine, so the entry names the pin and says
+  it is compared when the job is collected, by a blocking run or (on
+  `batch`) `--attach` ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
+  it is empty otherwise, and a `--format text` dry run prints it as a
+  `warning:` line. The corner JSON response is the shared envelope
   with: `dry_run: true`, `status: "valid"`, `engine`, `backend` (resolved),
   `hosts`, `netlist`, `models_lib`, `unit_count`, `units[]` (`corner_id`
   and, for Monte Carlo, `sample_index`, `rndseed`, `process_seed`,
@@ -343,7 +349,13 @@ Unset, behaviour is unchanged. The pin applies to
 deck-list requests (see "Pre-composed decks") the same way — decks always run
 on `ngspice`, and an off-host runner that reports no `engine_version` fails
 closed — but `unsupported_analysis` does not, as decks have no `analysis`
-block.
+block. On a deck list that submit-side comparison is made only where a
+report was collected — a blocking run, or `--attach` on `batch`.
+`--submit-only` returns its receipt and `--dry-run` its plan (listing the
+deferred pin under `warnings[]`) without comparing a version neither document
+carries, so a satisfiable pin no longer fails the submit after it has
+launched the job ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
+the pre-submit manifest check above still refuses both.
 
 **Pinning the PDK install root from the CLI (`--pdk-root`, issue #4758).**
 `klt sim --pdk-root DIR request.json` behaves as if the request had
@@ -1571,8 +1583,10 @@ collects:
 
 Anything it cannot represent fails **before any S3 write** with
 `error.code: "submit_only_unsupported"`: a non-`batch` backend, `--resume`,
-or `--plot`. `--hosts`/`remote.hosts` greater than the unit count is refused
-by name before any S3 write.
+or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
+`2`, `--batch-set cannot be combined with --submit-only`).
+`--hosts`/`remote.hosts` greater than the unit count is refused by name
+before any S3 write.
 
 **Sharded form** ([#4620](https://github.com/2AMLogic/klayout-tools/issues/4620),
 [#5281](https://github.com/2AMLogic/klayout-tools/issues/5281)).
@@ -1700,6 +1714,13 @@ uploads and launches the single deck job and returns the payload above
 assessment — see "Deck-list jobs and the fleet's whole-job ceiling"), `--job-status` reads its
 state, and `--attach` (below) collects the deck report. A long seeded deck
 campaign can therefore detach from the launching session and be collected later.
+The submit does not compare a request `engine_version` pin: the receipt
+carries no engine version, so `--submit-only` returns it with the pin
+deferred to the collection, which compares the collected report's
+`environment.engine_version` and fails closed on a mismatch or a missing
+version ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181); see
+"Pinning the simulator version"). The pre-submit manifest check (above) still
+refuses a pin no published image satisfies.
 Under `batch.runner_version_check: "warn"` the deck-list `--submit-only`
 payload also carries the pre-launch request-feature diagnostic as a top-level
 `diagnostics[]` ([#9032](https://github.com/2AMLogic/klayout-tools/issues/9032));
