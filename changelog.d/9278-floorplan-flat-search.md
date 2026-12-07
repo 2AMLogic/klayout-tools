@@ -1,0 +1,1 @@
+- Search hard-macro floorplans with a repeatable MaxRects work budget and replay verified coordinates with explicit compose placement. The two 45-macro CryoChar cases include physical-pin wirelength and a comparison with the compact column seed (#9278).
