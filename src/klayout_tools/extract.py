@@ -144,7 +144,7 @@ from typing import TYPE_CHECKING, Any
 # Imported as modules, never by name: extract_runset (issue #5481) defers
 # its imports of this module's own helpers to call time.
 from . import extract_dead_metal as _dead_metal
-from . import extract_runset
+from . import extract_rerun_replay, extract_runset
 from . import extract_split_terminal as _split_terminal
 from ._annotation import is_reserved_annotation_layer
 from ._jsonnum import is_int
@@ -305,6 +305,7 @@ from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_
 from .extract_netlist_target import (
     _validate_no_netlist_flags as _validate_no_netlist_flags,
 )
+from .extract_netlist_target import _validate_safe_spice_names_flags
 
 # Moved out (issue #5481) and re-exported, so every existing
 # `from .extract import _resolve_netlist_target` still resolves -- and
@@ -751,6 +752,7 @@ def run_extract(
     pin_source_cells: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
     tie_declared_pins: bool = False,
+    safe_spice_names: bool = False,
     subcircuit_cell: str | None = None,
     subcircuit_output: str | None = None,
     substrate_spreading_net: str | None = None,
@@ -790,6 +792,21 @@ def run_extract(
     normal run. Incompatible with ``output`` and ``subcircuit_cell``/
     ``subcircuit_output`` (both need the written netlist). ``False`` (the
     default) is byte-identical to before this parameter existed.
+
+    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``)
+    is the opt-in final pass over the written deck that renames every node
+    and instance token to ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B``
+    to ``A_B``, ``M$1`` to ``M_1`` -- so an ngspice ``.control`` block can
+    name an internal node or a device current that today only parses. The
+    pass runs after every other post-pass (pin ties, pin order) and before
+    the hash, so ``netlist_sha256`` covers the renamed deck; see
+    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the
+    report, and only under the flag: every ``nets[]``/``devices[]`` entry
+    gains ``spice_name`` (``name`` is unchanged) and the ``safe_spice_names``
+    block lists the renames. ``--check --rerun`` replays the flag from that
+    block. Incompatible with ``no_netlist``, the ``--subcircuit`` family and
+    the runset engine (each refused by name). ``False`` (the default) is
+    byte-identical to before this parameter existed.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``). ``output`` overrides the written
@@ -1411,6 +1428,10 @@ def run_extract(
                     "nets": {<terminal>: str | None, ...},
                     # MOS: {"w_um", "l_um"}; drawn resistor adds "r_ohm".
                     "params": {<name>: float, ...},
+                    # Issue #9207: present only under --safe-spice-names --
+                    # the instance name as the deck spells it after the class
+                    # letter ("$1" -> "_1", card "M_1").
+                    "spice_name": str,
                     # Issue #1666: the GDS-level instance placement chain
                     # (outermost first) this device's recognition shape
                     # positionally resolved to -- `[]` when it resolved to
@@ -1425,6 +1446,10 @@ def run_extract(
             "nets": [
                 {
                     "name": str, "pin": bool, "device_count": int,
+                    # Issue #9207: present only under --safe-spice-names --
+                    # the node name as the deck spells it ("\\$2" -> "n_2",
+                    # "A|B" -> "A_B"; duplicate labels get distinct aliases).
+                    "spice_name": str,
                     # Issue #1540: unique across every net *object* in this
                     # circuit, unlike "name" (several distinct nets can
                     # collide on one name -- see the "nets[]" schema note below).
@@ -1521,6 +1546,13 @@ def run_extract(
             # caller's own role -> [layer, datatype] (or `null`) mapping
             # otherwise -- issue #2656.
             "label_layers": {<role>: [int, int] | None, ...} | None,
+            # Issue #9207: --safe-spice-names only -- every rename the final
+            # deck pass made, keyed by the original name ("collisions" lists
+            # the ones that needed a _dup<n> suffix).
+            "safe_spice_names": {
+                "nets": {str: str}, "devices": {str: str},
+                "instances": {str: str}, "collisions": [str, ...],
+            },
             # `--probe` point-to-net results, request order, `[]` when none
             # was given -- issue #2986.
             "probes": [
@@ -2171,6 +2203,9 @@ def run_extract(
         subcircuit_cell, subcircuit_output, abstract_cell_patterns
     )
     _validate_no_netlist_flags(no_netlist, output, subcircuit_cell, subcircuit_output)
+    _validate_safe_spice_names_flags(
+        safe_spice_names, no_netlist, subcircuit_cell, subcircuit_output
+    )
     hierarchical_names = _normalize_hierarchical_cells(
         hierarchical_cells,
         parasitics=parasitics,
@@ -2414,7 +2449,7 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties = write_flat_netlist(
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
@@ -2430,6 +2465,7 @@ def run_extract(
         warnings=warnings,
         pin_order=getattr(declared_pins, "order", ()),
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
+        safe_spice_names=safe_spice_names,
     )
 
     # Write and hash the flat result before --subcircuit slices the live
@@ -2494,6 +2530,7 @@ def run_extract(
         spef_path=spef_path,
         split_net_labels=split_net_labels,
         subcircuit_report=subcircuit_report,
+        safe_spice_renames=safe_names,
         tie_declared_pins=tie_declared_pins,
         top_cell_name=top_cell_name,
         unbiased_pmos_body_nets=unbiased_pmos_body_nets,
@@ -3023,14 +3060,14 @@ def rerun_extract_report(
     # flag and legitimately drifts on the pin fields, the same documented
     # limitation every other unechoed flag has.
     rename_declared_pins, rerun_declared_pins, rerun_def_pins = (
-        _replay_pin_renames_echo(committed)
+        extract_rerun_replay._replay_pin_renames_echo(committed)
     )
 
     # Issue #3061: the top-level `declared_pins`/`def_pins` echoes (emitted
     # whether or not `--rename-declared-pins` was on) win over the
     # `pin_renames` echo above, which stays the fallback for a report that
     # predates them. A malformed echo degrades to "not replayed".
-    top_echo = _replay_top_level_pin_echo(committed)
+    top_echo = extract_rerun_replay._replay_top_level_pin_echo(committed)
     if top_echo is not None:
         rerun_declared_pins, rerun_def_pins = top_echo
 
@@ -3065,6 +3102,7 @@ def rerun_extract_report(
             # Issue #5545: a flagged report must rerun flagged, else it
             # drifts on its own omission. Absent/non-`true` runs unflagged.
             omit_dead_metal=bool(committed.get("dead_metal_omitted")),
+            safe_spice_names=extract_rerun_replay._replay_safe_spice_names(committed),
         )
     finally:
         if scratch_dir is not None:
@@ -3072,82 +3110,6 @@ def rerun_extract_report(
     if scratch_dir is not None and fresh.get("netlist_path") is not None:
         fresh["netlist_path"] = committed_netlist_path
     return rerun_result_for("extract", report_path, committed=committed, fresh=fresh)
-
-
-def _replay_pin_renames_echo(
-    committed: Mapping[str, Any],
-) -> tuple[bool, frozenset[str] | None, frozenset[str] | None]:
-    """The ``(rename_declared_pins, declared_pins, def_pins)`` replay
-    arguments :func:`rerun_extract_report` reconstructs from the committed
-    report's ``pin_renames`` block (issue #2854). A report without the block
-    -- or one whose echoes lost their shape -- replays without the flag and
-    legitimately drifts on the pin fields, the same documented limitation
-    every other unechoed flag has."""
-    pin_renames_echo = committed.get("pin_renames")
-    if committed.get("rename_declared_pins") is not True or not isinstance(
-        pin_renames_echo, dict
-    ):
-        return False, None, None
-    if "declared_pins" not in pin_renames_echo and "def_pins" not in pin_renames_echo:
-        return _replay_union_pin_echo(pin_renames_echo)
-    valid_pins, declared_pins = _parse_declared_set_echo(
-        pin_renames_echo.get("declared_pins")
-    )
-    valid_def, def_pins = _parse_declared_set_echo(pin_renames_echo.get("def_pins"))
-    if not (valid_pins and valid_def):
-        return False, None, None
-    return True, declared_pins, def_pins
-
-
-def _replay_union_pin_echo(
-    pin_renames_echo: Mapping[str, Any],
-) -> tuple[bool, frozenset[str] | None, frozenset[str] | None]:
-    """:func:`_replay_pin_renames_echo`'s fallback for a block without the
-    separate ``declared_pins``/``def_pins`` echoes (an earlier build of this
-    unreleased feature, or a hand-edited report): the union ``declared`` is
-    the only echo -- replay it as ``--pins`` alone (the previous behavior;
-    imperfect when the original run's ``--def-pins`` further restricted the
-    surviving set, but strictly better than discarding the rename the block
-    does carry)."""
-    union_echo = pin_renames_echo.get("declared")
-    if isinstance(union_echo, list) and all(
-        isinstance(name, str) for name in union_echo
-    ):
-        return True, (frozenset(union_echo) if union_echo else None), None
-    return False, None, None
-
-
-def _replay_top_level_pin_echo(
-    committed: Mapping[str, Any],
-) -> tuple[frozenset[str] | None, frozenset[str] | None] | None:
-    """The ``(declared_pins, def_pins)`` replay sets from the committed
-    report's top-level echoes (issue #3061), or ``None`` when neither echo is
-    present or either lost its shape (a malformed echo degrades to "not
-    replayed")."""
-    if "declared_pins" not in committed and "def_pins" not in committed:
-        return None
-    valid_pins, declared_pins = _parse_declared_set_echo(committed.get("declared_pins"))
-    valid_def, def_pins = _parse_declared_set_echo(committed.get("def_pins"))
-    if not (valid_pins and valid_def):
-        return None
-    return declared_pins, def_pins
-
-
-def _parse_declared_set_echo(value: Any) -> tuple[bool, frozenset[str] | None]:
-    """Parse one ``pin_renames`` declared-set echo (PR #3224 review) into
-    the replay argument :func:`rerun_extract_report` feeds back to
-    :func:`run_extract`: ``(True, None)`` for ``null`` ("flag not given"),
-    ``(True, frozenset(...))`` for a list of names ("flag given", an empty
-    list preserved as an empty set -- absent versus empty are deliberately
-    distinct, the demotion passes treat them differently), and
-    ``(False, None)`` for any other shape (malformed -- the caller disables
-    the rename replay and lets the drift surface, mirroring how the
-    union-only echo that predates this helper was validated)."""
-    if value is None:
-        return True, None
-    if isinstance(value, list) and all(isinstance(name, str) for name in value):
-        return True, frozenset(value)
-    return False, None
 
 
 def extract_netlist_from_layout(
