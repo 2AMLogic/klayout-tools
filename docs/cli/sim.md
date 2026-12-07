@@ -13172,9 +13172,13 @@ temporary directories writes nothing there and takes no lock;
 sharded/parallel workers inside one run share the run's ownership. A killed
 or crashed run releases ownership automatically; a leftover owner record
 never blocks the next run. `outdir_lock_unavailable` (same exit/streams)
-means locking itself is not possible here. Full policy, library exceptions
-and platform scope: [json-contract.md](../json-contract.md)
-"Output-directory ownership".
+means locking itself is not possible here. An `--outdir` that exists but is
+not a directory -- a regular file, or a symlink whose target is missing --
+is refused for a deck-list request the same way (exit `1`, empty stdout, the
+error envelope naming the path, the path left untouched); a fresh path, or a
+symlink to an existing directory, is accepted (issue #9320). Full policy,
+library exceptions and platform scope:
+[json-contract.md](../json-contract.md) "Output-directory ownership".
 
 ## Exit codes
 
