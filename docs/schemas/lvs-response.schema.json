@@ -49,6 +49,11 @@
       "const": true,
       "description": "Issue #8203. Present only when inline extraction applied layout.top_cell_pins: true. Omitted otherwise. Replayed by --check --rerun."
     },
+    "label_scope": {
+      "type": "string",
+      "const": "top",
+      "description": "Issue #9298. Present only when inline extraction applied layout.label_scope: top (layout nets named from the labels drawn directly in the top cell only, sub-cell labels ignored; warnings carries the flat-extraction disclosure). Omitted otherwise. Replayed by --check --rerun."
+    },
     "declared_pins": {
       "type": "array",
       "items": {"type": "string"},
