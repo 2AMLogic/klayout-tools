@@ -1689,10 +1689,16 @@ classification is needed on the Python side.
   `read_liberty -corner` form. Measured live on 2026-12-07 (OpenROAD
   `26Q3-1510-g6cb3f2b704`, the pinned `openroad/orfs` image, sky130A). On a
   three-cell design with one macro whose liberty declares a single arc of
-  0.5 ns at `tt_025C_1v80` and 1.0 ns at `ss_100C_1v60`, the sweep's setup
-  slack dropped by 0.503 ns and 1.003 ns once the liberty was read, and the
-  combined two-corner session reported the same two numbers as the
-  single-corner runs. With the real `sky130_sram_1kbyte_1rw1r_32x256_8`
+  0.5 ns at `tt_025C_1v80` and 1.0 ns at `ss_100C_1v60`, the setup slack of
+  a one-corner sweep dropped by 0.503 ns and 1.003 ns once the liberty was
+  read (`0.57555` ns at `tt`, `0.06326` ns at `ss`). The two-corner sweep
+  made two measurements, each checked against those: its per-corner
+  breakdown — one single-corner session per corner — reported the same two
+  numbers, and its combined session's own `worst_setup_slack_ns`, a
+  separate figure, was `0.06326` ns, the smaller of the two. The first
+  alone would not show the combined session read the right liberty at each
+  corner, since it does not come from that session. With the real
+  `sky130_sram_1kbyte_1rw1r_32x256_8`
   keyed for `tt_025C_1v80`, its `clk0 → dout0[0]` arc (0.52 ns) decided that
   corner's slack (`0.9788` → `-0.09142` ns) and its `max_capacitance` limit
   entered the library-only verdict; sweeping all 16 shipped corners with

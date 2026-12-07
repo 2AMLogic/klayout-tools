@@ -256,9 +256,15 @@ def _sweep(
     corners: list[dict[str, str]],
     macros,
     clock_port: str,
-) -> tuple[Path, dict[str, float]]:
-    """One real `_run_corner_sweep`; its output directory and the per-corner
-    `setup_slack_ns` it reported."""
+) -> tuple[Path, dict[str, float], float | None]:
+    """One real `_run_corner_sweep`; its output directory, the per-corner
+    `setup_slack_ns` it reported, and the aggregate `worst_setup_slack_ns`.
+
+    The aggregate comes from the combined session's own unscoped
+    `report_worst_slack_metric -setup`; the per-corner entries come from the
+    single-corner sessions the sweep spawns after it. They are different
+    measurements, so a caller that wants to check the combined session has to
+    read both."""
     output_dir = tmp_path / tag
     output_dir.mkdir()
     result = pnr_sta._run_corner_sweep(
@@ -272,16 +278,21 @@ def _sweep(
         output_delay_ns=0.0,
         macros=macros,
     )
-    return output_dir, {entry["name"]: entry["setup_slack_ns"] for entry in result[2]}
+    per_corner = {entry["name"]: entry["setup_slack_ns"] for entry in result[2]}
+    return output_dir, per_corner, result[0]
 
 
 @_LIVE_ONLY
 def test_live_sweep_times_the_macro_with_each_corners_own_liberty(tmp_path):
     """A one-corner A/B per corner: reading the macro's liberty lowers that
     corner's setup slack by exactly the arc its own liberty declares (the
-    inverter-only bypass is the untimed worst path), and the combined
-    two-corner session -- plus the per-corner sessions it spawns -- reports
-    the same two numbers, so each corner read its own deck and no other."""
+    inverter-only bypass is the untimed worst path). The two-corner sweep is
+    then checked twice, because it makes two kinds of measurement: its
+    per-corner breakdown (one single-corner session per corner) reports the
+    same two numbers as the one-corner runs, and its combined session's own
+    worst setup slack -- the aggregate, sourced separately -- equals the
+    smaller of those two numbers. The second check is what shows the combined
+    session itself read each corner's own liberty at that corner."""
     macro_lef = tmp_path / "macro_block.lef"
     macro_lef.write_text(_LIVE_MACRO_LEF, encoding="utf-8")
     libs = {}
@@ -309,9 +320,16 @@ def test_live_sweep_times_the_macro_with_each_corners_own_liberty(tmp_path):
     for name, arc in _ARC_NS.items():
         assert untimed[name] - timed[name] == pytest.approx(arc, abs=0.02)
 
-    _, combined = _sweep(tmp_path, "combined", checkpoint, corners, [macro], "clk")
+    _, combined, combined_worst = _sweep(
+        tmp_path, "combined", checkpoint, corners, [macro], "clk"
+    )
 
     assert combined == timed
+    # The breakdown above cannot tell a wrong combined session from a right
+    # one: it is measured by separate single-corner sessions. The aggregate is
+    # the combined session's own number, and it must be the worst of the two
+    # corners it loaded.
+    assert combined_worst == pytest.approx(min(timed.values()), abs=0.001)
 
 
 @_LIVE_ONLY
@@ -335,7 +353,9 @@ def test_live_sweep_times_the_real_sram_at_its_keyed_corner(tmp_path):
     tt = {"name": TT, "path": _liberty(TT)}
 
     untimed = _sweep(tmp_path, "sram_untimed", checkpoint, [tt], None, "clk0")[1][TT]
-    timed_dir, timed = _sweep(tmp_path, "sram_timed", checkpoint, [tt], [sram], "clk0")
+    timed_dir, timed, _ = _sweep(
+        tmp_path, "sram_timed", checkpoint, [tt], [sram], "clk0"
+    )
 
     # The SRAM's clock-to-Q (0.339-0.484 ns in its liberty) is now on the
     # worst path; untimed, only the inverter bypass was timed.
