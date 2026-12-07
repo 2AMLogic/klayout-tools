@@ -247,12 +247,18 @@ def quote_includes_for_read(
     are absolutized too (issue #9313): its converter consumes ``text`` and the
     converted netlist is read from a scratch file in the temp directory, from
     which KLayout would resolve them against the wrong directory.
+
+    Relative paths are joined to the directory of the file the reference
+    *resolves to* (``realpath``): KLayout reads a relative ``.include`` of a
+    reference it opens in place from there, whether the reference itself or a
+    directory above it is a symlink, so a different base would load a
+    different library.
     """
     if form == "gate-level-verilog":
         return text, path, None
     quoted = quote_spice_includes(
         text,
-        os.path.dirname(os.path.abspath(path)),
+        os.path.dirname(os.path.realpath(path)),
         resolve_quoted=form == "subckt-call",
     )
     if quoted is text:

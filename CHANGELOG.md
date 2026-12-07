@@ -25,8 +25,14 @@ not `klt --version`, if you need to detect this kind of drift. See
   or double-quoted relative `.include`/`.inc` target is now joined to the
   original reference directory and re-quoted with its own quote character. An
   absolute target, a `~`-relative one (the reader expands the home directory
-  itself) and every other reference form are unchanged, and the reference file
-  on disk is never modified. No JSON field changes.
+  itself), a quoted URI the reader opens itself (`file:///…`, `data:…`,
+  `http:…`, `pipe:…`) and every other reference form are unchanged, and the
+  reference file on disk is never modified. A relative include is now joined to
+  the directory the reference *resolves to* (`realpath`), not the directory of
+  the path as given, as KLayout does when it reads a reference in place: a
+  symlinked reference, or one under a symlinked directory, no longer loads the
+  include from the symlink's own tree — which also corrects the #4605 unquoted
+  rewrite for such a reference. No JSON field changes.
 
 - **`klt place-and-route` pitches gf180mcu tapcells at 15 µm by default — a
   behaviour change to placement output** (issue #9238, 2026-12-07;

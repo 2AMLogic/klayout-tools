@@ -25,6 +25,10 @@ _SUBCKT_RE = re.compile(
 )
 _INCLUDE_LINE_RE = re.compile(r"^(\s*\.(?:include|inc)\s+)(\S.*?)\s*$", re.IGNORECASE)
 _QUOTED_TARGET_RE = re.compile(rf"^({_QUOTED})(.*)$")
+# KLayout's reader takes ``scheme:`` -- two or more of ``[A-Za-z0-9_.]`` -- as
+# a URI (``file:``, ``data:``, ``http:``, ``pipe:``), never a filename. A lone
+# letter is a drive and ``-``/``+`` do not start a scheme: those read as paths.
+_URI_SCHEME_RE = re.compile(r"[\w.]{2,}:", re.ASCII)
 _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
 _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
@@ -211,8 +215,9 @@ def quote_spice_includes(
     With ``resolve_quoted`` (issue #9313), a quoted *relative* target is joined
     to ``base_dir`` as well and re-quoted with its own quote character, for a
     caller whose text is read from a scratch file elsewhere. An absolute
-    target, and one under ``~`` (the reader expands the home directory
-    itself), is left as written.
+    target, a URI the reader opens itself (``file:``, ``data:``, ...), and one
+    under ``~`` (the reader expands the home directory itself) are left as
+    written.
     """
     changed = False
     out: list[str] = []
@@ -242,7 +247,7 @@ def _absolute_include_target(
             return None
         token, rest = match.groups()
         path = _unquote(token)
-        if os.path.isabs(path) or path.startswith("~"):
+        if os.path.isabs(path) or path.startswith("~") or _URI_SCHEME_RE.match(path):
             return None
         return _quote(_include_path(base_dir, path), token[0]) + rest
     path = _include_path(base_dir, target)
