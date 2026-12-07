@@ -47,7 +47,10 @@ _PINNED = {
 
 # `klt synthesize` measured on the pinned inputs (Yosys 0.67+post b8e7da6f,
 # gf180mcuD liberty sha256 330aa943...). NOT the historical reference.
-_GOLDEN = {"area_um2": 50968.1536, "instance_count": 2686, "dffq_1": 99}
+# Re-recorded for issue #9242: the `clean` after `hilomap` dropped 113 tie
+# cells that drove no load (50,968.1536 um2 / 2,686 cells before it); the
+# 13 that remain each drive a real pin, and no other cell type changed.
+_GOLDEN = {"area_um2": 49975.9232, "instance_count": 2573, "dffq_1": 99}
 # Area/cell tolerance absorbs Yosys/ABC drift across builds; the flop count is
 # fixed by the RTL's declared state, so it is exact.
 _TOLERANCE = 0.03

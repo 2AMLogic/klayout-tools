@@ -37,17 +37,28 @@ install, and not confirmed to carry a byte-identical liberty). Yosys
 | Historical reference (unreproduced) | 46,939.96 | 2,407 | 99 |
 | Upstream script's yosys sequence, pinned inputs (`synth; dfflibmap; abc -liberty; stat`) | 46,766.54 | 2,381 | 99 |
 | + `abc -constr` (`set_driving_cell buf_4`, `set_load 13.43`) | 49,861.77 | 2,560 | 99 |
-| + `clean; setundef -zero; hilomap` = **`klt synthesize`** (golden) | 50,968.15 | 2,686 | 99 |
+| + `clean; setundef -zero; hilomap` (`klt synthesize` before #9242) | 50,968.15 | 2,686 | 99 |
+| + `clean` after `hilomap` = **`klt synthesize`** (golden; re-recorded 2026-12-07) | 49,975.92 | 2,573 | 99 |
 
-Explained: klt vs. upstream (+8.99% area, +305 cells) is accounted for by the
+Explained: klt vs. upstream (+6.86% area, +192 cells) is accounted for by the
 two mapper differences above -- the ABC driving-cell/load constraints klt adds
-for this library (`_ABC_CONSTR_INPUTS`, mostly `buf_1` insertion) and klt's
-post-ABC `clean`/`setundef -zero`/`hilomap` passes; each step above was run
-and measured. The flop count is identical everywhere because it is set by the
-RTL. Unexplained: today's upstream-flow run is 173.42 um2 (-0.37%) and 26 cells
-below the historical reference. Plausible causes are a different Yosys build,
-liberty revision or RTL revision than the one that produced it; none could be
-isolated, so the historical numbers are **not** asserted.
+for this library (`_ABC_CONSTR_INPUTS`, mostly `buf_1` insertion: +3,095.23 um2,
++179 cells) and the tie-cell passes (`setundef -zero`/`hilomap`/`clean`: +13
+cells), each run and measured step by step. The flop count is identical
+everywhere because it is set by the RTL. Unexplained: today's upstream-flow run
+is 173.42 um2 (-0.37%) and 26 cells below the historical reference. Plausible
+causes are a different Yosys build, liberty revision or RTL revision than the
+one that produced it; none could be isolated, so the historical numbers are
+**not** asserted.
+
+Re-recorded 2026-12-07 (issue #9242), same Yosys build and the same liberty
+digest, with the pre-#9242 row reproduced exactly first. `hilomap` gives every
+constant driver a tie cell without looking for a load, and on this design 113 of
+the 126 it inserted (7 `tieh`, 106 `tiel`) drove a net nothing reads. The
+`clean` that `klt synthesize` now runs after `hilomap` removed exactly those:
+113 x 8.7808 um2 = 992.2304 um2, the whole area delta, with the per-type
+histogram of every non-tie cell unchanged (2,560 cells, the `abc -constr` row).
+The golden is that row plus the 13 `tiel` that each drive a real pin.
 
 ## Test policy
 
