@@ -663,6 +663,7 @@
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
         "klayout_tools.lvs_combine_attempts",
+        "klayout_tools.lvs_combine_cross_class",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
