@@ -1797,7 +1797,7 @@ def test_run_sim_batch_backend_end_to_end(tmp_path, monkeypatch):
     assert report["environment"]["engine_version"] == "46"
     remote_block = report["environment"]["remote"]
     assert remote_block["provider"] == "aws-batch-fleet"
-    assert remote_block["instance_id"] == "i-0fake"
+    assert {"instance_id", "availability_zone", "ami_id"}.isdisjoint(remote_block)
     assert "bucket" not in remote_block
     assert FAKE_BUCKET not in json.dumps(report)
     assert remote_block["job_id"].startswith("klt-sim-")
