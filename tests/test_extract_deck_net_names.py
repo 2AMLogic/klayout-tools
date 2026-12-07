@@ -5,8 +5,10 @@ nodes ``NAME``, ``NAME$1``, ... (``NAME_1``, ... under ``--safe-spice-names``),
 but the parasitics report used to name every one of them by the bare label:
 ``hub_net`` said the hub of N nets was one node while the deck said N, so a
 reader attaching the report's per-net R/C to the deck collapsed those nets.
-Each entry now carries ``spice_name`` (the deck's spelling of its net) and a
-``hub_net`` the deck spells the same way.
+Each entry now carries ``spice_name`` (the deck's spelling of its net), and a
+net whose label repeats gets a ``hub_net`` the deck spells the same way. A net
+with a unique label keeps the ``hub_net`` it always had -- consumers join that
+value to the logical net name -- and its deck spelling is only ``spice_name``.
 
 The regression tests compare the JSON against the *actual* SPICE cards of the
 written deck, in both naming modes. They live here rather than beside the
@@ -24,6 +26,7 @@ import pytest
 
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_deck_net_names import DeckNetSpellings, _with_deck_net_names
+from klayout_tools.spice_safe_names import is_safe_spice_name
 from test_extract import (
     _make_repeated_stage_ring_layout,
     _make_two_disjoint_nmos_shared_label_layout,
@@ -43,6 +46,27 @@ def _deck_rc_cards(netlist_text: str) -> list[tuple[str, str, str]]:
 
 def _deck_text(report: dict[str, Any]) -> str:
     return Path(report["netlist_path"]).read_text()
+
+
+def _ground_caps_by_node(report: dict[str, Any]) -> dict[str, float]:
+    """``{node: femtofarads}`` for every ``C <node> vsubs <value>`` card of the
+    written deck -- the capacitor a ``parasitics.nets[]`` entry hangs off its
+    hub node, read from the cards rather than the report."""
+    caps = {}
+    for line in _deck_text(report).splitlines():
+        tokens = line.split()
+        if len(tokens) >= 4 and tokens[0][:1] == "C" and tokens[2] == "vsubs":
+            caps[tokens[1]] = float(tokens[3]) * 1e15
+    return caps
+
+
+def _relabelled(layout: kdb.Layout, old: str, new: str) -> kdb.Layout:
+    """``layout`` with every ``old`` label text rewritten to ``new``."""
+    top = layout.cell("TOP")
+    for shape in top.shapes(layout.layer(67, 5)).each():
+        if shape.is_text() and shape.text_string == old:
+            shape.text_string = new
+    return layout
 
 
 def _subckt_header(report: dict[str, Any]) -> list[str]:
@@ -221,10 +245,13 @@ def test_with_deck_net_names_resolves_hub_and_leaves_legs_alone():
     a minted hub by its unique report spelling, inserts ``spice_name`` right
     after ``net_id`` with every other key in place, and leaves the leg names
     (``--resistance-path FROM/TO`` takes them as reported) and a net the
-    writer did not spell untouched."""
+    writer did not spell untouched. Only a net whose label repeats takes the
+    deck's spelling in ``hub_net``; a unique label keeps its own, whatever the
+    deck makes of it."""
     spellings = DeckNetSpellings(
-        extracted={7: "NAME", 9: "NAME$1"},
-        minted={"NAME__par": "NAME\\x2d__par"},
+        extracted={7: "NAME", 9: "NAME$1", 11: "A\\x2dB"},
+        minted={"NAME__par": "NAME\\x2d__par", "A-B__par": "A\\x2dB__par"},
+        repeated=frozenset({7, 9}),
     )
     star = {
         "net": "NAME",
@@ -237,17 +264,15 @@ def test_with_deck_net_names_resolves_hub_and_leaves_legs_alone():
         "coupled": [{"net": "NAME"}],
     }
     shunt = {"net": "NAME", "net_id": 7, "hub_net": "NAME__par", "terminals": []}
+    unique_star = {"net": "A-B", "net_id": 11, "hub_net": "A-B", "terminals": []}
+    unique_shunt = {"net": "A-B", "net_id": 11, "hub_net": "A-B__par"}
     unknown = {"net": "OTHER", "net_id": 5, "hub_net": "OTHER"}
-    inputs = [star, shunt, unknown]
+    inputs = [star, shunt, unique_star, unique_shunt, unknown]
     before = [dict(e) for e in inputs]
 
     resolved = _with_deck_net_names(inputs, spellings)
 
-    assert [list(e)[:3] for e in resolved] == [
-        ["net", "net_id", "spice_name"],
-        ["net", "net_id", "spice_name"],
-        ["net", "net_id", "spice_name"],
-    ]
+    assert [list(e)[:3] for e in resolved] == [["net", "net_id", "spice_name"]] * 5
     assert list(resolved[0]) == [
         "net",
         "net_id",
@@ -263,8 +288,40 @@ def test_with_deck_net_names_resolves_hub_and_leaves_legs_alone():
     assert resolved[0]["coupled"] == star["coupled"]
     assert resolved[1]["spice_name"] == "NAME"
     assert resolved[1]["hub_net"] == "NAME\\x2d__par"
-    assert resolved[2] == {**unknown, "spice_name": "OTHER"}
+    # A unique label: the deck's spelling is `spice_name` alone, `hub_net`
+    # (own net or a minted node) stays as it was reported.
+    assert resolved[2] == {**unique_star, "spice_name": "A\\x2dB"}
+    assert resolved[3] == {**unique_shunt, "spice_name": "A\\x2dB"}
+    assert resolved[4] == {**unknown, "spice_name": "OTHER"}
     assert inputs == before  # the entries handed in are not mutated
+
+
+def test_renamed_puts_every_token_through_the_final_safe_name_map():
+    """``--safe-spice-names`` mints a spelling for an escaped port on the spot,
+    so the writer's tokens are renamed with the map the pass *ended* with --
+    ``SafeSpiceRenames.nets`` -- and not the one it started from (issue #9314).
+    Both the extracted-net and the minted-node spellings follow it; a token the
+    map does not know is the deck's own spelling."""
+    spellings = DeckNetSpellings(
+        extracted={1: "\\!EN", 3: "\\!EN$1", 5: "plain"},
+        minted={"!EN__par": "\\!EN__par", "q__par": "q__par"},
+        repeated=frozenset({1, 3}),
+    )
+    started_from = {"!EN": "_EN", "!EN__par": "_EN__par"}
+    ended_with = {**started_from, "\\!EN": "__EN", "\\!EN$1": "__EN_1"}
+
+    # What the pass started from does not know the escaped tokens...
+    assert spellings.renamed(started_from).extracted == {
+        1: "\\!EN",
+        3: "\\!EN$1",
+        5: "plain",
+    }
+    # ...what it ended with does, for the nets and for the minted nodes.
+    final = spellings.renamed(ended_with)
+    assert final.extracted == {1: "__EN", 3: "__EN_1", 5: "plain"}
+    assert final.minted == {"!EN__par": "\\!EN__par", "q__par": "q__par"}
+    assert final.repeated == spellings.repeated
+    assert spellings.renamed(None) is spellings
 
 
 def _make_shared_label_parallel_pair_layout():
@@ -325,3 +382,90 @@ def test_repeated_label_ladder_hub_is_the_ladder_middle_node(tmp_path):
 
     # The JSON names the nodes the actual SPICE cards carry.
     _assert_hubs_address_the_written_deck(report)
+
+
+@pytest.mark.parametrize("safe_spice_names", [False, True])
+@pytest.mark.parametrize("label", ["!EN", "-EN", "[EN]", "/EN"])
+def test_repeated_escaped_label_pairs_with_the_written_cards_by_net_id(
+    tmp_path, label, safe_spice_names
+):
+    """Issue #9314 review: a repeated label the writer escapes is, under
+    ``--safe-spice-names``, renamed on the spot where it heads the deck's
+    ``.SUBCKT`` (``\\!EN`` -> ``__EN``, ``\\!EN$1`` -> ``__EN_1``) -- a spelling
+    the rename map the pass started from never held. ``spice_name`` and
+    ``hub_net`` must be the nodes the deck's own cards carry, not that map's
+    guess, and each island's must pair with *its* capacitor. The second
+    island's li1 is widened, so the two islands' capacitances differ and a
+    swapped pairing cannot pass."""
+    layout = _relabelled(
+        _make_two_disjoint_nmos_shared_label_layout(
+            second_source_li1_extension_dbu=300
+        ),
+        "VGND",
+        label,
+    )
+    path = _write_gds(layout, tmp_path / "escaped.gds")
+    report = run_extract(
+        path,
+        "sky130",
+        output=str(tmp_path / "escaped.spice"),
+        parasitics=True,
+        safe_spice_names=safe_spice_names,
+    )
+
+    islands = sorted(
+        (n for n in report["parasitics"]["nets"] if n["net"] == label),
+        key=lambda n: n["net_id"],
+    )
+    assert len(islands) == 2
+    assert islands[0]["capacitance_ff"] != pytest.approx(islands[1]["capacitance_ff"])
+
+    caps = _ground_caps_by_node(report)
+    ports = _subckt_header(report)
+    for entry in islands:
+        # The hub is the island itself, and both are a node the deck has: a
+        # port of its header, with this island's own capacitor on it.
+        assert entry["hub_net"] == entry["spice_name"]
+        assert entry["hub_net"] in ports
+        assert caps[entry["hub_net"]] == pytest.approx(
+            entry["capacitance_ff"], rel=1e-3
+        )
+        if safe_spice_names:
+            assert is_safe_spice_name(entry["hub_net"])
+    assert islands[0]["hub_net"] != islands[1]["hub_net"]
+
+
+@pytest.mark.parametrize("safe_spice_names", [False, True])
+@pytest.mark.parametrize("label", ["A-B", "!A"])
+def test_unique_escaped_label_keeps_its_hub_net_and_adds_spice_name(
+    tmp_path, label, safe_spice_names
+):
+    """Issue #9314 review: a label drawn once keeps the ``hub_net`` it had
+    before this issue -- the report's own spelling, the join key to the
+    logical net name -- even where the writer escapes it (``A-B`` is written
+    ``A\\x2dB``) or the safe-name pass renames it (``A_B``). The deck's
+    spelling is only the additive ``spice_name``, and it is the node the
+    entry's own capacitor hangs on."""
+    layout = _relabelled(_make_two_disjoint_nmos_shared_label_layout(), "AD", label)
+    path = _write_gds(layout, tmp_path / "unique.gds")
+    report = run_extract(
+        path,
+        "sky130",
+        output=str(tmp_path / "unique.spice"),
+        parasitics=True,
+        safe_spice_names=safe_spice_names,
+    )
+
+    (entry,) = (n for n in report["parasitics"]["nets"] if n["net"] == label)
+    assert entry["hub_net"] == label
+    assert entry["spice_name"] != label  # the writer/pass spells it differently
+    assert _ground_caps_by_node(report)[entry["spice_name"]] == pytest.approx(
+        entry["capacitance_ff"], rel=1e-3
+    )
+    if safe_spice_names:
+        assert is_safe_spice_name(entry["spice_name"])
+    # The same fixture's repeated `VGND` islands still follow the deck.
+    vgnd = sorted(
+        e["hub_net"] for e in report["parasitics"]["nets"] if e["net"] == "VGND"
+    )
+    assert vgnd == (["VGND", "VGND_1"] if safe_spice_names else ["VGND", "VGND$1"])

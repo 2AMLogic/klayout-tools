@@ -11,8 +11,8 @@ The writer appends its diagnostics to the supplied ``warnings`` list. A
 persistent device-only deck is screened for case-equivalent node names just
 before it is opened (issue #9279), on the spellings the writer itself gives
 the nets (:func:`written_node_spellings`). Given a ``parasitics_report``, it
-also re-spells that report's nets to the deck's nodes before the deck is
-opened (issue #9314, :mod:`klayout_tools.extract_deck_net_names`).
+also re-spells its nets to the deck's nodes once the deck is written, from
+tokens probed beforehand (issue #9314, :mod:`klayout_tools.extract_deck_net_names`).
 """
 
 from __future__ import annotations
@@ -335,16 +335,14 @@ def write_flat_netlist(
                 net_map=net_map,
             )
         refuse_device_only_case_fold_nets(spellings.values())
+    deck_names = None
     if parasitics_report is not None and parasitics_report["nets"]:
-        # Issue #9314: the deck disambiguates a label drawn on several
-        # disconnected nets (`NAME`, `NAME$1`, ...; `NAME_1` under
-        # --safe-spice-names); name the report's nets the same way, before
-        # the deck is opened, so a failure raises with no output file.
-        from .extract_deck_net_names import resolve_parasitics_deck_net_names
+        # Issue #9314: the report names its nets as the deck does (`NAME`,
+        # `NAME$1`, ...). Probed before the deck is opened, so a failure
+        # leaves no output file; resolved once --safe-spice-names has run.
+        from .extract_deck_net_names import deck_net_spellings
 
-        resolve_parasitics_deck_net_names(
-            netlist, circuit, aliases, net_map, parasitics_report
-        )
+        deck_names = deck_net_spellings(netlist, circuit, aliases)
     try:
         with stage("netlist_write"):
             write_spice_netlist(
@@ -370,6 +368,11 @@ def write_flat_netlist(
         if net_map is not None
         else None
     )
+
+    if deck_names is not None:
+        from .extract_deck_net_names import resolve_deck_net_names
+
+        resolve_deck_net_names(deck_names, safe_spice_renames, parasitics_report)
 
     with stage("netlist_hash"):
         reported_netlist_path, netlist_sha256 = _finish_netlist_write(
