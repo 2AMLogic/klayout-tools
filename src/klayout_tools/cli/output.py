@@ -348,8 +348,8 @@ def _print_build_skew(skew: dict | None) -> None:
 
 
 def _hash_check_label(check: dict) -> str:
-    if check.get("status") == "unverifiable":
-        return "UNVERIFIABLE"
+    if check.get("status") in ("unverifiable", "not_recorded"):
+        return check["status"].replace("_", " ").upper()
     return "OK" if check["match"] else "DRIFTED"
 
 
