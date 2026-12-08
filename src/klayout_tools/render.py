@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from .layers import LayersError, layers_report
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
 from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
+from .render_tops import show_every_top
 
 if TYPE_CHECKING:
     import klayout.lay as lay
@@ -218,15 +219,18 @@ def render_report(
     to carry shapes and gets rendered.
 
     ``top`` (issue #554) restricts the render to one named top cell's own
-    hierarchy instead of the whole stream (today's default, unchanged when
-    omitted): the per-layer ``shapes``/render-or-skip decision comes from
-    ``layers_report(path, top=top)`` (already scoped, see its docstring),
-    and the offscreen ``LayoutView``'s active cellview is switched to
-    ``top`` before rendering (``CellView.set_cell_name``) so
-    ``max_hier``/``zoom_fit`` -- and therefore both the overview and every
-    per-layer PNG -- only draw geometry reachable from that cell. A named
-    cell absent from the stream is a :class:`RenderError`, matching
-    ``klt ring-check --top``.
+    hierarchy instead of the whole stream: the per-layer
+    ``shapes``/render-or-skip decision comes from ``layers_report(path,
+    top=top)`` (already scoped, see its docstring), and the offscreen
+    ``LayoutView``'s active cellview is switched to ``top`` before
+    rendering (``CellView.set_cell_name``) so ``max_hier``/``zoom_fit`` --
+    and therefore both the overview and every per-layer PNG -- only draw
+    geometry reachable from that cell. A named cell absent from the stream
+    is a :class:`RenderError`, matching ``klt ring-check --top``. Omitted on
+    a stream with several top cells, every one of them is drawn, through a
+    synthetic wrapper cell in memory only, so the images and
+    ``actual_extent`` cover them all (issue #9419;
+    :func:`~klayout_tools.render_tops.show_every_top`).
 
     Raises :class:`RenderError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the
@@ -264,6 +268,8 @@ def render_report(
         view.set_config("background-color", background)
         view.set_config("text-visible", "true" if labels else "false")
         view.load_layout(path, False)
+        # Before the palette: showing a layout resets the view's layer nodes.
+        show_every_top(view, top, RenderError)
         if lyp is not None:
             subject = f"layer properties file '{lyp}'"
             view.load_layer_props(lyp)
