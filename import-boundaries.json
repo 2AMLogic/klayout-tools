@@ -975,6 +975,7 @@
         "klayout_tools.place_and_route_pins",
         "klayout_tools.place_and_route_preplaced_pins",
         "klayout_tools.place_and_route_portable",
+        "klayout_tools.place_and_route_post_route",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_pins",
