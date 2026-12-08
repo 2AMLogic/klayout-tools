@@ -123,6 +123,9 @@ def merge_reports(
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
     base = reports[0]
+    # A shard's job failure is the run's even when no unit of it shows: one
+    # killed after all of its decks verified (issue #9412).
+    failed_job = any(shard["state"] == "failed" for shard in shards)
     diagnostics: list[dict[str, Any]] = next(
         (r["diagnostics"] for r in reports if r.get("diagnostics")), []
     )
@@ -147,7 +150,7 @@ def merge_reports(
     }
     return {
         **base,
-        "status": "error" if (errored or timed_out) else "pass",
+        "status": "error" if (errored or timed_out or failed_job) else "pass",
         "unit_count": len(units),
         "passed": passed,
         "errored": errored,

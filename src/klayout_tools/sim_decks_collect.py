@@ -10,7 +10,9 @@ inside the functions that use it; :mod:`sim_decks_split` and
 **Collection.** :func:`collect` polls one job and returns its deck report:
 the worker's own report with ``environment.remote`` filled in, a recovered
 report when the job failed but left a usable one (:func:`recover_failed`),
-or a synthesized one naming the failure on every unit.
+or a synthesized one naming the failure on every unit -- over which a job
+killed at its ceiling keeps the decks whose completion record verifies
+(:mod:`sim_decks_recovery`, issue #9412).
 :func:`read_deck_report` refuses a collected ``report.json`` that is not a
 deck-list report. Unit trees are installed through
 :func:`sim_decks._install_unit_trees`, and the pool and request-feature
@@ -37,7 +39,14 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
-from . import sim_batch, sim_batch_pdk, sim_decks, sim_decks_pool, sim_decks_resume
+from . import (
+    sim_batch,
+    sim_batch_pdk,
+    sim_decks,
+    sim_decks_pool,
+    sim_decks_recovery,
+    sim_decks_resume,
+)
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -129,12 +138,17 @@ def attach_shard_stamps(
     ``environment.remote`` from the summaries and would otherwise drop every
     slice's ``worker_environment``. ``shards`` and ``reports`` are the run's
     per-slice summaries and reports, in one order. A shard whose worker was
-    not collected (failed, held back, unfinished) keeps ``None`` for both."""
+    not collected (failed, held back, unfinished) keeps ``None`` for both.
+    A shard whose report carries a unit-recovery record (issue #9412) keeps
+    that too, for the same reason."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
         shard["worker_pdk"] = worker.get("pdk")
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
+        recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
+        if recovery:
+            shard[sim_decks_recovery.UNIT_RECOVERY_KEY] = recovery
 
 
 def recover_failed(
@@ -149,8 +163,10 @@ def recover_failed(
     """Download outputs once. A usable deck report and its unit trees take
     precedence over the job's failure state; that report is graded under the
     client's PDK policy before it is returned. An attach mismatch propagates
-    before installation. Without a usable report, clear stale unit trees
-    and report the job failure with any recovered runner diagnostic."""
+    before installation. Without a usable report, clear stale unit trees and
+    report the job failure with any recovered runner diagnostic -- a job
+    killed at its ceiling keeps first the units whose completion record
+    verifies (issue #9412), graded the same way."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -160,6 +176,7 @@ def recover_failed(
     )
     runner_error: dict[str, Any] | None = None
     note: str | None = None
+    recovered: dict[int, dict[str, Any]] = {}
     environment: dict[str, Any] = {
         **sim_batch.batch_environment(config, job_id, status),
         **sim_batch._read_job_identity(None),
@@ -194,9 +211,13 @@ def recover_failed(
                 return grade(report, worker_request)
             if runner_error is None:
                 runner_error, note = sim_batch.read_stderr_envelope(collected)
+            recovered = sim_decks_recovery.recover_failed_job_units(
+                units, state=state, collected=collected, outdir=outdir
+            )
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
-    sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
+        recovered = {}
+        sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
     message = base_message
     if runner_error is not None:
         message += f": the job's klt reported: {runner_error['message']}"
@@ -209,14 +230,18 @@ def recover_failed(
         message += (
             f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
         )
-    return sim_decks._synthesized_deck_report(
+    report = sim_decks_recovery.recovered_report(
         worker_request,
+        recovered,
         code=code,
+        base_message=base_message,
         message=message,
-        outdir="",
         environment=environment,
         runner_code=(runner_error or {}).get("code"),
     )
+    # A recovered report is a collected one, so the client's PDK policy grades
+    # it like any other (issue #9399); the all-units fallback stays as it was.
+    return grade(report, worker_request) if recovered else report
 
 
 def collect(
