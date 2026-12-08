@@ -34,7 +34,10 @@ def _write_mutant_combined_log(
     mutant, so this writes a single, clearly-labelled concatenation of both
     (the per-mutant ``build_<engine>.log``/``test_<engine>.log`` themselves
     are also kept on disk, unreferenced by the JSON, for anyone who wants
-    them individually).
+    them individually). Each label carries the transcript's file name only,
+    never its absolute path: the ``{path, scope}`` envelope naming this file
+    already omits the host path, and the header must not leak it back into
+    an artifact a caller may commit as evidence (issue #9449).
 
     Never raises -- a missing/unreadable per-step transcript degrades to
     "leave it out of the combined log", the same posture :func:`_log_tail`
@@ -47,7 +50,7 @@ def _write_mutant_combined_log(
                 content = handle.read()
         except OSError:
             continue
-        parts.append(f"--- {label} log ({path}) ---\n{content}")
+        parts.append(f"--- {label} log ({os.path.basename(path)}) ---\n{content}")
     try:
         with open(combined_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(parts))
