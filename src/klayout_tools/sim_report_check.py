@@ -36,11 +36,14 @@ is accepted when the report records which PDK revision ran -- the worker's
 own stamp, else ``provenance.pdk`` -- and the payload says so: the
 ``skipped[]`` row carries ``accepted_by: "pdk_stamp"`` and the top-level
 ``pdk_stamp`` names the field taken. It is never hashed, so the verdict is
-``intact`` only over the entries that were. An ``env_var`` one, or a
-``pdk_root`` one with no stamp, stays unjudged and the diagnosis
-``indeterminate``. The missing identity is reported as a ``not_recorded``
-row -- a non-match that is a disclosed gap, not drift -- while an identity
-recomputed against nothing recorded still does not match.
+``intact`` only over the entries that were. An ``env_var`` include of the
+literal ``$PDK_ROOT/...`` (issue #9468) is accepted the same way, but only on
+a stamp the *worker* observed -- the executing host expands that variable
+itself, so the submitter's ``provenance.pdk`` describes the wrong tree. Any
+other ``env_var`` one, or a ``pdk_root`` one with no stamp, stays unjudged and
+the diagnosis ``indeterminate``. The missing identity is reported as a
+``not_recorded`` row -- a non-match that is a disclosed gap, not drift --
+while an identity recomputed against nothing recorded still does not match.
 """
 
 from __future__ import annotations
@@ -59,7 +62,12 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from .sim_errors import SimError
-from .sim_staging import IncludeStagingError, _normalized_netlist_text, _read_text
+from .sim_staging import (
+    _PDK_ROOT_LITERAL_PREFIXES,
+    IncludeStagingError,
+    _normalized_netlist_text,
+    _read_text,
+)
 
 #: ``checks[]`` ``status`` of a field nothing was recorded for and nothing
 #: could be recomputed for (issue #9462): still a non-match, but a gap the
@@ -69,6 +77,10 @@ NOT_RECORDED = "not_recorded"
 #: ``skipped[]`` ``accepted_by`` of an unhashed entry the report's own PDK
 #: stamp vouches for (issue #9462).
 PDK_STAMP = "pdk_stamp"
+
+#: Every field :func:`_pdk_stamp` takes from a worker's own capture starts
+#: here; the submitter's ``provenance.pdk`` does not (issue #9468).
+_WORKER_STAMP_PREFIX = "environment.remote."
 
 #: The revision stamps a PDK block can carry, in the order they are taken.
 _STAMP_KEYS = ("stamp_sha256", "version", "commit", "install.sha256", "install.version")
@@ -187,18 +199,35 @@ def _unhashed_row(
 
     A ``pdk_root`` include -- under the ``models.pdk_root`` the request
     forwarded -- is accepted on the report's PDK stamp when it recorded one
-    (issue #9462), and says so: nothing was hashed. Every other unhashed
-    entry is left unjudged. An ``env_var`` target names whichever host
-    expands it, and a ``pdk_root`` one with no stamp has nothing to stand
-    on; both keep the diagnosis ``indeterminate``."""
+    (issue #9462), and says so: nothing was hashed. So is an ``env_var``
+    include whose target is the literal ``$PDK_ROOT/...`` (issue #9468), but
+    only on a *worker-observed* stamp: the executing host expands that
+    variable itself, so the submitter's ``provenance.pdk`` describes the
+    wrong tree. Every other unhashed entry is left unjudged -- any other
+    ``$VAR`` names whichever host expands it, and an entry with no stamp
+    to stand on has nothing -- and keeps the diagnosis ``indeterminate``."""
     named = entry if isinstance(entry, dict) else {}
+    kind = named.get("unhashed_reason")
     reason = (
         f"include {named.get('target')!r} is resolved by the executing host "
-        f"({named.get('unhashed_reason')}); its content was never recorded"
+        f"({kind}); its content was never recorded"
     )
-    if named.get("unhashed_reason") != "pdk_root":
+    if kind == "env_var":
+        target = named.get("target")
+        if not (
+            isinstance(target, str) and target.startswith(_PDK_ROOT_LITERAL_PREFIXES)
+        ):
+            return {"field": field, "reason": reason}
+        if stamp is None or not stamp["field"].startswith(_WORKER_STAMP_PREFIX):
+            return {
+                "field": field,
+                "reason": reason
+                + "; the executing host expands $PDK_ROOT, and the report records "
+                "no worker-observed PDK stamp to accept it on",
+            }
+    elif kind != "pdk_root":
         return {"field": field, "reason": reason}
-    if stamp is None:
+    elif stamp is None:
         return {
             "field": field,
             "reason": reason

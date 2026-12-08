@@ -3580,7 +3580,15 @@ changes:
   every `environment.remote.fleet[].worker_environment.pdk` must carry one,
   each with `capture: "ok"`), else `provenance.pdk.version`, `commit`,
   `install.sha256`, `install.version`. A variant name alone is not a stamp.
-  An `env_var` row, or a `pdk_root` row with no stamp, gains nothing and
+  Issue #9468 extends the same `accepted_by` to one more row shape, with no
+  new field: an `env_var` row whose entry `target` starts with `$PDK_ROOT/` or
+  `${PDK_ROOT}/` gains `accepted_by: "pdk_stamp"` when the stamp taken is a
+  **worker-observed** one (`environment.remote...`, every capture `ok`). The
+  submitter's `provenance.pdk` never accepts it, because the executing host
+  expands `$PDK_ROOT` and only its own stamp describes that tree; without a
+  worker stamp the row gains nothing and its `reason` says no worker-observed
+  PDK stamp was recorded. Any other `env_var` row (`$HOME/...`,
+  `$PDK_ROOTX/...`), or a `pdk_root` row with no stamp, gains nothing and
   still prevents `status: "match"`.
 - `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
   reasons, the recorded string verbatim) for the stamp that accepted those
