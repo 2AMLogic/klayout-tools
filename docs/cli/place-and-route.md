@@ -4672,7 +4672,13 @@ concurrently. Per job:
   (`batch_input_outside_tree`, `batch_input_too_large`). An absolute path to
   one of these inputs inside the tree is staged in the unit request as its
   archive-relative name, so the worker finds it in its own extracted copy;
-  the request file and the caller's request are left unchanged.
+  the request file and the caller's request are left unchanged. **The PDK
+  deck comes from the fleet image, not the request** (issue #9421): the unit
+  command forwards `--pdk` but not `--pdk-root`, so a `--pdk-root` given to
+  the submitting `klt` is not forwarded, and the runner resolves the
+  corner's Liberty/LEF from the image's own PDK. There is no flag to forward
+  a deck; every input the request declares must live inside the request
+  directory tree, and one outside it is refused rather than uploaded.
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
   setting so the job cannot recursively submit another job. Its
@@ -4682,6 +4688,38 @@ concurrently. Per job:
 - A failed upload, launch, poll or worker run remains a batch failure. The
   submitting host never falls back to running OpenROAD locally.
 - `request.batch.job_timeout_s` (default 14400) bounds one job.
+
+#### Fleet image profile (`request.batch.image_profile`, issue #9421)
+
+Every job names the fleet's `heavy` image profile in its `job.json`. That
+image carries `openroad`; the default `sim` image does not, so before this
+field existed each unit failed on the runner — after a Spot instance had
+already been launched for it — with `could not launch openroad: ... No such
+file or directory`. The launcher reads the profile from `job.json` (`klt`
+passes no `--image-profile`), so it also overrides the routing
+`pdk_variant` would otherwise select, an `ihp-*` variant's included.
+
+| `request.batch.image_profile` | Result |
+| --- | --- |
+| omitted | `heavy` |
+| `"heavy"` | `heavy` |
+| anything else — `"sim"` and `"simlong"` included | Refused before any upload or launch with `batch_image_profile_invalid`, the message naming `request.batch.image_profile`. |
+
+The refusal is by profile name only: whether the published image actually
+carries OpenROAD is not knowable from this repo. The fleet's own vocabulary
+is the authority — `heavy` is the one profile 2am's `repo-script-submit.py`
+documents as "yosys, OpenROAD, klt" — and the other profiles that run that
+image (`heavylong`, `stage`) are not accepted here. The profile's own job
+ceiling (`BATCH_HEAVY_MAX_JOB_SECONDS` in the fleet config, 7200 s in 2am's)
+still clamps a job regardless of `request.batch.job_timeout_s`; a route
+expected to outlive it needs a fleet-side change, not a larger
+`job_timeout_s`.
+
+The submit-side runner gates above read the **sim** image pointer. The
+heavy image publishes no pointer, so the job's own runner-side preflight is
+what checks the image the job actually runs on. The report records the
+selection as `environment.remote.image_profile` (`fleet[]` for a
+multi-corner run).
 
 The aggregated report keeps the shape above and adds:
 

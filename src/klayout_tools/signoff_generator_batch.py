@@ -507,7 +507,7 @@ def run_approved_generator(
             {"models": {"pdk": approval.pdk}},
             corner_count=1,
             timeout_s=approval.timeout_s,
-            sim_image_profiles=False,
+            image_profiles=None,
         )
     except Exception as exc:  # SimError / BatchError: unresolvable fleet config
         return _fail(FAIL_CONFIG, f"batch backend not usable: {exc}", evidence)
