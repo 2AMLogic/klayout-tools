@@ -175,6 +175,34 @@ def register_resistor(
         l2n.register(terminal, f"res{index}_terminals")
 
 
+def diffusion_terminals(
+    resistors: Iterable[
+        tuple[
+            ResistorDevice,
+            kdb.Region,
+            kdb.Region,
+            tuple[kdb.Region, kdb.Region] | None,
+        ]
+    ],
+    active: tuple[int, int],
+) -> kdb.Region:
+    """The union of every recognised plain diffusion resistor's ``C`` region
+    (issue #9427) -- the entries :func:`register_resistor` registers a
+    ``res<index>_terminals`` layer for.
+
+    A head is n+/p+ diffusion with a contact and no gate, exactly the shape
+    the diode near-miss detector reports as unrecognised, so the detector
+    claims these as geometry an extracted device already explains.
+    """
+    import klayout.db as kdb
+
+    terminals = kdb.Region()
+    for spec, _body, terminal, _split in resistors:
+        if spec.anode_marker is None and spec.body == active:
+            terminals += terminal
+    return terminals
+
+
 def extract_device(
     l2n: kdb.LayoutToNetlist,
     index: int,

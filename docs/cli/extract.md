@@ -3239,10 +3239,13 @@ Points worth knowing:
   layouts draw for unrelated reasons.
 - **Geometry another recognised structure already explains is not
   reported.** An ordinary 6V PMOS's p+-in-Nwell source/drain satisfies every
-  `diode_pd2nw_06v0` predicate except the marker, and an n+ substrate tie does
-  the same for `diode_nd2ps_06v0`; candidates touching a MOS active island (an
-  `active` component a gate crosses) or the deck's well/substrate-tap geometry
-  are dropped, so an ordinary CMOS layout produces no near-miss lines at all.
+  `diode_pd2nw_06v0` predicate except the marker, an n+ substrate tie does
+  the same for `diode_nd2ps_06v0`, and so do the two heads of an `nplus_u` /
+  `pplus_u` diffusion resistor, which are that resistor's terminals (issue
+  #9427); candidates touching a MOS active island (an `active` component a
+  gate crosses), the deck's well/substrate-tap geometry or a recognised
+  diffusion resistor's heads are dropped, so an ordinary CMOS layout produces
+  no near-miss lines at all.
 - **`excludes` layers and the deck's `dummy` marker are never dropped from
   the search.** Geometry an `excludes` layer removes was disqualified on
   purpose, and a dummy-marked device is suppressed on purpose; neither is a

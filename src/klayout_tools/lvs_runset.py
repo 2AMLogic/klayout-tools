@@ -495,7 +495,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "engine": RUNSET_ENGINE,
         **abstract_echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, source_cards.policy
+            request["reference"], passthrough, source_cards.policy, deck_file
         ),
         "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
         "reference": request["reference"]["netlist"],
