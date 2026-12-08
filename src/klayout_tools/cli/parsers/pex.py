@@ -138,7 +138,10 @@ def add_pex_parser(
             "instance_params_not_carried disclosure (issue #8196): per shared "
             "device model, the call-site parameters this netlist sets (a "
             "symbol's nrd/nrs) that the extracted cards leave at the "
-            "subcircuit's own default. Rejected in testbench mode -- "
+            "subcircuit's own default -- and the device_delta comparison "
+            "(issue #9409): per shared device model, the shared parameters "
+            "whose values the two netlists' cards disagree on. Rejected in "
+            "testbench mode -- "
             "there the schematic DUT is whatever every "
             "testbench `.include`s, which is an observation rather than a "
             "caller's claim."
@@ -199,6 +202,25 @@ def add_pex_parser(
         ),
     )
     pex_parser.add_argument(
+        "--device-equivalence",
+        dest="device_equivalence",
+        action="append",
+        default=None,
+        metavar="MODEL:EXPR",
+        help=(
+            "compare one device model's cards through a model-effective rule "
+            "instead of parameter by parameter in device_delta (issue #9409). "
+            "EXPR is plain arithmetic over the card's own parameters -- "
+            "parameter names, numbers with SPICE suffixes, + - * / ** and "
+            "parentheses, nothing else -- e.g. `nfet:w*l`. Repeatable, once "
+            "per model. That model then gets exactly one device_delta entry, "
+            "whose `parameter` is the expression and whose values are its "
+            "value per card, so two cards with different raw parameters that "
+            "are one device under the rule read `equal`. A malformed or "
+            "non-arithmetic expression is a usage error (exit 2)."
+        ),
+    )
+    pex_parser.add_argument(
         "--device-only-leg",
         dest="device_only_leg",
         action="store_true",
@@ -236,8 +258,10 @@ def add_pex_parser(
             "leg -- so an extraction missing a whole device family is named "
             "rather than silently absent, and instance_params_not_carried "
             "(issue #8196), naming per shared model the call-site parameters "
-            "the reference sets that the extracted cards do not; status and "
-            "the exit code are unchanged by either. Off by default."
+            "the reference sets that the extracted cards do not, and "
+            "device_delta (issue #9409), naming per shared model the shared "
+            "parameter values the two netlists disagree on; status and "
+            "the exit code are unchanged by any of them. Off by default."
         ),
     )
     pex_parser.add_argument(
