@@ -24,13 +24,12 @@ One shape, three verbs
 
 The entry shape is deliberately **one concept documented once**, not three
 independently-invented schemas (issue #2635's own acceptance criteria).
-Every verb accepts these fields with identical names and semantics:
+The three verbs share these fields:
 
 ``cell``
-    Optional. The macro's cell/master name. Cross-checked against the
-    ``MACRO`` name the ``lef`` itself declares, and derived from it when
-    omitted -- so a typo is a request error rather than a silent
-    "macro you declared is not the macro you supplied".
+    Optional netlist module name, defaulting to the LEF's ``MACRO`` name.
+    STA and place-and-route bind a differently named LEF master to this
+    module in the run directory. Synthesis requires the two names to match.
 ``lef``
     **Required** -- except in ``klt synthesize``, which alone accepts an
     entry that omits it (issue #5612) when ``verilog_blackbox`` is given: the
@@ -176,9 +175,7 @@ def resolve_macro_lef(
     Requires **exactly one** ``MACRO`` per file, the same invariant
     ``place_and_route.py``'s own macro validation has enforced since issue
     #438: a per-entry ``lef`` naming a multi-macro library would leave
-    ``cell`` ambiguous, and the cell-name cross-check below is the thing
-    that makes a typo'd ``cell`` a request error rather than a mis-wired
-    run.
+    the source master ambiguous.
     """
     lef = _require_non_empty_string(
         entry.get("lef"), label=f"{label}.lef", error_cls=error_cls
@@ -201,25 +198,23 @@ def resolve_macro_cell_name(
     label: str,
     lef_cell_name: str,
     error_cls: type[Exception],
+    allow_lef_binding: bool = False,
 ) -> str:
-    """The macro's cell/master name: ``entry["cell"]`` when given (and then
-    required to match the ``MACRO`` name the LEF itself declares), else the
-    LEF's own name.
-
-    The cross-check is the point: a ``cell`` that disagrees with its own
-    ``lef`` is always a mistake, and catching it here costs nothing compared
-    with discovering it as an ``ORD-2013`` several stages into a real run.
-    """
+    """Resolve the netlist name. Physical flows can bind the LEF to an alias."""
     cell = entry.get("cell")
-    if cell is None:
+    if cell is None and (not allow_lef_binding or "cell" not in entry):
         return lef_cell_name
     if not isinstance(cell, str) or not cell:
         raise error_cls(f"{label}.cell must be a non-empty string when given")
-    if cell != lef_cell_name:
+    if cell == lef_cell_name:
+        return cell
+    if not allow_lef_binding:
         raise error_cls(
             f"{label}.cell '{cell}' does not match the MACRO name its own lef "
             f"declares ('{lef_cell_name}')"
         )
+    if not cell.isprintable() or re.search(r'[\s#;"]', cell):
+        raise error_cls(f"{label}.cell must be a single LEF identifier")
     return cell
 
 
@@ -337,6 +332,7 @@ def validate_macros(
     field: str = "request.macros",
     allow_blackbox: bool = False,
     allow_missing_lef: bool = False,
+    allow_lef_binding: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate the shared, placement-free ``request.macros`` array that
     ``klt synthesize`` and ``klt sta`` accept, returning one normalized
@@ -412,6 +408,7 @@ def validate_macros(
                 entry,
                 label=label,
                 lef_cell_name=macro_record["name"],
+                allow_lef_binding=allow_lef_binding,
                 error_cls=error_cls,
             )
             if blackbox is not None:
@@ -422,6 +419,7 @@ def validate_macros(
             {
                 "cell": cell,
                 "lef": lef_path,
+                "lef_master": macro_record.get("name"),
                 "lib": resolve_macro_lib(
                     entry,
                     label=label,
@@ -478,7 +476,7 @@ def macros_response(
     return [
         {
             "cell": macro["cell"],
-            "lef": encode(macro["lef"]),
+            "lef": encode(macro.get("source_lef", macro["lef"])),
             "lib": (
                 None
                 if macro["lib"] is None

@@ -208,10 +208,12 @@ def apply_request_gate(
             "options": {**request_options(request), "require_pdk_match": override},
         }
     pdk_expectation(request)
-    if require_pdk_match_requested(request) and (
-        "decks" in request or "commands" in request
-    ):
-        raise SimError("--require-pdk-match applies only to batch corner requests")
+    # A deck-list request takes the gate too (issue #9399): the dispatcher
+    # keeps it on batch, and the collector grades each collected job.
+    if require_pdk_match_requested(request) and "commands" in request:
+        raise SimError(
+            "--require-pdk-match applies only to batch corner and deck-list requests"
+        )
     return request
 
 
@@ -223,12 +225,19 @@ def mark_required(worker: dict[str, Any], request: dict[str, Any] | None) -> Non
     expected = pdk_expectation(request)
     if expected:
         comparison["expected"] = expected
-    if (worker.get("pdk") or {}).get("models_staged") or request_options(
-        request or {}
-    ).get("stage_model_inputs") is True:
+    pdk = worker.get("pdk") or {}
+    if (
+        pdk.get("models_staged")
+        or request_options(request or {}).get("stage_model_inputs") is True
+    ):
         # The worker's image stamp does not identify the files it executed.
         comparison.pop("warning", None)
         comparison.update(status="not_comparable", reason="models_staged")
+    elif pdk.get("stamp_scope") == "image":
+        # Issue #7981: a deck unit executed one of its own declared inputs,
+        # so again the image stamp does not describe the model bytes it ran.
+        comparison.pop("warning", None)
+        comparison.update(status="not_comparable", reason="stamp_scope_image")
 
 
 def failure_message(worker: dict[str, Any], client: dict[str, Any] | None) -> str:

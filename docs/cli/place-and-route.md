@@ -1234,13 +1234,17 @@ legal site). Never OpenROAD's automatic macro placer (`rtl_macro_placer`) —
 a socket-driven macro's location is a caller decision, not something to
 optimize away.
 
-Each macro's LEF is `read_lef`'d alongside the tech/cell LEF, **before**
-`read_verilog`/`link_design` — `link_design` needs every macro's physical
-view already loaded to resolve the netlist's own macro instance. The RTL's
-top module must therefore instantiate a module whose name matches the
-macro LEF's own `MACRO` name, with a matching port list (standard
-hierarchical-netlist convention); `link_design` fails with a clear OpenROAD
-error otherwise.
+OpenROAD reads each macro LEF before `read_verilog` and `link_design`.
+If the netlist instantiates module `Y` and the vendor LEF declares `MACRO X`,
+set `"cell": "Y"` on that instance's entry. Klt writes a copy in the run
+directory with `MACRO Y` and its closing `END Y`, preserving the vendor file,
+`FOREIGN`, and pin names. The netlist port list must match the LEF pins.
+Any supplied Liberty or GDS view must already name the cell used in the design.
+
+For each derived LEF, `provenance.derived_macro_lefs[]` records the vendor
+`lef_master`, netlist `cell`, `filename` in the run directory, and `sha256:`-prefixed
+`content_hash`. The accompanying `{path, scope}` locates the file relative
+to the request’s repository. The response’s `macros[].lef` identifies the source LEF.
 
 | `macros[]` field | Type | Description |
 | --- | --- | --- |
@@ -1249,7 +1253,7 @@ error otherwise.
 | `x_um` / `y_um` | number | The macro's lower-left corner, in micrometres, in `place_macro -location`'s own coordinate space. Both required. |
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
-| `cell` | string \| omitted | Additive field (issue #2635), shared with `klt synthesize`/`klt sta`'s own `macros[].cell`. The macro's master name — derived from the LEF's own `MACRO` name when omitted; when given, must match it exactly. |
+| `cell` | string \| omitted | Netlist module name. Omitting it uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
 | `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |

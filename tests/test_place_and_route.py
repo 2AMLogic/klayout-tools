@@ -11554,25 +11554,6 @@ def test_macro_lib_file_must_exist(tmp_path):
         )
 
 
-def test_macro_cell_disagreeing_with_its_lef_is_rejected(tmp_path):
-    """`cell` is accepted here for shape-compatibility with the other two
-    verbs, and cross-checked against the LEF rather than merely echoed."""
-    _write_macro_lef(tmp_path / "m.lef")
-    with pytest.raises(PlaceAndRouteError, match="does not match the MACRO name"):
-        place_and_route._validate_macros(
-            [
-                {
-                    "instance": "u1",
-                    "cell": "something_else",
-                    "lef": "m.lef",
-                    "x_um": 1,
-                    "y_um": 2,
-                }
-            ],
-            str(tmp_path),
-        )
-
-
 # -- emission --------------------------------------------------------------- #
 
 

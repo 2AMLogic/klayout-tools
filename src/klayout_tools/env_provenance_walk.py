@@ -30,6 +30,25 @@ def _worker_environment_parent(parts: tuple[str | int, ...]) -> bool:
             return False
 
 
+def _worker_observation(key: object, parts: tuple[str | int, ...]) -> bool:
+    """Whether ``key`` under ``parts`` holds worker-observed facts to skip.
+
+    ``worker_environment`` is the worker's whole capture
+    (:func:`_worker_environment_parent`). A split deck-list run also keeps
+    each slice's observed PDK block on its shard summary as ``worker_pdk``
+    (issue #9399), so ``environment.remote.shards[<i>].worker_pdk`` -- whose
+    ``root`` is a path on the execution host -- is the same observation under
+    a second name. Only that exact location is exempt.
+    """
+    if key == "worker_environment":
+        return _worker_environment_parent(parts)
+    return key == "worker_pdk" and (
+        len(parts) == 4
+        and parts[:3] == ("environment", "remote", "shards")
+        and isinstance(parts[3], int)
+    )
+
+
 def walk_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
     """Every string in a JSON-decoded ``value`` as ``(dotted_field, text)``.
 
@@ -48,11 +67,7 @@ def _walk(
     """Keep JSON keys and array indices distinct when scoping the lint exemption."""
     if isinstance(value, Mapping):
         for key, item in value.items():
-            if (
-                lint_parts is not None
-                and key == "worker_environment"
-                and _worker_environment_parent(lint_parts)
-            ):
+            if lint_parts is not None and _worker_observation(key, lint_parts):
                 continue
             child = f"{path}.{key}" if path else str(key)
             if isinstance(key, str):

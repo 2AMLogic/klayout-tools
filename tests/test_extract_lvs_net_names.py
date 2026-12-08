@@ -11,7 +11,8 @@ proved for *it*.
 
 End-to-end over real layouts, ``klt lvs`` reports and the CLI; the report
 reader and the rename pass are unit-tested beside this in
-``tests/test_extract_lvs_net_names_unit.py``.
+``tests/test_extract_lvs_net_names_unit.py``, and the same-named-sibling case
+(#9342) is end-to-end in ``tests/test_extract_lvs_net_names_siblings.py``.
 """
 
 from __future__ import annotations

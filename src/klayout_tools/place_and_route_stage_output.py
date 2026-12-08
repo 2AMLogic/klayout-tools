@@ -63,6 +63,7 @@ def _engine_error_message(
     pdk_info: dict[str, Any] | None = None,
     pin_constraints: list[dict[str, Any]] | None = None,
     top_ports: list[str] | None = None,
+    macros: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build an actionable error message from a failed per-stage OpenROAD
     run: this verb's ``DRT-0305`` pre-check and hint list wrapped around the
@@ -102,7 +103,7 @@ def _engine_error_message(
         hints=(
             mount_namespace_hint(completed, pdk_info),
             container_runtime_hint(completed),
-            macro_spec.missing_lef_master_hint(streams),
+            macro_spec.missing_lef_master_hint(streams, macros=macros),
             slot_shortage_hint(streams, pin_constraints, top_ports),
             grt_hint(stage, streams, completed.stdout or ""),
         ),
