@@ -15,6 +15,27 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt extract --parasitics` flags unequal star leg resistances across
+  matched devices on one net** (#9407, 2026-12-08): the lumped star sizes each
+  terminal's leg from its layout position, so a current mirror whose sources
+  share one net got unequal source-leg resistances -- a source-degeneration
+  mismatch that exists only in the extractor's star, not in the layout's
+  current path, and showed up as a post-layout current shift with no physical
+  cause. Every `rc_model == "lumped"` net's leg terminals are now grouped by
+  (device model, W, L, terminal role); a group of two or more whose largest
+  leg R exceeds its smallest by more than 1.5x gains one `warnings` entry
+  (the net, each member terminal with its leg R, and
+  `--distributed-rc --critical-net <net>` as the cross-check) and an entry in
+  the new additive `parasitics.leg_resistance_spread` (group key, min/max
+  ohm, ratio, members). "Matched" is inferred from layout geometry -- the
+  extractor has no schematic at this stage -- and the warning says so.
+  Distributed-ladder and reduced-network nets, `drop-r`/`drop-r-body`
+  hub-only terminals (R = 0) and single-member groups are never flagged, no
+  extraction number changes, and a run with nothing to flag adds neither the
+  field nor a warning, so its output is byte-identical to before. Additive;
+  no `schema_version` bump. Docs: `docs/cli/extract.md`'s "Leg-resistance
+  spread across matched devices" section.
+
 - **`klt lvs` resolves a quoted relative `.include` of a `subckt-call`
   reference against the reference file's directory** (#9313, 2026-12-07): the
   #4605 quoting pass made only *unquoted* include paths absolute, and a

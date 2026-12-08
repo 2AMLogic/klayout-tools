@@ -78,7 +78,7 @@ from ._pdk_pcell_registration import (
     observe_package_imports,
     preloaded_libraries,
 )
-from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
+from .gen import GenError
 from .pdk import (
     _PCELL_SHIM_ROOTS,
     PdkNotFoundError,
@@ -87,23 +87,12 @@ from .pdk import (
     _pcell_search_dirs,
     find_pdk,
 )
+from .pdk_pcell_params import describe_params
 from .pdk_pcell_variant import produce_pdk_pcell, with_post_draw
 
 #: Bumped only on a non-additive (breaking) change to this module's response
 #: JSON shapes -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
-
-#: PCell parameter types this module can accept a request value for. KLayout
-#: also declares ``TypeShape`` (5), ``TypeCallback`` (7) and ``TypeNone`` (8),
-#: none of which have a meaningful JSON spelling -- a vendor PCell that
-#: declares one can still be instantiated, that parameter just cannot be
-#: overridden from ``--params`` (it keeps the vendor's own default).
-_SETTABLE_PARAM_TYPES = frozenset({0, 1, 2, 3, 4, 6})
-
-#: ``TypeLayer``. Held as its own constant because it is the one settable type
-#: :func:`klayout_tools.gen.coerce_param` does not handle (no built-in
-#: generator exposes a request-facing layer parameter -- all hidden, #6757).
-_TYPE_LAYER = 4
 
 
 @dataclass(frozen=True)
@@ -232,6 +221,7 @@ def list_pdk_pcells(
                                     "description": str,
                                     "hidden": bool,
                                     "settable": bool,
+                                    "choices": [ <JSON value>, ... ],
                                 },
                                 ...
                             ],
@@ -739,7 +729,7 @@ def _describe_library(entry: dict[str, Any]) -> dict[str, Any]:
     handle = entry["handle"]
     layout = handle.layout()
     cells = [
-        {"name": name, "params": _describe_params(layout.pcell_declaration(name))}
+        {"name": name, "params": describe_params(layout.pcell_declaration(name))}
         for name in sorted(layout.pcell_names())
     ]
     return {
@@ -774,52 +764,6 @@ def _describe_loaded(
     return libraries
 
 
-def _describe_params(declaration: Any) -> list[dict[str, Any]]:
-    if declaration is None:  # pragma: no cover - defensive
-        return []
-    return [
-        {
-            "name": param.name,
-            "type": PARAM_TYPE_NAMES.get(param.type, _type_name(param.type)),
-            "default": _jsonable(param.default),
-            "description": param.description,
-            "hidden": bool(param.hidden),
-            "settable": param.type in _SETTABLE_PARAM_TYPES,
-        }
-        for param in declaration.get_parameters()
-    ]
-
-
-def _type_name(ptype: int) -> str:
-    """Name the PCell parameter types no built-in generator uses.
-
-    ``PARAM_TYPE_NAMES`` in :mod:`klayout_tools.gen` only covers the types
-    klt's own generators declare; a vendor PCell may declare a layer, shape,
-    or callback parameter too, and reporting ``"unknown"`` for a perfectly
-    well-known ``TypeLayer`` would be misleading.
-    """
-    return {_TYPE_LAYER: "layer", 5: "shape", 7: "callback", 8: "none"}.get(
-        ptype, "unknown"
-    )
-
-
-def _jsonable(value: Any) -> Any:
-    """Coerce a PCell parameter default into something ``json.dumps`` accepts.
-
-    JSON primitives pass through untouched; a ``pya`` value (e.g. a
-    ``LayerInfo`` default on a ``TypeLayer`` parameter) is rendered with its
-    own ``str()``, which for ``LayerInfo`` is the canonical ``"<layer>/
-    <datatype>"`` spelling this module also *accepts* as a request value.
-    """
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    return str(value)
-
-
 def _apply_tkinter_workaround(package: str) -> None:
     """Work around a ``tkinter``-presence crash inside a compat shim's PCell
     instantiation path, for a package listed in :data:`_VENDOR_COMPAT_SHIMS`
@@ -847,73 +791,3 @@ def _apply_tkinter_workaround(package: str) -> None:
     if shim is None or not shim.needs_tkinter_workaround:
         return
     sys.modules.pop("tkinter", None)
-
-
-def _resolve_pcell_params(
-    library: str,
-    pcell_name: str,
-    declaration: Any,
-    raw_params: dict[str, Any],
-) -> dict[str, Any]:
-    """Type-check ``raw_params`` against the vendor declaration's own schema.
-
-    Only the parameters the request names are returned -- every other one keeps
-    the *vendor's* default, resolved by KLayout itself inside
-    ``add_pcell_variant``. klt never restates a vendor default.
-    """
-    ref = f"{library}/{pcell_name}"
-    declared = {param.name: param for param in declaration.get_parameters()}
-
-    unknown = sorted(set(raw_params) - set(declared))
-    if unknown:
-        raise PdkPCellError(
-            f"PDK PCell '{ref}': unknown params: {', '.join(unknown)} "
-            "(see `klt gen --list-pdk-pcells`)"
-        )
-
-    values: dict[str, Any] = {}
-    for name, value in raw_params.items():
-        param = declared[name]
-        if param.type == _TYPE_LAYER:
-            values[name] = _coerce_layer_param(ref, name, value)
-        elif param.type in _SETTABLE_PARAM_TYPES:
-            try:
-                values[name] = coerce_param(ref, name, value, param.type)
-            except GenError as exc:
-                raise PdkPCellError(str(exc)) from exc
-        else:
-            raise PdkPCellError(
-                f"PDK PCell '{ref}': params.{name} has PCell parameter type "
-                f"'{_type_name(param.type)}', which has no JSON spelling -- "
-                "it cannot be set from --params (the vendor's default is used)"
-            )
-    return values
-
-
-def _coerce_layer_param(ref: str, name: str, value: Any) -> Any:
-    """Coerce a request value for a ``TypeLayer`` parameter into a ``LayerInfo``.
-
-    Accepts KLayout's own ``"<layer>/<datatype>"`` spelling (the same one
-    ``LayerInfo.to_s()`` emits, so a ``--list-pdk-pcells`` default round-trips
-    verbatim), a layer *name* string, or an explicit
-    ``{"layer": int, "datatype": int}`` object.
-    """
-    import klayout.db as kdb
-
-    if isinstance(value, str):
-        try:
-            return kdb.LayerInfo.from_string(value)
-        except Exception as exc:  # - reported as a param error
-            raise PdkPCellError(
-                f"PDK PCell '{ref}': params.{name} is not a valid layer "
-                f"specification: {value!r}"
-            ) from exc
-    if isinstance(value, dict):
-        layer = value.get("layer")
-        datatype = value.get("datatype", 0)
-        if isinstance(layer, int) and isinstance(datatype, int):
-            return kdb.LayerInfo(layer, datatype)
-    raise PdkPCellError(
-        f"PDK PCell '{ref}': params.{name} must be a layer string "
-        '(e.g. \'67/20\') or a {"layer": int, "datatype": int} object'
-    )

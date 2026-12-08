@@ -119,6 +119,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "wave",
             "place-and-route",
             "sta",
+            "liberty",
             "reset-coverage",
             "power-intent",
         ],

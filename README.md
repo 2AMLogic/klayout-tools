@@ -47,7 +47,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 70 verbs
+(the badge above always shows the current release); `main` has 71 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -173,6 +173,7 @@ klt arith-gen --width 16 --arch kogge-stone  # parallel-prefix adder RTL from a 
 klt place-and-route request.json         # netlist -> placed+routed DEF/GDS (OpenROAD), JSON out
 klt sta request.json                     # standalone timing/power analysis of an already-routed DEF (OpenSTA), no re-implementation
 klt characterize request.json            # standard cell(s) + one PVT corner + a slew x load grid -> NLDM Liberty (.lib) delay/transition/power/leakage model (ngspice)
+klt liberty check inv.lib --lef inv.lef  # validate a standalone Liberty (.lib) file, no PDK or OpenROAD; JSON out
 klt power routed.gds power.json          # routed power/ground nets -> resistive network + static IR-drop map
 klt erc routed.gds erc.json --pdk sky130 # per-gate connectivity model + antenna-ratio verdict + core ERC findings (floating gate, unconnected/shorted net, missing tie)
 klt functional-verification verify.json  # cocotb regression (Icarus/Verilator) -> pass/fail + coverage
@@ -202,7 +203,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 70 verbs, and the from-source install above
+shows its version); `main` has 71 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development

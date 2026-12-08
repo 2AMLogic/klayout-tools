@@ -306,6 +306,7 @@ from .extract_net_renames import (
     _dotted_rename_warnings,
     apply_lvs_net_names,
     load_lvs_net_names,
+    lvs_net_names_warnings,
 )
 from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_target
 from .extract_netlist_target import (
@@ -817,17 +818,16 @@ def run_extract(
     byte-identical to before this parameter existed.
 
     ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a
-    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the
-    layout net to reference net pairing the compare *proved* -- is replayed
-    onto this extraction: every top-circuit net it covers takes its
-    reference name, every other net keeps its own. Applied after every other
-    net-rename pass, so ``nets[]``, the parasitics passes, the SPEF writer
-    and the written netlist all see one spelling. Fail-closed -- a report
-    that does not describe this extraction raises before any net is renamed;
-    see :mod:`klayout_tools.extract_net_renames` for the contract, the
-    ``error.code`` values and the additive ``net_names_from_lvs`` block.
-    ``None`` (the default) is byte-identical to before this parameter
-    existed; refused by name under the runset engine.
+    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the layout
+    net pairing the compare *proved* -- is replayed onto this extraction: every
+    top-circuit net it covers takes its reference name, every other net keeps its
+    own. Applied after every other net-rename pass, so ``nets[]``, the parasitics
+    passes, the SPEF writer and the written netlist all see one spelling.
+    Fail-closed -- a report that does not describe this extraction raises before
+    any net is renamed; see :mod:`klayout_tools.extract_net_renames` for the
+    contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
+    the additive ``net_names_from_lvs`` block. ``None`` (the default) is byte-identical
+    to before this parameter existed; refused by name under the runset engine.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``). ``output`` overrides the written
@@ -2229,10 +2229,9 @@ def run_extract(
         parasitics=parasitics,
     )
 
-    # Issue #9334: vet the LVS report before any geometry is evaluated, so a
-    # missing, unparseable or non-matching report fails fast. The loader owns
-    # its own `None` test, so the default adds no branch here; the pass
-    # below fills `lvs_net_names` with its report block.
+    # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
+    # unparseable or non-matching report fails fast. The loader owns its `None` test
+    # (no branch here); the pass below fills `lvs_net_names` with its block.
     lvs_net_names: dict[str, Any] = {}
     lvs_net_names_source = load_lvs_net_names(lvs_report)
 
@@ -7231,6 +7230,7 @@ def _extract_netlist(
     # after the dotted-name rewrite (the last pass `klt lvs` saw) and before
     # anything reads a net name. Inert unless the caller opted in.
     apply_lvs_net_names(netlist, top_cell.name, lvs_net_names, lvs_net_names_out)
+    warnings.extend(lvs_net_names_warnings(lvs_net_names_out))
 
     # Post-extraction device-parameter corrections (issues #512, #518, #521):
     # applied to the live `kdb.Device` objects here -- *before* the netlist is

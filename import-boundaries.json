@@ -359,6 +359,7 @@
         "klayout_tools.extract_parasitics_coupling",
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
+        "klayout_tools.extract_star_leg_spread",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
         "klayout_tools.extract_detect_diode_near_miss",
@@ -591,6 +592,16 @@
         "klayout_tools.kb_recheck"
       ]
     },
+    "liberty": {
+      "kind": "verb",
+      "description": "`klt liberty` implementation: the standalone Liberty check (issue #9384) plus its CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.liberty_cmd",
+        "klayout_tools.cli.parsers.liberty",
+        "klayout_tools.liberty_check",
+        "klayout_tools.liberty_check_tables"
+      ]
+    },
     "array_check": {
       "kind": "verb",
       "description": "`klt array_check` implementation: core modules plus CLI adapter.",
@@ -747,6 +758,7 @@
       "description": "`klt mcp` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mcp_cmd",
+        "klayout_tools.cli.parsers.mcp",
         "klayout_tools.mcp_doc_links",
         "klayout_tools.mcp_resources",
         "klayout_tools.mcp_server",
@@ -866,6 +878,7 @@
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_pcell_params",
         "klayout_tools.pdk_pcell_variant",
         "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
@@ -1908,6 +1921,11 @@
       "consumer": "interface_check",
       "exporter": "cli-infra",
       "reason": "Verb adapter uses the shared output envelope (issue #4024), as every verb does."
+    },
+    {
+      "consumer": "liberty",
+      "exporter": "cli-infra",
+      "reason": "`klt liberty check` adapter emits the check report through the shared output envelope (emit_success/emit_error), like every verb adapter (issue #9384)."
     },
     {
       "consumer": "kb",
