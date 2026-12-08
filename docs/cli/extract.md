@@ -5585,13 +5585,20 @@ R$2 MID_A OUT_A 289.2 res_generic_po L=6U W=1U
   keeps apart, such as `A|B` and `a_b`). A `--parasitics` run is compared
   after the parasitic elements are injected, so the nodes they add are
   screened too (issue #9311). It then applies one more refusal, on the
-  layout's own names: any two nets that differ only by ASCII case are
-  refused even where the writer spells their nodes apart — the merged `A,B`,
-  written `A|B`, beside a literal `a|b` (issue #7091) — because their
-  net-derived parasitic cards (`RA_B_t0` / `Ra_b_t0`) would be rejected as
-  duplicate devices, whichever nets `--parasitics-net` / `--critical-net`
-  select. Non-ASCII labels such as `ß` and `SS` never meet, because ngspice
-  folds only ASCII. A deck can still be written when the writer disambiguates
+  names the parasitic cards take: every card is named after its net's own
+  layout name with each unsafe character replaced by `_`, and any two nets
+  whose card names differ only by ASCII case are refused even where the
+  writer spells their nodes apart — the merged `A,B`, written `A|B`,
+  beside a literal `a|b` (issue #7091), or beside a literal `a_b`, whose
+  layout name differs from `A|B` by more than case (issue #9359) — because
+  their net-derived parasitic cards (`RA_B_t0` / `Ra_b_t0`) would be
+  rejected as duplicate devices, whichever nets `--parasitics-net` /
+  `--critical-net` select. The refusal names the colliding nets and the
+  card names they take. Non-ASCII labels such as `ß` and `SS` never meet,
+  because ngspice folds only ASCII, and two names that become the same
+  card name (a literal `A_B` beside a merged `A,B`) are not a collision
+  either: the writer keeps those cards apart with a `_dup<n>` suffix. A
+  deck can still be written when the writer disambiguates
   an internal net (`vpwr` → `vpwr$1` beside a `VPWR` port) or when
   `--hierarchical-cells` places the names in separate circuits. On refusal,
   an existing output file, including the default `<input>.spice`, is left
