@@ -1,10 +1,12 @@
-"""Fixtures and pixel probes for the ``klt render`` palette tests.
+"""Fixtures and pixel probes for the ``klt render`` display-option tests.
 
 ``tests/test_render_lyp.py`` and ``tests/test_render_overview_only.py``
 (issue #9380) share one small layout and one KLayout ``.lyp`` palette that
 covers every visibility case ``--lyp`` has to preserve, plus a stdlib PNG
 decoder: Pillow is not a dependency, and the images ``LayoutView`` writes
-are 8-bit RGB(A), non-interlaced.
+are 8-bit RGB(A), non-interlaced. ``tests/test_render_exclude*.py``
+(issue #9381) add a die-sized fill fixture (:func:`fill_layout`) and
+micrometre-addressed probes over the same decoder.
 
 The palette text uses the nesting KLayout itself writes: a group is a
 ``*/*@*`` node whose ``<group-members>`` elements each hold one child's
@@ -206,3 +208,111 @@ def patch(layer: int) -> int:
 
 def by_pair(entries: list[dict]) -> dict[tuple[int, int], dict]:
     return {(e["layer"], e["datatype"]): e for e in entries}
+
+
+# --- fill fixture and micrometre probes (issue #9381) -----------------------
+
+#: The headless view dots a 1 um grid in this gray over every image,
+#: whatever the layers hold (``grid-visible``), so it is canvas to the probes.
+GRID = (128, 128, 128)
+CANVAS = (WHITE, GRID)
+
+#: 10 x 10 um die at 1 nm database units: every whole-die shape's extent.
+DIE = kdb.Box(0, 0, 10000, 10000)
+
+#: Rendering size of :func:`render_fill`; the die fills the frame.
+FILL_SIZE = {"width": 400, "height": 400}
+
+
+def fill_layout(*, fill: bool = True, datatype4: bool = True) -> kdb.Layout:
+    """``TOP`` draws the die on (1, 0) plus, unless disabled, the clutter:
+
+    - (1, 4): the whole die on datatype 4, in ``TOP`` itself;
+    - ``METAL1_FILL``, instanced in ``TOP``: the whole die on (67, 20) and
+      on (67, 4);
+    - ``FILL_UNIT``, instanced only inside ``METAL1_FILL`` at (5, 5) um: a
+      1 x 1 um box on (68, 0);
+    - ``KEEP``, instanced in ``TOP``: a 1 x 1 um box on (2, 0) at (1, 1) um,
+      the control that survives every exclusion.
+    """
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    keep = layout.create_cell("KEEP")
+    top.shapes(layout.layer(1, 0)).insert(DIE)
+    if datatype4:
+        top.shapes(layout.layer(1, 4)).insert(DIE)
+    top.insert(kdb.CellInstArray(keep.cell_index(), kdb.Trans()))
+    keep.shapes(layout.layer(2, 0)).insert(kdb.Box(1000, 1000, 2000, 2000))
+    if fill:
+        fill_cell = layout.create_cell("METAL1_FILL")
+        unit = layout.create_cell("FILL_UNIT")
+        top.insert(kdb.CellInstArray(fill_cell.cell_index(), kdb.Trans()))
+        fill_cell.shapes(layout.layer(67, 20)).insert(DIE)
+        if datatype4:
+            fill_cell.shapes(layout.layer(67, 4)).insert(DIE)
+        fill_cell.insert(
+            kdb.CellInstArray(unit.cell_index(), kdb.Trans(kdb.Vector(5000, 5000)))
+        )
+        unit.shapes(layout.layer(68, 0)).insert(kdb.Box(0, 0, 1000, 1000))
+    return layout
+
+
+def write_fill_design(
+    tmp_path: Path, layout: kdb.Layout | None = None, name: str = "design.gds"
+) -> Path:
+    """Write ``layout`` (by default :func:`fill_layout`) under ``tmp_path``."""
+    path = tmp_path / name
+    (layout if layout is not None else fill_layout()).write(str(path))
+    return path
+
+
+def render_fill(tmp_path: Path, out: str, path: Path, **options) -> dict:
+    """Render ``path`` at :data:`FILL_SIZE` into ``tmp_path / out``;
+    ``options`` are any other ``render_report`` flag."""
+    return render_report(
+        str(path), output_dir=str(tmp_path / out), **FILL_SIZE, **options
+    )
+
+
+def center_px(
+    rows: list[list[tuple[int, int, int]]],
+    extent: dict[str, float],
+    x_um: float,
+    y_um: float,
+) -> tuple[int, int]:
+    """The pixel ``(x_um, y_um)`` lands on, given the image and the
+    ``actual_extent`` it was rendered with."""
+    x = (
+        (x_um - extent["left"])
+        / (extent["right"] - extent["left"])
+        * (len(rows[0]) - 1)
+    )
+    y = (extent["top"] - y_um) / (extent["top"] - extent["bottom"]) * (len(rows) - 1)
+    return round(x), round(y)
+
+
+def um_ink(
+    rows: list[list[tuple[int, int, int]]],
+    extent: dict[str, float],
+    x_um: float = 5,
+    y_um: float = 5,
+) -> int:
+    """Non-canvas pixels in the 20 x 20 patch centered on ``(x_um, y_um)``,
+    grid dots aside."""
+    cx, cy = center_px(rows, extent, x_um, y_um)
+    return sum(
+        rows[y][x] not in CANVAS
+        for y in range(cy - 10, cy + 10)
+        for x in range(cx - 10, cx + 10)
+    )
+
+
+def um_pixel(
+    rows: list[list[tuple[int, int, int]]],
+    extent: dict[str, float],
+    x_um: float,
+    y_um: float,
+) -> tuple[int, int, int]:
+    cx, cy = center_px(rows, extent, x_um, y_um)
+    return rows[cy][cx]
