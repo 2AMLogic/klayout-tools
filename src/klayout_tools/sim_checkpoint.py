@@ -363,6 +363,12 @@ class _Checkpoint:
     stays cheap relative to the ``ngspice`` run it follows. Thread-safe: both
     ``local-parallel``'s bounded dispatch window and ``_run_sharded``'s
     per-shard threads call :meth:`record` concurrently.
+
+    A caller that holds a whole set of corners at once -- the ``batch``
+    backend, whose reports all come back with the collected job -- records
+    it through :meth:`record_many` instead: one flush for the set, not one
+    per corner (issue #9507). Each flush re-serialises every record so far,
+    so recording N corners one at a time writes ~N^2/2 of them.
     """
 
     @property
@@ -381,6 +387,25 @@ class _Checkpoint:
     ) -> None:
         with self._lock:
             self.completed[corner_id] = report
+            if engine_version is not None:
+                self.engine_version = engine_version
+            self._flush_locked()
+
+    def record_many(
+        self, items: Iterable[tuple[str, dict[str, Any]]], engine_version: str | None
+    ) -> None:
+        """Record ``(corner_id, report)`` pairs as :meth:`record` would, under
+        one lock acquisition and one flush (issue #9507). The file ends up
+        exactly where the same pairs recorded one at a time would leave it.
+        An empty ``items`` records nothing: no flush, no file, and
+        ``engine_version`` untouched -- a set with nothing to record must not
+        create a checkpoint that did not exist."""
+        with self._lock:
+            items = list(items)
+            if not items:
+                return
+            for corner_id, report in items:
+                self.completed[corner_id] = report
             if engine_version is not None:
                 self.engine_version = engine_version
             self._flush_locked()

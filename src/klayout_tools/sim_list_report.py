@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 
 
 def scope_list_outdir(
@@ -31,7 +31,10 @@ def scope_list_outdir(
     if "outdir" not in report:
         return report
     report["outdir"] = env_provenance.repo_relative_path(
-        outdir, repo_root=env_provenance.find_checkout_root(request_dir)
+        outdir,
+        repo_root=env_provenance_repo.output_root(
+            env_provenance.find_checkout_root(request_dir)
+        ),
     )
     report["schema_version"] = SCHEMA_VERSION
     return report

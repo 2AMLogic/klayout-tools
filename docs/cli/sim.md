@@ -258,11 +258,39 @@ this document (and the code) win.
   not drift. When every re-hashed entry matches, the verdict is then
   `status: "match"`, `intact`, exit `0`, and `note` says what it rests on. A
   variant name alone (`provenance.pdk.name` with no revision) is not a stamp.
-  An `env_var` entry, a `pdk_root` entry with no stamp, a fleet whose workers
-  recorded differing stamps (its `skipped[]` reason says they disagree; the
-  submitter's `provenance.pdk` does not mask it), or raw drift beside an
-  accepted entry stays `indeterminate`, and an identity the run did not
-  record but this tree can compute is still a non-match.
+
+  **A literal `$PDK_ROOT/` include is accepted on a worker stamp only** (issue
+  #9468). An `env_var` entry whose `target` is `$PDK_ROOT/<relative>` or
+  `${PDK_ROOT}/<relative>` — what `klt sim` records for a deck that spells the
+  variable out, or for an include under the submitting host's own `$PDK_ROOT`
+  that it rewrote to that form (see "PDK-root includes resolve on the
+  runner") — is accepted exactly as a `pdk_root` one is (`accepted_by:
+  "pdk_stamp"`, the same reason, `pdk_stamp` and `note`), but **only** on the
+  worker's own stamp (`environment.remote.worker_environment.pdk.stamp_sha256`,
+  or every `fleet[]` member under sharding, each with `capture: "ok"` and all
+  carrying one value, issue #9474). The executing host expands `$PDK_ROOT`
+  itself, so only a stamp it observed describes the tree that was read; the
+  submitter's `provenance.pdk` describes a different host and never accepts
+  it. With only that stamp, no stamp, or a capture that is not `ok`, the entry
+  stays unjudged and the reason says no worker-observed stamp was recorded.
+
+  `<relative>` must also stay **inside** the root: a stamp describes the tree
+  under `$PDK_ROOT`, and nothing else. The path is normalized first, so a `..`
+  that walks back out (`$PDK_ROOT/../x`, `$PDK_ROOT/a/../../x`,
+  `$PDK_ROOT//../x`) is not accepted, nor is a `<relative>` that is the root
+  itself (`$PDK_ROOT/`, `$PDK_ROOT/.`), nor a `<relative>` that contains a
+  second `$` (`$PDK_ROOT/$VAR/x`) — the executing host expands that to
+  anything. Any other `$VAR` target (`$HOME/...`, `$PDK_ROOTX/...`, a bare
+  `$PDK_ROOT`) is never accepted. Each of those stays `indeterminate`, with
+  the same reason as any other `env_var` entry.
+
+  A `pdk_root` entry with no stamp, an `env_var` entry the rule above does not
+  cover, a fleet whose workers recorded differing stamps (its `skipped[]`
+  reason says they disagree; the submitter's `provenance.pdk` does not mask
+  it, and this holds for a literal `$PDK_ROOT/` entry as much as a `pdk_root`
+  one), or raw drift beside an accepted entry stays `indeterminate`, and an
+  identity the run did not record but this tree can compute is still a
+  non-match.
 
   `--netlist-at <index>=<path>` (issue #8865) re-hashes one closure entry at a
   file you name instead of its recorded path. Use it when the recorded path
@@ -3325,7 +3353,8 @@ report a pass. Policy: **reject before simulating**.
   only in a minor, per the release discipline above), so there is no known
   request key it would reject -- but `warn` is still detection after
   execution and not a behavioral guarantee, which is why the pinned-client
-  run is the documented remedy.
+  run is the documented remedy. To move a repo's own pin instead of running
+  one-off, see [Bumping a consumer's `klt` pin](#bumping-a-consumers-klt-pin).
 
 ```json
 "remote": {
@@ -3350,6 +3379,54 @@ image's minor -- for an older client, concretely
 ([#7857](https://github.com/2AMLogic/klayout-tools/issues/7857)). Jobs that
 never reach a terminal state (`batch_poll_timeout`)
 report `runner_klt_version: null` and `runner_compatibility: "unknown"`.
+
+#### Bumping a consumer's `klt` pin
+
+A repo that pins an older `klt` so its recorded evidence stays comparable is
+refused by `--backend batch` once the batch image pointer publishes a runner
+of a newer major.minor. The one-off
+`uvx --from "klayout-tools==<image major.minor>.*"` run above unblocks a
+single request and changes nothing in the repo. To move the repo's own pin to
+follow the runner
+([#9496](https://github.com/2AMLogic/klayout-tools/issues/9496)):
+
+1. **Pin a release of the runner's major.minor.** Every minor release is
+   published to PyPI and gets a rebaked runner image, so one always exists. An
+   exact `==<major.minor>.<patch>` is admitted (a patch release matches its
+   major.minor, per the table above) and keeps `provenance.klt_version`
+   stable until the next deliberate bump; a `==<major.minor>.*` wildcard can
+   later resolve to a different patch build. A `.devN+g<sha>` build is on no
+   index and cannot be pinned by version
+   ([Reproducing a recorded pin](version.md#reproducing-a-recorded-pin-issue-3985)).
+2. **Re-run the sims whose records the repo still cites**, under the new
+   pin, and commit the new reports. Each one records the new
+   `provenance.klt_version`, which stays the *submitting client's* build on
+   `--backend batch` too; the runner's build is
+   `environment.remote.runner_klt_version`.
+3. **Do not mix records across minors.**
+   [`docs/json-contract.md`](../json-contract.md) lists
+   `provenance.klt_version` among the fields that vary with the tool build
+   and says reports are comparable only for the same tool build, so a
+   comparison, table or `--check` baseline should cite records from one pin.
+   Records already committed are not rewritten (evidence records are
+   append-only, see
+   [Provenance hygiene in evidence records](../design-evidence-tiers.md#provenance-hygiene-in-evidence-records));
+   they stay the history of what the old pin computed.
+4. **Expect `build_drift: stale` on anything still citing the old pin.**
+   `klt signoff` compares each cited check's `provenance.klt_version` with
+   the running build and marks a difference `stale`
+   ([Build drift](signoff.md#build-drift-a-verdict-from-a-different-klt-build-issue-4223)).
+   The marker is report-only: it changes no `passed`, `status` or exit code.
+   Re-run the verb under the new pin and re-cite the result to clear it;
+   `klt signoff --attest --check` can gate on it with `--require-build-match`.
+
+**Unverified:** whether a repo's own evidence policy treats a `klt` build
+change alone as invalidating a record or downgrading a tier.
+[`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) defines
+staleness against source revisions and content hashes and states no `klt`
+version rule; `build_drift` above is the only documented build-sensitive
+signal. Nor do these docs promise that a minor bump changes any particular
+result, only that comparability is stated per build.
 
 #### Request-feature capability check ([#3249](https://github.com/2AMLogic/klayout-tools/issues/3249))
 
@@ -10459,10 +10536,14 @@ a corner grid. A stock ngspice without the module still produces the
     answer per family: `mosfet` from the `mos_*` sections and `resistor` from
     the `res_*` sections, each `active: true` when every one of them ends in
     `_mismatch`, `false` when none does, and `null` when the family has no
-    selected section or they are mixed. `diode` is `active: false` whatever
-    is selected, with a note naming the files above. A request selecting
-    `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt` therefore reports
-    `mosfet` and `resistor` `true` and `diode` `false`.
+    selected section or they are mixed. For a mix — e.g. one corner on
+    `mos_tt_mismatch` and another on plain `mos_ss` — the note names the
+    sections on each side and says mismatch is active at some selected
+    corners and not others; only the no-selected-section case gets the static
+    "could not be determined (set corners.process)" note (#9495). `diode` is
+    `active: false` whatever is selected, with a note naming the files above.
+    A request selecting `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt`
+    therefore reports `mosfet` and `resistor` `true` and `diode` `false`.
     Within a selected `_mismatch` section, each device subcircuit gates its own
     draws on an instance parameter, `mm_ok` (`agauss(nom, sigma, (mm_ok != 1 ?
     0 : 1))`, defaulted to `1` inside the subcircuit), so a *single* instance's
@@ -10524,12 +10605,16 @@ a corner grid. A stock ngspice without the module still produces the
   the actual `.lib` file before using it in production.
 
 - **`corners.supply_v`** (`object`, optional) — keyed by voltage-source name
-  (`vdd`, `vdda`, …), each an array of volts. **Multiple keys sweep together
-  by index** (rails move as a set, not a cross product) — all arrays must be
-  the same length. Each value becomes an `alter <key>=<value>` command in the
-  generated `.control` block, so `<key>` must name a top-level independent
-  voltage source (for `.param vdd_val=1.8` / `Vdd vdd 0 DC {vdd_val}`, the key
-  is `vdd`, the source -- not `vdd_val`).
+  (`vdd`, `vdda`, …), each an array of volts. **The key is the source's full
+  element name including its type letter** (case-insensitive): a source
+  `Vdd` takes key `vdd`, a source `Vclkhi` takes key `vclkhi`, and a bare
+  `clkhi` matches nothing
+  ([#9463](https://github.com/2AMLogic/klayout-tools/issues/9463)).
+  **Multiple keys sweep together by index** (rails move as a set, not a cross
+  product) — all arrays must be the same length. Each value becomes an
+  `alter <key>=<value>` command in the generated `.control` block, so `<key>`
+  must name a top-level independent voltage source (for `.param vdd_val=1.8` /
+  `Vdd vdd 0 DC {vdd_val}`, the key is `vdd`, the source -- not `vdd_val`).
   **Not a `.param`.** ngspice evaluates `.param` expressions when it parses
   the deck, and `alter <param>=<value>` addresses no device: ngspice only logs
   `no such device or model name <param>` and simulates the nominal value, so
@@ -10549,8 +10634,19 @@ a corner grid. A stock ngspice without the module still produces the
   **Unknown keys (#2894).** A key that names no element and no `.param` in
   the fully resolved netlist closure (a typo; matching is case-insensitive)
   is rejected with a `SimError` naming the key, because `alter` on it would
-  address nothing. Not rejected when any `.include`/`.lib` reference cannot
-  be resolved, nor for hierarchical keys such as `x1.vdd`.
+  address nothing; when a declared voltage source is a near-miss of the key —
+  `clkhi` against a source `Vclkhi`, or `iclkhi` against it — the message
+  names it (`did you mean 'vclkhi'`,
+  [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463)). Not
+  rejected when any `.include`/`.lib` reference cannot be resolved, nor for
+  hierarchical keys such as `x1.vdd`. Over an unresolved closure, a key that
+  names no element among the declarations this host *could* read, while a
+  readable voltage source is such a near-miss, is instead reported as a
+  report-level `supply_v_near_miss` warning in `diagnostics[]` (also in
+  `--dry-run`) carrying `key` and `candidates`: ngspice-47 only logs
+  `Error: no such device or model name clkhi` and then simulates the nominal
+  value in every corner, so nothing else in the report says the rail was not
+  swept. See "Failure classification" below.
   **Scalar sources only.** ngspice's `alter` silently has no effect on an
   independent voltage source with an explicit transient waveform
   (`PWL`/`PULSE`/`SIN`/`EXP`/`SFFM`/`AM`), so `klt sim` rejects such a request
@@ -12169,7 +12265,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `netlist`          | A top-level `Error:` line naming a syntax/unknown/undefined/parse/subckt problem. |
 | `model_bin_range`  | ngspice's own `Error: could not find a valid modelname` — undiagnostic on its own; enriched with the netlist's likely culprit instance (largest `w` as written, without `m=`) when one is found. See "Model bin-range diagnostic" below. |
 | `netlist_title_line` | [#5433](https://github.com/2AMLogic/klayout-tools/issues/5433). The request's `netlist` starts with a SPICE **title line**, which `.include` parses as circuit content (see "Netlist convention" above). Classified from the log after the fact: ngspice echoes the offending source line under its `Error on line N ...` location line, and this code is emitted when that echo is the netlist's own first non-blank line (compared case-insensitively, with internal whitespace folded the way ngspice folds it) and that line is not a `*`/`.`/`+` card. The message names the netlist **file and the line number in it** — not the composed deck's `line N`, which is what ngspice reports — and gives the fix (prefix the line with `*`). Being a deck abort it also carries `analysis_started: false` and collapses the measurement cascade, and it replaces the `ngspice_fatal` and `model_bin_range` readings of the same abort (a title beginning with `m` otherwise surfaces as a BSIM bin-range problem). Never fires when the netlist is unreadable where classification runs, when the echo is some other line, or when line 1 is a comment/dot/continuation card — each falls through to the classification it had before. A title that parses as a *valid* card is undetectable by construction: there is no abort to classify. |
-| `ngspice_fatal`    | The generic shape of an ngspice deck abort — `Error on line N ...`, `Simulation interrupted due to error!` or `fatal error in ngspice` — when no more specific code above (`missing_include`, `netlist`, `model_bin_range`, `netlist_title_line`) matched. The message carries the first matching log line verbatim. For a bare `fatal error in ngspice` line the message also appends up to two cause lines from the log (`can't find model ...`, `Undefined parameter ...`, or the first `Error`/`warning` line) as `[cause: ...]`. For an `Error on line N ...` header the same suffix instead carries the header's continuation block — the echoed offending card and the cause printed under it, in log order (e.g. `could not find a valid modelname` without an `Error:` prefix, which no cause pattern matches) — so a remote unit's failure reason is readable from the report without a local rerun; each line is bounded in length so an overlong card cannot consume the cause line's slot, and the block stops at the abort trailer or the next error header ([#7032](https://github.com/2AMLogic/klayout-tools/issues/7032)). When the log shows no analysis ever began, the cause diagnostic (this code or one of those three) also carries `analysis_started: false` and notes that `runtime_s` is wall-clock before the failure, and the per-measurement `produced no value` diagnostics are collapsed (the measurement results stay `status: error`). Batch runs back-fill it from the retrieved `ngspice.log` ([#3879](https://github.com/2AMLogic/klayout-tools/issues/3879)). The `Error in netlist line no. N` reading is dropped when that alternative is the log's only fatal evidence *and* the run demonstrably completed (an analysis banner plus the `ngspice-N done` exit banner): ngspice-47 prints that line mid-analysis for a `.meas ... param='...'` whose referenced measure produced no value ("Cannot compute substitute"), so the corner fails only through its per-measurement diagnostics ([#6401](https://github.com/2AMLogic/klayout-tools/issues/6401)). On off-host (`batch`/`remote`) runs, when the message shows `Undefined parameter [expr]` or `Expression err: expr(` (a model-library `expr()` parameter the runner's ngspice cannot evaluate), one sentence is appended: the same library may load on a newer local ngspice, so compare `environment.remote.runner_klt_version` / `environment.engine_version` and update the runner image (an infra change); `--backend local` never gets it ([#4891](https://github.com/2AMLogic/klayout-tools/issues/4891)). |
+| `ngspice_fatal`    | The generic shape of an ngspice deck abort — `Error on line N ...`, `Simulation interrupted due to error!` or `fatal error in ngspice` — when no more specific code above (`missing_include`, `netlist`, `model_bin_range`, `netlist_title_line`) matched. The message carries the first matching log line verbatim. For a bare `fatal error in ngspice` line the message also appends up to two cause lines from the log (`can't find model ...`, `Undefined parameter ...`, or the first `Error`/`warning` line) as `[cause: ...]`. For an `Error on line N ...` header the same suffix instead carries the header's continuation block — the echoed offending card and the cause printed under it, in log order (e.g. `could not find a valid modelname` without an `Error:` prefix, which no cause pattern matches) — so a remote unit's failure reason is readable from the report without a local rerun; each line is bounded in length so an overlong card cannot consume the cause line's slot, and the block stops at the abort trailer or the next error header ([#7032](https://github.com/2AMLogic/klayout-tools/issues/7032)). For an `Error in netlist line no. N` location the message instead gains that abort's cause: the first non-blank line after the location that is not another location header, the abort trailer or an interruption notice (e.g. `Undefined parameter [foo]`). ngspice-47 separates the two with a blank line and never echoes the offending card itself — only its line numbers are reported ([#9463](https://github.com/2AMLogic/klayout-tools/issues/9463)). When the log shows no analysis ever began, the cause diagnostic (this code or one of those three) also carries `analysis_started: false` and notes that `runtime_s` is wall-clock before the failure, and the per-measurement `produced no value` diagnostics are collapsed (the measurement results stay `status: error`). Batch runs back-fill it from the retrieved `ngspice.log` ([#3879](https://github.com/2AMLogic/klayout-tools/issues/3879)). The `Error in netlist line no. N` reading is dropped when that alternative is the log's only fatal evidence *and* the run demonstrably completed (an analysis banner plus the `ngspice-N done` exit banner): ngspice-47 prints that line mid-analysis for a `.meas ... param='...'` whose referenced measure produced no value ("Cannot compute substitute"), so the corner fails only through its per-measurement diagnostics ([#6401](https://github.com/2AMLogic/klayout-tools/issues/6401)). On off-host (`batch`/`remote`) runs, when the message shows `Undefined parameter [expr]` or `Expression err: expr(` (a model-library `expr()` parameter the runner's ngspice cannot evaluate), one sentence is appended: the same library may load on a newer local ngspice, so compare `environment.remote.runner_klt_version` / `environment.engine_version` and update the runner image (an infra change); `--backend local` never gets it ([#4891](https://github.com/2AMLogic/klayout-tools/issues/4891)). |
 | `unsupported_model_level` | ngspice's `Only MOS device levels ... are supported in this binary` (e.g. ASAP7 BSIM-CMG `level = 72` without an OSDI module); reported as `prerequisite missing: ...` and suppresses the follow-on `model_bin_range`. See "ASAP7 FinFET (BSIM-CMG) simulation". |
 | `osdi_abi_mismatch` | `NGSPICE only supports OSDI v0.N but ...` — ngspice too old for the compiled module's OSDI ABI. |
 | `osdi_load_failed` | `Error: Library <x>.osdi couldn't be loaded!` — the module is unreadable or not loadable by this ngspice. |
@@ -12184,6 +12280,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
+| `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
 | `waveform_vectors_missing` | **Emitted, never selectable.** Issue #8317. An `options.waveform_vectors` name was not a vector of the analysis plot, so ngspice wrote no `waveform.raw` and the corner has no waveform. Always `severity: "warning"`; measurements and `status` are unaffected. See "Exporting a subset" above. |
 | `waveform_vectors_unsupported_worker` | **Emitted, never selectable.** Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | **Emitted, never selectable.** `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. Attached after the corner is graded (and only under `keep_artifacts: true`), so it cannot disqualify a corner: naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Waveform size guard" above. |
@@ -13551,16 +13648,19 @@ of the file's on-disk bytes). A directive left to the executing host is
 is otherwise unchanged.
 
 A `scope: "repo"` path is relative to the checkout containing the request
-file, and that checkout is the nearest `.git` ancestor of the request only
-while the repository does not exclude the request's directory (issue #9454).
-From a `.git`-less copy of a checkout staged under an unrelated repository
--- a sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` -- the entries would
-otherwise carry the sandbox prefix and name nothing in the checkout the
-report is committed into, so they report
-`{"path": null, "scope": "external", "sha256": ...}` instead; the `sha256`
-still pins each file's identity. The top-level `netlist` follows the same
-root. See `docs/json-contract.md`, "Which checkout is 'the checkout
-containing the request file'".
+file -- the nearest `.git` ancestor of the request -- and each entry is
+decided on its own: a file the repository excludes (`git check-ignore`)
+reports `{"path": null, "scope": "external", "sha256": ...}`, while a tracked
+or un-ignored one keeps `scope: "repo"` (issues #9454, #9460). From a
+`.git`-less copy of a checkout staged under an unrelated repository -- a
+sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` -- every entry of the copy is
+excluded, so none carries the sandbox prefix (it would name nothing in the
+checkout the report is committed into). From a request in an ignored scratch
+directory, `scratch/top.spice` is `external` while a committed
+`design/dut.spice` it `.include`s stays `{"path": "design/dut.spice",
+"scope": "repo"}`. The `sha256` pins each file's identity either way. The
+top-level `netlist` is decided the same way. See `docs/json-contract.md`,
+"Which checkout is 'the checkout containing the request file'".
 
 Like `netlist_sha256` itself, the closure (and each entry's `sha256`) is
 captured once, before the run dispatches any work (issue #5569 -- see "Netlist

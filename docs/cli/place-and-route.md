@@ -653,6 +653,9 @@ Before resuming after a kill, check the newest
 * Refused with a clear error (exit 1): `--resume` together with
   `pdk.rebuild_corners` (each corner re-runs in full; resume is not applied
   per corner), and `--resume` together with `--check`.
+* A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
+  leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
+  merge without re-routing (`resume.resumed_stages` lists every stage).
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
 
 ## Merging a committed routed DEF (`--from-def`, issue #7721)
@@ -5060,7 +5063,7 @@ possible here. Full policy, library exceptions and platform scope:
 | Code | Meaning |
 | --- | --- |
 | `0` | Place-and-route reached the requested `target_stage` with no wholly unrouted signal nets or confirmed splits on wired nets. |
-| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, or an OpenROAD engine error that stops the run before reaching the requested `target_stage`. For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
+| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, an OpenROAD engine error that stops the run before reaching the requested `target_stage`, or a [failure in a step after the route stage](#failures-after-the-route-stage-issue-9493). For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 
@@ -5078,6 +5081,63 @@ Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
 should gate on the payload's own fields rather than assume the codes above
 are exhaustive forever.
+
+### Failures after the route stage (issue #9493)
+
+A large route costs about an hour, so a failure *after* it has to be
+unmistakable and must not cost the route. Every step that runs once the
+`route` stage has committed is named, and a failure in one is an error —
+exit `1`, the error envelope on stderr, **nothing on stdout** — never a
+report:
+
+| `error.step` | What stopped |
+| --- | --- |
+| `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
+| `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
+| `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |
+| `pin_connectivity_audit` | An *unexpected* failure of the audit (see below for the expected ones). |
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "place-and-route",
+    "message": "post-route step 'min_area_repair' failed: RuntimeError: …",
+    "step": "min_area_repair"
+  }
+}
+```
+
+`error.message` is `post-route step '<step>' failed: <cause>`; a cause that is
+not itself a flow error reads `<ExceptionType>: <text>`. `error.step` is an
+additive field. Under `pdk.rebuild_corners` the failing unit is recorded as
+`corner_runs[].error` and `corner_runs[].step`, and the aggregated report is
+still emitted (exit `1`).
+
+Three things are deliberately *not* failures of this kind:
+
+* **`pin_connectivity.status: "unchecked"`.** The audit's own expected
+  failures (an unreadable stream, a deck or DEF gap) end as an evidence gap
+  with a `reason`; the run completes and says so in its report.
+* **`post_route_spef`** failures keep their own messages and are not
+  step-named.
+* **`--from-def`** keeps the messages of its input checks (a stray `;` in the
+  DEF you passed, …); only the repair passes inside the merge are named there.
+
+A report that carries no `status` string is refused before anything is
+written to stdout: exit `1`, `error.code: "report_missing_status"`. So a
+`klt place-and-route` run cannot exit `0` after printing `{}`, or after
+leaving no merged GDS —
+`tests/test_place_and_route_post_route_failure.py` injects each failure. A
+caller that still sees exit `0`, `{}` and no DEF/GDS is looking at the layer
+around `klt` (for example a wrapper that reports its own `{}` when the child
+was killed or ran out of memory), not at `klt`'s own exit: check that
+wrapper's status, and which `<top>_<stage>.commit.json` records exist in the
+output directory to see how far the run got.
+
+Every stage commit is written before any post-route step runs, so after one of
+these failures `--resume` re-enters at the merge without re-routing; see
+[Resuming an interrupted run](#resuming-an-interrupted-run---resume-issue-4411).
 
 ### Diagnosed engine errors: `DRT-0305` (constant-tie nets)
 

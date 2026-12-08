@@ -302,7 +302,7 @@ def _mismatch_scan_closure(
     not_scanned)``; ``not_scanned`` lists directives left to the executing
     host (``env_var``/``pdk_root``) or the whole closure when it cannot be
     resolved -- the top-level file is still scanned in that case."""
-    from . import env_provenance
+    from . import env_provenance, env_provenance_repo
 
     top = (
         env_provenance.repo_relative_path(netlist_path, repo_root=repo_root),
@@ -320,6 +320,9 @@ def _mismatch_scan_closure(
             [{"target": "<include closure>", "reason": f"unresolved: {exc}"}],
         )
     files: list[tuple[str, str]] = []
+    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
+        repo_root, [item.source_path or item.local_path for item in staged.files]
+    )
     for item in staged.files:
         source = item.source_path or item.local_path
         # stage_netlist always sets one of the two (source_path whenever
@@ -354,28 +357,36 @@ def _sg13g2_section_activity(
     A request names process sections of several device families at once
     (``mos_tt_mismatch``, ``res_typ_mismatch``, ``dio_tt``, ...), so only the
     sections carrying the family's own prefix decide its answer: every one a
-    ``*_mismatch`` section -> active, none -> inactive, a mix or no section of
-    the family at all -> ``None``. IHP's corner libraries include the
-    per-instance mismatch models only in ``<prefix><corner>_mismatch``
-    sections; the plain and ``*_stat`` sections carry none."""
+    ``*_mismatch`` section -> active, none -> inactive, no section of the
+    family at all -> ``None`` (the static "section unknown" entry). A mix of
+    the family's own sections also reports ``active: None`` -- mismatch is
+    live at some selected corners and not others -- but with its own note
+    naming the sections on each side (issue #9495): they were read and
+    understood, so the static entry's "set corners.process" would mislead.
+    IHP's corner libraries include the per-instance mismatch models only in
+    ``<prefix><corner>_mismatch`` sections; the plain and ``*_stat``
+    sections carry none."""
     spec = _SG13G2_SECTION_FAMILIES[family]
     own = [name for name in sections or () if name.lower().startswith(spec["prefix"])]
     if not own:
         return None
-    flags = {name.lower().endswith("_mismatch") for name in own}
-    listed = ", ".join(sorted(set(own)))
+    names = sorted(set(own))
+    mismatch_names = [name for name in names if name.lower().endswith("_mismatch")]
+    plain_names = [name for name in names if not name.lower().endswith("_mismatch")]
+    listed = ", ".join(names)
     label = spec["label"]
-    if flags == {True}:
+    headline = f"{label[:1].upper()}{label[1:]} per-instance mismatch"
+    if not plain_names:
         return {
             "active": True,
             "note": (
-                f"{label[:1].upper()}{label[1:]} per-instance mismatch is "
-                f"active: every selected {spec['prefix']}* process section "
-                f"is a *_mismatch section ({listed}), {spec['mechanism']} "
+                f"{headline} is active: every selected {spec['prefix']}* "
+                f"process section is a *_mismatch section ({listed}), "
+                f"{spec['mechanism']} "
                 "(see docs/cli/sim.md's 'Known-good mismatch mechanisms')."
             ),
         }
-    if flags == {False}:
+    if not mismatch_names:
         return {
             "active": False,
             "note": (
@@ -385,7 +396,18 @@ def _sg13g2_section_activity(
                 "corners.process."
             ),
         }
-    return None
+    return {
+        "active": None,
+        "note": (
+            f"{headline} is active at some selected corners and not others: "
+            f"the selected {spec['prefix']}* process sections disagree "
+            f"(*_mismatch sections: {', '.join(mismatch_names)}; "
+            f"plain: {', '.join(plain_names)}). A request that mixes them has "
+            "no single answer; selecting *_mismatch sections at every corner, "
+            "or at none, gives one (see docs/cli/sim.md's 'Known-good mismatch "
+            "mechanisms')."
+        ),
+    }
 
 
 def _mismatch_family_report(
