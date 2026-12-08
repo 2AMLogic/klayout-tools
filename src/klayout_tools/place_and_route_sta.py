@@ -24,6 +24,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from . import macros as macro_spec
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
     count_violations,
@@ -77,6 +78,20 @@ def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
     return read_metrics(path, label=f"'{stage}' stage", error_cls=PlaceAndRouteError)
 
 
+def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[str]:
+    """The ``request.macros[].lib`` paths to read at swept corner ``corner``, in
+    request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
+    ``lib`` with no entry for it (and no ``default``) is that helper's hard error."""
+    paths: list[str] = []
+    for macro in macros or []:
+        lib = macro_spec.macro_lib_for_corner(
+            {**macro, "cell": macro["cell_name"]}, corner, error_cls=PlaceAndRouteError
+        )
+        if lib is not None:
+            paths.append(lib)
+    return paths
+
+
 def _corner_sweep_script_lines(
     *,
     checkpoint_in: str,
@@ -92,6 +107,7 @@ def _corner_sweep_script_lines(
     output_delay_ns: float | None = None,
     multicycle: list[dict[str, Any]] | None = None,
     library: dict[str, Any] | None = None,
+    macros: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Tcl for the post-route multi-corner setup/hold sweep (issue #949,
     ``docs/design/post-route-sta-survey.md`` section 4.2) -- a **second**,
@@ -183,9 +199,9 @@ def _corner_sweep_script_lines(
         "define_corners " + " ".join(_tcl_literal(corner["name"]) for corner in corners)
     ]
     lines += [
-        f"read_liberty -corner {_tcl_literal(corner['name'])} "
-        f"{_tcl_literal(corner['path'])}"
+        f"read_liberty -corner {_tcl_literal(corner['name'])} {_tcl_literal(path)}"
         for corner in corners
+        for path in (corner["path"], *_sweep_macro_libs(macros, corner["name"]))
     ]
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     lines += clocks.declaration_lines()
@@ -196,8 +212,7 @@ def _corner_sweep_script_lines(
         *_wire_rc_lines(io_spec, library),
         "estimate_parasitics -global_routing",
     ]
-    # Issue #2357: the library-only design-rule pass -- no caller-stated
-    # constraint applied yet at this point in the script.
+    # Issue #2357: the library-only pass -- no caller-stated constraint applied yet.
     lines += _design_rule_check_lines(
         transition_begin=_MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
         transition_end=_MAX_TRANSITION_LIBRARY_VIOLATIONS_END,
@@ -213,8 +228,7 @@ def _corner_sweep_script_lines(
         "report_tns_metric -setup",
         "report_tns_metric -hold",
     ]
-    # The original, still-unchanged "effective" pass -- whichever of the
-    # constraint above (if any) or the library's own limit ends up tighter.
+    # The "effective" pass: the tighter of the constraint above and the library's limit.
     lines += _design_rule_check_lines()
     return lines
 
@@ -798,6 +812,7 @@ def _run_corner_sweep(
     threads: int = 1,
     engine_logs: list[dict[str, Any]] | None = None,
     library: dict[str, Any] | None = None,
+    macros: list[dict[str, Any]] | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
 ) -> tuple[
     float | None,
@@ -931,6 +946,7 @@ def _run_corner_sweep(
         output_delay_ns=output_delay_ns,
         multicycle=multicycle,
         library=library,
+        macros=macros,
     )
     _write_stage_script(script_path, lines)
 
@@ -954,20 +970,13 @@ def _run_corner_sweep(
     worst_hold_raw = metrics.get("timing__hold__ws")
     worst_setup = round(worst_setup_raw, 5) if worst_setup_raw is not None else None
     worst_hold = round(worst_hold_raw, 5) if worst_hold_raw is not None else None
-    # Issue #1866: the combined session's own TNS pair, read the same way as the
-    # worst-slack pair above -- used only in the `len(corners) == 1` branch below (the
-    # combined aggregate *is* that single corner's own value there); the `len(corners) >
-    # 1` loop below reads each corner's own single-corner invocation's TNS instead.
+    # Issue #1866: the combined TNS pair, read only by the single-corner branch below.
     tns_setup_raw = metrics.get("timing__setup__tns")
     tns_hold_raw = metrics.get("timing__hold__tns")
     tns_setup = round(tns_setup_raw, 5) if tns_setup_raw is not None else None
     tns_hold = round(tns_hold_raw, 5) if tns_hold_raw is not None else None
 
-    # Issue #1709: the effective design-rule verdict at the swept decks.
-    # Scraped from this same combined invocation's own stdout -- with every
-    # swept corner loaded, `report_check_types` reports a pin that violates
-    # the limit at *any* of them, the same worst-case-across-loaded-corners
-    # semantics `report_worst_slack_metric` above already has.
+    # Issue #1709: the effective design-rule verdict, worst case across loaded corners.
     max_transition_violations = count_violations(
         completed.stdout,
         _MAX_TRANSITION_VIOLATIONS_BEGIN,
@@ -978,16 +987,13 @@ def _run_corner_sweep(
         _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
         _MAX_CAPACITANCE_VIOLATIONS_END,
     )
-    # Issue #2357: the library-only pass -- same stdout, distinct markers
-    # (`_corner_sweep_script_lines` runs this pass *before* any caller-stated
-    # constraint is applied to the session).
+    # Issue #2357: the library-only pass -- same stdout, distinct markers.
     library_limits = library_limit_fields(
         completed.stdout, reports, corners[0]["name"] if len(corners) == 1 else None
     )
 
     if len(corners) == 1:
-        # The combined session's own aggregate already *is* this single
-        # corner's own value -- no second invocation needed (see docstring).
+        # The combined aggregate already *is* this single corner's own value.
         corner_breakdown = [
             {
                 "name": corners[0]["name"],
@@ -995,9 +1001,7 @@ def _run_corner_sweep(
                 "hold_slack_ns": worst_hold,
                 "total_negative_setup_slack_ns": tns_setup,
                 "total_negative_hold_slack_ns": tns_hold,
-                # Issue #1865: per-corner counterpart of the top-level
-                # `timing_status` -- a corner whose slack pair is OpenSTA's
-                # unconstrained sentinel never looks like a clean corner.
+                # Issue #1865: per-corner counterpart of top-level timing_status.
                 "timing_status": timing_status((worst_setup, worst_hold)),
                 "max_transition_violation_count": max_transition_violations,
                 "max_capacitance_violation_count": max_capacitance_violations,
@@ -1034,6 +1038,7 @@ def _run_corner_sweep(
             output_delay_ns=output_delay_ns,
             multicycle=multicycle,
             library=library,
+            macros=macros,
         )
         _write_stage_script(corner_script_path, corner_lines)
 
@@ -1056,11 +1061,7 @@ def _run_corner_sweep(
             corner_metrics = _read_stage_metrics(corner_metrics_path, corner_stage_name)
         corner_setup_raw = corner_metrics.get("timing__setup__ws")
         corner_hold_raw = corner_metrics.get("timing__hold__ws")
-        # Issue #1866: this corner's own TNS pair, from this same
-        # single-corner invocation's `report_tns_metric -setup`/`-hold`
-        # (`_corner_sweep_script_lines`) -- the per-corner counterpart of
-        # the worst-slack pair above, exactly like the design-rule verdict
-        # below is.
+        # Issue #1866: this corner's own TNS pair, like the slack pair above.
         corner_tns_setup_raw = corner_metrics.get("timing__setup__tns")
         corner_tns_hold_raw = corner_metrics.get("timing__hold__tns")
         corner_setup = (
@@ -1095,8 +1096,7 @@ def _run_corner_sweep(
                     _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
                     _MAX_CAPACITANCE_VIOLATIONS_END,
                 ),
-                # Issue #2357: this corner's own library-only counterpart,
-                # from the same single-corner invocation's stdout.
+                # Issue #2357: this corner's own library-only counterpart.
                 **library_limit_fields(corner_completed.stdout, reports, corner_name),
             }
         )

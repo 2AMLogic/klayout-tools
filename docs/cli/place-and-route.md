@@ -1250,7 +1250,7 @@ error otherwise.
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
 | `cell` | string \| omitted | Additive field (issue #2635), shared with `klt synthesize`/`klt sta`'s own `macros[].cell`. The macro's master name — derived from the LEF's own `MACRO` name when omitted; when given, must match it exactly. |
-| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs — a macro `lib` map with no entry for that corner (and no `"default"`) is a request error naming the macro, the corner, and the keys that are available. Omitted leaves every stage script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
+| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation for `pdk.corner`, and before the sweep launches for every other corner it sweeps. Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
 
@@ -1615,7 +1615,18 @@ The session declares the selected corners with `define_corners`, loads each
 deck with `read_liberty -corner`, and re-estimates parasitics
 (`estimate_parasitics -global_routing`, the same estimate the single-corner
 `worst_slack_ns` is already based on) before calling
-`report_worst_slack_metric -setup`/`-hold`. OpenSTA reports the worst value
+`report_worst_slack_metric -setup`/`-hold`. Right after each corner's deck it
+reads every `request.macros[].lib` resolved for that corner with the same
+`read_liberty -corner` form, in request order (issue #9340), so a hard macro
+is timed in every swept corner — in the combined session and in each
+corner's own single-corner session — instead of staying an untimed black box
+in that corner's slack, TNS and library-limit verdicts. A macro `lib` with
+no entry for a swept corner (and no `"default"`) is a `PlaceAndRouteError`
+raised before the sweep launches, naming the macro and the corner: add
+that corner's macro liberty, key one entry `"default"`, or scope
+`pdk.sweep_corners` to the corners the macro is keyed for. A request with
+no `macros`, or none declaring a `lib`, gets the sweep script it got
+before #9340, byte for byte. OpenSTA reports the worst value
 across every **loaded** corner — confirmed live (against a real
 `openroad/orfs:latest` container over a real volare-fetched `sky130A`
 install, 2026-08-13) that this automatically worst-cases setup at the
@@ -1673,6 +1684,29 @@ classification is needed on the Python side.
   never reaches the sweep — `worst_setup_slack_ns`/`worst_hold_slack_ns`
   are `null`, the same convention `route_drc_violation_count` already
   follows for a route-stage-only metric.
+- **A hard macro is timed at a swept corner only once its `lib` is read
+  there** (issue #9340): the session reads each `request.macros[].lib` for
+  a corner right after that corner's standard-cell deck, with the same
+  `read_liberty -corner` form. Measured live on 2026-12-07 (OpenROAD
+  `26Q3-1510-g6cb3f2b704`, the pinned `openroad/orfs` image, sky130A). On a
+  three-cell design with one macro whose liberty declares a single arc of
+  0.5 ns at `tt_025C_1v80` and 1.0 ns at `ss_100C_1v60`, the setup slack of
+  a one-corner sweep dropped by 0.503 ns and 1.003 ns once the liberty was
+  read (`0.57555` ns at `tt`, `0.06326` ns at `ss`). The two-corner sweep
+  made two measurements, each checked against those: its per-corner
+  breakdown — one single-corner session per corner — reported the same two
+  numbers, and its combined session's own `worst_setup_slack_ns`, a
+  separate figure, was `0.06326` ns, the smaller of the two. The first
+  alone would not show the combined session read the right liberty at each
+  corner, since it does not come from that session. With the real
+  `sky130_sram_1kbyte_1rw1r_32x256_8`
+  keyed for `tt_025C_1v80`, its `clk0 → dout0[0]` arc (0.52 ns) decided that
+  corner's slack (`0.9788` → `-0.09142` ns) and its `max_capacitance` limit
+  entered the library-only verdict; sweeping all 16 shipped corners with
+  that one-corner `lib` is the hard error above. These are the sweep
+  sessions alone, over hand-written DEFs — the full flow was not run. The
+  one-arc form of both is the `live_openroad` test in
+  `tests/test_place_and_route_corner_sweep_macro_lib_live.py`.
 
 ### Per-corner breakdown (`corners`) and request-scoped sweeping (`pdk.sweep_corners`, issue #1092)
 

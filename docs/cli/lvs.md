@@ -2352,6 +2352,30 @@ The native-Vt NMOS `nfet_06v0_nvt` (issue #8334) is also recognised, with no
 `nfet__06v0_nvt`, and a layout drawn without `NAT` (5/0) is a
 `device.unmatched` mismatch.
 
+Which class the *layout* device gets under that option is decided per gate
+(that gate's own Poly2-over-COMP area), the same for every finger of a
+multi-finger device (issue #9394):
+
+| each gate touches | layout class under `compare_mos_flavour` | bound model |
+|---|---|---|
+| `NAT` (5/0) and `Dualgate` (55/0), outside `Nwell` (21/0) and `DNWELL` (12/0) | `nfet__06v0_nvt` | `nfet_06v0_nvt` |
+| `Dualgate` only | `nfet__06v0` | `nfet_06v0` |
+| `NAT` only, or neither marker | `nfet` | `nfet_03v3` |
+
+The flavour needs both markers on the gate itself, not only on the poly gate
+strap outside the diffusion. With the option on, a layout device reported as
+`nfet__06v0` means `NAT` did not reach the gate, and one reported as plain
+`nfet` means `Dualgate` did not reach it (`NAT` alone selects nothing): check
+that both boxes are on the drawing datatypes above and cover the gate where
+it crosses the diffusion.
+
+The drain-extended LDMOS pair `nfet_10v0_asym`/`pfet_10v0_asym` (issue #4570)
+is recognised the same way. Both convert to plain `nfet`/`pfet` by default;
+with `options.compare_mos_flavour` an `nfet_10v0_asym` card becomes
+`nfet__10v0_asym_n` and a `pfet_10v0_asym` card `pfet__10v0_asym_p` — the
+classes the layout's MVSD- and MVPSD-marked devices are split into (issue
+#9394).
+
 sky130 standard-cell references can likewise use
 `sky130_fd_pr__special_nfet_01v8` and `sky130_fd_pr__special_pfet_01v8_hvt`
 with no `reference.device_map` (issue #9070). The PDK defines each as a
