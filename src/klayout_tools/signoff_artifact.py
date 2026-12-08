@@ -432,12 +432,21 @@ def unverifiable_input_refusal(
     if detail is None or resolution.get("input_members"):
         return _REASON_UNVERIFIABLE_PROVENANCE
     value = input_artifact_value(resolution["kind"], resolution["envelope"])
+    # The evidence directory grading itself used: the *materialized* file for
+    # an ``artifact:`` URI citation (``resolution["file"]`` is the label as the
+    # manifest wrote it, and ``abspath`` of a URI lands under this process's
+    # cwd), the path itself otherwise -- ``materialize_citation(file) or file``,
+    # as ``signoff._resolve_evidence`` derives ``local_file``. The resolver
+    # caches by URI, so this is a dict hit, not a second fetch.
     file_label = resolution.get("file")
+    local_file = (
+        (materialize_citation(file_label) or file_label) if file_label else None
+    )
     reason = unverifiable_input_reason(
         value,
         resolution["content_hash"],
         resolution["spec"],
-        os.path.dirname(os.path.abspath(file_label)) if file_label else None,
+        os.path.dirname(os.path.abspath(local_file)) if local_file else None,
         repo_root,
     )
     detail["artifact_binding"] = {
