@@ -1968,8 +1968,8 @@ def _prepare_sim_request(
     # field this run's own JSON response echoes (`netlist`,
     # `environment.resume.checkpoint_path`, `environment.models_lib`) is
     # normalised against this one repo root, resolved once from the request
-    # file's own location -- withdrawn (`scope: "external"`) when that repository
-    # excludes the request: a checkout copy under an unrelated one (#9454).
+    # file's own location. A path that repository excludes is `scope: "external"`
+    # (git's verdict, per path -- #9454, #9460).
     repo_root = env_provenance.find_checkout_root(request_dir)
 
     engine = request.get("engine", "ngspice")
