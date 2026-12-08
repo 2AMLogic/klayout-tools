@@ -213,7 +213,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",

@@ -656,6 +656,45 @@ order, names and findings — and necessarily carries the same named limit;
 electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
 
+**Zero layout pins under a runset: the text layer it reads, named (issue
+#9438).** Under this engine the PDK runset does its own extraction, so net
+names -- and with them pins -- come from whichever text layers *its deck*
+declares (`<name> = labels(<layer>, <datatype>)`, followed through the
+deck's `# %include` closure), not from the curated deck's label purpose.
+For IHP's runsets that is `Metal1.text` (8/25), while the curated
+`sg13cmos5l` deck reads `Metal1.pin` (8/2, `docs/cli/extract.md`). A stream
+drawn to the curated convention therefore extracts with **no named net and
+no pin**, and because those runsets compare in strict-port mode (above), a
+topologically correct layout fails with one `port.name_mismatch` error per
+port against an anonymous `$n` layout net -- or, against a reference that
+mismatches elsewhere, logs no `port.name_mismatch` at all (the strict-port
+check has nothing to say until the compare succeeds) and leaves only the
+`pin.unmatched` warnings, which reads as if the pinless layout were a
+non-issue. When the compared top's layout side carries **0 pins while its
+reference declares some**, `warnings` carries one entry that names the
+cause: how many pins each side has, the text layers the runset reads
+(`8/25 Metal1.text`, …, named from the deck's own variable or the PDK's
+`.lyp`), and the layout's labels that sit outside them (`4 label(s) on 8/2
+Metal1.pin ('A', 'VDD', 'VSS', 'Y') -- for layer 8 it reads 8/25
+Metal1.text`). The entry is written from evidence, so it also says when the
+text layer is *not* the cause: a layout with no text at all, one whose
+labels already sit on the runset's own layers, or a deck declaring no
+`labels(...)` it could read each gets its own wording. The disclosure never
+grades: `status`, `mismatches[]`, `mismatch_count` and `category_counts`
+are exactly what they were, so a `--check --rerun` of a committed report
+does not read it as drift (`warnings` is excluded from that comparison for
+a report that predates the field). The text scan runs only on this path --
+a report whose layout pins are read pays nothing. `klt pex --engine
+klayout-runset` solved the same label-layer mismatch for its merged
+netlist with `--pins` (#7787); this engine has no such binding yet, and the
+disclosure is not one: relabel on the runset's text layer, or compare with
+the curated deck. Measured on the pinned IHP runset (v0.3.0, `5cccb161`,
+KLayout 0.30.12) with the PDK's own `sg13g2_inv_1` cell
+(`tests/fixtures/runset_pins/`); regression tests:
+`tests/test_lvs_runset_pin_disclosure.py` (hermetic, stubbed runset) and
+`tests/test_lvs_runset_pin_disclosure_pdk.py` (PDK-gated, with the
+control).
+
 **gf180mcu 5LM: a top-metal resistor's connections are not verified (issue
 #8371).** On a 5LM `METAL_LEVEL` the pinned open_pdks `f6eeac7` runset
 extracts a `tm*` resistor (`tm6k`/`tm9k`/`tm11k`/`tm30k`) with its
@@ -1113,6 +1152,11 @@ on a pin-label layer, `warnings` lists the layer/datatype pairs where text
 was actually drawn. For example, a SKY130 layout whose li1 labels are on
 67/10 can select that purpose with `"label_layers": {"metal0": [67, 10]}`.
 Text inside an instance does not establish that the top cell has port text.
+Under `"klayout-runset"` there is no curated deck to point at another
+purpose: the runset's own text layers decide, and a compared top with no
+layout pin against a reference that declares some gets a `warnings` entry
+naming those layers and the layout's labels they do not cover -- see "Zero
+layout pins under a runset" above.
 
 `ignored_layers` uses the same `{layer, datatype, shapes}` rows and
 stream-wide shape counts as `klt extract`. With a pre-extracted
