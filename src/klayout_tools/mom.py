@@ -82,6 +82,35 @@ def _ring_um(points: Any, dbu: float) -> list[list[float]]:
     return [[p.x * dbu, p.y * dbu] for p in points]
 
 
+def _outline_polygons_um(
+    shape: Any, trans: Any, dbu: float, z0_um: float, z1_um: float
+) -> list[dict[str, Any]]:
+    """The exact outline of a polygon or path shape as a zero- or
+    one-element list of the native request's ``polygons`` rows (issue #9434).
+
+    A path's outline is the polygon of its centreline with its end
+    extensions, in the top cell's frame (``trans`` is the iterator's
+    transformation). A box needs none -- its bbox is exact -- and text and
+    other shapes send none either, so those return an empty list; the
+    caller extends its row list with the result and so adds no branch of
+    its own.
+    """
+    if not (shape.is_polygon() or shape.is_path()):
+        return []
+    outline = shape.polygon.transformed(trans)
+    return [
+        {
+            "points_um": _ring_um(outline.each_point_hull(), dbu),
+            "holes_um": [
+                _ring_um(outline.each_point_hole(i), dbu)
+                for i in range(outline.holes())
+            ],
+            "z0_um": z0_um,
+            "z1_um": z1_um,
+        }
+    ]
+
+
 def _stackup_boxes(
     layout: Any, top_cell: Any, spec: dict[str, Any], spec_path: str
 ) -> tuple[
@@ -162,23 +191,15 @@ def _stackup_boxes(
                     "z1_um": float(entry["z1_um"]),
                 }
             )
-            if shape.is_polygon() or shape.is_path():
-                # The exact outline a polygon or path has (a path, as the
-                # polygon of its centreline with its end extensions), in the
-                # top cell's frame. A box needs none: its bbox is exact.
-                # Text and other shapes send none either, as before.
-                outline = shape.polygon.transformed(it.trans())
-                polygons[name].append(
-                    {
-                        "points_um": _ring_um(outline.each_point_hull(), dbu),
-                        "holes_um": [
-                            _ring_um(outline.each_point_hole(i), dbu)
-                            for i in range(outline.holes())
-                        ],
-                        "z0_um": float(entry["z0_um"]),
-                        "z1_um": float(entry["z1_um"]),
-                    }
+            polygons[name].extend(
+                _outline_polygons_um(
+                    shape,
+                    it.trans(),
+                    dbu,
+                    float(entry["z0_um"]),
+                    float(entry["z1_um"]),
                 )
+            )
             it.next()
 
     empty = [name for name in order if not boxes[name]]
