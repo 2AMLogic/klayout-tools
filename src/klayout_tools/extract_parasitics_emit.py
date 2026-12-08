@@ -406,15 +406,32 @@ def emit_lumped_ground_branch(
         emission.c_count = 1
 
 
+def _next_instance_name(counts: dict[str, int], net_name: str) -> str:
+    """A unique device instance base name for an entry on ``net_name``
+    (issue #765). Two entries can share a ``net`` string, so the first keeps
+    the sanitized name and each later one gets a ``_dup<n>`` suffix."""
+    base = _sanitize_instance_name(net_name)
+    dup_count = counts.get(base, 0)
+    counts[base] = dup_count + 1
+    return base if dup_count == 0 else f"{base}_dup{dup_count}"
+
+
 def emit_coupling_capacitors(
     ctx: EmitContext,
     coupled_pairs: list[dict[str, Any]] | tuple[()],
-    hub_by_net: dict[str, Any],
-    hub_uid_by_net: dict[str, int],
+    hub_by_net: dict[int, Any],
+    hub_uid_by_net: dict[int, int],
 ) -> tuple[float, int]:
     """One two-terminal ``cc_*`` capacitor per coupled net pair, written
     between the two nets' **hub** nodes (issue #760). Returns
     ``(total_cc_ff, cc_count)``.
+
+    The hubs are looked up by the pair's ``net_a_id``/``net_b_id`` (issue
+    #9516), so two nets sharing a label each get their own capacitors. A
+    pair whose ``cc_<net_a>_<net_b>`` name an earlier pair already took --
+    two pairs between the same two *names* -- gets ``_dup<n>`` appended, the
+    per-net instance-name convention of issue #765, so every capacitor
+    reaches the netlist under its own name.
 
     A pair naming a net with no hub is skipped rather than raised. That
     should not happen, because a net with coupling geometry always reaches
@@ -424,12 +441,15 @@ def emit_coupling_capacitors(
     """
     total_cc_ff = 0.0
     cc_count = 0
+    name_counts: dict[str, int] = {}
     for pair in coupled_pairs:
-        hub_a = hub_by_net.get(pair["net_a"])
-        hub_b = hub_by_net.get(pair["net_b"])
+        hub_a = hub_by_net.get(pair["net_a_id"])
+        hub_b = hub_by_net.get(pair["net_b_id"])
         if hub_a is None or hub_b is None:
             continue
-        name = "cc_" + _sanitize_instance_name(f"{pair['net_a']}_{pair['net_b']}")
+        name = "cc_" + _next_instance_name(
+            name_counts, f"{pair['net_a']}_{pair['net_b']}"
+        )
         cc_dev = ctx.circuit.create_device(ctx.cap_class, name)
         cc_dev.connect_terminal("A", hub_a)
         cc_dev.connect_terminal("B", hub_b)
@@ -438,8 +458,8 @@ def emit_coupling_capacitors(
         cc_count += 1
         ctx.integ.add_coupling_capacitor(
             name,
-            hub_uid_by_net[pair["net_a"]],
-            hub_uid_by_net[pair["net_b"]],
+            hub_uid_by_net[pair["net_a_id"]],
+            hub_uid_by_net[pair["net_b_id"]],
             pair["capacitance_ff"],
         )
     return total_cc_ff, cc_count

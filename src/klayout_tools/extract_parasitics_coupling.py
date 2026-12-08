@@ -6,7 +6,8 @@ out of that size-ratchet-capped module as a leaf (issue #8256) the way
 issue #6899 split the terminal-topology helpers into
 :mod:`klayout_tools.extract_terminal_topology`. The passes need nothing
 from the ground pass but each net's raw per-level ``Region`` and identity
-name. :func:`compute_coupling` is the entry point; each pass's docstring
+(its cluster id, plus its name for the lateral pass's ``--critical-net``
+check). :func:`compute_coupling` is the entry point; each pass's docstring
 carries its model.
 
 A leaf by design -- it imports only ``klayout.db``, the deck types and
@@ -18,6 +19,7 @@ module, not part of the public API**.
 
 from __future__ import annotations
 
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
@@ -44,12 +46,12 @@ def _bbox_overlap(a: kdb.Box, b: kdb.Box) -> bool:
     return a.overlaps(b)
 
 
-def _net_pair_key(name_a: str, name_b: str) -> tuple[str, str]:
-    """Canonical (order-independent) key for an unordered net pair, used to
-    accumulate a net-to-net coupling total across every contributing
-    adjacent-level pair (issue #760) -- sorted so ``(A, B)`` and ``(B, A)``
-    always collide into the same accumulator entry."""
-    return (name_a, name_b) if name_a <= name_b else (name_b, name_a)
+def _net_pair_key(id_a: int, id_b: int) -> tuple[int, int]:
+    """Canonical (order-independent) key for an unordered net pair -- the
+    two nets' cluster ids, sorted so ``(A, B)`` and ``(B, A)`` collide into
+    the same accumulator entry. Keyed by net id, never by name: two
+    distinct nets can share one layout label (issue #9516)."""
+    return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
 
 
 def _capacitor_plate_masks(
@@ -94,12 +96,12 @@ def _accumulate_level_pair(
     coef: float,
     lower_nets: dict[kdb.Net, kdb.Region],
     upper_nets: dict[kdb.Net, kdb.Region],
-    net_names: Mapping[kdb.Net, str],
+    net_ids: Mapping[kdb.Net, int],
     capacitor_masks: dict[frozenset[int], kdb.Region],
     dbu: float,
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region],
-    coupling_ff: dict[tuple[str, str], float],
-    coupling_levels: dict[tuple[str, str], set[tuple[int, int]]],
+    coupling_ff: dict[tuple[int, int], float],
+    coupling_levels: dict[tuple[int, int], set[tuple[int, int]]],
 ) -> None:
     """Fold every coupling net pair of the adjacent level pair ``(i, i+1)``,
     whose curated ``metal_overlaps[i]`` is ``coef``, into the three
@@ -107,22 +109,18 @@ def _accumulate_level_pair(
     import klayout.db as kdb
 
     upper_items = [
-        (net_b, net_names[net_b], region_b) for net_b, region_b in upper_nets.items()
+        (net_b, net_ids[net_b], region_b) for net_b, region_b in upper_nets.items()
     ]
     for net_a, region_a in lower_nets.items():
         bbox_a = region_a.bbox()
-        name_a = net_names[net_a]
-        for net_b, name_b, region_b in upper_items:
+        id_a = net_ids[net_a]
+        for net_b, id_b, region_b in upper_items:
             if net_a is net_b:
                 # Same-net overlap (a via stack) is excluded by
                 # construction: coupling is only ever between two
-                # *distinct* nets (issue #760's explicit edge case).
-                continue
-            if name_a == name_b:
-                # Two *distinct* nets sharing one layout label: skipped
-                # *before* the deduction below, so that area simply stays
-                # on the ground term, exactly as it did pre-#760; charge is
-                # still conserved (see the docstring).
+                # *distinct* nets (issue #760's explicit edge case). Two
+                # distinct nets sharing one label are still a pair -- two
+                # nodes in the written netlist (issue #9516).
                 continue
             if not _bbox_overlap(bbox_a, region_b.bbox()):
                 continue
@@ -146,22 +144,22 @@ def _accumulate_level_pair(
                 # the set union wanted.
                 deduction_regions.setdefault(ded_key, kdb.Region()).insert(overlap)
 
-            key = _net_pair_key(name_a, name_b)
+            key = _net_pair_key(id_a, id_b)
             coupling_ff[key] = coupling_ff.get(key, 0.0) + overlap_area_um2 * coef
             coupling_levels.setdefault(key, set()).add((i, i + 1))
 
 
 def compute_vertical_coupling(
     metal_regions: list[dict[kdb.Net, kdb.Region]],
-    net_names: Mapping[kdb.Net, str],
+    net_ids: Mapping[kdb.Net, int],
     parasitics_deck: ParasiticsDeck,
     dbu: float,
     circuit: kdb.Circuit,
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
 ) -> tuple[
     dict[tuple[kdb.Net, int], kdb.Region],
-    dict[tuple[str, str], float],
-    dict[tuple[str, str], set[tuple[int, int]]],
+    dict[tuple[int, int], float],
+    dict[tuple[int, int], set[tuple[int, int]]],
 ]:
     """The vertical-overlap pass (issue #760): for each adjacent pair of
     metal levels ``(i, i+1)`` with a curated ``parasitics_deck.metal_overlaps``
@@ -203,21 +201,22 @@ def compute_vertical_coupling(
     is never masked, even under the marker. ``None`` (the default) masks
     nothing, byte-identical to the pre-#3021 behaviour.
 
-    Pairs are keyed by SPICE-safe net *name*, and two *distinct* nets that
-    share one layout label are skipped, for the reasons documented on
-    ``_compute_parasitics`` ("Pairs are keyed by SPICE-safe net *name*").
+    Pairs are keyed by net id, never by name: two *distinct* nets can share
+    one layout label and are still a real pair -- a capacitor between two
+    distinct nodes (issue #9516) -- so only a net's overlap with *itself*
+    is skipped, as above.
 
     Returns ``(deduction_regions, coupling_ff, coupling_levels)``:
     ``coupling_ff[pair_key]`` / ``coupling_levels[pair_key]`` are one
     unordered net pair's accumulated coupling capacitance and contributing
     ``[lower, upper]`` level-index pairs. ``metal_regions[i][net]`` is a
-    measured net's raw region on level ``i`` and ``net_names`` its identity
-    name (:func:`klayout_tools.extract_parasitics._net_identity_name`), so
-    the nested pair loops never re-derive it."""
+    measured net's raw region on level ``i`` and ``net_ids`` its cluster id
+    (``Net.cluster_id``, :func:`klayout_tools.extract_parasitics`'s
+    ``net_id``), so the nested pair loops never re-derive it."""
     capacitor_masks = _capacitor_plate_masks(circuit, capacitor_top_regions)
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region] = {}
-    coupling_ff: dict[tuple[str, str], float] = {}
-    coupling_levels: dict[tuple[str, str], set[tuple[int, int]]] = {}
+    coupling_ff: dict[tuple[int, int], float] = {}
+    coupling_levels: dict[tuple[int, int], set[tuple[int, int]]] = {}
     num_metals = len(parasitics_deck.metals)
     for i in range(num_metals - 1):
         coef = (
@@ -236,7 +235,7 @@ def compute_vertical_coupling(
             coef,
             lower_nets,
             upper_nets,
-            net_names,
+            net_ids,
             capacitor_masks,
             dbu,
             deduction_regions,
@@ -248,10 +247,8 @@ def compute_vertical_coupling(
 
 def _lateral_facing_length_um(
     net_a: kdb.Net,
-    name_a: str,
     region_a: kdb.Region,
     net_b: kdb.Net,
-    name_b: str,
     region_b: kdb.Region,
     halo_bbox: kdb.Box,
     lookback_dbu: int,
@@ -260,16 +257,12 @@ def _lateral_facing_length_um(
     """The facing-edge length in micrometres between two same-level regions
     within ``lookback_dbu`` of each other (``halo_bbox`` is ``region_a``'s
     bounding box already enlarged by it), or ``None`` when the pair is
-    excluded (same net or same name, the vertical pass's own edge cases) or
-    faces nothing."""
+    excluded (the same net -- the vertical pass's own edge case; two nets
+    sharing a label are a genuine pair, issue #9516) or faces nothing."""
     if net_a is net_b:
         # Same edge case the vertical pass excludes (a via
         # stack tying one net's own geometry together is
         # ordinary connectivity, not coupling).
-        return None
-    if name_a == name_b:
-        # Same collision-name edge case the vertical pass
-        # skips -- see its comment in `_accumulate_level_pair`.
         return None
     if not halo_bbox.overlaps(region_b.bbox()):
         return None
@@ -287,11 +280,12 @@ def _accumulate_lateral_level(
     coef: float,
     lookback_um: float,
     level_nets: dict[kdb.Net, kdb.Region],
+    net_ids: Mapping[kdb.Net, int],
     net_names: Mapping[kdb.Net, str],
     critical_nets: frozenset[str],
     dbu: float,
-    lateral_coupling_ff: dict[tuple[str, str], float],
-    lateral_coupling_levels: dict[tuple[str, str], set[int]],
+    lateral_coupling_ff: dict[tuple[int, int], float],
+    lateral_coupling_levels: dict[tuple[int, int], set[int]],
 ) -> None:
     """Fold every qualifying same-layer net pair of metal level ``i``
     (``coef`` its ``metal_sidewalls[i]``, ``lookback_um`` its
@@ -300,8 +294,11 @@ def _accumulate_lateral_level(
     if len(level_nets) < 2:
         return
     lookback_dbu = max(1, round(lookback_um / dbu))
-    items = [(net, net_names[net], region) for net, region in level_nets.items()]
-    for a_index, (net_a, name_a, region_a) in enumerate(items):
+    items = [
+        (net, net_ids[net], net_names[net], region)
+        for net, region in level_nets.items()
+    ]
+    for a_index, (net_a, id_a, name_a, region_a) in enumerate(items):
         # `critical_nets` is caller-supplied (`--critical-net`), so it
         # names nets using the same escaped spelling `extract_parasitics`
         # reports everywhere else (issue #1162) -- `name_a`/`name_b`
@@ -310,23 +307,15 @@ def _accumulate_lateral_level(
         # re-escapes just for this comparison.
         a_is_critical = spice_safe_net_name(name_a) in critical_nets
         halo_bbox = region_a.bbox().enlarged(lookback_dbu)
-        for net_b, name_b, region_b in items[a_index + 1 :]:
+        for net_b, id_b, name_b, region_b in items[a_index + 1 :]:
             if not (a_is_critical or spice_safe_net_name(name_b) in critical_nets):
                 continue
             facing_length_um = _lateral_facing_length_um(
-                net_a,
-                name_a,
-                region_a,
-                net_b,
-                name_b,
-                region_b,
-                halo_bbox,
-                lookback_dbu,
-                dbu,
+                net_a, region_a, net_b, region_b, halo_bbox, lookback_dbu, dbu
             )
             if facing_length_um is None:
                 continue
-            key = _net_pair_key(name_a, name_b)
+            key = _net_pair_key(id_a, id_b)
             lateral_coupling_ff[key] = (
                 lateral_coupling_ff.get(key, 0.0) + facing_length_um * coef
             )
@@ -335,11 +324,12 @@ def _accumulate_lateral_level(
 
 def compute_lateral_coupling(
     metal_regions: list[dict[kdb.Net, kdb.Region]],
+    net_ids: Mapping[kdb.Net, int],
     net_names: Mapping[kdb.Net, str],
     parasitics_deck: ParasiticsDeck,
     dbu: float,
     critical_nets: frozenset[str] | None,
-) -> tuple[dict[tuple[str, str], float], dict[tuple[str, str], set[int]]]:
+) -> tuple[dict[tuple[int, int], float], dict[tuple[int, int], set[int]]]:
     """The lateral (same-layer, sidewall) coupling pass, for critical nets
     only (issue #976, Epic #709 Phase 2a): unlike the vertical-overlap
     pass, which is unconditional across the whole layout, this pass only ever
@@ -370,14 +360,14 @@ def compute_lateral_coupling(
     simplification (magic's own fringe-shielding model needs its
     ``defaultsidewall`` second parameter's semantics resolved first, an
     explicitly open question -- see ``metal_sidewall_lookback_um``'s
-    docstring), flagged here rather than silently assumed away. Same-net and
-    same-*name* pairs are skipped for the identical reasons the vertical pass
-    skips them.
+    docstring), flagged here rather than silently assumed away. Same-net
+    pairs are skipped for the identical reason the vertical pass skips them;
+    two nets sharing one layout label are a genuine pair (issue #9516).
 
     Returns ``(lateral_coupling_ff, lateral_coupling_levels)``: each
     unordered net pair's capacitance and contributing level indices."""
-    lateral_coupling_ff: dict[tuple[str, str], float] = {}
-    lateral_coupling_levels: dict[tuple[str, str], set[int]] = {}
+    lateral_coupling_ff: dict[tuple[int, int], float] = {}
+    lateral_coupling_levels: dict[tuple[int, int], set[int]] = {}
     if not critical_nets:
         return lateral_coupling_ff, lateral_coupling_levels
     for i in range(len(parasitics_deck.metals)):
@@ -398,6 +388,7 @@ def compute_lateral_coupling(
             coef,
             lookback_um,
             metal_regions[i],
+            net_ids,
             net_names,
             critical_nets,
             dbu,
@@ -420,14 +411,16 @@ def collapse_deductions_um2(
 
 
 def merge_coupled_pairs(
-    coupling_ff: dict[tuple[str, str], float],
-    coupling_levels: dict[tuple[str, str], set[tuple[int, int]]],
-    lateral_coupling_ff: dict[tuple[str, str], float],
-    lateral_coupling_levels: dict[tuple[str, str], set[int]],
+    coupling_ff: dict[tuple[int, int], float],
+    coupling_levels: dict[tuple[int, int], set[tuple[int, int]]],
+    lateral_coupling_ff: dict[tuple[int, int], float],
+    lateral_coupling_levels: dict[tuple[int, int], set[int]],
+    names_by_id: Mapping[int, str],
 ) -> list[dict[str, Any]]:
     """The coupled-pair list ``_compute_parasitics`` returns, sorted by
-    ``(net_a, net_b)``: ``{"net_a", "net_b", "capacitance_ff", "levels",
-    "lateral_levels"}`` for every distinct net pair with a positive total.
+    ``(net_a, net_b, net_a_id, net_b_id)``: ``{"net_a", "net_b",
+    "net_a_id", "net_b_id", "capacitance_ff", "levels", "lateral_levels"}``
+    for every distinct net pair with a positive total.
 
     One entry per pair, vertical and lateral contributions merged (issue
     #976) -- `_inject_parasitics`'s "one two-terminal `C` card per pair"
@@ -435,10 +428,18 @@ def merge_coupled_pairs(
     geometry passes fed a given pair, so a pair present in both
     `coupling_ff` (vertical) and `lateral_coupling_ff` (lateral) gets one
     combined entry, not two that would mint two devices under the same
-    instance name."""
+    instance name.
+
+    A pair is its two nets' cluster ids, so two distinct nets sharing one
+    label are two entries (issue #9516); ``net_a``/``net_b`` stay ordered by
+    name, the ids as the tiebreak, so a layout without a repeated label
+    lists exactly what the name-keyed model did."""
     coupled_pairs: list[dict[str, Any]] = []
     for key in set(coupling_ff) | set(lateral_coupling_ff):
-        name_a, name_b = key
+        id_a, id_b = key
+        name_a, name_b = names_by_id[id_a], names_by_id[id_b]
+        if name_a > name_b:
+            id_a, id_b, name_a, name_b = id_b, id_a, name_b, name_a
         total_ff = coupling_ff.get(key, 0.0) + lateral_coupling_ff.get(key, 0.0)
         if total_ff <= 0.0:
             continue
@@ -448,12 +449,14 @@ def merge_coupled_pairs(
             {
                 "net_a": name_a,
                 "net_b": name_b,
+                "net_a_id": id_a,
+                "net_b_id": id_b,
                 "capacitance_ff": round(total_ff, 6),
                 "levels": [[lo, hi] for lo, hi in levels_sorted],
                 "lateral_levels": list(lateral_levels_sorted),
             }
         )
-    coupled_pairs.sort(key=lambda entry: (entry["net_a"], entry["net_b"]))
+    coupled_pairs.sort(key=itemgetter("net_a", "net_b", "net_a_id", "net_b_id"))
     return coupled_pairs
 
 
@@ -464,22 +467,31 @@ def compute_coupling(
     metal_regions: list[dict[kdb.Net, kdb.Region]],
     net_names: Mapping[kdb.Net, str],
     *,
+    net_ids: Mapping[kdb.Net, int],
     critical_nets: frozenset[str] | None = None,
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
 ) -> tuple[dict[tuple[kdb.Net, int], float], list[dict[str, Any]]]:
     """Both coupling passes over the ground pass's per-net geometry, as
     ``(deduction_um2, coupled_pairs)``: the per-``(net, level)`` area claimed
     by vertical coupling, for the caller's Pass 3 to subtract from that
-    level's ground area term, and :func:`merge_coupled_pairs`' list."""
+    level's ground area term, and :func:`merge_coupled_pairs`' list.
+    ``net_ids`` maps each measured net to its cluster id -- the key every
+    pair is keyed by (issue #9516); ``net_names`` is read only by the
+    lateral pass's ``critical_nets`` check and the pair entries' names."""
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
-        metal_regions, net_names, parasitics_deck, dbu, circuit, capacitor_top_regions
+        metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
     )
     lateral_coupling_ff, lateral_coupling_levels = compute_lateral_coupling(
-        metal_regions, net_names, parasitics_deck, dbu, critical_nets
+        metal_regions, net_ids, net_names, parasitics_deck, dbu, critical_nets
     )
+    names_by_id = {net_ids[net]: name for net, name in net_names.items()}
     return (
         collapse_deductions_um2(deduction_regions, dbu),
         merge_coupled_pairs(
-            coupling_ff, coupling_levels, lateral_coupling_ff, lateral_coupling_levels
+            coupling_ff,
+            coupling_levels,
+            lateral_coupling_ff,
+            lateral_coupling_levels,
+            names_by_id,
         ),
     )
