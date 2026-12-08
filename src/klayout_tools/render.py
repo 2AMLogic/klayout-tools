@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from .layers import LayersError, layers_report
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
 from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
+from .render_preset import resolve_preset
 
 if TYPE_CHECKING:
     import klayout.lay as lay
@@ -73,6 +74,8 @@ def render_report(
     margin_um: float = 0.0,
     lyp: str | None = None,
     overview_only: bool = False,
+    preset: str | None = None,
+    pdk: str | None = None,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -151,6 +154,11 @@ def render_report(
             ``rendered: false, path: null``, and ``rendered_count`` is ``0``;
             stale per-layer PNGs from an earlier render into the same
             directory are removed as usual.
+        preset: optional built-in palette (issue #9383), one of
+            :data:`~klayout_tools.render_preset.PRESETS`: needs ``pdk``,
+            excludes ``lyp``, and loads exactly like it through the packaged
+            ``.lyp`` -- see :func:`~klayout_tools.render_preset.resolve_preset`.
+        pdk: the deck of ``preset`` (:data:`~klayout_tools.render_preset.PRESET_DECKS`).
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -180,6 +188,8 @@ def render_report(
             "fit": "layout" | "geometry",
             "oversampling": int,
             "margin_um": float,
+            "preset": "showcase" | None,
+            "pdk": str | None,
             "layers": [
                 {
                     "layer": int,
@@ -200,9 +210,10 @@ def render_report(
     #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
     so are ``labels``, ``fit`` (issue #8729), ``oversampling`` and
     ``margin_um`` (issue #9382), which echo the display options the images
-    were drawn with. ``lyp`` and ``overview_only`` add no field (issue
-    #9380): the first changes only what is drawn, the second is read from
-    ``rendered_count: 0`` with every ``rendered: false``.
+    were drawn with, as do ``preset`` and ``pdk`` (issue #9383). ``lyp`` and
+    ``overview_only`` add no field (issue #9380): the first changes only
+    what is drawn, the second is read from ``rendered_count: 0`` with every
+    ``rendered: false``.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), excluded by a caller-supplied ``layers`` set, or
@@ -239,6 +250,8 @@ def render_report(
     _validate_render_args(
         width, height, background, fit, layers, bbox, oversampling, margin_um
     )
+    palette = resolve_preset(preset, pdk, lyp, RenderError)
+    lyp = palette.path if palette is not None else lyp
 
     try:
         report = layers_report(path, top=top)
@@ -326,6 +339,8 @@ def render_report(
         "fit": fit,
         "oversampling": oversampling,
         "margin_um": margin_um,
+        "preset": palette.name if palette is not None else None,
+        "pdk": palette.pdk if palette is not None else None,
         "layers": rendered,
     }
 

@@ -1007,7 +1007,8 @@
         "klayout_tools.cli.render_cmd",
         "klayout_tools.render",
         "klayout_tools.render_fit",
-        "klayout_tools.render_palette"
+        "klayout_tools.render_palette",
+        "klayout_tools.render_preset"
       ]
     },
     "report": {
