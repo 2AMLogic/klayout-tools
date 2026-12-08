@@ -40,6 +40,7 @@ from .pex import (
     _resolve_testbench_body,
     _validate_measure_mode,
 )
+from .pex_device_delta import require_device_equivalence
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
 from .pex_resistance_graph import (
@@ -58,8 +59,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch / instance_params_not_carried -- all compare the
-    # extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried / device_delta -- all
+    # compare the extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.
@@ -277,6 +278,7 @@ def run_pex_dry_run(
     measure_timeout_s: float | None = None,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    device_equivalence: Mapping[str, str] | None = None,
     device_only_leg: bool = False,
     extract_only: bool = False,
     submit_only: bool = False,
@@ -291,6 +293,10 @@ def run_pex_dry_run(
     with the message the non-dry invocation gives for the same input,
     because the same helpers raise it.
     """
+    # Issue #9409: `--device-equivalence` compiles with no netlist in hand,
+    # so a malformed expression is refused here exactly as `run_pex` refuses
+    # it -- first, before any other check, as there.
+    require_device_equivalence(device_equivalence)
     # `klt sim --dry-run` refuses the same pair (`sim.py`'s `dry_run and
     # (submit_only or attach_job_id is not None)`): both are about dispatching
     # or collecting real jobs, which is exactly what a dry run does not do.
