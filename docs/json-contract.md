@@ -716,6 +716,30 @@ remedies. No `schema_version` bump; `docs/schemas/lvs-response.schema.json`
 describes both members. See `docs/cli/lvs.md`'s "Several power domains:
 `domains` (issue #8996)".
 
+`klt lvs` gains the optional request field `options.device_class_pairs` and
+one new `mismatches[].category` value (`device.class_paired`), both additive
+with no `schema_version` bump (issue #9361). The field declares a layout
+device class and a reference device class to be the same device, which
+`NetlistComparer` — it pairs classes by name only — could not pair by itself,
+so an ideal schematic `R`/`C` card could never match a deck-typed layout
+passive. The response echoes the mapping under `options.device_class_pairs`
+*only when the option was given* (the convention `compare_timeout_s` follows,
+not the always-present-but-nullable one), so every other report is
+byte-identical to before; every declared pair adds one always-`"warning"`
+`device.class_paired` entry, which never feeds grading.
+`options.compare_parameters` likewise accepts an empty list per class
+(topology only), and its `device.parameter_excluded`
+`details.compared_parameters` is then `[]`. One upgrade-visible behaviour
+change rides along for an *existing* request shape: a `layout.form:
+"subckt-call"` request whose converted layout carries a resistor/capacitor
+card now excludes the layout's placeholder `0` from the compare, with a
+`device.placeholder_value` entry whose `details` add `placeholder_side:
+"layout"` and `reference_values` — the behaviour the reference side has had
+since #1907 — so such a request can flip from `"mismatch"` to `"match"` on
+upgrade and carries the new `side: "layout"` warning.
+`docs/schemas/lvs-response.schema.json` describes the new key. See
+`docs/cli/lvs.md`'s "`device.class_paired`".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
@@ -768,7 +792,12 @@ least one subcircuit, alongside `device_count_scope` and
 `instantiated_device_count` (issue #7615). Under the runset
 engine `klt pex`'s `extraction.device_counts`/`device_count` follow the
 instantiated hierarchy, which for a flat runset is the selected circuit's own
-count.
+count. On a merged leg (`--deck` as well, issue #6606) the `provenance` block
+also carries `curated_deck` (issue #9391): the curated deck's own
+`{name, content_hash, released}` block — the one a default-engine report puts
+at `provenance.deck` — while `deck` stays the runset's. Present only on that
+route: a plain runset leg and a default-engine report are byte-identical to
+before the key existed.
 Consumers that switch on `body_bias.status` already must tolerate an unknown
 value per the rule above. No `schema_version` bump on either verb. See
 [`docs/cli/pex.md`](cli/pex.md)'s "Runset engine".

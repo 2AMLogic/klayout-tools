@@ -251,6 +251,49 @@ def test_merged_envelope_only_reports_integrity_for_an_assessed_network(
     assert (tmp_path / "inv.spice").exists()
 
 
+def test_merged_leg_pins_the_curated_deck_under_its_own_key(tmp_path, fake_klayout):
+    """Issue #9391: ``provenance.deck`` on a merged leg is the *runset's* and
+    ``extraction.deck`` only the curated deck's name, so the deck behind
+    every R/C card carried no content hash. ``provenance.curated_deck`` is
+    that pin -- the block a default-engine run puts at ``provenance.deck`` --
+    and only a merged leg carries the key."""
+    from klayout_tools.pex import run_pex
+
+    gds = tmp_path / "inv.gds"
+    _write_fixture(str(gds))
+    deck_file = tmp_path / "pdk.lvs"
+    deck_file.write_text("# runset\n")
+
+    def envelope(tag, *, runset, deck):
+        return run_pex(
+            str(gds),
+            [],
+            deck,
+            output=str(tmp_path / f"{tag}.spice"),
+            artifacts_dir=str(tmp_path / f"{tag}-art"),
+            extract_only=True,
+            runset=runset,
+        )
+
+    default = envelope("default", runset=None, deck="sg13cmos5l")
+    plain = envelope("plain", runset=PexRunset(deck_file=str(deck_file)), deck=None)
+    merged = envelope(
+        "merged", runset=PexRunset(deck_file=str(deck_file)), deck="sg13cmos5l"
+    )
+
+    curated = merged["provenance"]["curated_deck"]
+    assert curated["name"] == "sg13cmos5l"
+    assert curated["content_hash"].startswith("sha256:")
+    assert curated["content_hash"] == default["provenance"]["deck"]["content_hash"]
+    assert merged["provenance"]["deck"] == {
+        "name": "pdk.lvs",
+        "content_hash": merged["provenance"]["runset"]["content_hash"],
+        "released": None,
+    }
+    assert "curated_deck" not in plain["provenance"]
+    assert "curated_deck" not in default["provenance"]
+
+
 def test_a_split_disagreement_is_reported_not_compared(tmp_path, fake_klayout):
     """A runset cluster spanning several curated nets is refused both ways:
     reported as a split, its curated nets left unmatched, no cards."""
