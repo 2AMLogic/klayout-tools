@@ -1,14 +1,16 @@
-"""A `.git`-less copy of a checkout under an unrelated repository (#9454).
+"""Paths git excludes, and a `.git`-less copy under an unrelated repository.
 
 `klt sim` anchors every `{path, scope}` field on the nearest `.git` above
 the request. For a sandbox copy staged at `<repo>/loom-nt/<id>/<run>/`
 `baseline/` -- no `.git` of its own, beneath a repository that excludes it
 -- that is the unrelated repository, so each field carried the sandbox
 prefix under `scope: "repo"` and named nothing in the checkout the report
-is committed into. `env_provenance.find_checkout_root` withdraws the root
-there (git's own `check-ignore` answer) and the fields report `external`,
-identity staying in `sha256`. Real repositories throughout: the bare
-`.git`-marked fixture directories the other suites use exercise no index.
+is committed into (#9454). `env_provenance.find_checkout_root` asks git
+(`check-ignore`) about each path, and an excluded one reports `external`,
+identity staying in `sha256`. The decision is per path (#9460): a tracked
+file the same run includes from outside the excluded directory keeps
+`scope: "repo"`. Real repositories throughout: the bare `.git`-marked
+fixture directories the other suites use exercise no index.
 """
 
 from __future__ import annotations
@@ -53,6 +55,35 @@ def _bench(directory: Path) -> Path:
     (directory / "shared.spice").write_text("R1 a b 1k\n")
     (directory / "top.spice").write_text(".include shared.spice\n")
     request = directory / "request.json"
+    request.write_text(
+        json.dumps(
+            {"netlist": "top.spice", "analysis": {"kind": "tran", "args": "1n 1u"}}
+        )
+    )
+    return request
+
+
+def _scratch_repo(path: Path) -> Path:
+    """The #9460 layout: `scratch/` ignored, `design/dut.spice` committed, and
+    an untracked `scratch/top.spice` that includes it."""
+    repo = _repo(path, gitignore="scratch/\n")
+    (repo / "design").mkdir()
+    (repo / "design" / "dut.spice").write_text("R1 a b 1k\n")
+    _git("-C", str(repo), "add", "design/dut.spice")
+    _git("-C", str(repo), "commit", "-qm", "design")
+    (repo / "scratch").mkdir()
+    (repo / "scratch" / "top.spice").write_text(".include ../design/dut.spice\n")
+    return repo
+
+
+def _scratch_request(
+    repo: Path, includes: tuple[str, ...] | list[str] = ("../design/dut.spice",)
+) -> Path:
+    """A request in `scratch/` over a top netlist `.include`-ing `includes`."""
+    (repo / "scratch" / "top.spice").write_text(
+        "".join(f".include {name}\n" for name in includes)
+    )
+    request = repo / "scratch" / "request.json"
     request.write_text(
         json.dumps(
             {"netlist": "top.spice", "analysis": {"kind": "tran", "args": "1n 1u"}}
@@ -128,15 +159,114 @@ def test_run_sim_report_is_unchanged_in_a_plain_checkout(tmp_path, monkeypatch):
     ]
 
 
-def test_excluded_anchor_withdraws_the_root(tmp_path):
-    _repo_, baseline = _relocated(tmp_path)
+def test_excluded_path_is_external_and_its_anchor_withdraws_outputs(tmp_path):
+    """The root is kept (it is the nearest repository); git's verdict is
+    asked per path, and an *output* follows the anchor instead."""
+    repo, baseline = _relocated(tmp_path)
+    (baseline / "top.spice").write_text("R1 a b 1k\n")
+    (repo / "sim.spice").write_text("R1 a b 1k\n")
 
     root = env_provenance.find_checkout_root(baseline)
 
-    assert root is env_provenance_repo.NO_REPO_ROOT
+    assert root == str(repo.resolve())
     assert env_provenance.repo_relative_path(
         baseline / "top.spice", repo_root=root
-    ) == {
+    ) == {"path": None, "scope": "external"}
+    assert env_provenance.repo_relative_path(repo / "sim.spice", repo_root=root) == {
+        "path": "sim.spice",
+        "scope": "repo",
+    }
+    assert env_provenance_repo.output_root(root) is env_provenance_repo.NO_REPO_ROOT
+
+
+def test_output_root_keeps_an_ignored_artifacts_directory_in_a_plain_checkout(
+    tmp_path,
+):
+    """`.klt/` -- the default artifacts directory -- is ignored by convention.
+    An input there is `external`, but the run's own `outdir` / checkpoint keep
+    their handle: the anchor, not the output's own ignore status, decides."""
+    repo = _repo(tmp_path / "repo", gitignore=".klt/\n")
+    (repo / "sim" / ".klt" / "sim").mkdir(parents=True)
+    root = env_provenance.find_checkout_root(repo / "sim")
+    artifacts = repo / "sim" / ".klt" / "sim"
+
+    assert env_provenance.repo_relative_path(artifacts, repo_root=root) == {
+        "path": None,
+        "scope": "external",
+    }
+    outputs = env_provenance_repo.output_root(root)
+    assert outputs == str(repo.resolve())
+    assert env_provenance.repo_relative_path(artifacts, repo_root=outputs) == {
+        "path": "sim/.klt/sim",
+        "scope": "repo",
+    }
+    assert env_provenance_repo.output_root(None) is None
+    assert env_provenance_repo.output_root("/plain") == "/plain"
+
+
+def test_tracked_file_beside_an_ignored_request_keeps_scope_repo(tmp_path):
+    """The #9460 repro, at the primitive: `scratch/` is ignored, `design/` is
+    committed. Each path gets its own answer under one root."""
+    repo = _scratch_repo(tmp_path / "repo")
+    root = env_provenance.find_checkout_root(repo / "scratch")
+
+    assert env_provenance.repo_relative_path(
+        repo / "design" / "dut.spice", repo_root=root
+    ) == {"path": "design/dut.spice", "scope": "repo"}
+    assert env_provenance.repo_relative_path(
+        repo / "scratch" / "top.spice", repo_root=root
+    ) == {"path": None, "scope": "external"}
+
+
+def test_run_sim_reports_each_closure_entry_by_its_own_exclusion(tmp_path, monkeypatch):
+    """The issue's repro end to end: the ignored request and the netlist it
+    runs are `external`; the committed file it `.include`s from outside the
+    ignored directory is still a `repo` path, with its own `sha256`."""
+    repo = _scratch_repo(tmp_path / "repo")
+    request = _scratch_request(repo)
+    _stub_subprocess_run(monkeypatch)
+
+    report = sim.run_sim(str(request))
+
+    assert report["netlist"] == {"path": None, "scope": "external"}
+    closure = report["environment"]["netlist_closure"]
+    assert [(e["scope"], e["path"]) for e in closure] == [
+        ("external", None),
+        ("repo", "design/dut.spice"),
+    ]
+    assert closure[1]["sha256"] == hashlib.sha256(b"R1 a b 1k\n").hexdigest()
+
+
+def test_force_added_file_under_an_ignored_directory_is_a_repo_path(tmp_path):
+    """git never names tracked content "ignored", so a force-added file
+    beneath the ignored prefix is that repository's own file."""
+    repo = _scratch_repo(tmp_path / "repo")
+    (repo / "scratch" / "pinned.spice").write_text("R2 a b 1k\n")
+    _git("-C", str(repo), "add", "-f", "scratch/pinned.spice")
+    root = env_provenance.find_checkout_root(repo / "scratch")
+
+    assert env_provenance.repo_relative_path(
+        repo / "scratch" / "pinned.spice", repo_root=root
+    ) == {"path": "scratch/pinned.spice", "scope": "repo"}
+    assert env_provenance.repo_relative_path(
+        repo / "scratch" / "top.spice", repo_root=root
+    ) == {"path": None, "scope": "external"}
+
+
+def test_tracked_request_directory_keeps_its_ignored_siblings_external(tmp_path):
+    """The request directory is tracked, yet an ignored file beside the
+    request is still `external`: the verdict is the path's, not the anchor's."""
+    repo = _repo(tmp_path / "repo", gitignore="*.gen.spice\n")
+    (repo / "tb.spice").write_text("R1 a b 1k\n")
+    (repo / "tb.gen.spice").write_text("R2 a b 1k\n")
+    _git("-C", str(repo), "add", "tb.spice")
+    root = env_provenance.find_checkout_root(repo)
+
+    assert env_provenance.repo_relative_path(repo / "tb.spice", repo_root=root) == {
+        "path": "tb.spice",
+        "scope": "repo",
+    }
+    assert env_provenance.repo_relative_path(repo / "tb.gen.spice", repo_root=root) == {
         "path": None,
         "scope": "external",
     }
@@ -153,14 +283,16 @@ def test_unexcluded_anchor_keeps_the_root(tmp_path):
 def test_tracked_content_under_an_ignored_prefix_keeps_the_root(tmp_path):
     """git does not name a directory as ignored once it holds tracked
     content, so a forced add beneath the sandbox prefix is still that
-    repository's own checkout."""
+    repository's own checkout -- outputs there keep the root too."""
     repo = _repo(tmp_path / "repo")
     gen = repo / "loom-nt" / "gen"
     gen.mkdir(parents=True)
     (gen / "tb.json").write_text("{}")
     _git("-C", str(repo), "add", "-f", "loom-nt/gen/tb.json")
+    root = env_provenance.find_checkout_root(gen)
 
-    assert env_provenance.find_checkout_root(gen) == str(repo.resolve())
+    assert root == str(repo.resolve())
+    assert env_provenance_repo.output_root(root) == str(repo.resolve())
 
 
 def test_no_git_ancestry_is_none_so_paths_still_derive_their_own_root(tmp_path):
@@ -190,10 +322,26 @@ def test_bare_git_directory_keeps_the_root(tmp_path):
 
 
 def test_git_unavailable_keeps_the_root(tmp_path, monkeypatch):
+    """Fail open: with no git, nothing is excluded -- paths and outputs keep
+    the root -- and the missing binary is asked about once, not per path."""
     repo, baseline = _relocated(tmp_path)
-    monkeypatch.setattr(env_provenance_repo, "_git_stdout", lambda cwd, *args: None)
+    attempts: list[object] = []
 
-    assert env_provenance.find_checkout_root(baseline) == str(repo.resolve())
+    def no_git(cmd, *args, **kwargs):
+        attempts.append(cmd)
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    root = env_provenance.find_checkout_root(baseline)
+
+    assert root == str(repo.resolve())
+    assert env_provenance_repo.output_root(root) == str(repo.resolve())
+    for name in ("a.spice", "b.spice"):
+        assert env_provenance.repo_relative_path(baseline / name, repo_root=root) == {
+            "path": f"loom-nt/h/run/baseline/{name}",
+            "scope": "repo",
+        }
+    assert len(attempts) == 1
 
 
 def test_linked_worktree_is_its_own_checkout(tmp_path):
@@ -207,7 +355,9 @@ def test_linked_worktree_is_its_own_checkout(tmp_path):
         worktree.resolve()
     )
     assert (
-        env_provenance.find_checkout_root(worktree / "loom-nt" / "b")
+        env_provenance_repo.output_root(
+            env_provenance.find_checkout_root(worktree / "loom-nt" / "b")
+        )
         is env_provenance_repo.NO_REPO_ROOT
     )
 

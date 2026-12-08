@@ -13522,16 +13522,19 @@ of the file's on-disk bytes). A directive left to the executing host is
 is otherwise unchanged.
 
 A `scope: "repo"` path is relative to the checkout containing the request
-file, and that checkout is the nearest `.git` ancestor of the request only
-while the repository does not exclude the request's directory (issue #9454).
-From a `.git`-less copy of a checkout staged under an unrelated repository
--- a sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` -- the entries would
-otherwise carry the sandbox prefix and name nothing in the checkout the
-report is committed into, so they report
-`{"path": null, "scope": "external", "sha256": ...}` instead; the `sha256`
-still pins each file's identity. The top-level `netlist` follows the same
-root. See `docs/json-contract.md`, "Which checkout is 'the checkout
-containing the request file'".
+file -- the nearest `.git` ancestor of the request -- and each entry is
+decided on its own: a file the repository excludes (`git check-ignore`)
+reports `{"path": null, "scope": "external", "sha256": ...}`, while a tracked
+or un-ignored one keeps `scope: "repo"` (issues #9454, #9460). From a
+`.git`-less copy of a checkout staged under an unrelated repository -- a
+sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` -- every entry of the copy is
+excluded, so none carries the sandbox prefix (it would name nothing in the
+checkout the report is committed into). From a request in an ignored scratch
+directory, `scratch/top.spice` is `external` while a committed
+`design/dut.spice` it `.include`s stays `{"path": "design/dut.spice",
+"scope": "repo"}`. The `sha256` pins each file's identity either way. The
+top-level `netlist` is decided the same way. See `docs/json-contract.md`,
+"Which checkout is 'the checkout containing the request file'".
 
 Like `netlist_sha256` itself, the closure (and each entry's `sha256`) is
 captured once, before the run dispatches any work (issue #5569 -- see "Netlist

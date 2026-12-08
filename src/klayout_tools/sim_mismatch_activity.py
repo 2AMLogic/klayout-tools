@@ -245,7 +245,7 @@ def _mismatch_scan_closure(
     not_scanned)``; ``not_scanned`` lists directives left to the executing
     host (``env_var``/``pdk_root``) or the whole closure when it cannot be
     resolved -- the top-level file is still scanned in that case."""
-    from . import env_provenance
+    from . import env_provenance, env_provenance_repo
 
     top = (
         env_provenance.repo_relative_path(netlist_path, repo_root=repo_root),
@@ -263,6 +263,9 @@ def _mismatch_scan_closure(
             [{"target": "<include closure>", "reason": f"unresolved: {exc}"}],
         )
     files: list[tuple[str, str]] = []
+    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
+        repo_root, [item.source_path or item.local_path for item in staged.files]
+    )
     for item in staged.files:
         source = item.source_path or item.local_path
         # stage_netlist always sets one of the two (source_path whenever
