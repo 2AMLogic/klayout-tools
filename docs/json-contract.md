@@ -2300,7 +2300,8 @@ and the two coexist deliberately rather than by oversight:
   "scope": "repo"}` when the artifact lives inside the invoking repo,
   `{"path": null, "scope": "external"}` when it does not, `{"path": null,
   "scope": "absent"}` when the field has no artifact to report. Built by
-  `env_provenance.repo_relative_path()` (`src/klayout_tools/env_provenance.py`)
+  `env_provenance.repo_relative_path()` (`src/klayout_tools/env_provenance_repo.py`,
+  re-exported by `env_provenance.py`)
   — see that module's docstring for the full rationale (a repo-relative path
   is committable evidence; a machine-specific absolute path is not).
   `scope` is not decoration: the resolution rule differs per value — a
@@ -2359,6 +2360,23 @@ outside that checkout reports `{"path": null, "scope": "external"}`. The
 retype is a `schema_version` bump (`3` -> `4`); reports committed before
 it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
 "Resolving a list report's `outdir`".
+
+**Which checkout is "the checkout containing the request file" (issue
+#9454).** The nearest `.git` ancestor of the request -- but only while that
+repository does not exclude the request's directory. One that does (`git
+check-ignore`) does not own the request: a `.git`-less copy of a checkout
+staged under an unrelated repository, as a sandbox at
+`<repo>/loom-nt/<id>/<run>/baseline/` is, would otherwise put the sandbox
+prefix on every `klt sim` `{path, scope}` field (`netlist`,
+`environment.netlist_closure[]`, the list reports' `outdir`, ...) under
+`scope: "repo"` -- naming nothing in the checkout the report is committed
+into. Such a run reports `{"path": null, "scope": "external"}` for those
+fields instead; a closure entry's `sha256` still pins its identity. A
+tracked request, an un-ignored untracked one, a `.git` entry with no
+repository behind it, or no git at all keeps the previous output byte for
+byte. No `schema_version` bump: the shape and the `scope` enum are
+unchanged, and `external` is the value the contract already defines for a
+path that will not resolve in the committed checkout.
 
 **`{path, scope}` envelope fields**, as of `dbb82fbe` (2026-10-02):
 

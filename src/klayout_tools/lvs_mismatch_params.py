@@ -64,6 +64,7 @@ def _classify_param_mismatch(
         _param_pair_is_comparable,
         _values_differ,
     )
+    from .lvs_resistor_bends import shared_parameter_definitions
 
     class_name = a.device_class().name
     device = {
@@ -75,7 +76,8 @@ def _classify_param_mismatch(
     # Implies the epsilon test: the bare `!=` the degraded pair was proved on
     # would report the round-trip noise that epsilon exists to swallow.
     differs = _values_differ_beyond_float_noise if degraded_pair else _values_differ
-    for param in a.device_class().parameter_definitions():
+    # Issue #9428: index the other device only by parameters both classes declare.
+    for param in shared_parameter_definitions(a.device_class(), b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if not _param_pair_is_comparable(

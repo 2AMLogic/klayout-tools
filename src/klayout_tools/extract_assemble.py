@@ -73,6 +73,7 @@ def assemble_extract_report(
     probe_results: Any,
     rename_declared_pins: Any,
     reported_netlist_path: Any,
+    resistor_bend_approximations: Any,
     single_terminal_nets: Any,
     spef_path: Any,
     split_net_labels: Any,
@@ -165,6 +166,11 @@ def assemble_extract_report(
         # (a device class the deck cannot extract yet, e.g. gf180mcu MOS
         # capacitors) -- see `_detect_unsupported_devices`.
         "unsupported_devices": unsupported_devices,
+        # Additive field (issue #9428): always a list, empty when no
+        # recognised resistor body with corners belongs to a class that
+        # carries no bend model -- each entry is a device whose `L` is the
+        # straight-bar `area / W`. See `extract_resistor_bends`.
+        "resistor_bend_approximations": resistor_bend_approximations,
         # Additive field (issue #555): always a list, empty when no PMOS
         # device's body net is the anonymous, KLayout-synthesized kind -- see
         # run_extract's docstring and `_detect_unbiased_pmos_body_nets` for
