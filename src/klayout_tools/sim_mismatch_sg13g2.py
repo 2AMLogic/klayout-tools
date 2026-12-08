@@ -1,0 +1,126 @@
+"""ihp-sg13g2 section-selected mismatch families: table and section resolver.
+
+ihp-sg13g2 selects per-instance mismatch with a process-corner *section* of
+each device family's own corner library (``mos_tt_mismatch``,
+``res_typ_mismatch``, ``cap_typ_mismatch``, ``hbt_typ_mismatch``, ...), so
+:func:`_sg13g2_section_activity` judges each family in
+:data:`_SG13G2_SECTION_FAMILIES` from its own sections only. The rest of the
+issue #355 machinery behind the ``family_mismatch`` report -- the static
+per-``(pdk_family, device_family)`` table, device-family detection, the
+``.include`` scan and the report -- stays in ``sim_mismatch_activity``.
+
+Moved verbatim out of ``sim_mismatch_activity`` (issue #9494) so that module
+stays under its per-file size ratchet; re-exported there, so
+``klayout_tools.sim_mismatch_activity.<name>`` keeps working. A strict leaf:
+nothing here imports another ``klayout_tools`` module.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: ihp-sg13g2 device families whose per-instance mismatch a process-corner
+#: *section* selects, each from that family's own corner library -- MOS in
+#: ``cornerMOSlv/hv.lib`` (``mos_<c>`` / ``mos_<c>_mismatch``), resistors in
+#: ``cornerRES.lib`` (``res_<c>`` / ``res_<c>_mismatch``), MIM capacitors in
+#: ``cornerCAP.lib`` (``cap_<c>`` / ``cap_<c>_mismatch``) and HBTs in
+#: ``cornerHBT.lib`` (``hbt_<c>`` / ``hbt_<c>_mismatch``). ``prefix`` picks
+#: the family's sections out of a request that names sections of several
+#: families (:func:`_sg13g2_section_activity`); the other keys are note text.
+_SG13G2_SECTION_FAMILIES: dict[str, dict[str, str]] = {
+    "mosfet": {
+        "prefix": "mos_",
+        "label": "MOS",
+        "mechanism": "which includes the agauss() mismatch subcircuits",
+        "plain": (
+            "plain mos_<corner> and mos_tt_stat sections carry no per-instance mismatch"
+        ),
+        "example": "mos_tt_mismatch",
+    },
+    "resistor": {
+        "prefix": "res_",
+        "label": "resistor",
+        "mechanism": (
+            "which includes resistors_mod_mismatch.lib, whose nsmm_* terms "
+            "are per-instance gauss() draws gated on mm_ok"
+        ),
+        "plain": (
+            "plain res_<corner> and res_typ_stat sections carry no "
+            "per-instance mismatch (their nsmm_* terms are the constant 1)"
+        ),
+        "example": "res_typ_mismatch",
+    },
+    "capacitor": {
+        "prefix": "cap_",
+        "label": "capacitor",
+        "mechanism": (
+            "which includes capacitors_mod_mismatch.lib, whose cap_carea_mm "
+            "term is a per-instance agauss() draw gated on mm_ok"
+        ),
+        "plain": (
+            "plain cap_<corner> and cap_typ_stat sections carry no "
+            "per-instance mismatch (their cap_cmim/cap_rfcmim subcircuits "
+            "use a constant scale)"
+        ),
+        "example": "cap_typ_mismatch",
+    },
+    "bipolar": {
+        "prefix": "hbt_",
+        "label": "HBT",
+        "mechanism": (
+            "which includes sg13g2_hbt_mod_mismatch.lib, whose npn13G2* "
+            "subcircuits draw a per-instance qarea agauss() gated on mm_ok"
+        ),
+        "plain": (
+            "plain hbt_<corner> and hbt_typ_stat sections carry no "
+            "per-instance mismatch (their npn13G2* subcircuits set no qarea)"
+        ),
+        "example": "hbt_typ_mismatch",
+    },
+}
+
+
+def _sg13g2_section_activity(
+    family: str, sections: list[str] | None
+) -> dict[str, Any] | None:
+    """Section-dependent sg13g2 activity for ``family`` (``"mosfet"`` /
+    ``"resistor"`` / ``"capacitor"`` / ``"bipolar"``, the keys of
+    :data:`_SG13G2_SECTION_FAMILIES`), or ``None`` to keep the static table
+    entry (issues #2961, #9479, #9494).
+
+    A request names process sections of several device families at once
+    (``mos_tt_mismatch``, ``res_typ_mismatch``, ``cap_typ_mismatch``,
+    ``hbt_typ_mismatch``, ``dio_tt``, ...), so only the
+    sections carrying the family's own prefix decide its answer: every one a
+    ``*_mismatch`` section -> active, none -> inactive, a mix or no section of
+    the family at all -> ``None``. IHP's corner libraries include the
+    per-instance mismatch models only in ``<prefix><corner>_mismatch``
+    sections; the plain and ``*_stat`` sections carry none."""
+    spec = _SG13G2_SECTION_FAMILIES[family]
+    own = [name for name in sections or () if name.lower().startswith(spec["prefix"])]
+    if not own:
+        return None
+    flags = {name.lower().endswith("_mismatch") for name in own}
+    listed = ", ".join(sorted(set(own)))
+    label = spec["label"]
+    if flags == {True}:
+        return {
+            "active": True,
+            "note": (
+                f"{label[:1].upper()}{label[1:]} per-instance mismatch is "
+                f"active: every selected {spec['prefix']}* process section "
+                f"is a *_mismatch section ({listed}), {spec['mechanism']} "
+                "(see docs/cli/sim.md's 'Known-good mismatch mechanisms')."
+            ),
+        }
+    if flags == {False}:
+        return {
+            "active": False,
+            "note": (
+                f"No selected {spec['prefix']}* process section ({listed}) "
+                f"is a *_mismatch section; {spec['plain']}, so no {label} "
+                f"mismatch is sampled -- select e.g. {spec['example']} via "
+                "corners.process."
+            ),
+        }
+    return None
