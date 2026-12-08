@@ -44,6 +44,9 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from helpers.lvs_fake_nets import FakeConnectedNet as _FakeConnectedNet
+from helpers.lvs_fake_nets import FakeNamed as _FakeNamed
+from helpers.lvs_fake_nets import wire_together as _wire_together
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _provenance, lvs, lvs_combine, lvs_netgen, lvs_power, pdk
 from klayout_tools.cli import main
@@ -8555,16 +8558,6 @@ def test_subckt_call_conversion_flavour_classes_split_only_flavoured_models():
 # --------------------------------------------------------------------------- #
 
 
-class _FakeNamed:
-    """Stands in for a `klayout.db.Net`/`Device` object: `.expanded_name()`."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def expanded_name(self) -> str:
-        return self._name
-
-
 class _FakeSubCircuit:
     """Stands in for a `klayout.db.SubCircuit` object (issue #1132):
     `.expanded_name()` (the instance's own name), `.circuit()` (the
@@ -9493,85 +9486,6 @@ def test_build_mismatches_param_diff_reports_only_differing_parameter():
 
 def test_build_mismatches_empty_logger_produces_no_entries():
     assert lvs._build_mismatches(_FakeLogger()) == []
-
-
-class _FakeTerminalDefinition:
-    def __init__(self, terminal_id: int) -> None:
-        self._id = terminal_id
-        # `kdb.DeviceTerminalDefinition.name`: `extract_base.net_attachment_id`
-        # (issue #9342) lower-cases it into each `<device>.<terminal>` entry.
-        self.name = f"T{terminal_id}"
-
-    def id(self) -> int:
-        return self._id
-
-
-class _FakeConnectedDeviceClass:
-    def __init__(self, arity: int) -> None:
-        self._terminals = [_FakeTerminalDefinition(i) for i in range(arity)]
-
-    def terminal_definitions(self) -> list[_FakeTerminalDefinition]:
-        return self._terminals
-
-
-class _FakeConnectedDevice:
-    """Stands in for a `klayout.db.Device` as `lvs._adjacent_nets` reads it:
-    `device_class().terminal_definitions()` + `net_for_terminal()`, and as
-    `extract_base.net_attachment_id` (issue #9342) reads it: `expanded_name()`."""
-
-    def __init__(self, nets: list, name: str) -> None:
-        self._nets = list(nets)
-        self._name = name
-        self._device_class = _FakeConnectedDeviceClass(len(self._nets))
-
-    def expanded_name(self) -> str:
-        return self._name
-
-    def device_class(self) -> _FakeConnectedDeviceClass:
-        return self._device_class
-
-    def net_for_terminal(self, terminal_id: int):
-        return self._nets[terminal_id]
-
-
-class _FakeTerminalRef:
-    """Stands in for a `klayout.db.NetTerminalRef`: the device plus the one
-    terminal of it this net is wired to (`terminal_def()`)."""
-
-    def __init__(self, device: _FakeConnectedDevice, terminal_id: int) -> None:
-        self._device = device
-        self._terminal_id = terminal_id
-
-    def device(self) -> _FakeConnectedDevice:
-        return self._device
-
-    def terminal_def(self) -> _FakeTerminalDefinition:
-        return self._device.device_class().terminal_definitions()[self._terminal_id]
-
-
-class _FakeConnectedNet(_FakeNamed):
-    """Extends `_FakeNamed` with the two `kdb.Net` iterators
-    `lvs._adjacent_nets` walks to build the merge/split locality graph
-    (issue #1533). Wire nets together with `_wire_together`."""
-
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
-        self.terminals: list[_FakeTerminalRef] = []
-
-    def each_terminal(self) -> list[_FakeTerminalRef]:
-        return list(self.terminals)
-
-    def each_subcircuit_pin(self) -> list:
-        return []
-
-
-def _wire_together(*nets: _FakeConnectedNet) -> None:
-    """Attach one shared device to every net, making them mutually adjacent;
-    net `i` sits on the device's terminal `i`, as a real `NetTerminalRef` has."""
-    name = "D_" + "_".join(net.expanded_name() for net in nets)
-    device = _FakeConnectedDevice(list(nets), name)
-    for terminal_id, net in enumerate(nets):
-        net.terminals.append(_FakeTerminalRef(device, terminal_id))
 
 
 def test_isolated_leftover_net_keeps_its_tolerated_warning_when_pooled_apart():

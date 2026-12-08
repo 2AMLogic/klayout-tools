@@ -282,9 +282,6 @@ def test_a_row_whose_names_already_agree_renames_nothing():
 # Same-named sibling nets, resolved by the row's layout_structural_id (#9342)
 # --------------------------------------------------------------------------- #
 
-#: The device class every sibling fixture wires with: a four-terminal FET.
-_FET = "FET"
-
 
 def _sibling_netlist(
     outputs: list[list[str]], names: list[str] | None = None
@@ -295,7 +292,7 @@ def _sibling_netlist(
     attachment list wired to the device's gate."""
     netlist = kdb.Netlist()
     fet = kdb.DeviceClassMOS4Transistor()
-    fet.name = _FET
+    fet.name = "FET"
     netlist.add(fet)
     circuit = kdb.Circuit()
     circuit.name = "TOP"
