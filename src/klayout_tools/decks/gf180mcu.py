@@ -541,11 +541,12 @@ from .gf180mcu_lvs_provenance import (
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_sab import sab_rules
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES
+from .gf180mcu_unsalicided_resistors import UNSALICIDED_RESISTORS
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 
 # Sibling modules whose bytes join this deck's `provenance.deck.content_hash`
 # (`_deck_hash.py`); a module that contributes `DECK` rules must be listed.
-DRC_RULE_SOURCES = ("gf180mcu_sab",)
+DRC_RULE_SOURCES = ("gf180mcu_sab", "gf180mcu_unsalicided_resistors")
 
 # `RuleProvenance.source_repo`/`.commit` shared by every gf180mcu width/space
 # rule's provenance below (issue #747, piloted on this deck's 26 width/space
@@ -3285,12 +3286,9 @@ EXTRACTION_DECK = ExtractionDeck(
         ),
     ),
     resistors=(
-        # `f6eeac7` (issue #3540): `res_derivations.lvs` splits every poly
-        # resistor into `*_sub` / `*_nwell` body variants (`W` => `sub` vs.
-        # `nwell_con`) under the same device name and value. This deck keeps
-        # ONE entry per device with `bulk_to_substrate=True`: an acknowledged
-        # approximation -- value and name are identical either way; only the
-        # bulk terminal of a poly resistor drawn over Nwell differs.
+        # `f6eeac7` (#3540): `res_derivations.lvs` splits every poly resistor into
+        # `*_sub`/`*_nwell` variants (`W` => sub/nwell_con), one name and value;
+        # ONE entry per device, W = substrate (`npolyf_u` too) -- an approximation.
         ResistorDevice(
             name="ppolyf_u",  # gf180mcu_fd_pr__ppolyf_u
             body=(30, 0),  # Poly2
@@ -3313,6 +3311,7 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__ppolyf_u",
             ),
         ),
+        *UNSALICIDED_RESISTORS,  # npolyf_u, nplus_u, pplus_u (#9403)
         # High-sheet-rho poly (#299, #595): 3.3 V / Dualgate (#8351), outside /
         # inside DNWELL (#8355); see `_high_sheet_poly` and the docstring note.
         *(
