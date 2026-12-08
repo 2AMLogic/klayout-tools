@@ -10436,9 +10436,29 @@ a corner grid. A stock ngspice without the module still produces the
     `mos_<corner>_mismatch` sections; only the `_mismatch` ones include the
     per-instance `agauss()` mismatch subcircuits (`sg13_lv_nmos`/`sg13_lv_pmos`,
     `sg13_hv_nmos`/`sg13_hv_pmos`). `mos_tt_stat` is process-statistical, not
-    mismatch. `family_mismatch` reports `mosfet` `active: true` only when every
-    selected `corners.process` section ends in `_mismatch`, `false` when none
-    does, and `null` when the section is unknown or mixed.
+    mismatch. `cornerRES.lib` works the same way for the poly resistors
+    (`rsil`/`rppd`/`rhigh`): `res_typ_mismatch`, `res_bcs_mismatch` and
+    `res_wcs_mismatch` include `resistors_mod_mismatch.lib`, whose `nsmm_*`
+    terms are `gauss()` draws gated on `mm_ok`, while the plain `res_<corner>`
+    and `res_typ_stat` sections include `resistors_mod.lib`, which pins them
+    to the constant `1` (IHP-Open-PDK v0.3.0, 2026-12-08, #9479).
+    **Diodes have no mismatch section at all**: `cornerDIO.lib` offers only
+    `dio_tt`/`dio_ss`/`dio_ff` and `dio_tt_stat` (global process statistics
+    for the Schottky device, not per-instance mismatch), `sg13g2_esd.lib`
+    models the ESD diodes as plain level-1 `.MODEL` cards with no statistics,
+    and `diodes.lib` states "NO statistics" on the antenna diodes — so a
+    `vary: "mismatch"` run samples no diode mismatch whichever sections are
+    selected.
+    `family_mismatch` judges each family from **its own** sections only, so a
+    request that names sections of several families — in the explicit
+    `corners.process[].sections[]` `{lib, section}` shape or not — gets one
+    answer per family: `mosfet` from the `mos_*` sections and `resistor` from
+    the `res_*` sections, each `active: true` when every one of them ends in
+    `_mismatch`, `false` when none does, and `null` when the family has no
+    selected section or they are mixed. `diode` is `active: false` whatever
+    is selected, with a note naming the files above. A request selecting
+    `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt` therefore reports
+    `mosfet` and `resistor` `true` and `diode` `false`.
     Within a selected `_mismatch` section, each device subcircuit gates its own
     draws on an instance parameter, `mm_ok` (`agauss(nom, sigma, (mm_ok != 1 ?
     0 : 1))`, defaulted to `1` inside the subcircuit), so a *single* instance's
@@ -11186,7 +11206,10 @@ call whose body is in an unscanned file are not expanded.
   switch/section.
 - **`active: false`** — this family's mismatch is structurally disabled in
   the selected deck regardless of the global switch (e.g. gf180mcu's poly
-  resistor) — a hard-zero-mismatch family is **never** reported as sampled.
+  resistor), or the PDK ships no mismatch model for it at all (ihp-sg13g2's
+  diodes) — a hard-zero-mismatch family is **never** reported as sampled.
+  For ihp-sg13g2's section-selected families (MOS, resistor) `false` also
+  means "the selected sections are all plain": the note says which.
 - **`active: null`** — not independently verified: either the family has no
   curated entry for the resolved PDK, or `models.pdk` was omitted so the PDK
   itself could not be determined. Treat any spread for a `null` family as
@@ -11195,8 +11218,10 @@ call whose body is in an unscanned file are not expanded.
 The PDK is resolved from `models.pdk` (e.g. `"gf180mcuC"` → PDK family
 `"gf180mcu"`, mirroring the family-prefix resolution `klt extract`'s
 device-model binding already uses); the curated table currently covers
-gf180mcu (MOS/BJT active, resistor structurally disabled — see above) and
-sky130 (MOS/BJT active under an `_mm`-suffixed section). Every other family
+gf180mcu (MOS/BJT active, resistor structurally disabled — see above),
+sky130 (MOS/BJT active under an `_mm`-suffixed section) and ihp-sg13g2 (MOS
+and resistor active under their own `*_mismatch` sections, diode structurally
+absent — see "Known-good mismatch mechanisms"). Every other family
 and every unrecognised/omitted PDK reports `active: null`. This report is
 informational only — `klt sim` does not gate `status` on it, and it is
 independent of the per-measurement statistics rollup described in "Monte
