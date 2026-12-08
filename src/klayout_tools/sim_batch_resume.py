@@ -67,12 +67,22 @@ def _record_batch_checkpoint(
     ``batch_job_interrupted``) is left out and stays outstanding for the next
     ``--resume``; one that ran and genuinely errored is recorded as locally.
     A no-op without a checkpoint or off ``batch``.
+
+    The ran corners go into the checkpoint through one `record_many` call
+    (issue #9507): the whole set is in hand, and each per-corner `record`
+    would rewrite every record so far, which made a large `--resume`
+    campaign quadratic in its unit count.
     """
     if checkpoint is None or backend != "batch":
         return
-    for corner in corners_new:
-        if not _is_unrun_batch_corner(corner):
-            checkpoint.record(corner["corner_id"], corner, engine_version)
+    checkpoint.record_many(
+        [
+            (corner["corner_id"], corner)
+            for corner in corners_new
+            if not _is_unrun_batch_corner(corner)
+        ],
+        engine_version,
+    )
 
 
 def _entry_index(entry: dict[str, Any]) -> int:
