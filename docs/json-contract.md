@@ -3581,15 +3581,19 @@ changes:
   each with `capture: "ok"`), else `provenance.pdk.version`, `commit`,
   `install.sha256`, `install.version`. A variant name alone is not a stamp.
   Issue #9468 extends the same `accepted_by` to one more row shape, with no
-  new field: an `env_var` row whose entry `target` starts with `$PDK_ROOT/` or
-  `${PDK_ROOT}/` gains `accepted_by: "pdk_stamp"` when the stamp taken is a
-  **worker-observed** one (`environment.remote...`, every capture `ok`). The
-  submitter's `provenance.pdk` never accepts it, because the executing host
-  expands `$PDK_ROOT` and only its own stamp describes that tree; without a
-  worker stamp the row gains nothing and its `reason` says no worker-observed
-  PDK stamp was recorded. Any other `env_var` row (`$HOME/...`,
-  `$PDK_ROOTX/...`), or a `pdk_root` row with no stamp, gains nothing and
-  still prevents `status: "match"`.
+  new field: an `env_var` row whose entry `target` is `$PDK_ROOT/<relative>` or
+  `${PDK_ROOT}/<relative>`, with `<relative>` staying inside the root, gains
+  `accepted_by: "pdk_stamp"` when the stamp taken is a **worker-observed** one
+  (`environment.remote...`, every capture `ok`). The submitter's
+  `provenance.pdk` never accepts it, because the executing host expands
+  `$PDK_ROOT` and only its own stamp describes that tree; without a worker
+  stamp the row gains nothing and its `reason` says no worker-observed PDK
+  stamp was recorded. "Inside the root" is judged on the normalized
+  `<relative>`: a `..` that walks back out (`$PDK_ROOT/../x`), an empty or `.`
+  `<relative>` (the root itself) and a `<relative>` holding a second `$` gain
+  nothing either. Any other `env_var` row (`$HOME/...`, `$PDK_ROOTX/...`), or
+  a `pdk_root` row with no stamp, gains nothing and still prevents `status:
+  "match"`.
 - `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
   reasons, the recorded string verbatim) for the stamp that accepted those
   rows. Present only when at least one row carries `accepted_by:

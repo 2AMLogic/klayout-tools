@@ -37,19 +37,22 @@ own stamp, else ``provenance.pdk`` -- and the payload says so: the
 ``skipped[]`` row carries ``accepted_by: "pdk_stamp"`` and the top-level
 ``pdk_stamp`` names the field taken. It is never hashed, so the verdict is
 ``intact`` only over the entries that were. An ``env_var`` include of the
-literal ``$PDK_ROOT/...`` (issue #9468) is accepted the same way, but only on
-a stamp the *worker* observed -- the executing host expands that variable
-itself, so the submitter's ``provenance.pdk`` describes the wrong tree. Any
-other ``env_var`` one, or a ``pdk_root`` one with no stamp, stays unjudged and
-the diagnosis ``indeterminate``. The missing identity is reported as a
-``not_recorded`` row -- a non-match that is a disclosed gap, not drift --
-while an identity recomputed against nothing recorded still does not match.
+literal ``$PDK_ROOT/...`` that stays inside the root (issue #9468) is
+accepted the same way, but only on a stamp the *worker* observed -- the
+executing host expands that variable itself, so the submitter's
+``provenance.pdk`` describes the wrong tree. Any other ``env_var`` one (a
+``$PDK_ROOT/../...`` that leaves the root included), or a ``pdk_root`` one
+with no stamp, stays unjudged and the diagnosis ``indeterminate``. The
+missing identity is reported as a ``not_recorded`` row -- a non-match that is
+a disclosed gap, not drift -- while an identity recomputed against nothing
+recorded still does not match.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 from collections.abc import Mapping
 from typing import Any
 
@@ -192,6 +195,28 @@ def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
     return _stamp("provenance.pdk", get_path(report, ("provenance", "pdk")))
 
 
+def _under_pdk_root_literal(target: Any) -> bool:
+    """``target`` is a literal ``$PDK_ROOT/<rel>`` whose ``<rel>`` stays
+    strictly inside the root, so a worker's PDK stamp describes the tree it
+    was read from (issue #9468).
+
+    A prefix match alone is not containment. ``<rel>`` is normalized under a
+    stand-in root, so a ``..`` that walks back out -- ``$PDK_ROOT/../x``,
+    ``$PDK_ROOT/a/../../x``, ``$PDK_ROOT//../x`` -- and a ``<rel>`` that is
+    the root itself (``$PDK_ROOT/``, ``$PDK_ROOT/.``) are not under it. A
+    second ``$`` in ``<rel>`` is not a literal path either: the executing
+    host expands it to anything, ``..`` included, so it is never accepted."""
+    if not isinstance(target, str):
+        return False
+    for prefix in _PDK_ROOT_LITERAL_PREFIXES:
+        if target.startswith(prefix):
+            rel = target[len(prefix) :]
+            if "$" in rel:
+                return False
+            return posixpath.normpath("/root/" + rel).startswith("/root/")
+    return False
+
+
 def _unhashed_row(
     entry: Any, field: str, stamp: dict[str, str] | None
 ) -> dict[str, Any]:
@@ -200,12 +225,14 @@ def _unhashed_row(
     A ``pdk_root`` include -- under the ``models.pdk_root`` the request
     forwarded -- is accepted on the report's PDK stamp when it recorded one
     (issue #9462), and says so: nothing was hashed. So is an ``env_var``
-    include whose target is the literal ``$PDK_ROOT/...`` (issue #9468), but
-    only on a *worker-observed* stamp: the executing host expands that
-    variable itself, so the submitter's ``provenance.pdk`` describes the
-    wrong tree. Every other unhashed entry is left unjudged -- any other
-    ``$VAR`` names whichever host expands it, and an entry with no stamp
-    to stand on has nothing -- and keeps the diagnosis ``indeterminate``."""
+    include whose target is a literal ``$PDK_ROOT/<rel>`` that stays inside
+    the root (issue #9468, :func:`_under_pdk_root_literal`), but only on a
+    *worker-observed* stamp: the executing host expands that variable itself,
+    so the submitter's ``provenance.pdk`` describes the wrong tree. Every
+    other unhashed entry is left unjudged -- any other ``$VAR`` names
+    whichever host expands it, a ``$PDK_ROOT/`` path that leaves the root
+    is outside the tree any stamp describes, and an entry with no stamp to
+    stand on has nothing -- and keeps the diagnosis ``indeterminate``."""
     named = entry if isinstance(entry, dict) else {}
     kind = named.get("unhashed_reason")
     reason = (
@@ -213,10 +240,7 @@ def _unhashed_row(
         f"({kind}); its content was never recorded"
     )
     if kind == "env_var":
-        target = named.get("target")
-        if not (
-            isinstance(target, str) and target.startswith(_PDK_ROOT_LITERAL_PREFIXES)
-        ):
+        if not _under_pdk_root_literal(named.get("target")):
             return {"field": field, "reason": reason}
         if stamp is None or not stamp["field"].startswith(_WORKER_STAMP_PREFIX):
             return {

@@ -258,20 +258,29 @@ this document (and the code) win.
   variant name alone (`provenance.pdk.name` with no revision) is not a stamp.
 
   **A literal `$PDK_ROOT/` include is accepted on a worker stamp only** (issue
-  #9468). An `env_var` entry whose `target` starts with `$PDK_ROOT/` or
-  `${PDK_ROOT}/` — what `klt sim` records for a deck that spells the variable
-  out, or for an include under the submitting host's own `$PDK_ROOT` that it
-  rewrote to that form (see "PDK-root includes resolve on the runner") — is
-  accepted exactly as a `pdk_root` one is (`accepted_by: "pdk_stamp"`, the
-  same reason, `pdk_stamp` and `note`), but **only** on the worker's own stamp
-  (`environment.remote.worker_environment.pdk.stamp_sha256`, or every
-  `fleet[]` member under sharding, each with `capture: "ok"`). The executing
-  host expands `$PDK_ROOT` itself, so only a stamp it observed describes the
-  tree that was read; the submitter's `provenance.pdk` describes a different
-  host and never accepts it. With only that stamp, no stamp, or a capture that
-  is not `ok`, the entry stays unjudged and the reason says no worker-observed
-  stamp was recorded. Any other `$VAR` target (`$HOME/...`, `$PDK_ROOTX/...`,
-  a bare `$PDK_ROOT`) is never accepted.
+  #9468). An `env_var` entry whose `target` is `$PDK_ROOT/<relative>` or
+  `${PDK_ROOT}/<relative>` — what `klt sim` records for a deck that spells the
+  variable out, or for an include under the submitting host's own `$PDK_ROOT`
+  that it rewrote to that form (see "PDK-root includes resolve on the
+  runner") — is accepted exactly as a `pdk_root` one is (`accepted_by:
+  "pdk_stamp"`, the same reason, `pdk_stamp` and `note`), but **only** on the
+  worker's own stamp (`environment.remote.worker_environment.pdk.stamp_sha256`,
+  or every `fleet[]` member under sharding, each with `capture: "ok"`). The
+  executing host expands `$PDK_ROOT` itself, so only a stamp it observed
+  describes the tree that was read; the submitter's `provenance.pdk` describes
+  a different host and never accepts it. With only that stamp, no stamp, or a
+  capture that is not `ok`, the entry stays unjudged and the reason says no
+  worker-observed stamp was recorded.
+
+  `<relative>` must also stay **inside** the root: a stamp describes the tree
+  under `$PDK_ROOT`, and nothing else. The path is normalized first, so a `..`
+  that walks back out (`$PDK_ROOT/../x`, `$PDK_ROOT/a/../../x`,
+  `$PDK_ROOT//../x`) is not accepted, nor is a `<relative>` that is the root
+  itself (`$PDK_ROOT/`, `$PDK_ROOT/.`), nor a `<relative>` that contains a
+  second `$` (`$PDK_ROOT/$VAR/x`) — the executing host expands that to
+  anything. Any other `$VAR` target (`$HOME/...`, `$PDK_ROOTX/...`, a bare
+  `$PDK_ROOT`) is never accepted. Each of those stays `indeterminate`, with
+  the same reason as any other `env_var` entry.
 
   A `pdk_root` entry with no stamp, an `env_var` entry the rule above does not
   cover, or raw drift beside an accepted entry stays `indeterminate`, and an

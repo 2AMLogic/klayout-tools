@@ -286,6 +286,18 @@ def test_literal_pdk_root_env_var_include_needs_a_worker_observed_stamp(
         "${PDK_ROOT}",
         "/data/$PDK_ROOT/x.lib",
         None,
+        # Leaves the root, or is the root: outside the tree a stamp describes.
+        "$PDK_ROOT/../outside/models.lib",
+        "${PDK_ROOT}/../../etc/foo.lib",
+        "$PDK_ROOT/sky130A/../../outside/models.lib",
+        "$PDK_ROOT//../x.lib",
+        "$PDK_ROOT/",
+        "${PDK_ROOT}/",
+        "$PDK_ROOT/.",
+        "$PDK_ROOT/a/..",
+        # A second variable is expanded by the executing host to anything.
+        "$PDK_ROOT/$OTHER/x.lib",
+        "${PDK_ROOT}/${OTHER}/../x.lib",
     ],
 )
 def test_other_env_var_include_stays_indeterminate_beside_worker_stamp(tree, target):
@@ -302,6 +314,26 @@ def test_other_env_var_include_stays_indeterminate_beside_worker_stamp(tree, tar
     assert "env_var" in row["reason"]
     assert "worker-observed" not in row["reason"]
     assert "pdk_stamp" not in result
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "$PDK_ROOT/sky130A/libs.tech/ngspice/design.ngspice",
+        "${PDK_ROOT}/x.lib",
+        # Normalizing keeps these inside the root, so they stay accepted.
+        "$PDK_ROOT//x.lib",
+        "$PDK_ROOT/a/../x.lib",
+        "${PDK_ROOT}/..x/y.lib",
+    ],
+)
+def test_literal_pdk_root_include_that_stays_inside_the_root_is_accepted(tree, target):
+    report = _env_var_report(
+        tree, target, worker={"worker_environment": _worker_stamped()}
+    )
+    result = check_sim_report(report)
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
+    assert result["skipped"][0]["accepted_by"] == "pdk_stamp"
 
 
 def test_mixed_pdk_root_and_env_var_rows_follow_the_stamp_they_can_stand_on(
