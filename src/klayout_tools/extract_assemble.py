@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from ._provenance import build_provenance
 from .decks import FinFETExtractionDeck, deck_source_path
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
@@ -93,7 +93,7 @@ def assemble_extract_report(
     # layout's own location, the same "walk up from the input" anchor
     # `klt pex` picks for its own `layout`. `netlist_path` below is an
     # *output* path and stays a plain string (see `SCHEMA_VERSION`).
-    repo_root = env_provenance.repo_root_for(path)
+    repo_root = env_provenance_repo.checkout_root_for(path)
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

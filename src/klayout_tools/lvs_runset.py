@@ -24,7 +24,7 @@ from typing import Any
 from . import runset_launch
 from ._c_stdout import read_netlist
 from ._provenance import build_provenance, sha256_file
-from .env_provenance import repo_relative_path, repo_root_for
+from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
@@ -491,7 +491,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         **reference_conversion_echo(
             request["reference"], passthrough, source_cards.policy, deck_file
         ),
-        "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
+        "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
         "reference": request["reference"]["netlist"],
         "top": top or verdict["top"],
         "reference_top": source_top or verdict["reference_top"],

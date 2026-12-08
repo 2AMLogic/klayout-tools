@@ -1055,8 +1055,8 @@ def run_lvs(
     #2659, ``schema_version`` ``2``), built from the *resolved* layout path
     this run actually hashed into ``provenance.input.content_hash`` --
     ``scope: "repo"`` with a path relative to the repo the **layout** sits
-    in (:func:`~klayout_tools.env_provenance.repo_root_for`),
-    ``{"path": null, "scope": "external"}`` when it sits in none -- no
+    in (:func:`~klayout_tools.env_provenance.find_checkout_root`),
+    ``{"path": null, "scope": "external"}`` when none holds it or git excludes it -- no
     longer the request's own verbatim ``layout.file``/``layout.netlist``
     echo, which was anchored to whatever directory the producing run used
     and so could be re-verified only there: a committed `klt lvs` envelope

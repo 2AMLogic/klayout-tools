@@ -10,7 +10,9 @@ and #5325 made for ``sim.py``). The disclosure rationale lives in
 to *which* repository, and which of its paths (issues #9454, #9460).
 
 :func:`find_checkout_root` is :func:`find_repo_root` for a run's anchor (a
-``klt sim`` request file's directory), returning a :class:`CheckoutRoot`: the
+``klt sim`` request file's directory; through :func:`checkout_root_for`, the
+input layout of ``klt drc``/`extract`/`lvs`/`erc`/`pex``/`array-check`,
+issue #9457), returning a :class:`CheckoutRoot`: the
 same root, plus git's own answer (``git check-ignore``) for each path
 :func:`repo_relative_path` is asked about. A path the repository *excludes*
 -- a scratch directory, or a ``.git``-less copy of a checkout staged under
@@ -39,6 +41,7 @@ from typing import Any
 __all__ = [
     "NO_REPO_ROOT",
     "CheckoutRoot",
+    "checkout_root_for",
     "find_checkout_root",
     "find_repo_root",
     "output_root",
@@ -78,10 +81,13 @@ def repo_root_for(path: str | os.PathLike[str] | None) -> str | None:
     against -- :func:`find_repo_root` from ``path``'s own directory (``None``
     for ``None``).
 
-    Anchoring on the input itself, not on a request document or the process
-    cwd, keeps ``scope: "repo"`` meaning the same thing for every verb that
-    emits a :func:`repo_relative_path` field (`klt drc`/`extract`/`lvs`/
-    `erc`/`pex`).
+    The anchor is the input itself, not a request document or the process
+    cwd. As a plain string this is for the callers that *use* the root as
+    one (link containment, pin anchors: ``signoff_na``, ``signoff_store_pin``,
+    ``pdk_osdi``); it names whatever repository sits above ``path``, an
+    unrelated one included. A ``{path, scope}`` emitter anchors on
+    :func:`checkout_root_for` instead, which reports such a layout
+    ``external`` (issue #9457).
     """
     if path is None:
         return None
@@ -316,6 +322,28 @@ def find_checkout_root(
         return None
     anchor = os.path.realpath(str(start) if start is not None else os.getcwd())
     return CheckoutRoot(root, anchor)
+
+
+def checkout_root_for(
+    path: str | os.PathLike[str] | None,
+) -> CheckoutRoot | None:
+    """:func:`find_checkout_root` for a run anchored on the input *file*
+    ``path``: :func:`repo_root_for`'s anchor -- ``path``'s own directory
+    (``None`` for ``None``) -- with git's per-path exclusion verdicts
+    attached (issue #9457).
+
+    The ``repo_root`` for every ``{path, scope}`` field a layout-anchored
+    verb emits (``klt drc``/`extract`/`lvs`/`erc`/`pex``/`array-check``). A
+    layout the repository excludes -- above all a ``.git``-less copy of a
+    checkout staged under an unrelated repository, a sandbox at
+    ``<repo>/loom-nt/<id>/<run>/baseline/`` -- reports ``external`` instead
+    of carrying the sandbox prefix under ``scope: "repo"``, naming nothing
+    in the checkout the report is committed into. Every other layout keeps
+    :func:`repo_root_for`'s answer byte for byte.
+    """
+    if path is None:
+        return None
+    return find_checkout_root(os.path.dirname(os.path.abspath(path)))
 
 
 def prime_exclusions(

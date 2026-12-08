@@ -2397,6 +2397,24 @@ No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will
 not resolve in the committed checkout.
 
+**The layout-anchored verbs ask the same question of the layout (issue
+#9457).** `klt drc`/`extract`/`lvs`/`erc`/`pex`/`array-check` anchor their
+input `{path, scope}` fields (`file`, `layout`; for `lvs` also `reference`
+on the curated engine; for `pex` also `reference_netlist` and
+`testbenches[].{request,netlist,schematic_netlist}`) on the layout's own
+directory, and the per-path rule above applies
+unchanged: a layout the repository excludes -- above all a `.git`-less copy
+of a checkout staged under an unrelated repository -- is `{"path": null,
+"scope": "external"}` instead of carrying the sandbox prefix under
+`scope: "repo"`, its `provenance.input.content_hash` still pinning it. An
+input git ignores in an ordinary checkout (a generated layout under
+`build/`) reports `external` here too, as `klt sim`'s ignored inputs do;
+every tracked or un-ignored layout is byte-identical. `klt pex`'s *written*
+netlists (`netlist`, `schematic_flatten.netlist`, `device_only_netlist`, each
+multi-top `tops[].netlist`) and the whole `measurement.sides` block follow the layout's directory like
+`klt sim`'s outputs, so the default `.klt/pex/` artifacts directory keeps
+its handle in an ordinary checkout.
+
 **`{path, scope}` envelope fields**, as of `dbb82fbe` (2026-10-02):
 
 | Command | Field(s) | `SCHEMA_VERSION` | Originating issue |

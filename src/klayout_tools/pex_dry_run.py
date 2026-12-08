@@ -14,12 +14,11 @@ the real run's helpers so error messages match, names unverified stages in
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from . import env_provenance, pex_async
+from . import env_provenance, env_provenance_repo, pex_async
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -350,9 +349,12 @@ def run_pex_dry_run(
     )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
 
-    repo_root = env_provenance.find_repo_root(
-        os.path.dirname(os.path.abspath(layout_path))
-    )
+    # The full run's own root choice for every `{path, scope}` field echoed
+    # below (`layout`/`reference_netlist`, each testbench's `request` and
+    # `schematic_netlist`): anchored on the layout's directory, with git's
+    # per-path verdict -- a path the repository excludes is `external`
+    # (#9457).
+    repo_root = env_provenance_repo.checkout_root_for(layout_path)
 
     requests, _ = _load_testbench_requests(testbench_paths, timeout_s)
     # Issue #7818: the 24 extraction options `_extraction_preflight` reads,
