@@ -18,6 +18,7 @@ from klayout_tools.pdk_pcell import (
     generate_pdk_pcell,
     list_pdk_pcells,
 )
+from klayout_tools.pdk_pcell_params import json_equal
 from test_gen_pdk_pcell import _make_install, _unique, _write_package
 from test_gen_pdk_pcell_choices import _layers
 
@@ -165,3 +166,49 @@ def test_list_pdk_pcells_renders_a_non_json_default(tmp_path):
     root, _library, _cell = _params_pdk(tmp_path)
 
     assert _listed_params(root)["table"]["default"] == {"1": "a"}
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("6V", "6V"),
+        (5, 5),
+        (5, 5.0),
+        (None, None),
+        ([1, [2.0, "x"]], [1, [2, "x"]]),
+        ({"a": [1], "b": None}, {"b": None, "a": [1.0]}),
+        ((1, 2), [1, 2]),
+        (True, True),
+        ([False, [True]], [False, [True]]),
+    ],
+    ids=repr,
+)
+def test_json_equal_matches_the_same_json_value(left, right):
+    assert json_equal(left, right)
+    assert json_equal(right, left)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (True, 1),
+        (False, 0),
+        (0, None),
+        ([True], [1]),
+        ({"a": [False]}, {"a": [0]}),
+        ("5", 5),
+        ("5V", 5),
+        ([1], [1, 1]),
+        ([1], 1),
+        ([], {}),
+        ({"a": 1}, {"b": 1}),
+        ({"a": 1}, {"a": 1, "b": 2}),
+        ("9/1", object()),
+    ],
+    ids=repr,
+)
+def test_json_equal_keeps_bool_and_shape_apart_at_every_depth(left, right):
+    """Python's ``==`` equates ``True`` with ``1``; a choice match must not,
+    at any nesting level. A non-JSON operand is unequal, never an error."""
+    assert not json_equal(left, right)
+    assert not json_equal(right, left)

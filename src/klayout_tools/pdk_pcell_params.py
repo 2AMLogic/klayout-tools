@@ -176,22 +176,57 @@ def coerce_choice_param(ref: str, name: str, value: Any, choices: list[Any]) -> 
     comparisons and silently draws the default-choice device (issue #9390),
     so it is refused along with every other non-member value.
 
-    A JSON ``bool`` is kept apart from the int it equals in Python, so
-    ``true`` never selects the choice ``1``.
+    The request is matched against each choice's **listed spelling**
+    (:func:`jsonable`, the ``choices`` entry ``--list-pdk-pcells`` shows), never
+    against the raw choice object with ``==``: a choice that is a ``pya`` value
+    (a ``LayerInfo``) raises ``TypeError`` from its own ``__eq__`` when compared
+    with a string, which would turn a request for *another* choice into a
+    traceback. The match returns the **declared** choice, not the caller's
+    value, so the vendor receives exactly the type it declared -- a request of
+    ``5.0`` for the declared integer ``5`` hands the vendor ``5``, and a
+    ``LayerInfo`` choice requested by its ``"9/1"`` spelling arrives as the
+    ``LayerInfo``. (Two choices that list the same spelling cannot be told apart
+    by a JSON request; the first declared wins.)
     """
     from .pdk_pcell import PdkPCellError
 
-    if any(
-        value == choice and isinstance(value, bool) == isinstance(choice, bool)
-        for choice in choices
-    ):
-        return value
-    listed = ", ".join(repr(choice) for choice in choices)
+    for choice in choices:
+        if json_equal(value, jsonable(choice)):
+            return choice
+    listed = ", ".join(repr(jsonable(choice)) for choice in choices)
     raise PdkPCellError(
         f"PDK PCell '{ref}': params.{name} is a choice parameter: pass one of "
         f"{listed} (the choice value itself, not an array; "
         "see `klt gen --list-pdk-pcells`)"
     )
+
+
+def json_equal(left: Any, right: Any) -> bool:
+    """Whether two JSON values are the same value, at every depth.
+
+    Python's ``==`` equates ``True`` with ``1`` and ``1.0`` with ``1``; a
+    vendor that branches on a choice does not (``True`` is not the integer
+    choice ``1``), so the comparison keeps a ``bool`` apart from a number at
+    every nesting level -- ``[true]`` is not ``[1]``. Numbers compare by value
+    (``5.0`` is the choice ``5``; the caller maps a match back to the declared
+    value, so the vendor never sees the float). Only JSON values are compared,
+    so a non-JSON operand is simply unequal rather than an error.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(
+            json_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            json_equal(left[key], right[key]) for key in left
+        )
+    if left is None or right is None:
+        return left is right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    return isinstance(left, str) and isinstance(right, str) and left == right
 
 
 def coerce_layer_param(ref: str, name: str, value: Any) -> Any:

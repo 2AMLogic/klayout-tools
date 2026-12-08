@@ -17,4 +17,9 @@
   with no choices still takes a JSON array unchanged. `klt gen
   --list-pdk-pcells` reports each parameter's choice values in a new
   additive `params[].choices` array (`[]` when it declares none), and its
-  text listing shows them too.
+  text listing shows them too. A request is matched against each choice as
+  that listing spells it and the vendor receives its own declared value: a
+  non-JSON choice such as a `LayerInfo` is requested by its listed string
+  (`"9/1"`), numbers match by value and arrive in the declared type (`5.0`
+  selects the declared integer `5`), and a JSON boolean never selects a
+  number, at any depth (`[true]` is not `[1]`).
