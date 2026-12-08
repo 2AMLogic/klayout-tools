@@ -284,3 +284,37 @@ def test_no_source_leaves_the_netlist_and_the_block_alone():
     extract_net_renames.apply_lvs_net_names(netlist, "TOP", None, out)
     assert out == {}
     assert _names(netlist) == ["$1"]
+
+
+# --------------------------------------------------------------------------- #
+# The zero-rename warning (issue #9371)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_block_that_renamed_nothing_yields_one_warning_with_the_tallies():
+    """The pass itself raises nothing; the call site reads its block and
+    warns once when ``renamed_count`` is ``0``, passing the three ``unapplied``
+    tallies through -- zeros included -- so the caller can tell an empty
+    correspondence from rows that were all guessed or had no reference name."""
+    out = _apply(_netlist(["$1"]), _rows(("$1", None)))
+    assert out["renamed_count"] == 0
+    [warning] = extract_net_renames.lvs_net_names_warnings(out)
+    assert warning == (
+        "--net-names-from-lvs: no net was renamed -- the matched LVS report's "
+        "net_correspondence renames nothing in this extraction (unapplied rows: "
+        "no_reference 1, heuristic 0, other_circuit 0; every other row's "
+        "reference name already equals its layout name) -- net names are unchanged"
+    )
+
+
+def test_a_block_that_renamed_something_or_was_never_filled_yields_no_warning():
+    """A positive count warns nothing even with unapplied rows; an empty
+    block (the flag was not given) and ``None`` (no block was requested) are
+    silent too, so the unflagged output stays byte-identical."""
+    unapplied = {"no_reference": 1, "heuristic": 1, "other_circuit": 0}
+    for silent in (
+        {"renamed_count": 2, "renamed_sample": [], "unapplied": unapplied},
+        {},
+        None,
+    ):
+        assert extract_net_renames.lvs_net_names_warnings(silent) == []
