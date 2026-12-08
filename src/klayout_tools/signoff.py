@@ -71,6 +71,7 @@ from .signoff_artifact import (
     materialize_citation,
     report_artifact_unavailable,
     unavailable_is_unresolved,
+    unverifiable_input_refusal,
 )
 from .signoff_artifact import (
     resolve_input_artifact_value as _resolve_input_artifact_value,
@@ -4421,13 +4422,12 @@ def _anchored_input_refusal(
     detail: dict[str, Any] | None,
 ) -> str | None:
     """The refusing reason when an anchored citation's input did not re-hash
-    (stale or unverifiable) or an attested ``present`` file drifted (issue
-    #4197), else ``None``."""
-    input_verified = resolution.get("input_verified")
-    if input_verified is False:
+    (stale, or unverifiable -- ``detail`` then names the artifact and why, issue
+    #9471) or an attested ``present`` file drifted (issue #4197), else ``None``."""
+    if resolution.get("input_verified") is False:
         return _REASON_STALE_EVIDENCE
-    if input_verified is not True:
-        return _REASON_UNVERIFIABLE_PROVENANCE
+    if resolution.get("input_verified") is not True:
+        return unverifiable_input_refusal(resolution, repo_root, detail)
     return _attested_checks_refusal(resolution, repo_root, detail)
 
 
