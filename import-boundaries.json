@@ -1026,7 +1026,8 @@
         "klayout_tools.render",
         "klayout_tools.render_fit",
         "klayout_tools.render_palette",
-        "klayout_tools.render_preset"
+        "klayout_tools.render_preset",
+        "klayout_tools.render_tops"
       ]
     },
     "report": {
