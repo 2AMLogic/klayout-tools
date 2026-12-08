@@ -313,6 +313,7 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
+from .place_and_route_stage_root import preflight_output_dir
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_unconstrained import unconstrained_warnings
 from .place_and_route_warnings import (
@@ -1008,44 +1009,38 @@ def _run_single_corner(
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
+    with preflight_output_dir(output_dir):
+        bindings = bind_macro_lefs(
+            macros,
+            output_dir,
+            cell_key="cell_name",
+            repo_root=repo_root,
+            error_cls=PlaceAndRouteError,
+        )
 
-    bindings = bind_macro_lefs(
-        macros,
-        output_dir,
-        cell_key="cell_name",
-        repo_root=repo_root,
-        error_cls=PlaceAndRouteError,
-    )
+        # Size the floorplan using the same masters that OpenROAD will load.
+        _validate_pdn_core_fit(
+            floorplan=floorplan,
+            power=power,
+            tech_lef=tech_lef,
+            cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
+            netlist_path=netlist_path,
+            hdl_toplevel=hdl_toplevel,
+        )
 
-    # Size the floorplan using the same masters that OpenROAD will load.
-    _validate_pdn_core_fit(
-        floorplan=floorplan,
-        power=power,
-        tech_lef=tech_lef,
-        cell_lefs=[cell_lef, *(macro["lef"] for macro in macros)],
-        netlist_path=netlist_path,
-        hdl_toplevel=hdl_toplevel,
-    )
+        split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
+        stage_index = STAGE_ORDER.index(target_stage)
+        stages_to_run = STAGE_ORDER[: stage_index + 1]
 
-    split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
-    stage_index = STAGE_ORDER.index(target_stage)
-    stages_to_run = STAGE_ORDER[: stage_index + 1]
-
-    _validate_stage_prerequisites(
-        stage_index=stage_index,
-        target_stage=target_stage,
-        cell_library=cell_library,
-        io_spec=io_spec,
-        power=power,
-        library=library,
-        tech_lef=tech_lef,
-    )
+        _validate_stage_prerequisites(
+            stage_index=stage_index,
+            target_stage=target_stage,
+            cell_library=cell_library,
+            io_spec=io_spec,
+            power=power,
+            library=library,
+            tech_lef=tech_lef,
+        )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
