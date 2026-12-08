@@ -83,7 +83,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any
@@ -175,6 +175,7 @@ from . import sim_provenance as sim_provenance
 from . import sim_save_diagnostic as sim_save_diagnostic
 from . import sim_staging as sim_staging
 from . import sim_stepping_narration as sim_stepping_narration
+from . import sim_supply_targets as sim_supply_targets
 from . import sim_transient_noise as sim_tn
 from ._jsonnum import is_int, is_number
 from ._paths import (
@@ -197,7 +198,6 @@ from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_scan import (
     AlterNetlistScan,
-    _classify_declared_targets,
     _included_declarations,
     _included_elements,
     _netlist_declarations,
@@ -498,6 +498,10 @@ from .sim_request_overrides import _with_timeout_override as _with_timeout_overr
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
+from .sim_supply_targets import (
+    SUPPLY_V_NEAR_MISS_CODE,
+    _validate_supply_override_targets,
+)
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -622,6 +626,10 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "mc_no_spread",
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
+        # Report-level (top-level `diagnostics[]`): a `corners.supply_v` key
+        # that is a near-miss of a readable voltage source over an unresolved
+        # include closure (issue #9463); a warning, emitted in `--dry-run` too.
+        SUPPLY_V_NEAR_MISS_CODE,
     }
 )
 
@@ -1918,6 +1926,7 @@ class _ResolvedSimRequest:
     stimulus_signals: Any
     stimulus_by_corner: Any
     sweep_started: Any
+    supply_warnings: Any
     threads_per_worker: Any
     timeout_s: Any
     want_waveforms: Any
@@ -2452,7 +2461,9 @@ def _prepare_sim_request(
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
     # supply override targets a source with an explicit transient waveform.
-    _validate_supply_override_targets(netlist_path, corner_points)
+    # Issue #9463: a near-miss key over an unresolved include closure is
+    # accepted and reported at the report level instead.
+    supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
@@ -2618,6 +2629,7 @@ def _prepare_sim_request(
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
         sweep_started=sweep_started,
+        supply_warnings=supply_warnings,
         threads_per_worker=threads_per_worker,
         timeout_s=timeout_s,
         want_waveforms=want_waveforms,
@@ -2742,6 +2754,7 @@ def _run_sim_corners(
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
     sweep_started = resolved.sweep_started
+    supply_warnings = resolved.supply_warnings
     threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
@@ -3043,6 +3056,7 @@ def _run_sim_corners(
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
+            supply_warnings=supply_warnings,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3520,7 +3534,7 @@ def _run_sim_corners(
     }
     netlist_digests.pin_provenance_input(report["provenance"])
     # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
-    # #8340 gate-level caveat).
+    # #8340 gate-level caveat, #9463 supply_v near-miss).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(
@@ -3529,6 +3543,7 @@ def _run_sim_corners(
         bin_diagnostic,
         save_diagnostic,
         gate_level_caveat(request, netlist_path, engine, repo_root),
+        *supply_warnings,
     )
     if top_diags := [d for d in diag_candidates if d]:
         report["diagnostics"] = top_diags
@@ -3700,6 +3715,7 @@ def _build_dry_run_report(
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
+    supply_warnings: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3708,7 +3724,9 @@ def _build_dry_run_report(
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
     ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
     assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out.
+    name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
+    report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
+    here exactly as the real run emits them.
     """
     max_launch_attempts = None
     if backend == "batch":
@@ -3751,7 +3769,13 @@ def _build_dry_run_report(
     if published_runner is not None:
         report["published_runner"] = published_runner
     gate_diag = gate_level_caveat(request, netlist_path, engine, None)
-    diags = (feature_diagnostic, bin_range_diagnostic, save_diagnostic, gate_diag)
+    diags = (
+        feature_diagnostic,
+        bin_range_diagnostic,
+        save_diagnostic,
+        gate_diag,
+        *supply_warnings,
+    )
     if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags
     return report
@@ -4696,20 +4720,6 @@ def _param_only_targets(netlist_path: str, targets: list[str]) -> dict[str, list
     return AlterNetlistScan(netlist_path).param_only_targets(targets)
 
 
-def _param_target_hint(param: str, sources: list[str]) -> str:
-    if sources:
-        names = ", ".join(repr(s) for s in sources)
-        return (
-            f"To sweep the supply, key corners.supply_v by the source itself "
-            f"({names} reads {param!r}); to sweep the parameter, use a "
-            "parameter axis (corners.params, issue #3035) instead"
-        )
-    return (
-        "Key corners.supply_v by the name of a DC voltage source, or sweep the "
-        "parameter with a parameter axis (corners.params, issue #3035) instead"
-    )
-
-
 def _resolve_stimulus(
     request: dict[str, Any],
     analysis: dict[str, Any],
@@ -4767,76 +4777,6 @@ def _stimulus_existing_elements(netlist_path: str) -> set[str]:
     if decl.includes:
         elements |= _included_elements(netlist_path, decl.includes) or set()
     return elements
-
-
-def _validate_supply_override_targets(
-    netlist_path: str, corner_points: list[CornerPoint]
-) -> None:
-    """Reject a ``supply_v`` override that ngspice's ``alter`` cannot apply.
-
-    Two silent no-ops fail the request as a whole rather than simulating
-    the wrong voltage: a source with an explicit PWL/PULSE/SIN/... waveform
-    (#2706), and a name that is only a top-level ``.param`` with no element
-    of that name (#2867). Validates the actual expanded points (including
-    worker ``_explicit_points``). Inspection is lexical: the waveform rule
-    reads the top-level netlist file only, the ``.param`` rule additionally
-    follows ``.include``/``.lib`` references to look for an element of that
-    name, and an unresolved declaration is never assumed DC or absent."""
-    targets = sorted({key for point in corner_points for key in point.supply_v})
-    if not targets:
-        return
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except (OSError, UnicodeDecodeError):
-        return
-    waveforms = _top_level_waveform_sources(text)
-    scaled = {name for point in corner_points for name in point.supply_waveforms}
-    for name in sorted(scaled):
-        # Fail closed on anything the rewrite cannot reproduce exactly.
-        sim_supply_waveform.find_source(
-            text, name, option="corners.supply_waveforms", error_cls=SimError
-        )
-    for target in targets:
-        waveform = waveforms.get(target.strip().lower())
-        if waveform is not None and target not in scaled:
-            hint = (
-                "; to scale its levels per corner instead, list it in "
-                "corners.supply_waveforms (supported for "
-                + "/".join(k.upper() for k in sim_supply_waveform.SCALABLE_KINDS)
-                + " sources)"
-            )
-            raise SimError(
-                f"corners.supply_v override of source {target!r} is not "
-                f"supported: the netlist declares it with an explicit "
-                f"{waveform.upper()} waveform, and ngspice's `alter "
-                f"{target}=<value>` has no effect on it (the run would "
-                "silently simulate the netlist's own waveform). Declare the "
-                "source as a plain DC value, or remove it from "
-                "corners.supply_v" + hint
-            )
-    decl = _netlist_declarations(text)
-    included = _included_elements(netlist_path, decl.includes)
-    param_only, unknown = _classify_declared_targets(decl, included, targets)
-    for target, sources in param_only.items():
-        raise SimError(
-            f"corners.supply_v key {target!r} names a .param, not a source: "
-            f"the netlist declares `.param {target}=...` and no element "
-            f"{target!r}, and ngspice's `alter {target}=<value>` cannot change "
-            "a .param (expressions that read it -- a source value, a SIN() "
-            "amplitude -- were evaluated when the deck was parsed, so every "
-            "corner would silently simulate the nominal value). "
-            + _param_target_hint(target, sources)
-        )
-    for target in unknown:
-        raise SimError(
-            f"corners.supply_v key {target!r} names no element and no .param "
-            "in the netlist (including every .include/.lib it pulls in): "
-            f"ngspice's `alter {target}=<value>` would address nothing, so "
-            "every corner would silently simulate the nominal value. Check "
-            "the spelling against the voltage-source name declared in the "
-            "netlist"
-        )
 
 
 def _validate_param_targets(
