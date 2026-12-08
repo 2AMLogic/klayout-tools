@@ -18,7 +18,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
+from .render_exclude import load_view_layout
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
+from .render_output import clear_owned_files
 from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
 from .render_preset import resolve_preset
 from .render_tops import show_every_top
@@ -29,11 +31,6 @@ if TYPE_CHECKING:
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 768
-
-#: Filename pattern this module owns inside an output directory -- used to
-#: clear stale renders (e.g. from a layer set that shrank on re-render)
-#: without touching files this command didn't write.
-_OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
@@ -77,6 +74,8 @@ def render_report(
     overview_only: bool = False,
     preset: str | None = None,
     pdk: str | None = None,
+    exclude_cells: list[str] | None = None,
+    exclude_datatypes: list[int] | None = None,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -160,6 +159,10 @@ def render_report(
             excludes ``lyp``, and loads exactly like it through the packaged
             ``.lyp`` -- see :func:`~klayout_tools.render_preset.resolve_preset`.
         pdk: the deck of ``preset`` (:data:`~klayout_tools.render_preset.PRESET_DECKS`).
+        exclude_cells, exclude_datatypes: display-only decluttering (issue
+            #9381): cell-name globs and datatypes dropped from the in-memory
+            copy before it is shown; ``layers[]`` keeps the on-disk shape
+            counts. See :func:`~klayout_tools.render_exclude.load_view_layout`.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -208,7 +211,8 @@ def render_report(
     (but non-``None``) list, ``bbox`` does not satisfy
     ``right > left and top > bottom``, ``oversampling`` is not one of 1-4,
     ``margin_um`` is negative, or ``lyp`` is missing, not a readable regular
-    file, or not a layer-properties file KLayout can parse.
+    file, or not a layer-properties file KLayout can parse, or an exclusion
+    is malformed or removes every cell that would be rendered.
     """
     _validate_render_args(
         width, height, background, fit, layers, bbox, oversampling, margin_um
@@ -239,17 +243,22 @@ def render_report(
     try:
         view.set_config("background-color", background)
         view.set_config("text-visible", "true" if labels else "false")
-        view.load_layout(path, False)
-        # Before the palette: showing a layout resets the view's layer nodes.
+        load_view_layout(view, path, top, exclude_cells, exclude_datatypes, RenderError)
+        # After the exclusions, so the wrapper instantiates only the top cells
+        # that survive them; before the palette: showing a layout resets the
+        # view's layer nodes.
         show_every_top(view, top, RenderError)
         if lyp is not None:
             subject = f"layer properties file '{lyp}'"
             view.load_layer_props(lyp)
+    except RenderError:
+        view.destroy()
+        raise
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown input
         view.destroy()
         raise RenderError(f"could not read {subject}: {exc}") from exc
 
-    _clear_owned_files(resolved_output_dir)
+    clear_owned_files(resolved_output_dir)
 
     try:
         actual_extent = _prepare_view(view, top, width, height, bbox, fit, margin_um)
@@ -306,6 +315,8 @@ def render_report(
         "margin_um": margin_um,
         "preset": palette.name if palette is not None else None,
         "pdk": palette.pdk if palette is not None else None,
+        "exclude_cells": list(exclude_cells or []),
+        "exclude_datatypes": list(exclude_datatypes or []),
         "layers": rendered,
     }
 
@@ -443,23 +454,3 @@ def _render_per_layer(
             node.visible = False
         rendered.append({**entry, "path": path, "rendered": True})
     return rendered
-
-
-def _clear_owned_files(output_dir: str) -> None:
-    """Remove PNGs this command previously wrote to *output_dir*.
-
-    Only removes files matching this module's own ``<layer>_<datatype>.png``
-    naming pattern, so a re-render (e.g. after a layer was removed from the
-    design) doesn't leave a stale image behind, without touching any other
-    file a caller may have placed in the same directory.
-    """
-    try:
-        entries = os.listdir(output_dir)
-    except OSError:
-        return
-    for name in entries:
-        if _OWNED_FILENAME_RE.match(name):
-            try:
-                os.remove(os.path.join(output_dir, name))
-            except OSError:
-                pass
