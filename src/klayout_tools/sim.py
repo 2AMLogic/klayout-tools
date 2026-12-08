@@ -2795,7 +2795,7 @@ def _run_sim_corners(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
+    harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
         backend=backend,
@@ -3077,6 +3077,7 @@ def _run_sim_corners(
         bool(resume),
         bool(pre_completed),
         attach_job_id,
+        record=carried,
     )
     backend_kwargs: dict[str, Any] = {
         "netlist_path": dispatch_netlist_path,
@@ -3246,22 +3247,21 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
-    sharded_attach = attach_job_id is not None and attach_job_id.endswith(".json")
-    if (
-        backend == "batch"
-        and corners_skipped == 0
-        and corners_lost == 0
-        and not sharded_attach
-    ):
-        # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
-        sim_batch_complete.finish(
-            artifacts_dir,
-            shard_fingerprint,
-            corner_points,
-            corners,
-            engine_version,
-            sim_batch_complete.netlist_identity(netlist_digests),
-        )
+    # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
+    # its map. The record keeps the run's provenance too (#9356).
+    sim_batch_complete.finish(
+        artifacts_dir,
+        shard_fingerprint,
+        corner_points,
+        corners,
+        engine_version,
+        sim_batch_complete.netlist_identity(netlist_digests),
+        backend=backend,
+        attach_job_id=attach_job_id,
+        outstanding=corners_skipped + corners_lost,
+        remote=remote_environment,
+        history=history.carried() if history is not None else None,
+    )
 
     if checkpoint is not None:
         if corners_skipped == 0 and corners_lost == 0:

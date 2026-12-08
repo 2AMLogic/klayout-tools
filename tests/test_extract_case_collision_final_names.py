@@ -3,7 +3,8 @@ for a device-only deck, issue #9311 for ``--parasitics``): the writer's own
 suffixes and escapes, the ports ``--tie-declared-pins`` adds, and the
 ``--safe-spice-names`` rename -- not on the physical net names the report
 carries. A parasitic deck is screened after injection, on the finished deck;
-only its parasitic card names are still judged on the physical names."""
+only its parasitic card names are still judged on the physical names, after
+the card writer's own unsafe-character substitution (issue #9359)."""
 
 from __future__ import annotations
 
@@ -155,6 +156,42 @@ def test_parasitic_cards_named_after_those_two_labels_collide(tmp_path, scope):
         options["parasitics_nets"] = scope
     message = _refused(_gds(tmp_path, layout), tmp_path, "'A|B', 'a|b'", **options)
     assert "parasitic cards" in message and "one node" not in message
+
+
+@pytest.mark.parametrize("scope", [None, ("VPWR",)], ids=["full-rc", "rc-vpwr"])
+def test_card_names_collide_though_the_layout_names_never_do(tmp_path, scope):
+    """The card writer replaces every unsafe character with ``_``, so the
+    merged ``A,B`` and a literal ``a_b`` take the card names ``A_B`` and
+    ``a_b``: duplicate devices to ngspice, while ``A|B`` and ``a_b`` are
+    spelled apart as nodes and differ by more than case as layout names
+    (issue #9359). Refused on the names the cards take, naming both."""
+    layout = _relabel(_make_inverter(extra_a_label="B"), {"VGND": "a_b"})
+    options = {"parasitics": True}
+    if scope is not None:
+        options["parasitics_nets"] = scope
+    message = _refused(_gds(tmp_path, layout), tmp_path, "'A|B', 'a_b'", **options)
+    assert "card names 'A_B', 'a_b'" in message
+    assert "parasitic cards" in message and "one node" not in message
+
+
+@pytest.mark.parametrize(
+    ("extra_a_label", "mapping"),
+    [
+        ({}, {"A": "_", "VGND": "ß"}),
+        ({"extra_a_label": "B"}, {"VGND": "A_B"}),
+    ],
+    ids=["sharp-s", "merged"],
+)
+def test_names_becoming_one_card_name_are_not_a_collision(
+    tmp_path, extra_a_label, mapping
+):
+    """Two nets whose card names are the same string, not case twins: the
+    writer's ``_dup<n>`` suffix keeps those cards apart, so the deck writes
+    and no two ``R``/``C``/``L`` cards are one name to a case-folding
+    reader."""
+    layout = _relabel(_make_inverter(**extra_a_label), mapping)
+    out = _written(_gds(tmp_path, layout), tmp_path, parasitics=True)
+    _assert_spelled_apart(out, parasitics=True)
 
 
 @pytest.mark.parametrize("deck", _DECKS)

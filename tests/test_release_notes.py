@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -170,6 +171,82 @@ def test_soft_wrapped_availability_note_resolves() -> None:
     )
     notes = rn.build_notes("0.9.3", changelog, previous_version="0.9.2", fragments=[])
     assert "`klt 0.9.3`" in notes
+
+
+# --------------------------------------------------------------------------- #
+# issue #8322: the truncation note names where the cut content lives
+# --------------------------------------------------------------------------- #
+
+
+def _truncation_note_in(notes: str) -> str:
+    """The italicised ``_(truncated: …)_`` note in ``notes`` (``''`` if none)."""
+    match = re.search(r"_\(truncated: [^\n]*\)_", notes)
+    return match.group(0) if match else ""
+
+
+SHORT_CHANGELOG = "# Changelog\n\n## 0.9.3 (2026-11-25)\n\n- short section\n"
+
+
+def test_truncation_with_fragments_links_the_fragment_tree_at_the_tag() -> None:
+    tail = "- UNIQUE-FRAGMENT-TAIL-8322"
+    fragment = "\n".join(f"- fragment line {i}" for i in range(200)) + f"\n{tail}"
+    notes = rn.build_notes(
+        "0.9.3", SHORT_CHANGELOG, max_chars=2_000, fragments=[fragment]
+    )
+    assert len(notes) <= 2_000
+    assert "- short section" in notes
+    assert tail not in notes  # the appended fragments are what got cut
+    note = _truncation_note_in(notes)
+    assert "CHANGELOG.md" in note
+    assert "https://github.com/2AMLogic/klayout-tools/tree/v0.9.3/changelog.d" in note
+    assert rn.TRUNCATION_NOTE not in notes
+
+
+def test_truncation_note_repo_override_shapes_the_fragment_link() -> None:
+    notes = rn.build_notes(
+        "0.9.3",
+        SHORT_CHANGELOG,
+        repo="acme/tool",
+        max_chars=2_000,
+        fragments=["x" * 2_000],
+    )
+    note = _truncation_note_in(notes)
+    assert "https://github.com/acme/tool/tree/v0.9.3/changelog.d" in note
+    assert "2AMLogic" not in notes
+
+
+@pytest.mark.parametrize("fragments", [None, []])
+def test_truncation_without_fragments_keeps_the_plain_note(
+    fragments: list[str] | None,
+) -> None:
+    section = "\n".join(f"- entry {i}" for i in range(200))
+    changelog = f"# Changelog\n\n## 0.9.3 (2026-11-25)\n\n{section}\n"
+    notes = rn.build_notes("0.9.3", changelog, max_chars=2_000, fragments=fragments)
+    assert rn.TRUNCATION_NOTE in notes
+    assert "changelog.d" not in notes
+    assert len(notes) <= 2_000
+    # control: the same body under no cap is not truncated at all
+    assert (
+        _truncation_note_in(rn.build_notes("0.9.3", changelog, fragments=fragments))
+        == ""
+    )
+
+
+def test_truncation_boundary_with_fragments_is_exact() -> None:
+    fragment = "\n".join(f"- fragment {i}" for i in range(50))
+    whole = len(
+        rn.build_notes("0.9.3", SHORT_CHANGELOG, max_chars=10**9, fragments=[fragment])
+    )
+    fitting = rn.build_notes(
+        "0.9.3", SHORT_CHANGELOG, max_chars=whole, fragments=[fragment]
+    )
+    assert not _truncation_note_in(fitting)
+    notes = rn.build_notes(
+        "0.9.3", SHORT_CHANGELOG, max_chars=whole - 1, fragments=[fragment]
+    )
+    assert "changelog.d" in _truncation_note_in(notes)
+    # the longer note is what the budget is sized by: still within the cap
+    assert len(notes) <= whole - 1
 
 
 # --------------------------------------------------------------------------- #
