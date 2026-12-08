@@ -76,9 +76,20 @@ def _load_native() -> Any:
     )
 
 
+def _ring_um(points: Any, dbu: float) -> list[list[float]]:
+    """One polygon ring (KLayout points in database units) as ``[[x, y],
+    ...]`` in micrometres."""
+    return [[p.x * dbu, p.y * dbu] for p in points]
+
+
 def _stackup_boxes(
     layout: Any, top_cell: Any, spec: dict[str, Any], spec_path: str
-) -> tuple[list[str], dict[str, list[dict[str, float]]], dict[str, float | None]]:
+) -> tuple[
+    list[str],
+    dict[str, list[dict[str, float]]],
+    dict[str, list[dict[str, Any]]],
+    dict[str, float | None],
+]:
     """Read every stackup entry's GDS shapes into per-conductor boxes (um).
 
     Multiple stackup entries may name the same ``conductor`` -- their boxes
@@ -86,14 +97,18 @@ def _stackup_boxes(
     conductor, e.g. a coax outer shield's four wall segments, is expressed;
     see ``docs/cli/mom.md``'s "Spec file" section). Returns conductor names
     in first-seen order (stable, so the response's row/column order is
-    deterministic), the box lists keyed by name, and each conductor's
-    ``conductivity_S_per_m`` (``None`` if no stackup entry set it -- only
-    required when the spec's ``compute_inductance`` is set, checked by the
-    native solver).
+    deterministic), the box lists keyed by name, the exact polygon outlines
+    of each conductor's non-box shapes keyed by name (issue #9434: the bbox
+    above stays the capacitance geometry, while the PEEC/full-wave path
+    reads a polygon with 45-degree segments from this outline as drawn), and
+    each conductor's ``conductivity_S_per_m`` (``None`` if no stackup entry
+    set it -- only required when the spec's ``compute_inductance`` is set,
+    checked by the native solver).
     """
     dbu = layout.dbu
     order: list[str] = []
     boxes: dict[str, list[dict[str, float]]] = {}
+    polygons: dict[str, list[dict[str, Any]]] = {}
     conductivity: dict[str, float | None] = {}
 
     for entry in spec["stackup"]:
@@ -108,6 +123,7 @@ def _stackup_boxes(
         name = str(entry["conductor"])
         if name not in boxes:
             boxes[name] = []
+            polygons[name] = []
             order.append(name)
             conductivity[name] = None
 
@@ -134,7 +150,8 @@ def _stackup_boxes(
 
         it = top_cell.begin_shapes_rec(layer_index)
         while not it.at_end():
-            box = it.shape().bbox().transformed(it.trans())
+            shape = it.shape()
+            box = shape.bbox().transformed(it.trans())
             boxes[name].append(
                 {
                     "x0_um": box.left * dbu,
@@ -145,6 +162,23 @@ def _stackup_boxes(
                     "z1_um": float(entry["z1_um"]),
                 }
             )
+            if shape.is_polygon() or shape.is_path():
+                # The exact outline a polygon or path has (a path, as the
+                # polygon of its centreline with its end extensions), in the
+                # top cell's frame. A box needs none: its bbox is exact.
+                # Text and other shapes send none either, as before.
+                outline = shape.polygon.transformed(it.trans())
+                polygons[name].append(
+                    {
+                        "points_um": _ring_um(outline.each_point_hull(), dbu),
+                        "holes_um": [
+                            _ring_um(outline.each_point_hole(i), dbu)
+                            for i in range(outline.holes())
+                        ],
+                        "z0_um": float(entry["z0_um"]),
+                        "z1_um": float(entry["z1_um"]),
+                    }
+                )
             it.next()
 
     empty = [name for name in order if not boxes[name]]
@@ -153,7 +187,7 @@ def _stackup_boxes(
             f"spec '{spec_path}': conductor(s) {empty!r} matched no shapes -- "
             "check the stackup's layer/datatype numbers against the layout"
         )
-    return order, boxes, conductivity
+    return order, boxes, polygons, conductivity
 
 
 def solve_capacitance_matrix(
@@ -295,7 +329,7 @@ def run_mom(
             f"found in '{file}'); pass --top to select one"
         )
 
-    conductor_order, boxes, conductivity = _stackup_boxes(
+    conductor_order, boxes, polygons, conductivity = _stackup_boxes(
         layout, top_cells[0], spec, spec_path
     )
 
@@ -317,6 +351,9 @@ def run_mom(
                 "name": name,
                 "boxes": boxes[name],
                 "conductivity_s_per_m": conductivity[name],
+                # Only a conductor with a non-box shape carries exact
+                # outlines (issue #9434); a box-only request is unchanged.
+                **({"polygons": polygons[name]} if polygons[name] else {}),
             }
             for name in conductor_order
         ],

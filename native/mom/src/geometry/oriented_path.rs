@@ -45,26 +45,29 @@
 //!   ([`OrientedPath::reversed`]) that is recorded in
 //!   [`OrientedPath::orientation`], so it can never be confused with an input
 //!   permutation.
+//!
+//! **45-degree legs (issue #9434).** A [`PathSegment`] is no longer assumed
+//! axis-aligned: `direction` carries any in-plane unit vector, and a leg
+//! along a 45-degree diagonal has `axis == None` and `transverse_um == None`
+//! (its cross-section is a rotated rectangle, described by `extent_um`).
+//! Box-drawn conductors never produce one -- `classify_oriented_path` still
+//! builds only axis-aligned legs -- they come from a constant-width polygon
+//! outline, which `polygon_path.rs` decomposes into the same
+//! [`OrientedPath`] representation, so every consumer below (filament
+//! discretisation, series L/R, the retarded sweep) handles both alike.
+//! Contact geometry for axis-aligned boxes lives in `solid.rs`.
 
 // Some items (`reversed`, `vertices_um`, ...) are exercised only by this
 // module's tests. Without this, `cargo clippy -- -D warnings` would fail on
 // the not-otherwise-consumed API.
 #![allow(dead_code)]
 
+use super::solid::{contact, groups, union, Contact, Solid, CONTACT_TOL_UM};
 use super::{
-    classify_bar, face_segment_count, minmax, subdivide_1d, to_xyz_on_axis, Filament, AXIS_NAMES,
+    classify_bar, face_segment_count, subdivide_1d, to_xyz_on_axis, Filament, AXIS_NAMES,
     MAX_FILAMENTS,
 };
-use crate::contract::{BoxRequest, ConductorRequest};
-
-/// Coordinate tolerance (um) for every contact / flushness / equal-extent
-/// comparison in this module: 1 pm. `klt mom`'s GDS translation multiplies
-/// integer database units by `dbu` (typically 0.001 um) in floating point, so
-/// two boxes drawn edge-to-edge in the layout can differ by ~1e-14 um in the
-/// request; 1e-6 um absorbs that noise while staying three orders of magnitude
-/// below the smallest physically drawable feature (one 1 nm dbu step). Two
-/// faces closer than this are *touching*; farther apart, they are *separate*.
-pub const CONTACT_TOL_UM: f64 = 1e-6;
+use crate::contract::ConductorRequest;
 
 /// Which terminal a path starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +81,9 @@ pub enum PathOrientation {
     Reversed,
 }
 
-/// One straight series leg of an [`OrientedPath`].
+/// One straight series leg of an [`OrientedPath`]: axis-aligned (drawn as
+/// boxes) or along a 45-degree diagonal in the xy-plane (decomposed from a
+/// constant-width polygon outline, issue #9434).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathSegment {
     /// Owning conductor (its position in the request's `conductors`).
@@ -87,27 +92,38 @@ pub struct PathSegment {
     pub segment_index: usize,
     /// The request's box indices (within the owning conductor's `boxes`)
     /// that make up this leg, ascending. More than one when the leg was drawn
-    /// as collinear pieces.
+    /// as collinear pieces; for a polygon-decomposed leg, the one box that
+    /// carries its outline's bbox.
     pub box_indices: Vec<usize>,
-    /// Current-flow axis (0 = x, 1 = y, 2 = z).
-    pub axis: usize,
-    /// `+1.0` when the traversal runs toward increasing `axis` coordinate,
-    /// `-1.0` otherwise -- the per-leg sign a series sum `sum s_i s_j L_ij`
-    /// over box-low-to-high partial inductances needs.
-    pub axis_sign: f64,
+    /// Unit current-flow direction, `start_um -> end_um`. For an axis-aligned
+    /// leg its `axis` component is the per-leg sign (`+1.0` toward
+    /// increasing, `-1.0` toward decreasing coordinate) that a series sum
+    /// `sum s_i s_j L_ij` over box-low-to-high partial inductances needs.
+    pub direction: [f64; 3],
+    /// Current-flow axis (0 = x, 1 = y, 2 = z). `None` for a 45-degree leg,
+    /// which runs along no single axis.
+    pub axis: Option<usize>,
     /// Electrical centreline start (um), in traversal order: a terminal (the
     /// centre of a free end face) or a turn vertex (the corner centre).
     pub start_um: [f64; 3],
     /// Electrical centreline end (um), in traversal order.
     pub end_um: [f64; 3],
-    /// The two transverse intervals (um), in ascending axis-index order over
-    /// the two non-axis coordinates -- the same convention as
-    /// `Bar::transverse_um`.
-    pub transverse_um: [(f64, f64); 2],
+    /// The two transverse intervals (um) of an axis-aligned leg, in ascending
+    /// axis-index order over the two non-axis coordinates -- the same
+    /// convention as `Bar::transverse_um`. `None` for a 45-degree leg, whose
+    /// cross-section is a rotated rectangle.
+    pub transverse_um: Option<[(f64, f64); 2]>,
+    /// The leg's two transverse extents (um), the convention of
+    /// [`Filament::extent_um`]: for an axis-aligned leg the two non-axis
+    /// extents in ascending axis-index order; for a 45-degree leg its
+    /// in-plane width and its out-of-plane (z) thickness.
+    pub extent_um: [f64; 2],
     /// Physical solid (the union of `box_indices`), low corner (um). Can
     /// extend past `start_um`/`end_um` along `axis` by up to half the
     /// neighbour's width where this leg owns a corner, or stop short of it
-    /// where the neighbour does.
+    /// where the neighbour does. For a 45-degree leg, the bbox of its
+    /// rectangular solid (centreline +/- half the width, between its two
+    /// vertices).
     pub solid_lo_um: [f64; 3],
     /// Physical solid, high corner (um).
     pub solid_hi_um: [f64; 3],
@@ -116,21 +132,34 @@ pub struct PathSegment {
 impl PathSegment {
     /// Electrical centreline length (um).
     pub fn length_um(&self) -> f64 {
-        (self.end_um[self.axis] - self.start_um[self.axis]).abs()
+        match self.axis {
+            Some(axis) => (self.end_um[axis] - self.start_um[axis]).abs(),
+            None => {
+                let mut acc = 0.0;
+                for k in 0..3 {
+                    let d = self.end_um[k] - self.start_um[k];
+                    acc += d * d;
+                }
+                acc.sqrt()
+            }
+        }
     }
 
-    /// Rectangular cross-section extents (um), ascending axis-index order.
+    /// Rectangular cross-section extents (um) -- see [`Self::extent_um`].
     pub fn cross_section_um(&self) -> [f64; 2] {
-        [
-            self.transverse_um[0].1 - self.transverse_um[0].0,
-            self.transverse_um[1].1 - self.transverse_um[1].0,
-        ]
+        self.extent_um
     }
 
     /// Cross-sectional area (um^2).
     pub fn area_um2(&self) -> f64 {
-        let [w, h] = self.cross_section_um();
+        let [w, h] = self.extent_um;
         w * h
+    }
+
+    /// The in-plane unit normal of a 45-degree leg (`direction` rotated
+    /// +90 degrees about z), its cross-section width direction.
+    fn lateral(&self) -> [f64; 3] {
+        [-self.direction[1], self.direction[0], 0.0]
     }
 }
 
@@ -193,7 +222,7 @@ impl OrientedPath {
             .enumerate()
             .map(|(segment_index, s)| PathSegment {
                 segment_index,
-                axis_sign: -s.axis_sign,
+                direction: [-s.direction[0], -s.direction[1], -s.direction[2]],
                 start_um: s.end_um,
                 end_um: s.start_um,
                 ..s.clone()
@@ -231,7 +260,26 @@ pub enum ConductorTopology {
 /// [`ConductorTopology::ParallelBundle`] exactly as before; only otherwise is
 /// it classified as an oriented path, with that classifier's explicit
 /// rejection if it is not one.
+///
+/// A conductor carrying exact polygon outlines (issue #9434) is routed
+/// through [`super::polygon_path`] *first*, so that a shape whose bbox merely
+/// happens to be bar-shaped (a long trace with one 45-degree jog) is read as
+/// drawn rather than silently as that bbox.
 pub fn classify_conductor_topology(
+    conductor_index: usize,
+    conductor: &ConductorRequest,
+) -> Result<ConductorTopology, String> {
+    if !conductor.polygons.is_empty() {
+        return super::polygon_path::classify_polygon_conductor(conductor_index, conductor);
+    }
+    classify_box_conductor(conductor_index, conductor)
+}
+
+/// The box-only classification behind [`classify_conductor_topology`]: a
+/// parallel bundle where `classify_bars`' discipline holds, else an oriented
+/// path or its explicit rejection. `polygons`, if any, are not consulted --
+/// `polygon_path` calls this for outlines that are axis-aligned rectangles.
+pub(super) fn classify_box_conductor(
     conductor_index: usize,
     conductor: &ConductorRequest,
 ) -> Result<ConductorTopology, String> {
@@ -262,97 +310,6 @@ fn is_parallel_bundle(conductor: &ConductorRequest) -> bool {
     span.is_some()
 }
 
-/// An axis-aligned rectangular solid, normalised so `lo <= hi` per axis.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Solid {
-    lo: [f64; 3],
-    hi: [f64; 3],
-}
-
-impl Solid {
-    fn from_box(b: &BoxRequest) -> Solid {
-        let (x0, x1) = minmax(b.x0_um, b.x1_um);
-        let (y0, y1) = minmax(b.y0_um, b.y1_um);
-        let (z0, z1) = minmax(b.z0_um, b.z1_um);
-        Solid {
-            lo: [x0, y0, z0],
-            hi: [x1, y1, z1],
-        }
-    }
-
-    fn extent(&self, k: usize) -> f64 {
-        self.hi[k] - self.lo[k]
-    }
-
-    fn center(&self, k: usize) -> f64 {
-        0.5 * (self.lo[k] + self.hi[k])
-    }
-
-    fn volume(&self) -> f64 {
-        self.extent(0) * self.extent(1) * self.extent(2)
-    }
-
-    fn union_bbox(&self, other: &Solid) -> Solid {
-        let mut out = *self;
-        for k in 0..3 {
-            out.lo[k] = out.lo[k].min(other.lo[k]);
-            out.hi[k] = out.hi[k].max(other.hi[k]);
-        }
-        out
-    }
-
-    fn as_box(&self) -> BoxRequest {
-        BoxRequest {
-            x0_um: self.lo[0],
-            y0_um: self.lo[1],
-            x1_um: self.hi[0],
-            y1_um: self.hi[1],
-            z0_um: self.lo[2],
-            z1_um: self.hi[2],
-        }
-    }
-
-    fn same_interval(&self, other: &Solid, k: usize) -> bool {
-        (self.lo[k] - other.lo[k]).abs() <= CONTACT_TOL_UM
-            && (self.hi[k] - other.hi[k]).abs() <= CONTACT_TOL_UM
-    }
-}
-
-/// How two solids' closed regions meet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Contact {
-    /// A gap wider than [`CONTACT_TOL_UM`] on at least one axis.
-    Separate,
-    /// Positive-volume intersection (overlap beyond tolerance on all three
-    /// axes).
-    Overlap,
-    /// Touching on exactly one axis (`normal`) and overlapping on the other
-    /// two: a rectangle of positive area.
-    Face { normal: usize },
-    /// Touching on two or three axes: a shared edge or corner point only.
-    EdgeOrPoint,
-}
-
-fn contact(a: &Solid, b: &Solid) -> Contact {
-    let mut touching = 0;
-    let mut normal = 0;
-    for k in 0..3 {
-        let overlap = a.hi[k].min(b.hi[k]) - a.lo[k].max(b.lo[k]);
-        if overlap < -CONTACT_TOL_UM {
-            return Contact::Separate;
-        }
-        if overlap <= CONTACT_TOL_UM {
-            touching += 1;
-            normal = k;
-        }
-    }
-    match touching {
-        0 => Contact::Overlap,
-        1 => Contact::Face { normal },
-        _ => Contact::EdgeOrPoint,
-    }
-}
-
 /// A maximal group of collinear pieces whose union is one rectangular bar.
 struct Run {
     boxes: Vec<usize>,
@@ -368,36 +325,7 @@ struct Link {
     vertex: [f64; 3],
 }
 
-fn find(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    if ra != rb {
-        // Smaller root wins: keeps the grouping independent of union order.
-        let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        parent[hi] = lo;
-    }
-}
-
-/// Group `items` (indices `0..n`) by union-find root, each group ascending,
-/// groups ordered by their smallest member.
-fn groups(parent: &mut [usize]) -> Vec<Vec<usize>> {
-    let n = parent.len();
-    let mut by_root: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for i in 0..n {
-        let r = find(parent, i);
-        by_root[r].push(i);
-    }
-    by_root.into_iter().filter(|g| !g.is_empty()).collect()
-}
-
-fn lex_less(p: &[f64; 3], q: &[f64; 3]) -> bool {
+pub(super) fn lex_less(p: &[f64; 3], q: &[f64; 3]) -> bool {
     for k in 0..3 {
         if (p[k] - q[k]).abs() > CONTACT_TOL_UM {
             return p[k] < q[k];
@@ -646,17 +574,24 @@ pub fn classify_oriented_path(
             ));
         }
         let other: Vec<usize> = (0..3).filter(|&k| k != run.axis).collect();
+        let mut direction = [0.0; 3];
+        direction[run.axis] = delta.signum();
+        let transverse = [
+            (run.solid.lo[other[0]], run.solid.hi[other[0]]),
+            (run.solid.lo[other[1]], run.solid.hi[other[1]]),
+        ];
         segments.push(PathSegment {
             conductor_index,
             segment_index: segments.len(),
             box_indices: run.boxes.clone(),
-            axis: run.axis,
-            axis_sign: delta.signum(),
+            direction,
+            axis: Some(run.axis),
             start_um: entry_point,
             end_um: exit_point,
-            transverse_um: [
-                (run.solid.lo[other[0]], run.solid.hi[other[0]]),
-                (run.solid.lo[other[1]], run.solid.hi[other[1]]),
+            transverse_um: Some(transverse),
+            extent_um: [
+                transverse[0].1 - transverse[0].0,
+                transverse[1].1 - transverse[1].0,
             ],
             solid_lo_um: run.solid.lo,
             solid_hi_um: run.solid.hi,
@@ -777,7 +712,11 @@ pub struct PathFilament {
 
 /// Discretise an oriented path's legs into cross-section filament grids
 /// (target edge length `filament_size_um`), each filament spanning its leg's
-/// electrical centreline length, in traversal order.
+/// electrical centreline length, in traversal order. An axis-aligned leg
+/// keeps its absolute transverse intervals as the grid frame; a 45-degree
+/// leg's cross-section is a rotated rectangle centred on the leg's
+/// centreline, so its grid is laid out in width/thickness offsets from it
+/// (issue #9434). Both frames give the same filament count and areas.
 pub fn discretize_oriented_path(
     path: &OrientedPath,
     filament_size_um: f64,
@@ -804,30 +743,64 @@ pub fn discretize_oriented_path(
 
     let mut out = Vec::new();
     for s in &path.segments {
-        let (u0, u1) = s.transverse_um[0];
-        let (v0, v1) = s.transverse_um[1];
-        for (uc, ulen) in subdivide_1d(u0, u1, filament_size_um) {
-            for (vc, vlen) in subdivide_1d(v0, v1, filament_size_um) {
-                out.push(PathFilament {
-                    segment_index: s.segment_index,
-                    filament: Filament {
-                        conductor_index: s.conductor_index,
-                        start_um: to_xyz_on_axis(s.axis, s.start_um[s.axis], uc, vc),
-                        end_um: to_xyz_on_axis(s.axis, s.end_um[s.axis], uc, vc),
-                        area_um2: ulen * vlen,
-                        extent_um: [ulen, vlen],
-                    },
-                });
-            }
+        if let (Some(axis), Some([u, v])) = (s.axis, s.transverse_um) {
+            push_filament_grid(&mut out, s, u, v, filament_size_um, |uc, vc| {
+                (
+                    to_xyz_on_axis(axis, s.start_um[axis], uc, vc),
+                    to_xyz_on_axis(axis, s.end_um[axis], uc, vc),
+                )
+            });
+        } else {
+            let [w, t] = s.extent_um;
+            let n = s.lateral();
+            let place =
+                |p: [f64; 3], uc: f64, vc: f64| [p[0] + uc * n[0], p[1] + uc * n[1], p[2] + vc];
+            push_filament_grid(
+                &mut out,
+                s,
+                (-w / 2.0, w / 2.0),
+                (-t / 2.0, t / 2.0),
+                filament_size_um,
+                |uc, vc| (place(s.start_um, uc, vc), place(s.end_um, uc, vc)),
+            );
         }
     }
     Ok(out)
 }
 
+/// Append leg `s`'s cross-section filament grid: `u`/`v` are its two
+/// transverse intervals in the leg's own frame, `to_xyz` maps a grid point's
+/// `(u, v)` offsets to the filament's `(start, end)` centreline endpoints.
+fn push_filament_grid(
+    out: &mut Vec<PathFilament>,
+    s: &PathSegment,
+    u: (f64, f64),
+    v: (f64, f64),
+    filament_size_um: f64,
+    to_xyz: impl Fn(f64, f64) -> ([f64; 3], [f64; 3]),
+) {
+    for (uc, ulen) in subdivide_1d(u.0, u.1, filament_size_um) {
+        for (vc, vlen) in subdivide_1d(v.0, v.1, filament_size_um) {
+            let (start_um, end_um) = to_xyz(uc, vc);
+            out.push(PathFilament {
+                segment_index: s.segment_index,
+                filament: Filament {
+                    conductor_index: s.conductor_index,
+                    start_um,
+                    end_um,
+                    area_um2: ulen * vlen,
+                    extent_um: [ulen, vlen],
+                },
+            });
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(in crate::geometry) mod tests {
     use super::super::{classify_bars, classify_full_wave_bars, discretize_bars};
     use super::*;
+    use crate::contract::BoxRequest;
 
     const Z0: f64 = 0.0;
     const Z1: f64 = 2.0;
@@ -844,11 +817,7 @@ mod tests {
     }
 
     fn conductor(boxes: Vec<BoxRequest>) -> ConductorRequest {
-        ConductorRequest {
-            name: "winding".to_string(),
-            boxes,
-            conductivity_s_per_m: None,
-        }
+        ConductorRequest::from_boxes("winding", boxes, None)
     }
 
     fn classify(boxes: Vec<BoxRequest>) -> Result<OrientedPath, String> {
@@ -860,10 +829,10 @@ mod tests {
     }
 
     /// Order-independent fingerprint of a path's electrical topology: per
-    /// segment (axis, sign, start, end, cross-section, physical solid), all
+    /// segment (direction, start, end, cross-section, physical solid), all
     /// quantised -- deliberately excluding `box_indices`, which permuting the
     /// input legitimately renumbers.
-    type Fingerprint = Vec<(usize, i64, [i64; 3], [i64; 3], [i64; 2], [i64; 3], [i64; 3])>;
+    type Fingerprint = Vec<([i64; 3], [i64; 3], [i64; 3], [i64; 2], [i64; 3], [i64; 3])>;
 
     fn q(v: f64) -> i64 {
         (v * 1e6).round() as i64
@@ -879,8 +848,7 @@ mod tests {
             .map(|s| {
                 let cs = s.cross_section_um();
                 (
-                    s.axis,
-                    s.axis_sign as i64,
+                    q3(s.direction),
                     q3(s.start_um),
                     q3(s.end_um),
                     [q(cs[0]), q(cs[1])],
@@ -913,15 +881,16 @@ mod tests {
             if i + 1 < path.segments.len() {
                 assert_eq!(q3(s.end_um), q3(path.segments[i + 1].start_um));
             }
-            // A straight axis-aligned centreline.
+            // A straight axis-aligned centreline with a signed direction.
+            let axis = s.axis.expect("a box-drawn leg is axis-aligned");
             for k in 0..3 {
-                if k != s.axis {
+                if k != axis {
                     assert_eq!(q(s.start_um[k]), q(s.end_um[k]));
                 }
             }
             assert_eq!(
-                s.axis_sign,
-                (s.end_um[s.axis] - s.start_um[s.axis]).signum()
+                s.direction[axis],
+                (s.end_um[axis] - s.start_um[axis]).signum()
             );
         }
     }
@@ -977,8 +946,8 @@ mod tests {
         assert_eq!(path.orientation, PathOrientation::Canonical);
         assert_eq!(path.segments.len(), 2);
         let [s0, s1] = [&path.segments[0], &path.segments[1]];
-        assert_eq!((s0.axis, s0.axis_sign), (0, 1.0));
-        assert_eq!((s1.axis, s1.axis_sign), (1, 1.0));
+        assert_eq!((s0.axis, s0.direction), (Some(0), [1.0, 0.0, 0.0]));
+        assert_eq!((s1.axis, s1.direction), (Some(1), [0.0, 1.0, 0.0]));
         assert_eq!(q3(path.start_terminal_um()), q3([0.0, 0.0, 1.0]));
         assert_eq!(q3(s0.end_um), q3([60.0, 0.0, 1.0]));
         assert_eq!(q3(path.end_terminal_um()), q3([60.0, 41.0, 1.0]));
@@ -1004,7 +973,7 @@ mod tests {
         let electrical = |p: &OrientedPath| -> Vec<_> {
             p.segments
                 .iter()
-                .map(|s| (s.axis, s.axis_sign as i64, q3(s.start_um), q3(s.end_um)))
+                .map(|s| (s.axis, q3(s.direction), q3(s.start_um), q3(s.end_um)))
                 .collect()
         };
         assert_eq!(electrical(&path), electrical(&reference));
@@ -1036,12 +1005,19 @@ mod tests {
         let boxes = u_path();
         let path = classify(boxes.clone()).unwrap();
         assert_structure(&path);
-        let signed: Vec<(usize, f64)> = path
+        let signed: Vec<(Option<usize>, [f64; 3])> = path
             .segments
             .iter()
-            .map(|s| (s.axis, s.axis_sign))
+            .map(|s| (s.axis, s.direction))
             .collect();
-        assert_eq!(signed, vec![(1, -1.0), (0, 1.0), (1, 1.0)]);
+        assert_eq!(
+            signed,
+            vec![
+                (Some(1), [0.0, -1.0, 0.0]),
+                (Some(0), [1.0, 0.0, 0.0]),
+                (Some(1), [0.0, 1.0, 0.0]),
+            ]
+        );
         let vertices: Vec<[i64; 3]> = path.vertices_um().into_iter().map(q3).collect();
         assert_eq!(
             vertices,
@@ -1079,7 +1055,7 @@ mod tests {
             },
         ];
         let path = classify(boxes.clone()).unwrap();
-        assert_eq!(path.segments[1].axis, 2);
+        assert_eq!(path.segments[1].axis, Some(2));
         assert_eq!(q3(path.segments[0].end_um), q3([29.0, 0.0, 1.0]));
         assert_eq!(q3(path.end_terminal_um()), q3([29.0, 0.0, 20.0]));
         assert_volume_conserved(&path, &boxes);
@@ -1091,7 +1067,7 @@ mod tests {
     /// transcribed (TURNS=2, START_SIDE_UM=60, PITCH_GROWTH_UM=15). The native
     /// suite must not import that optional PyPEEC module, so the reference
     /// geometry is reproduced here instead.
-    fn spiral_vertices() -> Vec<(f64, f64)> {
+    pub(in crate::geometry) fn spiral_vertices() -> Vec<(f64, f64)> {
         let directions = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
         let (mut x, mut y, mut side) = (0.0, 0.0, 60.0);
         let mut out = vec![(x, y)];
@@ -1109,7 +1085,7 @@ mod tests {
 
     /// `_leg_boxes_and_signs`, transcribed: WIDTH_UM=2 tiled legs (each
     /// interior end pushed forward by half a width) plus each leg's sign.
-    fn spiral_boxes_and_signs() -> Vec<(BoxRequest, f64)> {
+    pub(in crate::geometry) fn spiral_boxes_and_signs() -> Vec<(BoxRequest, f64)> {
         let v = spiral_vertices();
         let last = v.len() - 2;
         let step = 1.0;
@@ -1161,7 +1137,12 @@ mod tests {
         assert_eq!(fwd, reference);
         for (i, s) in forward.segments.iter().enumerate() {
             assert_eq!(s.box_indices, vec![i], "leg {i} owns its own box");
-            assert_eq!(s.axis_sign, signs[i], "leg {i} sign");
+            let (dx, dy) = if s.axis == Some(0) {
+                (signs[i], 0.0)
+            } else {
+                (0.0, signs[i])
+            };
+            assert_eq!(s.direction, [dx, dy, 0.0], "leg {i} direction");
             assert_eq!(s.cross_section_um(), [2.0, 2.0]);
         }
         assert_permutation_invariant(&boxes);
@@ -1402,8 +1383,9 @@ mod tests {
             for f in mine {
                 assert_eq!(f.filament.conductor_index, 0);
                 assert!((f.filament.length_um() - s.length_um()).abs() < 1e-9);
-                let d = f.filament.end_um[s.axis] - f.filament.start_um[s.axis];
-                assert_eq!(d.signum(), s.axis_sign);
+                let axis = s.axis.expect("a box-drawn leg is axis-aligned");
+                let d = f.filament.end_um[axis] - f.filament.start_um[axis];
+                assert_eq!(d.signum(), s.direction[axis]);
             }
         }
         assert!(discretize_oriented_path(&path, 0.0).is_err());

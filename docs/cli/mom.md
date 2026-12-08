@@ -103,8 +103,10 @@ FEM/DG solver once that integration lands.
 
 `klt_mom_native.solve_mom_json(request_json: str) -> str` is documented in
 `native/mom/src/contract.rs`'s `MomRequest`/`MomResponse` structs. It is a
-narrower, Rust-internal contract (axis-aligned box lists in micrometers +
-a background permittivity, in; a capacitance matrix, out) — the Python layer
+narrower, Rust-internal contract (axis-aligned box lists in micrometers —
+plus, per conductor, the exact outlines of its non-box shapes
+([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)) — and a
+background permittivity, in; a capacitance matrix, out) — the Python layer
 above is what turns real GDS geometry into that request and wraps the
 response into `klt`'s shared envelope (`docs/json-contract.md`). Consumers of
 `klt mom` should use the CLI/`run_mom()` contract documented below, not call
@@ -246,12 +248,20 @@ The spec file is a JSON object:
     differ by layer).
 
 Every shape on a `stackup` entry's GDS layer, within the selected top cell,
-is read via its **axis-aligned bounding box** — not its exact outline. This
-is the MVP's headline geometric simplification: a non-rectangular or
-rotated shape is discretised as its bbox, not its true footprint. It is
+contributes its **axis-aligned bounding box** to the capacitance solve — not
+its exact outline. For that solve a non-rectangular or rotated shape is
+discretised as its bbox, not its true footprint: a known simplification,
 adequate for the rectangle-dominated MOM-cap and coax-approximation test
-geometries this issue targets; general-polygon discretisation is a
-follow-up (see "Scope and limitations").
+geometries (general-polygon capacitance discretisation is a follow-up — see
+"Scope and limitations").
+
+The PEEC inductance/resistance and full-wave paths read more: a shape that
+is not an axis-aligned box (a polygon, or a path read as the polygon of its
+outline) also carries its **exact outline**, and a single constant-width
+polygon with 45-degree legs is read as drawn — see "Series windings (static
+solve)" below ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)).
+A box is already exact as its bbox, so rectangle-drawn windings are
+unaffected.
 
 A `stackup` entry naming a layer absent from the given layout is not itself
 an error (a shared spec can list layers a particular fixture doesn't use);
@@ -606,6 +616,52 @@ partial self inductance; the output shape is unchanged.
   together with `frequencies_hz` is accepted since
   [#2730](https://github.com/2AMLogic/klayout-tools/issues/2730) — see
   "Series windings in the frequency sweep" below.
+
+### Windings with 45-degree segments (polygon outlines)
+
+A winding need not be Manhattan. A conductor drawn as **one** polygon whose
+legs alternate freely between the four axis directions and the two
+45-degree diagonals — an octagonal spiral, a trace with one 45-degree jog —
+is read from its exact outline and decomposed into axis-aligned and
+diagonal legs joined end to end
+([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)). Every
+consumer treats a diagonal leg like an axis-aligned one: the same
+cross-section filament grid (laid out across the rotated section), the same
+signed Neumann terms (two legs meeting at 45 degrees couple through the
+general skew-pair formula above; perpendicular legs still by exactly zero),
+the same series `L` and `R`, and the same retarded sweep.
+
+- **How it decomposes.** The outline of a constant-width trace is the
+  mitered offset of its centreline: its edge directions read `d_1..d_n,
+  cap, -d_n..-d_1, cap` around the contour. The solver pairs each leg's two
+  side edges and takes every corner's electrical vertex as the midpoint of
+  its outer and inner miter vertices — exact for a mitered corner of any
+  turn angle. That is the centreline convention above, carried to 45-degree
+  corners: `sum(length * width)` equals the outline's area, which the solver
+  also checks. A Manhattan outline (the square spiral's eight boxes merged
+  into one polygon) decomposes to exactly the centreline the box classifier
+  finds, with the same numbers.
+- **Oracles** (`tests/test_mom_polygon_winding.py`): the square spiral
+  rotated by 45 degrees as one polygon gives the self `L` and `R` of the
+  box-drawn spiral (measured: R +4.2e-5, L +4.7e-6 — a rotated 45-degree
+  trace cannot place its diagonal sides on an integer database-unit grid, so
+  its vertices move by up to half a database unit), and the octagonal
+  spiral's `R` is `rho * centreline_length / (w * t)` (measured +1.2e-5).
+- **Read as drawn, never as a bbox that happens to fit.** A conductor that
+  carries an outline takes this route *before* the box checks, so a long
+  trace with one 45-degree jog is not mistaken for the bar its bbox
+  resembles.
+- **Refused, with the condition named:** a hole, or a closed ring (GDS has
+  no holes; a ring comes back as one boundary with a zero-width cut, which
+  the solver detects as the outline touching itself); an edge at any other
+  angle than a multiple of 45 degrees (curved or arbitrary-angle polygons);
+  a zero-width spike; varying width; a turn other than 45 or 90 degrees; an
+  angled (non-perpendicular) end cap; an outline that is not two facing
+  sides (a pad, a T); a leg too short to be a bar; and shapes outside the
+  one-polygon-per-conductor form — a conductor mixing boxes with polygons,
+  or drawn as several polygons, is refused rather than solved from its boxes
+  alone: merge the shapes first, or draw the winding as boxes. Capacitance
+  is unchanged in every case: it still discretises the bbox.
 
 ### Reading the inductance matrix
 
@@ -1161,11 +1217,16 @@ oracles), for the exact geometry and measured accuracy.
 
 ## Scope and limitations
 
-- **Rectangular geometry only (MVP).** Every conductor is discretised from
-  the axis-aligned bounding box of each matched GDS shape, not its exact
-  polygon outline. Non-rectangular or rotated shapes are approximated by
-  their bbox — a known, documented simplification, not a bug. General
-  polygon discretisation is a natural follow-up once needed.
+- **Rectangular geometry only, for capacitance (MVP).** The capacitance
+  solve discretises every conductor from the axis-aligned bounding box of
+  each matched GDS shape, not its exact polygon outline: a non-rectangular
+  or rotated shape is approximated by its bbox — a known, documented
+  simplification, not a bug. The PEEC/full-wave path reads more
+  ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)): a single
+  constant-width polygon with 45-degree legs from its exact outline, and
+  anything else is refused for that path, never approximated. General
+  polygon discretisation for capacitance is a natural follow-up once
+  needed.
 - **Single homogeneous dielectric.** `background_permittivity` is one value
   for the whole solve; there is no per-layer dielectric stack (e.g. a real
   oxide/nitride stack with different permittivities per layer). Multi-layer
@@ -1205,6 +1266,11 @@ oracles), for the exact geometry and measured accuracy.
   ("Series windings (static solve)", "Series windings in the frequency
   sweep" above) is accepted; branched, disconnected/overlapping, closed-loop
   and ambiguous-corner shapes and curved polygons are rejected. A winding
+  with 45-degree legs is accepted when drawn as one polygon ("Windings with
+  45-degree segments" above,
+  [#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)); for it,
+  non-45-degree angles, varying width, angled end caps, and a conductor that
+  mixes boxes with polygons are rejected. A winding
   combined with `ports` is rejected and reports no `Z0`/`gamma`/S-parameters.
   The sweep gives series `Z` only (no shunt C or self-resonance), needs cell
   size about the trace width, carries the documented 5.5% thin-wire vs PEEC
