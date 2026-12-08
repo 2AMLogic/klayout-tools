@@ -359,9 +359,10 @@ The optional `cell` names the netlist module (or DEF component master).
 For example, `{"lef": "X.lef", "cell": "Y"}` binds the vendor's `MACRO X`
 to `Y`. STA reads a derived LEF from the run directory with the opening
 and closing master names changed to `Y`. The vendor file, `FOREIGN`, and
-pin names are preserved. Omitting `cell` or specifying `"cell": "X"`
-reads the source LEF directly. A supplied Liberty must declare the cell
-under its netlist name.
+pin names are preserved. Omitting `cell`, giving an explicit
+`"cell": null` — the same as omitting it, in all three verbs that take
+`macros` — or specifying `"cell": "X"` reads the source LEF directly. A
+supplied Liberty must declare the cell under its netlist name.
 
 `macros[].lef` in the report identifies the source. For each derived LEF,
 `provenance.derived_macro_lefs[]` records `lef_master`, `cell`, the `filename`
