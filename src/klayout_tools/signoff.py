@@ -4725,7 +4725,7 @@ def _generic_binding_present(envelope: Mapping[str, Any]) -> bool:
 def _fold_generic_input_set(
     envelope: Mapping[str, Any],
     spec: Mapping[str, Any],
-    file_label: str | None,
+    evidence_file: str | None,
     recorded_hash: Any,
     input_verified: bool | None,
     repo_root: str | Path | None = None,
@@ -4746,7 +4746,7 @@ def _fold_generic_input_set(
         return None, input_verified
     if parsed is None:
         return None, None
-    members = verify_generic_input_set(parsed, spec, file_label, repo_root)
+    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
     combined = member_set_digest(parsed)
     statuses = {member["status"] for member in members}
     if "stale" in statuses or recorded_hash != combined:
@@ -4849,7 +4849,7 @@ def _generic_artifact_binding(
 def _fold_pex_schematic_inputs(
     envelope: dict[str, Any],
     spec: dict[str, Any],
-    file_label: str | None,
+    evidence_file: str | None,
     input_verified: bool | None,
     repo_root: str | Path | None = None,
 ) -> tuple[list[dict[str, Any]] | None, bool | None]:
@@ -4859,22 +4859,22 @@ def _fold_pex_schematic_inputs(
     Returns ``(pex_inputs, input_verified)``; ``pex_inputs`` is ``None`` when
     there is nothing to report and ``input_verified`` is then unchanged.
     """
-    checked_inputs = _verify_pex_schematic_inputs(envelope, spec, file_label, repo_root)
-    if not checked_inputs:
+    checked = _verify_pex_schematic_inputs(envelope, spec, evidence_file, repo_root)
+    if not checked:
         return None, input_verified
-    statuses = {item["status"] for item in checked_inputs}
+    statuses = {item["status"] for item in checked}
     if input_verified is False or "stale" in statuses:
-        return checked_inputs, False
+        return checked, False
     if input_verified is True and statuses == {"verified"}:
-        return checked_inputs, True
-    return checked_inputs, None
+        return checked, True
+    return checked, None
 
 
 def _fold_kind_inputs(
     check_kind: str,
     envelope: dict[str, Any],
     spec: dict[str, Any],
-    file_label: str | None,
+    evidence_file: str | None,
     actual_hash: Any,
     input_verified: bool | None,
     repo_root: str | Path | None = None,
@@ -4893,11 +4893,11 @@ def _fold_kind_inputs(
     input_members: list[dict[str, Any]] | None = None
     if check_kind == "pex":
         pex_inputs, input_verified = _fold_pex_schematic_inputs(
-            envelope, spec, file_label, input_verified, repo_root
+            envelope, spec, evidence_file, input_verified, repo_root
         )
     elif check_kind == "generic":
         input_members, input_verified = _fold_generic_input_set(
-            envelope, spec, file_label, actual_hash, input_verified, repo_root
+            envelope, spec, evidence_file, actual_hash, input_verified, repo_root
         )
     return pex_inputs, input_members, input_verified
 
