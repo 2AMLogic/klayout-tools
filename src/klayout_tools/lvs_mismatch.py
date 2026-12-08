@@ -5,11 +5,12 @@ mismatch-classification-and-tolerance subsystem -- net/device mismatch
 construction (:func:`_build_net_correspondence`, :func:`_make_compare_logger`,
 :func:`_mismatch`, :func:`_build_mismatches`), same-nets assertion
 reconciliation in :mod:`klayout_tools.lvs_same_nets_rejections`, parameter
-mismatch + tolerance handling (:func:`_classify_param_mismatch`,
-:func:`_parse_parameter_tolerance`, :func:`_collect_tolerance_snaps`,
-:func:`_apply_tolerance_snaps`), and net-mismatch pooling/classification
-(:class:`UnionFind`, :func:`_net_mismatch_pools`,
-:func:`_classify_net_mismatches`). This mirrors the shape of the earlier
+mismatch handling in :mod:`klayout_tools.lvs_mismatch_params` (issue #9385),
+tolerance handling (:func:`_parse_parameter_tolerance`,
+:func:`_collect_tolerance_snaps`, :func:`_apply_tolerance_snaps`), and
+net-mismatch pooling/classification (:class:`UnionFind`,
+:func:`_net_mismatch_pools`, :func:`_classify_net_mismatches`). This mirrors
+the shape of the earlier
 ``gen_compose.py``/``gen_compose_routing.py`` (#1717), ``_paths.py`` (#1715),
 and ``gen.py``/``gen_pcells`` (#1713) splits: a cohesive, low-coupling
 subsystem relocated verbatim out of a file that had grown past the point one
@@ -39,13 +40,11 @@ from ._unionfind import UnionFind
 from .lvs_base import (
     _COLLATERAL_NET_DESCRIPTION,
     _PARAM_ABS_EPSILON,
-    _PARAM_DISPLAY_NAMES,
     _PARAM_REL_EPSILON,
     CATEGORY_DEVICE_CLASS,
     CATEGORY_DEVICE_CLASS_ARITY,
     CATEGORY_DEVICE_CLASS_FAMILY_UNSATISFIABLE,
     CATEGORY_DEVICE_FLAVOUR_MISMATCH,
-    CATEGORY_DEVICE_PROPERTY,
     CATEGORY_DEVICE_UNMATCHED,
     CATEGORY_NET_MERGED,
     CATEGORY_NET_SPLIT,
@@ -831,6 +830,7 @@ def _build_mismatches(
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
     from .lvs_combine_evidence import combine_evidence
+    from .lvs_mismatch_params import _classify_param_mismatch
     from .lvs_same_nets_rejections import (
         _same_nets_assertion_pairs,
         _same_nets_hint_outcomes,
@@ -843,7 +843,8 @@ def _build_mismatches(
     # otherwise-identical devices whose only difference is a parameter,
     # reporting `device_mismatch` on each side (plus collateral net
     # mismatches) instead of the `match_devices_with_different_parameters`
-    # event that yields `device.property`. Recover that here.
+    # event that yields `device.property`. Recover that here, on an exact
+    # difference so that a farad-scale capacitance counts too (issue #9385).
     degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
 
     # Issue #499/#1484: how the comparer answered each declared
@@ -950,14 +951,27 @@ def _build_mismatches(
             )
         )
 
-    def _property_entries(a: Any, b: Any) -> list[dict[str, Any]]:
+    def _property_entries(
+        a: Any, b: Any, degraded_pair: bool = False
+    ) -> list[dict[str, Any]]:
         return _classify_param_mismatch(
-            a, b, excluded_parameters, combine_evidence(combine_lineage, a, b)
+            a,
+            b,
+            excluded_parameters,
+            combine_evidence(combine_lineage, a, b),
+            degraded_pair=degraded_pair,
         )
 
+    # The degraded pair's difference was proved on a bare `!=`, which the
+    # micron-scale epsilon cannot reproduce for a farad-scale capacitance
+    # (issue #9385).
     if degraded is not None:
         mismatches.extend(
-            _property_entries(degraded.layout_device, degraded.reference_device)
+            _property_entries(
+                degraded.layout_device,
+                degraded.reference_device,
+                degraded_pair=True,
+            )
         )
 
     for a, b in logger.param_mismatches:
@@ -1295,7 +1309,6 @@ def _degraded_param_pair(
     logger: Any,
     excluded_parameters: ExcludedParameters | None = None,
     equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
-    exact_differences: bool = False,
 ) -> _DegradedParamPair | None:
     """Detect the minimal-circuit degradation issue #282 describes and return
     the device pair behind it, or ``None``.
@@ -1324,11 +1337,10 @@ def _degraded_param_pair(
       paired, or a net left unpaired on *both* sides with the same top-level
       pin count and either the same name or no other device/subcircuit
       touching it (the collateral the device pair itself caused);
-    * at least one parameter actually differs by more than this module's
-      floating-point epsilon -- counting only parameters that are a
-      comparison at all, so a difference on a parameter this run excluded
-      from the compare (``excluded_parameters``, issue #2461) can no longer
-      recover a pair on its own.
+    * at least one parameter actually differs, on a bare ``!=`` -- counting
+      only parameters that are a comparison at all, so a difference on a
+      parameter this run excluded from the compare (``excluded_parameters``,
+      issue #2461) can no longer recover a pair on its own.
 
     Every *name* comparison above is case-insensitive (issue #2317): SPICE
     names are case-insensitive and ``NetlistSpiceReader`` normalises them to
@@ -1346,11 +1358,13 @@ def _degraded_param_pair(
     loosens nothing structural: device identity here is proven by the
     terminal-by-terminal *net* correspondence, not by any name.
 
-    ``exact_differences`` swaps that last epsilon test for a bare ``!=``. The
-    tolerance snap pass sets it (issue #2946): ``_PARAM_ABS_EPSILON`` is an
-    absolute floor sized for micron-scale parameters, so it swallows any
-    farad-scale capacitance difference (``100.011P`` vs ``100P`` is ``1.1e-14``)
-    and the pair was never recovered, however wide the declared tolerance.
+    The difference test is a bare ``!=``, not this module's epsilon
+    (issues #2946, #9385): ``_PARAM_ABS_EPSILON`` is an absolute floor sized
+    for micron-scale parameters, so it swallows any farad-scale capacitance
+    difference (``100.011P`` vs ``100P`` is ``1.1e-14``) and the pair was
+    never recovered -- however wide a declared tolerance, or however wrong
+    the value on the classification path, which reported a wrong capacitor
+    as a bare unmatched cascade.
     :func:`~klayout_tools.lvs_mismatch_tolerance._tolerated_device_pair` already uses
     ``!=`` for the same reason, and the comparer itself had already refused the pair.
 
@@ -1432,9 +1446,7 @@ def _degraded_param_pair(
             class_name=class_a.name,
             excluded_parameters=excluded_parameters,
         )
-        and _param_values_differ(
-            a.parameter(param.id()), b.parameter(param.id()), exact_differences
-        )
+        and a.parameter(param.id()) != b.parameter(param.id())
         for param in params_a
     ):
         return None
@@ -1473,84 +1485,6 @@ def _fold_derived_param_entries(entries: list[dict[str, Any]]) -> list[dict[str,
         return entries
     primary["details"] = {**(primary.get("details") or {}), "derived": derived}
     return [e for e in entries if e["property"]["name"] not in _DERIVED_FROM_W]
-
-
-def _classify_param_mismatch(
-    a: Any,
-    b: Any,
-    excluded_parameters: ExcludedParameters | None = None,
-    details: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Turn one ``match_devices_with_different_parameters`` event into one
-    ``device.property`` mismatch entry per parameter that actually differs
-    (see this module's docstring: the comparer flags the *device pair*, not
-    which specific parameter -- this module identifies that itself).
-
-    A parameter this run explicitly excluded from the compare
-    (``excluded_parameters``, issue #2461) is skipped: it is already
-    disclosed as ``device.placeholder_value``/``device.parameter_excluded``,
-    and the engine never compared it, so an error-severity finding on it
-    would contradict the same report's own disclosure. ``details`` is
-    attached to every entry (the fold-lineage evidence, issue #9208)."""
-    from .lvs import _name_or_none
-
-    class_name = a.device_class().name
-    device = {
-        "layout": _name_or_none(a),
-        "reference": _name_or_none(b),
-        "class": class_name,
-    }
-    entries: list[dict[str, Any]] = []
-    for param in a.device_class().parameter_definitions():
-        a_value = a.parameter(param.id())
-        b_value = b.parameter(param.id())
-        if not _param_pair_is_comparable(
-            param.name,
-            a_value,
-            b_value,
-            class_name=class_name,
-            excluded_parameters=excluded_parameters,
-        ):
-            continue
-        if _values_differ(a_value, b_value):
-            display_name = _PARAM_DISPLAY_NAMES.get(param.name, param.name.lower())
-            entries.append(
-                _mismatch(
-                    CATEGORY_DEVICE_PROPERTY,
-                    "error",
-                    f"matched device parameter '{display_name}' differs",
-                    "both",
-                    device=device,
-                    property_={
-                        "name": display_name,
-                        "layout": a_value,
-                        "reference": b_value,
-                    },
-                    details=details,
-                )
-            )
-    entries = _fold_derived_param_entries(entries)
-    if not entries:
-        # The comparer's own (stricter) tolerance flagged a difference this
-        # module's epsilon didn't reproduce -- report the device pair generically
-        # (the `run_lvs` empty-mismatches guard's safety-net principle).
-        entries.append(
-            _mismatch(
-                CATEGORY_DEVICE_PROPERTY,
-                "error",
-                "matched device parameters differ",
-                "both",
-                device=device,
-                details=details,
-            )
-        )
-    return entries
-
-
-def _param_values_differ(a_value: float, b_value: float, exact: bool) -> bool:
-    """:func:`_values_differ`, or a bare ``!=`` when ``exact`` -- see
-    :func:`_degraded_param_pair`'s ``exact_differences``."""
-    return a_value != b_value if exact else _values_differ(a_value, b_value)
 
 
 def _values_differ(a_value: float, b_value: float) -> bool:
