@@ -719,6 +719,7 @@
         "klayout_tools.lvs_mismatch_tolerance",
         "klayout_tools.lvs_mos_options",
         "klayout_tools.lvs_net_identity",
+        "klayout_tools.lvs_net_merge_split",
         "klayout_tools.lvs_netgen",
         "klayout_tools.lvs_netgen_branch",
         "klayout_tools.lvs_netgen_includes",

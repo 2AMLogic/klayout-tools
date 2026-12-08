@@ -219,6 +219,7 @@ from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     RULE_POWER_UNEXPECTED_PIN_NET,
     STATUS_INCONCLUSIVE,
     LvsError,
+    _force_mismatch_on,
     find_device_class,
 )
 from .lvs_body import (
@@ -284,7 +285,6 @@ from .lvs_include_closure import (
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
-    _annotate_case_collision_merges,
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
     _build_net_correspondence,  # noqa: F401
@@ -309,6 +309,7 @@ from .lvs_net_identity import (
     _subcircuit_parent_name,  # noqa: F401
     _subcircuit_ref_name,  # noqa: F401
 )
+from .lvs_net_merge_split import _annotate_case_collision_merges
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
@@ -1305,6 +1306,8 @@ def run_lvs(
         )
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
+    from .lvs_run_options import _validate_portable_paths
+
     portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
     # Issue #5610: the request key is validated even when the CLI flag won,
     # so a malformed value stays visible; the flag (a `store_true`, so it can
@@ -1574,19 +1577,6 @@ def run_lvs(
         request_dir=request_dir,
         opts=opts,
     )
-
-
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value
 
 
 def _run_runset_response(
@@ -4192,13 +4182,6 @@ def _unresolved_reference_subckt_calls(
                 )
             )
     return findings
-
-
-def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
-    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
-    unchanged (issue #2952's verdict override, factored out so the caller
-    adds no branch)."""
-    return "mismatch" if findings else status
 
 
 # --------------------------------------------------------------------------- #
