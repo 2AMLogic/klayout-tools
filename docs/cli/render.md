@@ -3,10 +3,11 @@
 Render one PNG image per non-empty layer of a GDSII or OASIS layout stream,
 built on the same layer enumeration as [`klt layers`](layers.md), plus an
 all-layers composite `overview.png`. `--lyp` styles the images from a KLayout
-layer-properties file and `--overview-only` writes just the composite.
+layer-properties file, `--overview-only` writes just the composite, and
+`--exclude-cells` / `--exclude-datatypes` drop dummy fill from the images.
 
 ```
-klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--oversampling {1,2,3,4}] [--margin-um UM] [--lyp <file>] [--overview-only] [--format text|json]
+klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--oversampling {1,2,3,4}] [--margin-um UM] [--lyp <file>] [--overview-only] [--exclude-cells GLOB]... [--exclude-datatypes INT[,INT...]]... [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -80,12 +81,32 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   still lists every layer with its shape count, each `"rendered": false,
   "path": null`, and `rendered_count` is `0`. Stale `<layer>_<datatype>.png`
   files from an earlier render into the same directory are removed, as usual.
+- `--exclude-cells` — cell-name glob (repeatable; `fnmatch` semantics,
+  case-sensitive) whose cells are left out of the images, for post-fill
+  streams whose dummy-fill cells (`*_fill_cell`, `METAL*_FILL`, `COMP_FILL`)
+  paint the core as an opaque wash that hides macros and routing (issue
+  #9381). Every matching cell is dropped from the in-memory copy before
+  rendering, together with every instance of it and every cell that was
+  reachable only through it; a cell another kept cell still instances
+  survives. Omit to render every cell (the default, unchanged). A glob
+  matching no cell removes nothing. See "Excluding fill" below for what the
+  report says and for the refusals. Not validated by argparse: a blank
+  glob, or one that matches the `--top` cell or every top cell, exits `1`
+  with a clean error.
+- `--exclude-datatypes` — datatype whose shapes, on any layer and in every
+  cell, are cleared from the in-memory copy before rendering (issue #9381);
+  repeatable, and each value may itself be a comma-separated list (e.g.
+  `4`, `4,5`). Omit to render every datatype (the default, unchanged). A
+  datatype absent from the stream clears nothing. Not validated by argparse:
+  a non-integer or negative value exits `1` with a clean error.
 - `--format` — `text` (default, a human-readable table) or `json`.
 
 `--layers` and `--bbox` may be used independently or together, and compose
 with `--top` (each narrows what gets drawn/considered, in any combination).
 `--lyp` and `--overview-only` compose with all of them: `--overview-only`
 changes only what is written, and `--lyp` changes only how it is drawn.
+`--exclude-cells` and `--exclude-datatypes` compose with all of them too:
+they change what the layout holds before anything else looks at it.
 
 The command runs fully headless via KLayout's `klayout.lay.LayoutView`, which
 renders offscreen without a GUI, Qt display, or X server (no `xvfb` needed)
@@ -152,6 +173,38 @@ should show.
   exits `1` with a path-specific error through the usual envelope and
   leaves whatever the directory already held in place.
 
+## Excluding fill (`--exclude-cells`, `--exclude-datatypes`)
+
+Both flags are display only, like `--no-labels`: the stream is read once
+into memory, the matching cells and datatypes are removed from that copy,
+and the images are rendered from it. **The input file is never written** —
+its bytes are the same after the run — and nothing is written anywhere
+else, no temporary stream included.
+
+- **`layers[]` keeps describing the stream on disk.** Every layer keeps its
+  name and its `shapes` count, including a layer whose shapes were all
+  excluded, and it still gets its per-layer PNG — blank — with
+  `"rendered": true`. To skip those PNGs as well, select the layers you do
+  want with `--layers`.
+- **`--exclude-cells` removes whole cells.** Every cell whose name matches
+  any glob goes, with every instance of it and every cell that was
+  reachable only through it; a child cell another kept cell still instances
+  survives. `fnmatch` semantics apply: `*` matches any run of characters,
+  `?` one character, `[ab]` one of them, case-sensitively, against the cell
+  name alone. A glob that matches no cell removes nothing and is echoed
+  as given.
+- **`--exclude-datatypes` clears shapes.** Every shape on a matching
+  datatype, on any layer and in every cell, is cleared. The layers stay
+  declared, so the per-layer PNG of a fully cleared layer is written blank.
+- **Both refuse to render nothing.** A glob matching the `--top` cell, or
+  every top cell of the stream when `--top` is omitted, exits `1` with a
+  clean error before any earlier image in the output directory is touched.
+  Excluding one of several top cells while `--top` names another is fine.
+- **They compose with everything else.** `--layers` still selects among the
+  layers that remain, `--lyp` still styles them (a palette cannot bring an
+  excluded cell or datatype back), and `--bbox`, `--fit` and `--margin-um`
+  frame whatever is left.
+
 ## Physical extent (`--bbox`, `--margin-um`)
 
 Coordinates are in micrometres, matching every other `klt` flag that takes a
@@ -176,7 +229,9 @@ removing, or retyping) a field is a breaking change**. New fields may be added
 without breaking the contract, so consumers should ignore unknown fields.
 `--lyp` and `--overview-only` (issue #9380) add none: the first changes only
 what is drawn, and the second is read from `rendered_count: 0` with every
-`rendered: false`. See
+`rendered: false`. `--exclude-cells` and `--exclude-datatypes` (issue
+#9381) add two, `exclude_cells` and `exclude_datatypes`, each `[]` when the
+flag was not given. See
 [`docs/json-contract.md`](../json-contract.md) for the envelope shared across
 all `klt` commands (`schema_version`, error shape, exit codes).
 
@@ -196,6 +251,8 @@ all `klt` commands (`schema_version`, error shape, exit codes).
   "actual_extent": {"left": 0.0, "bottom": 0.0, "right": 0.03, "top": 0.03},
   "oversampling": 1,
   "margin_um": 0.0,
+  "exclude_cells": [],
+  "exclude_datatypes": [],
   "layers": [
     {
       "layer": 1,
@@ -248,6 +305,8 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `fit`             | string          | The `--fit` mode, `layout` or `geometry` (default `layout`); `actual_extent` reports its result. Additive (#8729). |
 | `oversampling`    | integer         | The `--oversampling` factor, `1`–`4` (default `1`); the image size is unchanged by it. Additive (#9382). |
 | `margin_um`       | number          | The `--margin-um` frame in micrometres (default `0.0`); `actual_extent` reports the result. Additive (#9382). |
+| `exclude_cells`   | array\<string\> | The `--exclude-cells` globs as given, in order, without repeats; `[]` when the flag was omitted. Display only: `layers[]` keeps the on-disk shape counts. Additive (#9381). |
+| `exclude_datatypes` | array\<int\> | The `--exclude-datatypes` datatypes as given, without repeats; `[]` when the flag was omitted. Display only, like `exclude_cells`. Additive (#9381). |
 | `layers`          | array\<object\> | One entry per layer in the stream's layer table (see below).       |
 
 ### `layers[]` entries
@@ -260,7 +319,7 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `shapes`   | integer          | Shape count for this layer (same semantics as `klt layers`).                |
 | `annotation` | boolean        | `true` when `(layer, datatype)` falls in the reserved annotation range (same semantics as `klt layers` — see [`docs/cli/layers.md`](layers.md) → "Semantics and guarantees"). |
 | `path`     | string \| null   | Path to the rendered PNG, or `null` if this layer was not rendered.         |
-| `rendered` | boolean          | `true` if a PNG was written for this layer: it has `shapes > 0`, is in `--layers` when given, and the `--lyp` palette does not hide it. Always `false` with `--overview-only`. |
+| `rendered` | boolean          | `true` if a PNG was written for this layer: it has `shapes > 0` on disk, is in `--layers` when given, and the `--lyp` palette does not hide it. Always `false` with `--overview-only`. Unaffected by `--exclude-cells`/`--exclude-datatypes`, whose layers render blank. |
 
 ## Text format
 
@@ -297,14 +356,16 @@ actual_extent: (0.0,0.0)-(5.0,5.0)
 ```
 
 Likewise, an `oversampling:` line is printed only for a factor other than
-`1`, and a `margin_um:` line only for a positive margin.
+`1`, a `margin_um:` line only for a positive margin, and an `exclude_cells:`
+or `exclude_datatypes:` line only when the flag was given (comma-separated,
+e.g. `exclude_cells: *_fill_cell,METAL1_FILL`).
 
 ## Exit codes and errors
 
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout, PNGs written to `output_dir`.     |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`, or `--margin-um` is negative. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`, `--margin-um` is negative, `--exclude-cells` is blank or matches the `--top` cell or every top cell, or `--exclude-datatypes` holds a non-integer or negative value. |
 | `2`       | Usage error (missing argument, bad `--format` value, `--oversampling` outside `1`–`4`) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

@@ -18,6 +18,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
+from .render_exclude import load_view_layout
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
 from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
 
@@ -73,6 +74,8 @@ def render_report(
     margin_um: float = 0.0,
     lyp: str | None = None,
     overview_only: bool = False,
+    exclude_cells: list[str] | None = None,
+    exclude_datatypes: list[int] | None = None,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -151,6 +154,10 @@ def render_report(
             ``rendered: false, path: null``, and ``rendered_count`` is ``0``;
             stale per-layer PNGs from an earlier render into the same
             directory are removed as usual.
+        exclude_cells, exclude_datatypes: display-only decluttering (issue
+            #9381): cell-name globs and datatypes dropped from the in-memory
+            copy before it is shown; ``layers[]`` keeps the on-disk shape
+            counts. See :func:`~klayout_tools.render_exclude.load_view_layout`.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -180,6 +187,8 @@ def render_report(
             "fit": "layout" | "geometry",
             "oversampling": int,
             "margin_um": float,
+            "exclude_cells": [<glob>, ...],
+            "exclude_datatypes": [<int>, ...],
             "layers": [
                 {
                     "layer": int,
@@ -198,11 +207,11 @@ def render_report(
     ``docs/json-contract.md``); it starts at ``1``. ``requested_layers``,
     ``requested_bbox``, and ``actual_extent`` are additive fields (issue
     #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
-    so are ``labels``, ``fit`` (issue #8729), ``oversampling`` and
-    ``margin_um`` (issue #9382), which echo the display options the images
-    were drawn with. ``lyp`` and ``overview_only`` add no field (issue
-    #9380): the first changes only what is drawn, the second is read from
-    ``rendered_count: 0`` with every ``rendered: false``.
+    so are the echoed display options ``labels``, ``fit`` (issue #8729),
+    ``oversampling`` and ``margin_um`` (issue #9382), ``exclude_cells`` and
+    ``exclude_datatypes`` (issue #9381). ``lyp`` and ``overview_only`` add
+    no field (issue #9380): the first changes only what is drawn, the
+    second is read from ``rendered_count: 0`` with every ``rendered: false``.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), excluded by a caller-supplied ``layers`` set, or
@@ -234,7 +243,8 @@ def render_report(
     (but non-``None``) list, ``bbox`` does not satisfy
     ``right > left and top > bottom``, ``oversampling`` is not one of 1-4,
     ``margin_um`` is negative, or ``lyp`` is missing, not a readable regular
-    file, or not a layer-properties file KLayout can parse.
+    file, or not a layer-properties file KLayout can parse, or an exclusion
+    is malformed or removes every cell that would be rendered.
     """
     _validate_render_args(
         width, height, background, fit, layers, bbox, oversampling, margin_um
@@ -263,10 +273,13 @@ def render_report(
     try:
         view.set_config("background-color", background)
         view.set_config("text-visible", "true" if labels else "false")
-        view.load_layout(path, False)
+        load_view_layout(view, path, top, exclude_cells, exclude_datatypes, RenderError)
         if lyp is not None:
             subject = f"layer properties file '{lyp}'"
             view.load_layer_props(lyp)
+    except RenderError:
+        view.destroy()
+        raise
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown input
         view.destroy()
         raise RenderError(f"could not read {subject}: {exc}") from exc
@@ -326,6 +339,8 @@ def render_report(
         "fit": fit,
         "oversampling": oversampling,
         "margin_um": margin_um,
+        "exclude_cells": list(exclude_cells or []),
+        "exclude_datatypes": list(exclude_datatypes or []),
         "layers": rendered,
     }
 
