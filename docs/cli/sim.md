@@ -1783,6 +1783,34 @@ profile and region select the fleet, and a bare `--list-jobs` can query a
 different one and show an empty inventory while the instance still runs. The
 text output prints this command with your request path filled in.
 
+**A cancelled job can come back `running`.** `cancelled` is a fleet-side
+marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
+`klt` keeps no record of a cancel, `state: "cancelled"` lives only in the
+job's `status.json`, and it holds only while nothing overwrites that file.
+What the fleet scripts confirm (`batch-fleet-provision.sh` and the in-guest
+runner `batch-fleet-harness.sh`; 2am `b962ec7c3`, 2026-12-07): the runner
+rewrites `status.json` with its own state at each of its transitions, so an
+instance the cancel could not terminate can write `running` back over the
+marker, and the cancel re-asserts its marker once, right after the terminate
+calls, and never again. A job that still reads `cancelled` is never
+relaunched (`reconcile` closes it and `launch` refuses it), but a job with no
+live instance whose `status.json` says `interrupted`, or `running` with an
+`updated_at` past the fleet's stale window, is a *lost job* that `reconcile
+--apply` re-runs from scratch on a new instance. A cancelled job can
+therefore be reported `running` again, above all when `--cancel` warned that
+it could not terminate the instance. *Not confirmed:* that this is what
+relaunched the job in #9375 — the relaunch was not traced. After a cancel, do
+not treat exit `0` as the end: re-read `klt sim --job-status <job-id>` and
+`klt sim request.json --list-jobs` (the same request file) until the job has
+no live instance and its status is terminal — `cancelled`, or
+`done`/`failed`/`timeout` if the instance ran to its end anyway. Until then
+the job can still come back: while its only instances are terminated ones
+`--cancel` is refused as having nothing to cancel
+(`batch_cancel_nothing_to_cancel`), so keep polling and cancel again once an
+instance reappears. On a job that is back to `running`, `stale: true` /
+`stale_seconds` is the wedge signal: `state` says `running` whether the job
+is working or wedged, and only the age of `updated_at` tells them apart.
+
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
 "batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
@@ -2283,8 +2311,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `environment.resume.resumed_corners`, and dispatches only the outstanding
   units (`environment.remote.fleet[]` covers both phases). A member whose
   sharded run already finished is re-reported from its `batch-complete.json`
-  (below): same `status`, `resumed_corners` equal to its unit count, empty
-  `job_ids`, nothing submitted; so "re-run the same set with `--resume` until
+  (below): same `status`, `resumed_corners` equal to its unit count, the
+  `job_ids` of that finished run (kept with its record,
+  [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356)), nothing
+  submitted -- it still counts toward `submitted`, which counts members whose
+  report names a job; so "re-run the same set with `--resume` until
   every member is complete" re-bills nothing. A request with no
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
@@ -2894,7 +2925,8 @@ A map written before these fields existed carries no `state` and is only ever po
 **Whole-run batch summary.** A sharded simulation reports
 `environment.remote.run` alongside the invocation's fleet. The original
 requested host count is `declared_hosts`. Each invocation that reaches dispatch
-or finishes by harvesting the full matrix counts as a round. `rounds` gives
+or finishes by harvesting the full matrix counts as a round; one that only
+re-reports a completion record does not. `rounds` gives
 the total when recorded from the start. `observed_rounds` counts the rounds
 tracked in this output directory. `observed_launched_jobs` counts distinct job
 IDs with launch evidence, including failed jobs later replaced. A submission or
@@ -2962,12 +2994,21 @@ the resume `fingerprint`, a `units_sha256` digest of every unit's identity
 so another seed is refused whichever of the two sees it first; the fingerprint
 carries drawn seeds only via
 [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), the
-`engine_version`, `completed_at` and the final
-`corners[]` reports. A later `--resume` with the same `-o` reads it first,
+`engine_version`, `completed_at`, the final
+`corners[]` reports and -- since
+[#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
+provenance: `remote` (the `environment.remote` it reported, so the shard
+jobs each unit came from) and `history` (its `batch-run-history.json`
+observations). A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
-and exit code, `environment.resume.resumed_corners` equal to the unit count,
-no `environment.remote` jobs) and nothing is submitted, so it does not depend
-on the jobs' S3 objects still existing. A record whose fingerprint or units
+and exit code, `environment.resume.resumed_corners` equal to the unit count)
+and nothing is submitted, so it does not depend
+on the jobs' S3 objects still existing. The rebuilt report keeps the
+`environment.remote.fleet[]` / `job_ids` of the report the record was
+written with (harvested shards stay `resumed: true`) and the history file
+keeps its `jobs[]`, so re-running `--resume` on a finished directory to
+regenerate `report.json` loses no fleet provenance; repeating it changes
+nothing, and it counts as no round. A record whose fingerprint or units
 differ (an edited request, another Monte Carlo seed), whose resolved netlist
 differs (`netlist_sha256`: the top netlist plus its transitive `.include`
 closure, so an edit to a second-level include is caught), that predates or
@@ -2982,7 +3023,10 @@ A `batch` run without `--resume` deletes it before
 dispatching; `--dry-run` and `--attach` leave it alone. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record; if the record cannot be written the map is kept
-for the harvest. Nothing in the JSON report changes.
+for the harvest. A record written before #9356 (no `remote` / `history`) is
+reused as it was, with no provenance to carry: its rebuilt report has no
+`environment.remote` jobs, as before. Nothing else in the JSON report
+changes.
 
 The dispatch-time fail-fast probe is skipped for `batch` —
 probing *this* host's ngspice says nothing about the fleet instance's

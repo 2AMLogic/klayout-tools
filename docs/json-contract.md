@@ -457,6 +457,18 @@ carried. Every existing field keeps its meaning: **no `schema_version` bump**
 (`klt extract` stays at 4). See `docs/cli/extract.md`'s "Carrying measured
 parameters".
 
+**A diagnostic field present only when it has a finding is additive the
+same way.** Issue #9407 added `klt extract --parasitics`'s
+`parasitics.leg_resistance_spread`, which records every lumped-star net
+whose same-model/W/L, same-role leg terminals differ by more than 1.5x. It
+is gated on the layout rather than on a flag, but the contract is the same
+"absent rather than `null`" one: a run with nothing to flag carries neither
+the key nor its `warnings[]` entry, and is byte-identical to a report
+produced before the check existed. No leg value, weight, total or other
+documented field changes, so **no `schema_version` bump**. A consumer must
+treat the key as optional. See `docs/cli/extract.md`'s "Leg-resistance
+spread across matched devices".
+
 **A new terminal key on one device class's `nets` map is additive by the
 same per-class reasoning.** Issue #2862 added an `"s"` (substrate) key to
 `devices[].nets` for a bipolar device class of a deck entry that declares
@@ -716,6 +728,30 @@ remedies. No `schema_version` bump; `docs/schemas/lvs-response.schema.json`
 describes both members. See `docs/cli/lvs.md`'s "Several power domains:
 `domains` (issue #8996)".
 
+`klt lvs` gains the optional request field `options.device_class_pairs` and
+one new `mismatches[].category` value (`device.class_paired`), both additive
+with no `schema_version` bump (issue #9361). The field declares a layout
+device class and a reference device class to be the same device, which
+`NetlistComparer` — it pairs classes by name only — could not pair by itself,
+so an ideal schematic `R`/`C` card could never match a deck-typed layout
+passive. The response echoes the mapping under `options.device_class_pairs`
+*only when the option was given* (the convention `compare_timeout_s` follows,
+not the always-present-but-nullable one), so every other report is
+byte-identical to before; every declared pair adds one always-`"warning"`
+`device.class_paired` entry, which never feeds grading.
+`options.compare_parameters` likewise accepts an empty list per class
+(topology only), and its `device.parameter_excluded`
+`details.compared_parameters` is then `[]`. One upgrade-visible behaviour
+change rides along for an *existing* request shape: a `layout.form:
+"subckt-call"` request whose converted layout carries a resistor/capacitor
+card now excludes the layout's placeholder `0` from the compare, with a
+`device.placeholder_value` entry whose `details` add `placeholder_side:
+"layout"` and `reference_values` — the behaviour the reference side has had
+since #1907 — so such a request can flip from `"mismatch"` to `"match"` on
+upgrade and carries the new `side: "layout"` warning.
+`docs/schemas/lvs-response.schema.json` describes the new key. See
+`docs/cli/lvs.md`'s "`device.class_paired`".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
@@ -768,7 +804,12 @@ least one subcircuit, alongside `device_count_scope` and
 `instantiated_device_count` (issue #7615). Under the runset
 engine `klt pex`'s `extraction.device_counts`/`device_count` follow the
 instantiated hierarchy, which for a flat runset is the selected circuit's own
-count.
+count. On a merged leg (`--deck` as well, issue #6606) the `provenance` block
+also carries `curated_deck` (issue #9391): the curated deck's own
+`{name, content_hash, released}` block — the one a default-engine report puts
+at `provenance.deck` — while `deck` stays the runset's. Present only on that
+route: a plain runset leg and a default-engine report are byte-identical to
+before the key existed.
 Consumers that switch on `body_bias.status` already must tolerate an unknown
 value per the rule above. No `schema_version` bump on either verb. See
 [`docs/cli/pex.md`](cli/pex.md)'s "Runset engine".
@@ -3662,7 +3703,10 @@ shape, but with the flag on, the *values* of every field that spells a net
 name follow the rename: `nets[].name`, `devices[].nets`, the `parasitics`
 block and the written netlist all carry the reference name, so
 `netlist_sha256` and `netlist_normalized_sha256` differ from an unflagged
-run of the same layout. The flag's refusals are the five `lvs_report_*`
+run of the same layout. A `renamed_count` of `0` is still a successful run
+(exit `0`, names unchanged) and adds exactly one `warnings[]` entry naming
+the three `unapplied` counts (issue #9371); a positive count adds none. The
+flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
 

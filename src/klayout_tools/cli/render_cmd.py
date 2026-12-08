@@ -2,7 +2,7 @@
 
 import argparse
 
-from ..render import RenderError, render_report
+from ..render import OVERSAMPLING_VALUES, RenderError, render_report
 from ._parsing import load_json_path_or_inline, parse_layer_pairs
 from .output import emit_error, emit_success
 
@@ -22,6 +22,10 @@ def run(args: argparse.Namespace) -> int:
             bbox=bbox,
             labels=getattr(args, "labels", True),
             fit=getattr(args, "fit", "layout"),
+            oversampling=getattr(args, "oversampling", 1),
+            margin_um=getattr(args, "margin_um", 0.0),
+            lyp=getattr(args, "lyp", None),
+            overview_only=getattr(args, "overview_only", False),
         )
     except RenderError as exc:
         return emit_error("render", str(exc), args.format)
@@ -31,7 +35,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
-    """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729)."""
+    """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729),
+    ``--oversampling`` and ``--margin-um`` (issue #9382), and ``--lyp`` and
+    ``--overview-only`` (issue #9380)."""
     # Two plain flags rather than argparse.BooleanOptionalAction, whose help
     # rendering differs across Python versions (the CLI help snapshots).
     render_parser.add_argument(
@@ -60,6 +66,52 @@ def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
             "fits KLayout's whole-layout extent, which includes every text "
             "anchor; 'geometry' fits only the shapes that are not text, "
             "padded to --width/--height's aspect ratio. Ignored with --bbox"
+        ),
+    )
+    render_parser.add_argument(
+        "--oversampling",
+        type=int,
+        choices=OVERSAMPLING_VALUES,
+        default=1,
+        help=(
+            "supersampling factor for each output pixel, 1-4 (default: 1, "
+            "unchanged). The image stays --width x --height; higher values "
+            "average more samples per pixel, so sub-micron routes and "
+            "sealrings stay legible on a full-die render, at a run-time cost"
+        ),
+    )
+    render_parser.add_argument(
+        "--margin-um",
+        type=float,
+        default=0.0,
+        help=(
+            "micrometres of empty frame added on all four sides of the "
+            "fitted or --bbox viewport before it is padded to "
+            "--width/--height's aspect ratio (default: 0, unchanged; must "
+            "be >= 0)"
+        ),
+    )
+    render_parser.add_argument(
+        "--lyp",
+        default=None,
+        help=(
+            "KLayout .lyp layer-properties file whose fill/frame colors, draw "
+            "order, stipple, transparency and visibility are applied to the "
+            "render; layers it does not cover use KLayout defaults. A layer "
+            "the file hides (itself or through a hidden group) is left out of "
+            "the overview and gets no per-layer PNG, even when --layers "
+            "selects it. Not validated by argparse -- a missing or malformed "
+            "file exits 1 with a clean error and leaves earlier images alone"
+        ),
+    )
+    render_parser.add_argument(
+        "--overview-only",
+        action="store_true",
+        help=(
+            "write only the composite overview.png and skip every per-layer "
+            "PNG (default: off, unchanged); the report still lists every "
+            "layer with rendered: false, and stale per-layer PNGs from an "
+            "earlier render into the same directory are removed"
         ),
     )
 
@@ -141,6 +193,10 @@ def _print_text(report: dict) -> None:
     if not report["labels"] or report["fit"] != "layout":
         print(f"labels: {'on' if report['labels'] else 'off'}")
         print(f"fit: {report['fit']}")
+    if report["oversampling"] != 1:
+        print(f"oversampling: {report['oversampling']}")
+    if report["margin_um"] > 0:
+        print(f"margin_um: {report['margin_um']}")
     extent = report["actual_extent"]
     print(
         f"actual_extent: ({extent['left']},{extent['bottom']})-"

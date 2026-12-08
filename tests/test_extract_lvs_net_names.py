@@ -203,6 +203,166 @@ def test_cli_flag_renames_in_json_and_text(chain, capsys):
         assert f"-> {node}" in text
 
 
+#: The ``warnings[]`` entry a flagged run that renamed nothing gets (issue
+#: #9371); a run that renamed at least one net never emits it.
+_ZERO_RENAME_WARNING = "--net-names-from-lvs: no net was renamed"
+
+
+def _report_variant(chain, edit) -> str:
+    """A copy of the plain layout's own LVS report with ``edit`` applied to
+    its document, written beside it for ``--net-names-from-lvs``."""
+    document = json.loads(Path(chain["lvs"]["plain"]).read_text())
+    edit(document)
+    path = chain["root"] / f"plain.{edit.__name__}.lvs.json"
+    path.write_text(json.dumps(document))
+    return str(path)
+
+
+def _empty_correspondence(document) -> None:
+    document["net_correspondence"] = []
+
+
+def _every_row_heuristic(document) -> None:
+    for row in document["net_correspondence"]:
+        row["heuristic"] = True
+
+
+def _every_row_already_agrees(document) -> None:
+    for row in document["net_correspondence"]:
+        row["reference"] = row["layout"]
+
+
+def _unapply_two_rows(document) -> None:
+    """One row guessed (``heuristic``) and one with no reference name: the
+    other two renames still apply."""
+    for row in document["net_correspondence"]:
+        if row["reference"] == "N1":
+            row["heuristic"] = True
+        elif row["reference"] == "N2":
+            row["reference"] = None
+
+
+@pytest.mark.parametrize(
+    ("edit", "heuristic_rows"),
+    [
+        (_empty_correspondence, lambda rows: 0),
+        (_every_row_heuristic, lambda rows: rows),
+        (_every_row_already_agrees, lambda rows: 0),
+    ],
+    ids=["empty-correspondence", "all-rows-unapplied", "names-already-agree"],
+)
+def test_a_report_that_renames_nothing_warns_and_still_exits_zero(
+    chain, capsys, edit, heuristic_rows
+):
+    """The flag was given, the report is a valid match, and yet no net took
+    a reference name. That is not an error (exit 0, names unchanged), but it
+    is exactly one ``warnings[]`` entry naming the ``unapplied`` tallies --
+    additive to the unrelated warnings the layout itself raises."""
+    baseline = run_extract(
+        chain["layouts"]["plain"],
+        "sky130",
+        output=str(chain["root"] / "unflagged.spice"),
+    )
+    assert not any(
+        "--net-names-from-lvs" in warning for warning in baseline["warnings"]
+    )
+    rows = len(
+        json.loads(Path(chain["lvs"]["plain"]).read_text())["net_correspondence"]
+    )
+    unapplied = {
+        "no_reference": 0,
+        "heuristic": heuristic_rows(rows),
+        "other_circuit": 0,
+    }
+    argv = [
+        "extract",
+        chain["layouts"]["plain"],
+        "--deck",
+        "sky130",
+        "--net-names-from-lvs",
+        _report_variant(chain, edit),
+    ]
+
+    assert (
+        main([*argv, "-o", str(chain["root"] / "zero.spice"), "--format", "json"]) == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    block = report["net_names_from_lvs"]
+    assert block["renamed_count"] == 0
+    assert block["renamed_sample"] == []
+    assert block["unapplied"] == unapplied
+    assert [net["name"] for net in report["nets"]] == [
+        net["name"] for net in baseline["nets"]
+    ]
+    assert device_cards(report["netlist_path"]) == device_cards(
+        baseline["netlist_path"]
+    )
+    zero_rename = [
+        warning
+        for warning in report["warnings"]
+        if warning.startswith(_ZERO_RENAME_WARNING)
+    ]
+    assert len(zero_rename) == 1
+    assert (
+        f"no_reference 0, heuristic {unapplied['heuristic']}, other_circuit 0"
+        in zero_rename[0]
+    )
+    assert "net names are unchanged" in zero_rename[0]
+    assert [
+        warning
+        for warning in report["warnings"]
+        if not warning.startswith(_ZERO_RENAME_WARNING)
+    ] == baseline["warnings"]
+
+    assert (
+        main([*argv, "-o", str(chain["root"] / "zero-text.spice"), "--format", "text"])
+        == 0
+    )
+    assert _ZERO_RENAME_WARNING in capsys.readouterr().out
+
+
+def test_a_report_that_renames_something_never_warns(chain):
+    """The layout's own report renames four nets, and a copy with two rows
+    unapplied renames the other two. Both did what the flag asks, so neither
+    gets the zero-rename warning -- unapplied rows alone are not a no-op."""
+    original = _extract_with_report(chain, "plain", str(chain["root"] / "some.spice"))
+    variant = _report_variant(chain, _unapply_two_rows)
+    mixed = run_extract(
+        chain["layouts"]["plain"],
+        "sky130",
+        output=str(chain["root"] / "some-mixed.spice"),
+        lvs_report=variant,
+    )
+    original_block = original["net_names_from_lvs"]
+    assert original_block["renamed_count"] == len(_REFERENCE_NODES)
+    # The spellings are KLayout's, so read them off the original report's own
+    # sample rather than hard-coding them.
+    spellings = {
+        entry["to"]: entry["from"] for entry in original_block["renamed_sample"]
+    }
+    assert sorted(spellings) == sorted(_REFERENCE_NODES)
+    # The sample is sorted by `from` (a string: `\$10` sorts before `\$8`).
+    applied = sorted(
+        ({"from": spellings[node], "to": node} for node in ("N3", "N4")),
+        key=lambda entry: entry["from"],
+    )
+    assert mixed["net_names_from_lvs"] == {
+        "renamed_count": 2,
+        "renamed_sample": applied,
+        "unapplied": {"no_reference": 1, "heuristic": 1, "other_circuit": 0},
+        "report_sha256": sha256_file(variant),
+    }
+    names = {net["name"] for net in mixed["nets"]}
+    # N3/N4 renamed; N1/N2 keep the anonymous spellings they were paired with.
+    assert {"N3", "N4"} <= names
+    assert {spellings["N1"], spellings["N2"]} <= names
+    assert not {"N1", "N2"} & names
+    for report in (original, mixed):
+        assert not any(
+            warning.startswith(_ZERO_RENAME_WARNING) for warning in report["warnings"]
+        )
+
+
 def test_request_document_form_resolves_the_report_path(chain, tmp_path):
     """The document form carries the same flag as ``net_names_from_lvs``,
     its path resolved against the document's own directory like every other

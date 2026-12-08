@@ -1,14 +1,65 @@
-"""Geometry-only viewport extent for ``klt render --fit geometry`` (issue #8729).
+"""Viewport selection for ``klt render``: the ``--fit geometry`` extent and
+the zoom target of every fit path (issues #8729, #9382).
 
 KLayout's cell bounding box counts every text anchor, so a label placed far
 from the drawn geometry stretches ``zoom_fit()`` even with labels hidden.
-:func:`geometry_dbox` computes the extent of the non-text shapes instead.
+:func:`geometry_dbox` computes the extent of the non-text shapes instead, and
+:func:`set_viewport` turns the chosen path plus ``--margin-um`` into the box
+handed to ``LayoutView.zoom_box()``.
 Split out of ``render.py`` to keep that module under the per-file size limit.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+#: ``fit`` modes (issue #8729): ``layout`` is KLayout's own ``zoom_fit()``
+#: (today's default, unchanged), whose extent includes every text anchor;
+#: ``geometry`` fits the viewport to the bounding box of the non-text
+#: shapes only, so a label anchored far from the drawn geometry cannot
+#: shrink the layout in the frame.
+FIT_LAYOUT = "layout"
+FIT_GEOMETRY = "geometry"
+FIT_MODES = (FIT_LAYOUT, FIT_GEOMETRY)
+
+
+def set_viewport(
+    view: Any,
+    bbox: tuple[float, float, float, float] | None,
+    fit: str,
+    margin_um: float = 0.0,
+) -> None:
+    """Zoom ``view`` to an explicit ``bbox``, else to the ``fit`` mode's
+    extent (issue #8729), else to KLayout's whole-layout fit.
+
+    A positive ``margin_um`` (issue #9382) is added to the *unpadded* box of
+    that path on all four sides before ``zoom_box()`` pads it to the canvas's
+    aspect ratio. For ``"layout"`` that box is the rendered cell's own
+    bounding box -- the cellview's active cell, the ``--top`` cell when one
+    is given -- not the viewport ``zoom_fit()`` produces, which carries a
+    border of its own. At ``0`` every path runs exactly as it did before
+    the option existed."""
+    import klayout.db as kdb
+
+    if bbox is not None:
+        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
+        # `zoom_box()` already expands the requested box to the canvas's
+        # pixel aspect ratio (padding the shorter axis, centered on the
+        # request) rather than stretching the image to fit -- verified
+        # against the installed klayout package, 2026-08-11 -- so no
+        # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
+        # existing whole-layout behaviour.
+        view.zoom_box(
+            kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top).enlarged(margin_um)
+        )
+    else:
+        geometry = geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
+        if geometry is not None:
+            view.zoom_box(geometry.enlarged(margin_um))
+        elif margin_um > 0 and (cell := view.cellview(0).cell) is not None:
+            view.zoom_box(cell.dbbox().enlarged(margin_um))
+        else:
+            view.zoom_fit()
 
 
 def geometry_dbox(cellview: Any) -> Any:

@@ -359,6 +359,7 @@
         "klayout_tools.extract_parasitics_coupling",
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
+        "klayout_tools.extract_star_leg_spread",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
         "klayout_tools.extract_detect_diode_near_miss",
@@ -591,6 +592,16 @@
         "klayout_tools.kb_recheck"
       ]
     },
+    "liberty": {
+      "kind": "verb",
+      "description": "`klt liberty` implementation: the standalone Liberty check (issue #9384) plus its CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.liberty_cmd",
+        "klayout_tools.cli.parsers.liberty",
+        "klayout_tools.liberty_check",
+        "klayout_tools.liberty_check_tables"
+      ]
+    },
     "array_check": {
       "kind": "verb",
       "description": "`klt array_check` implementation: core modules plus CLI adapter.",
@@ -674,10 +685,12 @@
         "klayout_tools.lvs_combine_lineage",
         "klayout_tools.lvs_combine_origin",
         "klayout_tools.lvs_compare_parameters",
+        "klayout_tools.lvs_comparer_setup",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_derived_anchors",
         "klayout_tools.lvs_device_bulk_replay",
+        "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
@@ -704,6 +717,7 @@
         "klayout_tools.lvs_netgen_includes",
         "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
+        "klayout_tools.lvs_placeholder_values",
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_interface",
         "klayout_tools.lvs_pin_options",
@@ -744,6 +758,7 @@
       "description": "`klt mcp` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mcp_cmd",
+        "klayout_tools.cli.parsers.mcp",
         "klayout_tools.mcp_doc_links",
         "klayout_tools.mcp_resources",
         "klayout_tools.mcp_server",
@@ -863,6 +878,7 @@
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_pcell_params",
         "klayout_tools.pdk_pcell_variant",
         "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
@@ -1003,7 +1019,8 @@
       "modules": [
         "klayout_tools.cli.render_cmd",
         "klayout_tools.render",
-        "klayout_tools.render_fit"
+        "klayout_tools.render_fit",
+        "klayout_tools.render_palette"
       ]
     },
     "report": {
@@ -1903,6 +1920,11 @@
       "consumer": "interface_check",
       "exporter": "cli-infra",
       "reason": "Verb adapter uses the shared output envelope (issue #4024), as every verb does."
+    },
+    {
+      "consumer": "liberty",
+      "exporter": "cli-infra",
+      "reason": "`klt liberty check` adapter emits the check report through the shared output envelope (emit_success/emit_error), like every verb adapter (issue #9384)."
     },
     {
       "consumer": "kb",

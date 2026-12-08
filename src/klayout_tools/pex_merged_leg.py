@@ -315,6 +315,12 @@ def merged_runset_extract(
 
     Returns the runset extract report, enriched in memory with the
     ``net_correspondence`` block, the curated model name, and the final netlist hash.
+    ``provenance.deck`` stays the runset's and ``provenance.runset`` is
+    untouched; the curated deck every parasitic card came from is pinned
+    separately under ``provenance.curated_deck`` (issue #9391) -- the same
+    ``{name, content_hash, released}`` block a default-engine run puts at
+    ``provenance.deck``, present only on this route so a plain runset leg is
+    byte-identical to before the key existed.
     Options requiring a richer parasitic model are refused by name here,
     from the same table as ``klt extract``, apart from the options
     the merged route supports. The curated leg selects port names and the
@@ -382,6 +388,7 @@ def merged_runset_extract(
             rename_declared_pins=options.rename_declared_pins,
             no_netlist=True,
         )
+        report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
 
         parasitics = curated.get("parasitics") or {}
         corr = correspondence(
