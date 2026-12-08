@@ -1448,6 +1448,14 @@ leaves 2b as a pure geometry-and-coefficients follow-on.
   exactly. `tests/test_extract.py::test_gcd_parasitics_coupling_magnitude`
   therefore asserts the rigorous ceiling and the measured band, not the
   provisional floor.
+
+  **Corrected by #9516:** the "collapse to one node downstream" premise was
+  wrong — KLayout's SPICE writer keeps same-labelled islands apart as
+  `VGND`, `VGND$1`, … — and keying pairs by name silently merged distinct
+  islands' capacitors. Pairs are now keyed by `net_id`, so the same-named
+  share is a real coupling capacitor between two distinct nodes instead of
+  being left on ground; see `docs/cli/extract.md`'s "Coupling is per net
+  *object*" bullet for the current model.
 - **Independent geometry cross-check:** per-net coupling capacitance compared
   against magic `ext2spice`'s own coupling caps on the identical GDS, with
   the agreement tolerance stated and the circularity caveat from §4 recorded

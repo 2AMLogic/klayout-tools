@@ -469,6 +469,21 @@ documented field changes, so **no `schema_version` bump**. A consumer must
 treat the key as optional. See `docs/cli/extract.md`'s "Leg-resistance
 spread across matched devices".
 
+**An identity key added to an already-shipped per-entry list is additive;
+the value change it exists to disambiguate is disclosed by the revision
+field.** Issue #9516 added `net_id` to every `klt extract --parasitics`
+`parasitics.nets[].coupled[]` entry: the counterpart's own
+`parasitics.nets[].net_id`, which tells two same-labelled islands apart
+where `net` alone names both. No field was removed, renamed or retyped, so
+**no `schema_version` bump** (`klt extract` stays at 4); the key is absent
+only from reports written before the change. The same change moved the
+overlap between two same-labelled nets from ground capacitance to a real
+coupling capacitor, which alters extracted values on such layouts, and that
+is what `parasitics.model_revision` (now `3`) discloses, per "a change to
+extracted *values* is disclosed by a revision field" below; a layout without
+a repeated label reports the same values as before. See
+`docs/cli/extract.md`'s "Vertical-overlap coupling capacitance" section.
+
 **A new terminal key on one device class's `nets` map is additive by the
 same per-class reasoning.** Issue #2862 added an `"s"` (substrate) key to
 `devices[].nets` for a bipolar device class of a deck entry that declares

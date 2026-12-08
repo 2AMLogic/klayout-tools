@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_extract as te
 from klayout_tools.extract import ExtractError, run_extract
 
-_COUPLED_ENTRY_KEYS = {"net", "capacitance_ff", "levels", "lateral_levels"}
+_COUPLED_ENTRY_KEYS = {"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}
 _CONSTANT_INTEGRITY_SUBKEYS = (
     "open",
     "islands",

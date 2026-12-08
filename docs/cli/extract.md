@@ -6685,27 +6685,26 @@ parallel-plate capacitor between the two nets. `--parasitics` models it:
   area stays on the ground term. On the `gcd` corpus block this is the
   majority of all crossover area — 77.6 fF-equivalent of 146.3 fF-equivalent
   total, with 68.4 fF-equivalent genuinely inter-net.
-- **Coupling is aggregated per net *name*, not per net object.** Where a
+- **Coupling is per net *object*, keyed by `net_id` (issue #9516).** Where a
   layout gives several genuinely distinct nets the same label (`gcd` has 105
-  separate, un-strapped `VGND` rail islands), every coupling pair naming that
-  label attaches to a single (last-registered) island's hub node, because the
-  pair list and the hub map are both keyed by name. Overlap between two such
-  same-named nets is therefore skipped and left on the ground term: both
-  terminals would land on that one hub, and a capacitor between a node and
-  itself contributes nothing electrically while inflating the reported total.
-  Overlap between two *different* names accumulates into a single pair,
-  matching the one hub per name the card attaches to. Note the ground terms
-  themselves are **not** aggregated this way — since issue #765 each
-  `parasitics.nets[]` entry is a distinct net object with its own `net_id`,
-  and KLayout's SPICE writer renames duplicates on write (`VGND`, `VGND$1`,
-  …), so same-labelled islands stay separate nodes in the netlist. Per-net-
-  object coupling is a named follow-on.
+  separate, un-strapped `VGND` rail islands), each pair is keyed by its two
+  nets' `net_id`s and each `C` card hangs between those exact two nets' own
+  hub nodes, so one `Y`-labelled island's capacitor never merges with — or
+  lands on — another `Y` island's. Overlap between two such same-named nets
+  is a genuine capacitor between two distinct nodes (KLayout's SPICE writer
+  renames duplicates on write: `VGND`, `VGND$1`, …) and is emitted like any
+  other pair. Before issue #9516 pairs were keyed by name: every capacitor
+  between `X` and a `Y` island shared one device name, the netlist kept only
+  one of them (on whichever island registered last, carrying their summed
+  value), and every `Y` island's `coupled[]` listed the union of all of
+  them — a silently wrong netlist. A layout with no repeated label reports
+  exactly what that model did.
 
 Output is additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling — `capacitance_ff` is their sum when a pair has both. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
+| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling — `capacitance_ff` is their sum when a pair has both. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
 | `parasitics.cc_count` | Number of coupled net **pairs** (equivalently, coupling `C` cards emitted) — vertical and lateral combined; a pair with both kinds still gets exactly one card. |
 | `parasitics.total_coupling_capacitance_ff` | Sum over distinct pairs, each counted once. |
 | `parasitics.overlap_pairs_without_coefficient[]` | Gap report — adjacent metal-level pairs the deck declares with no curated overlap coefficient. See below. |
@@ -6716,7 +6715,9 @@ into it.
 
 In the emitted SPICE, each coupled pair becomes one two-terminal `C` card
 between the two nets' **hub** nodes (named `cc_<net_a>_<net_b>`, sanitized the
-same way every other parasitic instance name is). Because both terminals sit
+same way every other parasitic instance name is; two pairs that would spell
+the same name — same-labelled islands — get `_dup<n>` appended, like every
+other colliding instance name, issue #9516). Because both terminals sit
 on real nets rather than on the substrate net, this is the first element in
 `klt extract`'s output that can carry a disturbance from one net to another —
 i.e. the first extracted netlist that can show crosstalk in `klt sim` at all.
@@ -7720,7 +7721,12 @@ net islands (e.g. the `gcd` corpus's 105 separate `VGND` islands, see
 "Coverage" above) emits one independent `*D_NET` block per island under the
 identical name — SPEF's own net-name-keyed grammar has no per-island
 qualifier the way this response's own `net_id` field does. Immaterial for
-genuine signal nets (never un-strapped this way in practice).
+genuine signal nets (never un-strapped this way in practice). Each island's
+block does carry only that island's own coupling `*CAP` rows (issue #9516:
+the coupling plan is keyed by `net_id`, so a `Y`-labelled island no longer
+inherits every other `Y` island's couplings); the inherited part is that the
+blocks, and the `<net>:<N>` node names a coupling row references, cannot
+tell the islands apart by name.
 
 Additive field: `spef_path` (top-level, alongside `netlist_path`) — the
 resolved SPEF path, or `null` when `--spef` was omitted (byte-identical to
@@ -8851,7 +8857,7 @@ treat the key as optional.
 | `distributed_rc`       | boolean         | `true` only when `--distributed-rc` was given (issue #977). `false` otherwise, `--critical-net`-only runs included. |
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
-| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance). Present only with `--parasitics`; `schema_version` is unchanged. |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
