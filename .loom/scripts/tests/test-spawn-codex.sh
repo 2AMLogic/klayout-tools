@@ -56,8 +56,10 @@ CLASSIFY_LIB="$SCRIPTS_DIR/lib/classify-error.sh"
 # Scrub them once here. Every case that needs one sets it on its own run_* /
 # env line, and the per-case `env -u` lists below stay as belt and braces.
 # LOOM_DAEMON_BIN is the caller's managed/probed daemon, never this suite's
-# subject, and section 13 sets its own per case.
-unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN
+# subject, and section 13 sets its own per case. LOOM_PICK_JOURNAL is a
+# dispatched caller's own step journal: section 13's docker double would
+# relay — and remove — that real file, so a case names its own (#17083).
+unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN LOOM_PICK_JOURNAL
 
 # Every case runs spawn-codex.sh, which execs loom-daemon: pin THIS checkout's
 # build up front, before the first case, never the installed one (#10662).
@@ -852,7 +854,12 @@ cat > "$MOCK_BIN/codex" <<MOCK
 #   stdout = the agent's final message, and nothing else
 #   stderr = banner (incl. 'session id:'), message blocks, 'tokens used'
 # Records its argv and whether it saw any stdin, for assertions.
+# #17083: with MOCK_JOURNAL_LINE it journals one line the way an in-container
+# \`loom-daemon forge verdict-labels --sha\` does, and with
+# MOCK_JOURNAL_SEEN_FILE it records the journal path it was given.
 printf '%s\n' "\$@" > "\$MOCK_ARGV_FILE"
+[[ -z "\${MOCK_JOURNAL_LINE:-}" || -z "\${LOOM_PICK_JOURNAL:-}" ]] || printf '%s\n' "\$MOCK_JOURNAL_LINE" >> "\$LOOM_PICK_JOURNAL"
+[[ -z "\${MOCK_JOURNAL_SEEN_FILE:-}" ]] || printf '%s\n' "\${LOOM_PICK_JOURNAL:-<unset>}" > "\$MOCK_JOURNAL_SEEN_FILE"
 _stdin="\$(cat)"
 if [[ -n "\$_stdin" ]]; then echo "MOCK-SAW-STDIN:\$_stdin" >&2; fi
 {
@@ -1694,6 +1701,9 @@ assert_contains "session start" "$stopped_out" \
 SESSION_DOCKER_BIN="$TMPROOT/docker-bin-session"
 mkdir -p "$SESSION_DOCKER_BIN"
 SESSION_DOCKER_EXEC_ARGV="$TMPROOT/docker-exec-argv.txt"
+# #17083: the shim's container root and its relay log (see the shim below).
+SESSION_CONTAINER_ROOT="$TMPROOT/container-root"
+SESSION_DOCKER_RELAY_LOG="$TMPROOT/docker-relay.log"
 cat > "$SESSION_DOCKER_BIN/docker" <<DOCKERSHIM
 #!/usr/bin/env bash
 # Fake docker CLI test double (issue #6926): supports just enough of the
@@ -1710,13 +1720,32 @@ cat > "$SESSION_DOCKER_BIN/docker" <<DOCKERSHIM
 # \`session start\` binds each registered repo: \`session-exec host\` refuses a
 # dispatch whose --workdir no mount covers (#10364). The path is expanded when
 # this shim is written, so it is the directory the dispatches below run in.
+# #17083: the container's own /tmp is a root of this shim's
+# (\$SESSION_CONTAINER_ROOT), never the host's. The transport points the
+# session at its copy of the pick journal under that /tmp, creates the copy's
+# directory before the run and reads the copy back after it; each relay exec
+# is recorded in \$SESSION_DOCKER_RELAY_LOG.
 [[ "\$1" == exec && "\$3" == sha256sum ]] && { for p in "\${@:5}"; do printf '%s  %s\n' "\$(shasum -a 256 < "\$CODEX_HOME/\${p##*/}" | cut -d' ' -f1)" "\$p"; done; exit 0; }
 case "\$1" in inspect) [[ "\$*" == *"--type container"* ]] && echo '[{"State":{"Running":true},"Config":{"Labels":{"loom.session-posture":"container-boundary-v1"}},"HostConfig":{"Privileged":false,"NetworkMode":"bridge","CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"]},"Mounts":[{"Type":"bind","Destination":"/home/loom/.codex-profile/hooks.json","RW":false},{"Type":"bind","Destination":"/home/loom/.codex-profile/config.toml","RW":false},{"Type":"bind","Destination":"/home/loom/.codex-profile/loom-codex-hooks.json","RW":false},{"Type":"bind","Destination":"$PWD","RW":true}]}]' || echo true; exit 0;; exec) shift;; *) exit 1;; esac
 while [[ "\$1" == -* ]]; do
-    case "\$1" in -i) shift;; --workdir) cd "\$2"; shift 2;; *) export "\$2"; shift 2;; esac
+    case "\$1" in
+        -i) shift;;
+        --workdir) cd "\$2"; shift 2;;
+        *) _v="\$2"; shift 2
+            [[ "\$_v" == LOOM_PICK_JOURNAL=/tmp/loom-pick-journal/* ]] && _v="LOOM_PICK_JOURNAL=\$SESSION_CONTAINER_ROOT\${_v#LOOM_PICK_JOURNAL=}"
+            export "\$_v";;
+    esac
 done
 _container="\$1"; shift
 if [[ "\$*" == "loom-daemon session-exec protocol" ]]; then echo loom-session-exec-v1; exit 0; fi
+if [[ "\$1 \$2 \$3" == "/bin/mkdir -p /tmp/loom-pick-journal" ]]; then
+    printf 'mkdir %s\n' "\$3" >> "\$SESSION_DOCKER_RELAY_LOG"
+    mkdir -p "\$SESSION_CONTAINER_ROOT\$3"; exit 0
+fi
+if [[ "\$1 \$2" == "/bin/sh -c" ]]; then
+    printf 'read-back %s\n' "\$5" >> "\$SESSION_DOCKER_RELAY_LOG"
+    exec /bin/sh -c "\$3" "\$4" "\$SESSION_CONTAINER_ROOT\$5"
+fi
 if [[ "\$1 \$2 \$3" == "loom-daemon session-exec worker" ]]; then
     id="\$5"; shift 6
     printf '%s\n' "\$_container \$*" > "$SESSION_DOCKER_EXEC_ARGV"
@@ -1732,10 +1761,14 @@ run_session_mock() {
     local -a envs=()
     while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
     shift || true
-    env -u CODEX_HOME -u LOOM_CODEX_PROFILE LOOM_SWEEP_NICE=0 \
+    # A caller's own LOOM_PICK_JOURNAL never reaches the mocks: a case that
+    # needs one names it (#17083 below).
+    env -u CODEX_HOME -u LOOM_CODEX_PROFILE -u LOOM_PICK_JOURNAL LOOM_SWEEP_NICE=0 \
         MOCK_ARGV_FILE="$MOCK_ARGV_FILE" \
         PATH="$SESSION_DOCKER_BIN:$MOCK_BIN:$PATH" \
         LOOM_CODEX_HOME="$SESSION_PROFILE" \
+        SESSION_CONTAINER_ROOT="$SESSION_CONTAINER_ROOT" \
+        SESSION_DOCKER_RELAY_LOG="$SESSION_DOCKER_RELAY_LOG" \
         ${envs[@]+"${envs[@]}"} \
         bash "$SPAWN_CODEX" "$@"
 }
@@ -1774,6 +1807,48 @@ SESSION_TRANSCRIPT="$SESSION_PROFILE/sessions/2026/07/29/rollout-2026-07-29T15-0
 session_transcript_stderr="$({ run_session_mock -- -p "hi" >/dev/null; } 2>&1)"
 assert_contains "spawn-codex: transcript=$SESSION_TRANSCRIPT" "$session_transcript_stderr" \
     "session-exec resolves the concrete transcript JSONL path exactly like bare-metal"
+
+# --- #17083: the pick journal crosses the container boundary ---------------
+# A session container cannot reach the host's LOOM_PICK_JOURNAL file (no
+# session image mounts the host's temp directory; a private-clone seat holds
+# no host path at all), so every journal write made inside one — a Judge's
+# `forge verdict-labels --sha` — was lost and the step ended as the line-only
+# `judge_step_v1 / reviewed`: 0 of 4,014 Codex Judge verdicts reached
+# judge_v1 in the week to 2026-12-06. The transport gives the container its
+# own copy of the file (the shim's container root stands for the container's
+# /tmp), creates its directory before the run, and appends the copy to the
+# host's file once the run has exited.
+assert_eq "" "$(cat "$SESSION_DOCKER_RELAY_LOG" 2>/dev/null)" \
+    "a launch that names no pick journal adds no relay exec (#17083)"
+SESSION_HOST_JOURNAL_DIR="$TMPROOT/host-journal"
+SESSION_HOST_JOURNAL="$SESSION_HOST_JOURNAL_DIR/step-judge-17083-1.jsonl"
+SESSION_JOURNAL_SEEN="$TMPROOT/journal-seen.txt"
+SESSION_JOURNAL_LINE='{"kind":"applied","at":"2026-12-06T21:00:00Z","number":17083,"is_pr":true,"action":"approved","by":"verdict-labels","head_sha":"aaa111"}'
+mkdir -p "$SESSION_HOST_JOURNAL_DIR"
+session_journal_rc=0
+run_session_mock LOOM_PICK_JOURNAL="$SESSION_HOST_JOURNAL" \
+    MOCK_JOURNAL_LINE="$SESSION_JOURNAL_LINE" MOCK_JOURNAL_SEEN_FILE="$SESSION_JOURNAL_SEEN" \
+    -- -p "hi" >/dev/null 2>&1 || session_journal_rc=$?
+assert_eq "0" "$session_journal_rc" \
+    "a session dispatch carrying a pick journal exits as the run did (#17083)"
+assert_eq "$SESSION_CONTAINER_ROOT/tmp/loom-pick-journal/step-judge-17083-1.jsonl" "$(cat "$SESSION_JOURNAL_SEEN" 2>/dev/null)" \
+    "the session is given the container's own copy of the journal, by the host file's name — never the host's path (#17083)"
+assert_eq "mkdir /tmp/loom-pick-journal
+read-back /tmp/loom-pick-journal/step-judge-17083-1.jsonl" "$(cat "$SESSION_DOCKER_RELAY_LOG" 2>/dev/null)" \
+    "the transport creates the copy's directory in the container before the run and reads the copy back after it (#17083)"
+assert_eq "$SESSION_JOURNAL_LINE" "$(cat "$SESSION_HOST_JOURNAL" 2>/dev/null)" \
+    "the journal line the run wrote inside the container is in the host's file once the dispatch returns (#17083)"
+assert_eq "" "$(ls "$SESSION_CONTAINER_ROOT/tmp/loom-pick-journal" 2>/dev/null)" \
+    "the container's copy is dropped once read (#17083)"
+
+# A line the run tore (no trailing newline) is not relayed as an entry.
+: > "$SESSION_DOCKER_RELAY_LOG"
+rm -f "$SESSION_HOST_JOURNAL"
+run_session_mock LOOM_PICK_JOURNAL="$SESSION_HOST_JOURNAL" \
+    MOCK_JOURNAL_LINE='{"kind":"applied","torn' MOCK_JOURNAL_SEEN_FILE="$SESSION_JOURNAL_SEEN" \
+    -- -p "hi" >/dev/null 2>&1
+assert_eq "" "$(cat "$SESSION_HOST_JOURNAL" 2>/dev/null)" \
+    "nothing but complete journal lines cross (#17083)"
 
 # --- static check: the actual dispatch-invocation assembly never mentions
 #     tmux (the log/header PROSE mentions "tmux send-keys" deliberately, to

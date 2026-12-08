@@ -568,7 +568,7 @@ main_root_of() {
     [[ -n "$dir" && -d "$dir" ]] || return 0
     common=$(cd "$dir" 2>/dev/null && git rev-parse --git-common-dir 2>/dev/null) || return 0
     [[ -n "$common" ]] || return 0
-    root=$(cd "$dir" 2>/dev/null && cd "$common/.." 2>/dev/null && pwd -P) || return 0
+    root=$(cd "$dir" 2>/dev/null && CDPATH='' cd -- "$common/.." 2>/dev/null && pwd -P) || return 0
     printf '%s' "$root"
 }
 

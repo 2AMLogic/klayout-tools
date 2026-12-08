@@ -983,6 +983,20 @@ export STUB_CONTENT_DIR="$CONTENT_DIR"
 out="$(run_eval critical "$CAP_CLASS" "$CI_PATH" "$API_CI" green "loom:pr")"
 assert_eq "ELIGIBLE:ci-cap" "$out" "negative control: GITHUB_TOKEN-only, read-only workflow is covered"
 
+# Explicit repository policy is unchanged (loom#16412): only the shipped default
+# list is word-bounded. A class that supplies its own regexes is passed through
+# verbatim, so a bare `workflow_run` still holds the Actions API's
+# `.workflow_runs[]` field until that repo applies the same one-token change.
+put_content "$CI_PATH" ci-reads-workflow-runs-field.yml
+out="$(run_eval critical "$(cap_class '["workflow_run"]')" "$CI_PATH" "$API_CI" green "loom:pr")"
+assert_eq "NOT ELIGIBLE:" "$out" "a repository-supplied bare workflow_run regex keeps its meaning and holds .workflow_runs[]"
+out="$(run_eval critical "$(cap_class '["\\bworkflow_run\\b"]')" "$CI_PATH" "$API_CI" green "loom:pr")"
+assert_eq "ELIGIBLE:ci-cap" "$out" "a repository-supplied word-bounded workflow_run regex clears .workflow_runs[]"
+put_content "$CI_PATH" ci-workflow-run-trigger.yml
+out="$(run_eval critical "$(cap_class '["\\bworkflow_run\\b"]')" "$CI_PATH" "$API_CI" green "loom:pr")"
+assert_eq "NOT ELIGIBLE:" "$out" "a repository-supplied word-bounded workflow_run regex still holds a real subscription"
+put_content "$CI_PATH" ci-github-token-only.yml
+
 put_content "$CI_PATH" ci-write-all-test-name.yml
 out="$(run_eval critical "$CAP_CLASS" "$CI_PATH" "$API_CI" green "loom:pr")"
 assert_eq "ELIGIBLE:ci-cap" "$out" "typed capability covers a harmless write-all test name and command"
@@ -1099,6 +1113,10 @@ assert_doc_contains "$CHAMPION_MD" '`privilegedContentPatterns` (#12954' "champi
 assert_doc_contains "$CHAMPION_MD" '`checkWorkflowSecrets` (#14915' "champion-pr-merge.md documents checkWorkflowSecrets"
 assert_doc_contains "$CHAMPION_MD" "standing_auth_content_clear" "champion-pr-merge.md ships the head-contents check"
 assert_doc_contains "$CHAMPION_REF_MD" "Classify by capability, not by filename (#12954)" "champion-reference.md documents privilegedContentPatterns"
+# shellcheck disable=SC2016  # literal backslash-b and backticks
+assert_doc_contains "$CHAMPION_REF_MD" '"\\bworkflow_run\\b"' "champion-reference.md: the example list's workflow_run entry is word-bounded (loom#16412)"
+# shellcheck disable=SC2016  # literal backticks
+assert_doc_contains "$CHAMPION_REF_MD" 'Where the default matcher is supplied' "champion-reference.md names the supply point of the default matcher (loom#16412)"
 
 echo
 echo "--- Doc pins: champion-reference.md documents the new mechanism ---"

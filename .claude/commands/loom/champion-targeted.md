@@ -33,6 +33,9 @@ outcome vocabulary for each mode is the table in its section. Never invent one.
 When the step held a PR lease, release it with the same word before that line:
 `loom-daemon lease pr release N --role champion --step champion_merge --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}" --outcome <outcome>`
 (#12616: the released lease records it, `outcome=none` if you pass none).
+For a PR outcome of `held`, append `head=<EVALUATED_SHA>` to the final
+`CHAMPION-STEP` line, copying the full SHA pinned in step 1. A push after
+the decision must leave the delay bound to the evaluated commit.
 
 **A `--pr` step that does not merge names its gate (#12715).** On `skipped` and
 `requeued`, add `reason=<gate>` to **both** the `CHAMPION-STEP` line and the
@@ -41,13 +44,14 @@ release (`--reason <gate>`), from this closed list, so the lease comment and
 
 | `reason=` | Stopped at |
 |---|---|
-| `facts_unread` | "0. PR facts" could not be read (or comments unauthenticated) |
+| `facts_unread` | "0. PR facts" could not be read (or comments unauthenticated), or the ratification tick printed `CHAMPION-RATIFICATION-UNREAD` (#17032): this host's `loom-daemon` predates the ee request-changes handoff (loom-daemon 0.20.93) and prints no key status, so the tick stopped before writing anything |
 | `janitor_rc3` | Verdict-State Janitor Part 1 (`champion-hold classify`) exit 3: a foreign park, a failed read, or a PR stacked on a Loom stack branch (`state=stacked-on-loom-branch`; the work finder passes those as `stacked`, #13737) — or Janitor Part 1c: a PR stacked on another open PR under any branch name, or `forge pr-stack` unanswered (#15970) |
 | `verdict_rc11` | Verdict-State Janitor Part 2 (`verdict-staleness-guard.sh`) exit 11: UNVERIFIABLE approval |
 | `ci_pending` | CI checks were still running when you read them (say it only if that is what you saw) |
 | `mergeable_unknown` | `mergeable` read `UNKNOWN` (GitHub still computing) |
 | `pin_missing` | Step 3 printed `CHAMPION-PIN-MISSING` |
 | `guard_refused` | A guard hook refused the step's own pin or PR-facts write or removal (#13180) |
+| `broker_unavailable` | This session cannot resolve or probe the status broker the repository requires (#16588): Step 3 printed `CHAMPION-MERGE-QUEUE-BROKER-UNAVAILABLE` (`forge merge-queue step` refused with `reason=broker_unavailable`), or the active checkout has no `forge.mergeQueue.statusCommand` while `LOOM_MERGE_QUEUE_BROKER_REQUIRED` names its repository. A placement miss, not the PR's: nothing was granted, posted or enqueued. Say exactly this token; it routes the retry to a session that can, and charges the item nothing |
 | `merge_rc<N>` | `merge-pr.sh` exited `N` (3, 4, 5, 7 or 9) |
 
 Anything else is recorded as `unspecified`; never write `ci_pending` as a
@@ -111,8 +115,8 @@ default.
 | `merged` | Step 3 printed `CHAMPION-MERGE-OUTCOME pr=N rc=0` |
 | `held` | Champion's hold (`loom:blocked`) binds (Health Pass ran), or Janitor Part 1 / Step 3 exit 10 (`CHAMPION-HOLD-SKIP`) skipped a park |
 | `rejected` | A criterion failed and the PR Rejection Workflow ran (Janitor, stale route, CI) |
-| `skipped` | A stop **before Step 2** (facts unread, Janitor exit 3 / 11, `mergeable` UNKNOWN): nothing evaluated far enough to merge, no writes. Carries `reason=` |
-| `requeued` | A Step 3 exit 3, 4, 5, 7, 9 (`CHAMPION-PIN-MISSING`): not merged, still approved, no "Merge Failed". Carries `reason=` (`merge_rc<N>`, `pin_missing`, or `ci_pending` when CI was running) |
+| `skipped` | A stop **before Step 2** (facts unread, Janitor exit 3 / 11, `mergeable` UNKNOWN): nothing evaluated far enough to merge, no writes. Carries `reason=`. Also the ratification tick's `CHAMPION-RATIFICATION-UNREAD` (#17032), with `reason=facts_unread` **even where `loom:blocked` stands**: a daemon older than the handoff cannot read the keys, and `held` there would climb the ladder at a head no capable host has read |
+| `requeued` | A Step 3 exit 3, 4, 5, 7, 9 (`CHAMPION-PIN-MISSING`): not merged, still approved, no "Merge Failed". Carries `reason=` (`merge_rc<N>`, `pin_missing`, `broker_unavailable` when Step 3 printed `CHAMPION-MERGE-QUEUE-BROKER-UNAVAILABLE`, or `ci_pending` when CI was running) |
 | `head-moved` | `merge-pr.sh` exit **8**: the head is no longer `EVALUATED_SHA`. Not a failure: post no "Merge Failed", leave the labels; the next step evaluates the new head |
 | `failed` | Exit 1 (Error Handling's "Merge Failed" comment), or no `CHAMPION-MERGE-OUTCOME` line (its "No exit code at all") |
 | `not-eligible` | Step 1 |
