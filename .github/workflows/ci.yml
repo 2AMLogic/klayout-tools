@@ -2504,7 +2504,7 @@ jobs:
     # restore and 1 s the enable. Over the five 0.30.12 runs that day (four
     # merge-group, one PR) the pytest step was 450-625 s and the job
     # 495-678 s, against 391-541 s and 424-586 s over eight 0.28.16
-    # merge-group runs on the same 340 tests: medians 512 s against 455 s, a
+    # merge-group runs on the same 340 tests: medians 530 s against 455 s, a
     # shift inside either version's runner-to-runner spread. Most of the
     # distance from the 298 s below was already there under 0.28.16: the 28
     # tests #9433 and #9439 added, and that spread.
