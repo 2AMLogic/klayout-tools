@@ -288,7 +288,7 @@ from .extract_flavour import (
     connect_flavour_gates,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
-from .extract_layer_coverage import capture_layout_coverage
+from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -464,6 +464,8 @@ from .substrate_resistance import (
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .extract_net_locations import LayoutNetLocations
 
 SPICE_GLOBAL_GROUND_NODE = _SPICE_GLOBAL_GROUND_NODE
 
@@ -3207,6 +3209,7 @@ def extract_netlist_from_layout(
     detect_dead_metal: bool = True,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3626,6 +3629,7 @@ def extract_netlist_from_layout(
         detect_dead_metal=detect_dead_metal,
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
+        net_locations=net_locations,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -4042,10 +4046,11 @@ def _unpromoted_def_pin_geometry(
     net" is *measured* against the live connectivity graph rather than
     inferred from the name miss alone. Only when that probe comes back empty
     is the same position tested against the stream layers
-    :func:`_unread_stream_layers` selects -- a *different purpose* (datatype)
-    of a GDS layer number this deck's connectivity graph does read -- and
-    only a non-``Text`` shape found there counts: that shape is the port
-    geometry the extraction cannot see.
+    :func:`~klayout_tools.extract_layer_coverage._unread_stream_layers`
+    selects -- a *different purpose* (datatype) of a GDS layer number this
+    deck's connectivity graph does read -- and only a non-``Text`` shape
+    found there counts: that shape is the port geometry the extraction
+    cannot see.
 
     Returns one entry per offending ``(layer, datatype)``, sorted, each
     ``{"layer": int, "datatype": int, "pins": [str, ...]}`` -- and ``[]``
@@ -4070,41 +4075,6 @@ def _unpromoted_def_pin_geometry(
         {"layer": pair[0], "datatype": pair[1], "pins": sorted(pins)}
         for pair, pins in sorted(pins_by_layer.items())
     ]
-
-
-def _unread_stream_layers(
-    layout: kdb.Layout, deck: ExtractionDeck
-) -> list[tuple[int, tuple[int, int]]]:
-    """Every ``(layer_index, (layer, datatype))`` present in ``layout`` that
-    is a **different purpose of a GDS layer number this deck does read** --
-    the candidate set :func:`_unpromoted_def_pin_geometry` tests a label's
-    position against (issue #2473).
-
-    Not simply "everything in ``run_extract``'s stream-side
-    ``ignored_layers``", deliberately. A real DEF->GDS merge always carries
-    at least one full-die marker polygon that the connectivity graph also
-    never reads -- open_pdks' own ``sky130A.map`` ends with ``DIEAREA ALL
-    235 4``, so ``235/4`` covers the whole die and therefore sits under
-    *every* pin label. Reporting it would attach a second, misleading
-    ``(layer, datatype)`` to the very scenario this check exists for.
-
-    Restricting to another datatype of a layer number already in
-    :attr:`ExtractionDeck.connectivity_layers` is exactly the mechanism
-    being diagnosed: the port rectangle lands on its own layer's LEF
-    ``PIN``/``LEFPIN`` *purpose* instead of its conductor purpose (sky130's
-    ``li1``: ``67/16`` rather than ``67/20``, both layer ``67``; the same
-    holds for ``met1``..``met5`` at ``68/16``..``72/16``). A die outline,
-    an ``areaid``, or any other marker on a layer number the deck has no
-    conductor on is excluded by construction."""
-    connectivity = deck.connectivity_layers
-    read_layer_numbers = {layer for layer, _datatype in connectivity}
-    unread: list[tuple[int, tuple[int, int]]] = []
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        pair = (info.layer, info.datatype)
-        if pair not in connectivity and info.layer in read_layer_numbers:
-            unread.append((layer_index, pair))
-    return unread
 
 
 def _probe_named_net(
@@ -5147,6 +5117,7 @@ def _extract_netlist(
     label_scope: str | None = None,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -7430,6 +7401,12 @@ def _extract_netlist(
         if final_circuit_for_labels is not None
         else {}
     )
+
+    # Issue #9502: hand `l2n` to the caller's handle before the release
+    # described below, so `klt lvs` can read net shapes back after its
+    # compare (see `LayoutNetLocations`).
+    if net_locations is not None:
+        net_locations.bind(l2n, deck)
 
     # `l2n` (and the Region/Texts objects it owns) would otherwise be
     # garbage-collected once this function returns, which invalidates the

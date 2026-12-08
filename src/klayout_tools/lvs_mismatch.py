@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._unionfind import UnionFind
 from .lvs_base import (
@@ -66,11 +66,15 @@ from .lvs_net_identity import (
     pair,
     record_circuit_nets,
 )
+from .lvs_net_merge_split import paired_layout_nets, with_layout_locations
 from .lvs_resistor_bends import shared_parameter_definitions
 from .lvs_supply_universe import (
     _is_unverified_supply_correspondence,
     _SupplyPinUniverse,
 )
+
+if TYPE_CHECKING:
+    from .extract_net_locations import LayoutNetLocations
 
 #: Issue #2461: the ``(device-class name, parameter name)`` pairs -- both
 #: lower-cased -- that a **request-side hook took out of this particular
@@ -828,6 +832,7 @@ def _build_mismatches(
     excluded_parameters: ExcludedParameters | None = None,
     combine_lineage: Any = None,
     equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
     from .lvs_combine_evidence import combine_evidence
@@ -899,6 +904,7 @@ def _build_mismatches(
             hint_reported_pairs=hint_outcomes.refused_after_pairing,
             matched_net_keys=getattr(logger, "matched_net_keys", ()) or (),
             net_ids=net_ids,
+            layout_net_locations=layout_net_locations,
         )
     )
 
@@ -1715,6 +1721,7 @@ def _classify_net_mismatches(
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]] = frozenset(),
     matched_net_keys: Sequence[tuple[_NetKey, _NetKey]] = (),
     net_ids: dict[tuple[str, int, str], int] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Classify raw ``net_mismatch`` events into ``net.unmatched``/
     ``net.merged``/``net.split``/``topology`` entries -- see this module's
@@ -1752,6 +1759,9 @@ def _classify_net_mismatches(
     instead of once per compare run, so an unrelated, galvanically isolated
     block composed into the same top circuit cannot reclassify another
     block's nets.
+
+    ``layout_net_locations`` (issue #9502) is forwarded to each pool, which
+    reads it for its ``net.merged``/``net.split`` entries alone.
     """
     keys: list[tuple[_NetKey | None, _NetKey | None]] = (
         list(event_keys) if event_keys is not None else [(None, None)] * len(events)
@@ -1766,6 +1776,7 @@ def _classify_net_mismatches(
                 explained_reference_nets=explained_reference_nets,
                 hint_reported_pairs=hint_reported_pairs,
                 net_ids=net_ids,
+                layout_net_locations=layout_net_locations,
             )
         )
     return entries
@@ -1778,9 +1789,18 @@ def _classify_net_mismatch_pool(
     explained_reference_nets: frozenset[_NetKey],
     hint_reported_pairs: frozenset[tuple[_NetKey, _NetKey]],
     net_ids: dict[tuple[str, int, str], int] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> list[dict[str, Any]]:
     """Apply the merge/split pattern match to one pool of co-located
-    ``net_mismatch`` events (see :func:`_net_mismatch_pools`)."""
+    ``net_mismatch`` events (see :func:`_net_mismatch_pools`).
+
+    Issue #9502: the ``net.merged``/``net.split`` entries leave with
+    ``layout_locations`` when ``layout_net_locations`` can read shapes back
+    -- for a split its own leftover layout net first, then the fragments the
+    comparer paired; for a merge the layout net that absorbed the leftover
+    reference nets. Nothing is attached (the key stays absent) when no net
+    of the pool could be located.
+    """
 
     one_sided_layout = [
         (a, key) for (a, b), key in tagged if a is not None and b is None
@@ -1793,18 +1813,23 @@ def _classify_net_mismatch_pool(
         for (a, b), key in tagged
         if a is not None and b is not None and a.expanded_name() != b.expanded_name()
     ]
+    paired_layout = paired_layout_nets(both_sided_renamed)
 
     entries: list[dict[str, Any]] = []
 
     if one_sided_layout and both_sided_renamed:
         for a, key in one_sided_layout:
             entries.append(
-                _mismatch(
-                    CATEGORY_NET_SPLIT,
-                    "error",
-                    "a reference net's role is divided across multiple layout nets",
-                    "layout",
-                    net=pair(net_ids, a, None, key),
+                with_layout_locations(
+                    _mismatch(
+                        CATEGORY_NET_SPLIT,
+                        "error",
+                        "a reference net's role is divided across multiple layout nets",
+                        "layout",
+                        net=pair(net_ids, a, None, key),
+                    ),
+                    layout_net_locations,
+                    (a, *paired_layout),
                 )
             )
     elif one_sided_layout:
@@ -1825,12 +1850,16 @@ def _classify_net_mismatch_pool(
     if one_sided_reference and both_sided_renamed:
         for b, key in one_sided_reference:
             entries.append(
-                _mismatch(
-                    CATEGORY_NET_MERGED,
-                    "error",
-                    "multiple reference nets were collapsed into one layout net",
-                    "reference",
-                    net=pair(net_ids, None, b, key),
+                with_layout_locations(
+                    _mismatch(
+                        CATEGORY_NET_MERGED,
+                        "error",
+                        "multiple reference nets were collapsed into one layout net",
+                        "reference",
+                        net=pair(net_ids, None, b, key),
+                    ),
+                    layout_net_locations,
+                    paired_layout,
                 )
             )
     elif one_sided_reference:
@@ -1870,40 +1899,6 @@ def _classify_net_mismatch_pool(
             )
 
     return entries
-
-
-def _annotate_case_collision_merges(
-    mismatches: list[dict[str, Any]], layout_circuit: Any, inline: bool
-) -> None:
-    """Explain ``net.merged`` entries caused by case-folded net-name collisions.
-
-    Issue #4200. On an inline-extraction layout whose extracted nets include
-    names differing only by case (``pb`` / ``PB``), the SPICE read-back is
-    case-insensitive and merges them, which surfaces as a ``net.merged`` with
-    no hint of the cause. Appends a note to each such entry's ``description``;
-    ``status``, ``severity`` and counts are untouched.
-    """
-    from .extract_report import detect_case_colliding_net_names
-
-    groups = (
-        detect_case_colliding_net_names(
-            n.expanded_name() for n in layout_circuit.each_net()
-        )
-        if inline
-        else []
-    )
-    if not groups:
-        return
-    names = "; ".join(", ".join(repr(n) for n in group) for group in groups)
-    note = (
-        f" (the layout extraction contains net names differing only by case "
-        f"({names}); the netlist is read back case-insensitively, so "
-        "same-named labels merge at read-back -- for a composed layout, "
-        "extract with --hierarchical-cells and use options.flatten_layout)"
-    )
-    for entry in mismatches:
-        if entry["category"] == "net.merged":
-            entry["description"] += note
 
 
 def _sort_key(mismatch: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
