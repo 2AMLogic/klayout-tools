@@ -351,6 +351,32 @@ def test_rotated_square_spiral_matches_the_box_drawn_one(tmp_path):
     )
 
 
+def test_octagonal_spiral_is_invariant_under_rotation_and_mirror(tmp_path):
+    """The rotation oracle for the 45-degree joints themselves. The square
+    spiral above only has 90-degree corners, where the mutual between the
+    adjacent legs is exactly zero. Rotating the octagonal spiral by 45 degrees
+    turns every axis-aligned leg into a diagonal one and vice versa, so each
+    45-degree joint is solved with a different filament grid and a different
+    skew-pair geometry; L and R must not move. A 90-degree rotation and a
+    mirror keep the grids congruent and agree to round-off."""
+    outline = _mitered_outline(_octagonal_centreline(), WIDTH_UM)
+    reference = _solve(tmp_path, "octagon", outlines=[outline])
+    variants = {
+        "rot45": _rotated_45(outline),
+        "rot90": [(-y, x) for x, y in outline],
+        "mirror": [(-x, y) for x, y in reversed(outline)],
+    }
+    for name, points in variants.items():
+        report = _solve(tmp_path, name, outlines=[points])
+        assert report["filament_count"] == reference["filament_count"], name
+        assert report["resistance_ohm"][0] == pytest.approx(
+            reference["resistance_ohm"][0], rel=ROTATION_TOLERANCE
+        ), name
+        assert report["inductance_matrix_nh"][0][0] == pytest.approx(
+            reference["inductance_matrix_nh"][0][0], rel=ROTATION_TOLERANCE
+        ), name
+
+
 def test_merged_square_spiral_outline_is_the_tiled_boxes(tmp_path):
     """The oracle's premise, checked at the solver: the eight tiled boxes
     merge into exactly the mitered outline of the spiral's centreline, so

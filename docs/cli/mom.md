@@ -647,6 +647,15 @@ the same series `L` and `R`, and the same retarded sweep.
   trace cannot place its diagonal sides on an integer database-unit grid, so
   its vertices move by up to half a database unit), and the octagonal
   spiral's `R` is `rho * centreline_length / (w * t)` (measured +1.2e-5).
+  Both are asserted at a 1e-3 relative tolerance: 25x the measured `R`
+  deviation and far below the ~1% corner-convention error of the 1-D model
+  itself ("Series windings (static solve)"). The square spiral only has
+  90-degree corners, where adjacent legs couple by exactly zero, so the
+  45-degree joints get their own oracle: the octagonal spiral rotated by 45
+  degrees (every axis-aligned leg becomes diagonal and vice versa, so each
+  joint is solved on a different filament grid) keeps `L` and `R` (measured
+  `L` -8e-6, `R` -7e-5), and a 90-degree rotation and a mirror keep them to
+  round-off.
 - **Read as drawn, never as a bbox that happens to fit.** A conductor that
   carries an outline takes this route *before* the box checks, so a long
   trace with one 45-degree jog is not mistaken for the bar its bbox
