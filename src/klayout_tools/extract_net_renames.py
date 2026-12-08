@@ -24,6 +24,11 @@ non-match verdict -- is an :class:`ExtractError` with a documented ``code``,
 never a partial or guessed rename: the silent mis-wiring this issue exists
 to end was caused by exactly such a stale input applying without complaint.
 
+A valid report that renames nothing is the one case that would still pass
+silently, so it does not (issue #9371): the run succeeds, and
+:func:`lvs_net_names_warnings` turns its zero ``renamed_count`` into one
+``warnings[]`` entry naming the ``unapplied`` tallies.
+
 Several nets can share one display name -- every sibling copy of an
 instanced sub-circuit's ``y`` pin (issue #1540). A row names one of them by
 its ``layout_structural_id``, the attachment list ``klt lvs`` read off the
@@ -249,6 +254,42 @@ def apply_lvs_net_names(
                 "report_sha256": source.report_sha256,
             }
         )
+
+
+def lvs_net_names_warnings(out: Mapping[str, Any] | None) -> list[str]:
+    """Zero or one ``warnings[]`` entry for a finished
+    :func:`apply_lvs_net_names` pass, read off the block it left in ``out``
+    (issue #9371).
+
+    The pass fails closed on every report that is *wrong* -- an unknown,
+    ambiguous or conflicting row raises before any net is touched -- but a
+    valid match whose correspondence simply renames nothing (an empty
+    ``net_correspondence``, rows that were all guessed or had no reference
+    name, or names the layout already bears) is a successful run, and
+    ``renamed_count: 0`` in the response was its only trace. A flow that
+    opted in precisely to stop depending on ``$N`` spellings then proceeded
+    on ``$N`` names with nothing to show for it, so the call site says so in
+    ``warnings``, naming the ``unapplied`` tallies -- the never-a-silent-no-op
+    shape ``--def-net-names`` already has.
+
+    Returns a list -- empty unless ``out`` is a block whose ``renamed_count``
+    is ``0``: a positive count warns nothing even with unapplied rows, and an
+    empty or ``None`` block (the flag was not given, or no block was
+    requested) is silent, so the unflagged output stays byte-identical -- so
+    the call site in :func:`~klayout_tools.extract._extract_netlist` stays a
+    single unconditional ``warnings.extend(...)``.
+    """
+    if out is None or out.get("renamed_count") != 0:
+        return []
+    unapplied = out["unapplied"]
+    return [
+        "--net-names-from-lvs: no net was renamed -- the matched LVS report's "
+        "net_correspondence renames nothing in this extraction (unapplied rows: "
+        f"no_reference {unapplied['no_reference']}, "
+        f"heuristic {unapplied['heuristic']}, "
+        f"other_circuit {unapplied['other_circuit']}; every other row's "
+        "reference name already equals its layout name) -- net names are unchanged"
+    ]
 
 
 def _index_net_names(
