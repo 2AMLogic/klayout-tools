@@ -134,7 +134,7 @@ from .place_and_route_fences import checked_fence_reports, fence_failure_context
 from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
-from .place_and_route_gds_merge import _merge_def_to_gds as _merge_def_to_gds
+from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE

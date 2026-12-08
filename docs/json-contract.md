@@ -3284,6 +3284,7 @@ one and then fails leaves that line ahead of the envelope.
   | `netlist` | `batch_concurrency_cap` | `--backend batch`: the fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES`. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |
+  | `place-and-route` | `report_missing_status` | The run ended with a report that carries no `status` string (empty or truncated), so nothing was written to stdout and the command exits `1` instead of emitting a payload an exit-code-only caller could read as success (issue #9493). A failure in a step after the route stage is reported through `error.step` and `error.message`, not through this code. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Failures after the route stage". |
   | `place-and-route` | `batch_runner_lacks_place_and_route_backend` | `--backend batch` (a `pdk.rebuild_corners` request): the runner's `klt` predates `place-and-route --backend` (older than `0.7.1.dev1091`, which includes `0.7.0`), so every corner's job would fail on the argument (issue #4124). Raised once as an error envelope before any upload or launch when the AMI manifest publishes only such images; otherwise the runner-side preflight exits 87 with an envelope carrying this code, recorded as each `corner_runs[].error_code`. `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Runner support for `--backend`". |
   | `netlist` | `batch_runner_version_mismatch` | `--backend batch`: the runner's `klt` version differs from this client's; the job was refused before netlisting, or before submission when the AMI manifest already publishes the mismatch (issue #2851). Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `netlist` | `batch_runner_version_unknown` | `--backend batch`: the runner's `klt` version could not be read; the job was refused before netlisting. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -3599,14 +3600,27 @@ changes:
   every `environment.remote.fleet[].worker_environment.pdk` must carry one,
   each with `capture: "ok"`, **and all of them must be equal**, issue #9474),
   else `provenance.pdk.version`, `commit`, `install.sha256`,
-  `install.version`. A variant name alone is not a stamp. An `env_var` row, or
+  `install.version`. A variant name alone is not a stamp.
+  Issue #9468 extends the same `accepted_by` to one more row shape, with no
+  new field: an `env_var` row whose entry `target` is `$PDK_ROOT/<relative>` or
+  `${PDK_ROOT}/<relative>`, with `<relative>` staying inside the root, gains
+  `accepted_by: "pdk_stamp"` when the stamp taken is a **worker-observed** one
+  (`environment.remote...`, every capture `ok`). The submitter's
+  `provenance.pdk` never accepts it, because the executing host expands
+  `$PDK_ROOT` and only its own stamp describes that tree; without a worker
+  stamp the row gains nothing and its `reason` says no worker-observed PDK
+  stamp was recorded. "Inside the root" is judged on the normalized
+  `<relative>`: a `..` that walks back out (`$PDK_ROOT/../x`), an empty or `.`
+  `<relative>` (the root itself) and a `<relative>` holding a second `$` gain
+  nothing either. Any other `env_var` row (`$HOME/...`, `$PDK_ROOTX/...`), or
   a `pdk_root` row with no stamp, gains nothing and still prevents `status:
   "match"`. Fleet members that recorded different stamps leave no stamp at
-  all -- `provenance.pdk` does not stand in for them -- so that row gains
-  nothing either, and its `reason` says the workers disagree and lists each
-  recorded stamp with its dotted field (`reason` text only; no new field).
-  A member with no stamp does not make the others agree: if the stamps that
-  were recorded differ, the same holds.
+  all -- `provenance.pdk` does not stand in for them -- so a `pdk_root` row,
+  or an `env_var` row of the shape above, gains nothing either, and its
+  `reason` says the workers disagree and lists each recorded stamp with its
+  dotted field (`reason` text only; no new field). A member with no stamp does
+  not make the others agree: if the stamps that were recorded differ, the same
+  holds.
 - `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
   reasons, the recorded string verbatim) for the stamp that accepted those
   rows. Present only when at least one row carries `accepted_by:

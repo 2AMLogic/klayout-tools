@@ -7,7 +7,14 @@ import json
 
 import pytest
 
-from helpers.sim_report_check import _edit_report, _write
+from helpers.sim_report_check import (
+    _STAMPED_PROVENANCE,
+    _WORKER_STAMP_FIELD,
+    _edit_report,
+    _record,
+    _worker_stamped,
+    _write,
+)
 from helpers.sim_report_check import tree as tree
 from klayout_tools.cli import main
 from klayout_tools.sim_report_check import check_sim_report
@@ -16,10 +23,6 @@ from klayout_tools.sim_staging import netlist_closure, netlist_identity
 _PDK_DESIGN = "sky130A/libs.tech/ngspice/design.ngspice"
 _IDENTITY_FIELD = "environment.netlist_identity"
 _PDK_ENTRY = "environment.netlist_closure[2].sha256"
-
-_STAMPED_PROVENANCE = {
-    "pdk": {"name": "sky130A", "source": "pdk_root", "version": "open_pdks 1a2b3c4d"}
-}
 
 
 @pytest.fixture
@@ -53,24 +56,6 @@ def pdk_tree(tmp_path):
         )
     )
     return str(report), top, inc, closure
-
-
-def _record(report, **blocks):
-    """Add top-level blocks (``provenance``, ...) to a written report."""
-    data = json.loads(open(report).read())
-    data.update(blocks)
-    open(report, "w").write(json.dumps(data))
-
-
-def _worker_stamped(digest="ab"):
-    return {
-        "capture": "ok",
-        "pdk": {
-            "variant": "sky130A",
-            "stamp_scheme": "sources-sha256",
-            "stamp_sha256": digest * 32,
-        },
-    }
 
 
 def _worker_unstamped():
@@ -168,6 +153,44 @@ def test_env_var_include_stays_indeterminate_beside_pdk_stamp(tree):
     assert "accepted_by" not in result["skipped"][0]
     assert "env_var" in result["skipped"][0]["reason"]
     assert result["checks"][-1]["status"] == "not_recorded"
+
+
+def test_mixed_pdk_root_and_env_var_rows_follow_the_stamp_they_can_stand_on(
+    pdk_tree,
+):
+    report, top, inc, closure = pdk_tree
+    _edit_report(
+        report,
+        lambda env: env["netlist_closure"].append(
+            {
+                "target": "$PDK_ROOT/x.lib",
+                "sha256": None,
+                "unhashed_reason": "env_var",
+            }
+        ),
+    )
+
+    # A submitter stamp accepts the pdk_root row only, so the env_var row
+    # still leaves the report unjudged.
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    result = check_sim_report(report)
+    assert (result["status"], result["diagnosis"]) == ("drifted", "indeterminate")
+    assert [row.get("accepted_by") for row in result["skipped"]] == ["pdk_stamp", None]
+    assert result["pdk_stamp"]["field"] == "provenance.pdk.version"
+
+    # A worker stamp accepts both.
+    _edit_report(
+        report,
+        lambda env: env.update(remote={"worker_environment": _worker_stamped()}),
+    )
+    result = check_sim_report(report)
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
+    assert [row["accepted_by"] for row in result["skipped"]] == [
+        "pdk_stamp",
+        "pdk_stamp",
+    ]
+    assert result["pdk_stamp"]["field"] == _WORKER_STAMP_FIELD
+    assert "2 includes" in result["note"]
 
 
 def test_worker_stamp_is_preferred_and_fleet_needs_every_member(pdk_tree):

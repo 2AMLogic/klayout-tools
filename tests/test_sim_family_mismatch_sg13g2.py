@@ -16,6 +16,8 @@ ratchet's hard limit, and its sg13g2 MOS-only cases
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from helpers.subprocess_fakes import _stub_subprocess_run
@@ -44,15 +46,19 @@ _CAP_HBT_BODY = (
 _FIVE_FAMILY_BODY = _BODY + "XC1 vdd mid cap_cmim l=7u w=7u\nXQ1 vdd base mid npn13G2\n"
 
 
-def _family_activity(tmp_path, monkeypatch, corners, body=_BODY):
+def _family_activity(tmp_path, monkeypatch, corners, body=_BODY, models_lib=None):
     """``{family: entry}`` of ``environment.monte_carlo.family_mismatch`` for an
     sg13g2 ``vary: "mismatch"`` request carrying ``corners`` (``None`` omits
-    the block) over ``body``."""
+    the block) over ``body`` and, when ``models_lib`` is given, that
+    ``models.lib``."""
     _models_dir(tmp_path)
     (tmp_path / "body.spice").write_text(body)
+    models: dict = {"pdk": "ihp-sg13g2", "pdk_root": str(tmp_path)}
+    if models_lib is not None:
+        models["lib"] = str(models_lib)
     spec: dict = {
         "netlist": "body.spice",
-        "models": {"pdk": "ihp-sg13g2", "pdk_root": str(tmp_path)},
+        "models": models,
         "monte_carlo": {"n": 2, "seed": 1, "vary": "mismatch"},
         "analysis": {"kind": "tran", "args": "1n 1u"},
     }
@@ -269,43 +275,78 @@ def test_diode_note_states_the_pdk_has_no_mismatch_model(tmp_path, monkeypatch):
     assert "not independently verified" not in note
 
 
-def test_mixed_sections_within_one_family_stay_undetermined(tmp_path, monkeypatch):
-    """Two process corners whose `res_*` sections disagree (one mismatch, one
-    plain) cannot be summarised as one answer -- `null`, as for MOS."""
+def _string_corner(tmp_path, *points):
+    """A ``corners.process`` block with one ``{name, sections: [str, ...]}``
+    bundle per ``(name, sections)`` point; every section named gets a
+    stand-in ``.lib`` block in ``models.lib``, where a bare name resolves."""
+    sections = [name for _, names in points for name in names]
     (tmp_path / "models.lib").write_text(
-        ".lib mos_tt_mismatch\n.endl mos_tt_mismatch\n"
-        ".lib res_typ_mismatch\n.endl res_typ_mismatch\n"
-        ".lib res_wcs\n.endl res_wcs\n"
+        "".join(f".lib {name}\n.endl {name}\n" for name in sections)
     )
-    corners = {
-        "process": [
-            {"name": "a", "sections": ["mos_tt_mismatch", "res_typ_mismatch"]},
-            {"name": "b", "sections": ["mos_tt_mismatch", "res_wcs"]},
-        ]
-    }
-    _models_dir(tmp_path)
-    (tmp_path / "body.spice").write_text(_BODY)
-    request = _write_request(
-        tmp_path,
-        {
-            "netlist": "body.spice",
-            "models": {
-                "pdk": "ihp-sg13g2",
-                "pdk_root": str(tmp_path),
-                "lib": str(tmp_path / "models.lib"),
-            },
-            "corners": corners,
-            "monte_carlo": {"n": 2, "seed": 1, "vary": "mismatch"},
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-        },
+    return {"process": [{"name": name, "sections": names} for name, names in points]}
+
+
+@pytest.mark.parametrize(
+    "points, expected_active, mixed, disagreeing",
+    [
+        pytest.param(
+            [
+                ("a", ["mos_tt_mismatch", "res_typ_mismatch"]),
+                ("b", ["mos_tt_mismatch", "res_wcs"]),
+            ],
+            {"mosfet": True, "resistor": None, "diode": False},
+            "resistor",
+            ("res_typ_mismatch", "res_wcs"),
+            id="resistor",
+        ),
+        pytest.param(
+            [
+                ("tt", ["mos_tt_mismatch", "res_typ_mismatch"]),
+                ("ss", ["mos_ss", "res_typ_mismatch"]),
+            ],
+            {"mosfet": None, "resistor": True, "diode": False},
+            "mosfet",
+            ("mos_tt_mismatch", "mos_ss"),
+            id="mosfet",
+        ),
+        # The issue's own request: no `res_*` section at all, so the resistor
+        # keeps the static "section unknown" note in the same report.
+        pytest.param(
+            [("tt", ["mos_tt_mismatch"]), ("ss", ["mos_ss"])],
+            {"mosfet": None, "resistor": None, "diode": False},
+            "mosfet",
+            ("mos_tt_mismatch", "mos_ss"),
+            id="mosfet-only",
+        ),
+    ],
+)
+def test_mixed_sections_within_one_family_stay_undetermined(
+    tmp_path, monkeypatch, points, expected_active, mixed, disagreeing
+):
+    """Two process corners whose own sections of one family disagree (one
+    `*_mismatch`, one plain) cannot be summarised as one answer -- `null` for
+    MOS and resistor alike. The note that comes with it names the disagreeing
+    sections and says mismatch is active at some corners and not others
+    (issue #9495): it must not fall back to the static "section unknown"
+    note, whose "set corners.process" instruction misleads here. That note
+    is still what a family with no section of its own selected gets."""
+    corners = _string_corner(tmp_path, *points)
+
+    by_family = _family_activity(
+        tmp_path, monkeypatch, corners, models_lib=tmp_path / "models.lib"
     )
-    _stub_subprocess_run(monkeypatch)
 
-    report = sim.run_sim(str(request))
-
-    entries = report["environment"]["monte_carlo"]["family_mismatch"]
-    by_family = {entry["family"]: entry["active"] for entry in entries}
-    assert by_family == {"mosfet": True, "resistor": None, "diode": False}
+    activity = {name: entry["active"] for name, entry in by_family.items()}
+    assert activity == expected_active
+    entry = by_family[mixed]
+    assert set(entry) == {"family", "active", "note"}
+    note = entry["note"]
+    for needle in (*disagreeing, "some selected corners and not others"):
+        assert needle in note
+    assert "set corners.process" not in note
+    for family, active in expected_active.items():
+        if active is None and family != mixed:
+            assert "set corners.process" in by_family[family]["note"]
 
 
 @pytest.mark.parametrize(
@@ -352,6 +393,55 @@ def test_sg13g2_capacitor_and_bipolar_static_entries_are_section_fallbacks():
         assert table[("sg13g2", family)]["active"] is None
         for needle in (example, "set corners.process", "#9494"):
             assert needle in note
+
+
+def _mixed_case(family):
+    """A helper case for ``family`` built from its own spec: its ``*_mismatch``
+    example section and the plain section of the same corner."""
+    mismatch = sim_mismatch_activity._SG13G2_SECTION_FAMILIES[family]["example"]
+    plain = mismatch.removesuffix("_mismatch")
+    return family, [plain, mismatch], [mismatch], [plain]
+
+
+@pytest.mark.parametrize(
+    "family, sections, mismatch_sections, plain_sections",
+    [
+        # Every family in the table, from its own spec: one added later
+        # (#9494) gets the same treatment without a branch of its own.
+        *[
+            _mixed_case(family)
+            for family in sorted(sim_mismatch_activity._SG13G2_SECTION_FAMILIES)
+        ],
+        # Case variants, repeated across corners, several on a side: each name
+        # is listed once, as the request wrote it.
+        pytest.param(
+            "resistor",
+            ["RES_TYP_MISMATCH", "res_bcs_mismatch", "res_wcs", "RES_TYP_MISMATCH"],
+            ["RES_TYP_MISMATCH", "res_bcs_mismatch"],
+            ["res_wcs"],
+            id="case-variants",
+        ),
+    ],
+)
+def test_section_activity_helper_mixed_sections_return_their_own_entry(
+    family, sections, mismatch_sections, plain_sections
+):
+    """The mix is a third return shape, not the ``None`` that keeps the static
+    entry: same keys, ``active: None``, and a note naming each side once, as
+    whole names."""
+    result = sim_mismatch_activity._sg13g2_section_activity(family, sections)
+
+    assert result is not None
+    assert set(result) == {"active", "note"}
+    assert result["active"] is None
+    note = result["note"]
+    mentioned = re.findall(r"\w+", note)
+    for name in (*mismatch_sections, *plain_sections):
+        assert mentioned.count(name) == 1
+    assert "*_mismatch sections: " + ", ".join(mismatch_sections) in note
+    assert "plain: " + ", ".join(plain_sections) in note
+    assert "some selected corners and not others" in note
+    assert "set corners.process" not in note
 
 
 def test_other_pdk_families_keep_their_curated_entries():

@@ -153,7 +153,20 @@ def _emit_fresh_run_report(report: dict, fmt: str) -> int:
     `pdk.rebuild_corners` report fails the command when any corner unit
     failed while still emitting the aggregated report (issue #3507, each
     unit's warnings corner-prefixed).
+
+    A report with no ``status`` is not a report (issue #9493): it is refused
+    *before* anything reaches stdout, so an empty or truncated payload can
+    never be read as success by a caller that checks only the exit code or
+    only stdout.
     """
+    if not isinstance(report.get("status"), str):
+        return emit_error(
+            "place-and-route",
+            "the run produced a report with no `status` field; treating it as "
+            "failed instead of emitting it",
+            fmt,
+            code="report_missing_status",
+        )
     emit_success(report, fmt, _print_text)
     if "corner_runs" in report:
         for run in report["corner_runs"]:
