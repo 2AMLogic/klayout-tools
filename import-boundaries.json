@@ -779,6 +779,7 @@
       "modules": [
         "klayout_tools.cli.mom_cmd",
         "klayout_tools.mom",
+        "klayout_tools.mom_outline",
         "klayout_tools.mom_spec"
       ]
     },

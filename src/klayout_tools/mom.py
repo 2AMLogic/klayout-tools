@@ -27,6 +27,7 @@ from typing import Any
 from ._layout import load_layout, select_top_cells
 from ._native import load_native_extension
 from ._paths import parse_layer_datatype
+from .mom_outline import _outline_polygons_um
 from .mom_spec import (
     DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM as DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM,
 )
@@ -74,41 +75,6 @@ def _load_native() -> Any:
         "pip install ./native/mom",
         docs_link="docs/cli/mom.md#building-the-native-extension",
     )
-
-
-def _ring_um(points: Any, dbu: float) -> list[list[float]]:
-    """One polygon ring (KLayout points in database units) as ``[[x, y],
-    ...]`` in micrometres."""
-    return [[p.x * dbu, p.y * dbu] for p in points]
-
-
-def _outline_polygons_um(
-    shape: Any, trans: Any, dbu: float, z0_um: float, z1_um: float
-) -> list[dict[str, Any]]:
-    """The exact outline of a polygon or path shape as a zero- or
-    one-element list of the native request's ``polygons`` rows (issue #9434).
-
-    A path's outline is the polygon of its centreline with its end
-    extensions, in the top cell's frame (``trans`` is the iterator's
-    transformation). A box needs none -- its bbox is exact -- and text and
-    other shapes send none either, so those return an empty list; the
-    caller extends its row list with the result and so adds no branch of
-    its own.
-    """
-    if not (shape.is_polygon() or shape.is_path()):
-        return []
-    outline = shape.polygon.transformed(trans)
-    return [
-        {
-            "points_um": _ring_um(outline.each_point_hull(), dbu),
-            "holes_um": [
-                _ring_um(outline.each_point_hole(i), dbu)
-                for i in range(outline.holes())
-            ],
-            "z0_um": z0_um,
-            "z1_um": z1_um,
-        }
-    ]
 
 
 def _stackup_boxes(
