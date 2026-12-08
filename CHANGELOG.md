@@ -15,6 +15,30 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim` `monte_carlo.family_mismatch` answers per family on ihp-sg13g2
+  instead of `active: null` for everything** (#9479, 2026-12-08): on a
+  `vary: "mismatch"` request that selects sections of several device
+  families -- `corners.process` in the explicit `{name, sections: [{lib,
+  section}]}` shape, e.g. `mos_tt_mismatch`, `res_typ_mismatch`, `dio_tt` --
+  the curated `mosfet` entry tested *every* selected section for the
+  `_mismatch` suffix, saw a mix, and fell back to "the selected section could
+  not be determined (set corners.process)" although `corners.process` was
+  set. Each family is now judged from its own sections only: `mosfet` from
+  the `mos_*` sections, and a new section-dependent `resistor` entry from the
+  `res_*` sections (`res_<corner>_mismatch` -> `active: true`, plain
+  `res_<corner>` / `res_typ_stat` -> `false`); a family with no selected
+  section, or a mix of its own, stays `null`. A new static `diode` entry
+  reports `active: false` with a note naming the model files: IHP-Open-PDK
+  v0.3.0 has no diode mismatch section (`cornerDIO.lib`), models the ESD
+  diodes as plain `.MODEL` cards (`sg13g2_esd.lib`) and says "NO statistics"
+  on the antenna diodes (`diodes.lib`), so a "no model exists" answer no
+  longer reads like "not verified". Additive: the `family_mismatch` entry
+  shape is unchanged, only `active` / `note` values for sg13g2 `mosfet` /
+  `resistor` / `diode` change; other PDK families are untouched. Not part of
+  this change: a request-side `monte_carlo.expect_mismatch` and classifying
+  IHP's native `rsil` / `rppd` / `rhigh` / `dantenna` subcircuit names as
+  `resistor` / `diode` (they are still reported as `other`). See
+  [`docs/cli/sim.md`](docs/cli/sim.md) "Known-good mismatch mechanisms".
 - **`klt lvs --engine klayout-runset` names the cause when a layout's ports
   extract with no pin** (#9438, 2026-12-08): the PDK runset names nets from
   *its* own text layers (IHP: `Metal1.text` 8/25), not from the curated
