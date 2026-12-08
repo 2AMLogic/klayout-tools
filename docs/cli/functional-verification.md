@@ -1453,7 +1453,13 @@ things, in order:
    `iopath_ifnone_edge_modpath` class means the arcs it lists ran with no
    module-path delay. An `iopath_cond_expression` class means the run omits
    the SDF's state-dependent delays for the listed arcs. A genuinely failed
-   annotation exits 1 with the offending transcript line.
+   annotation exits 1 with the offending transcript line. `klt signoff`
+   does not grade this distinction by default — item 7 takes
+   `annotated: true` alone — but an evidence entry that sets
+   `"require_sdf_delay_complete": true` grades `unmet`/`check_failed`
+   unless `dropped` holds only the five zero-delay classes, so the rule can
+   be a gate instead of something to check by hand
+   ([`signoff.md`](signoff.md#digital-flow-evidence-klt-sta-and-klt-functional-verification)).
 2. **The testbench's own clock period against the design's post-route timing**
    — [`klt place-and-route`](place-and-route.md)'s `spef_sta.worst_slack_ns`
    and `setup_violation_count` for the same design. A testbench clocked at or
@@ -1587,7 +1593,9 @@ the run and identify the affected cell arcs in `arcs`.
 | `iopath_empty_delay` | SDF-text normalization (issue #7481) | OpenSTA's `write_sdf` can emit a sequential arc such as `(IOPATH CLK Q)` with no delay operands. Icarus rejects it. The annotation copy omits each such entry, `count` records the number removed, and `arcs` names the distinct cell types and port pairs. The run reports `partial: true`. These entries carried no delay value. Explicit zero delays and empty parentheses operands are preserved. |
 
 New classes may be added; a consumer should treat `dropped` as an open map
-keyed by class name, not as a fixed set of keys.
+keyed by class name, not as a fixed set of keys. `klt signoff`'s
+`require_sdf_delay_complete` opt-in reads it that way: any class outside the
+five zero-delay ones is refused, including one added later.
 
 ### Limitation: `value_change` triggers on combinational outputs
 

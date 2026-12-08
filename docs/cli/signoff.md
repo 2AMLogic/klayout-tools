@@ -5111,7 +5111,9 @@ but item 7 is `"unmet"` with `reason: "not_post_layout"` and no citation.
 The plain check's `detail.sdf_annotated` uses this same strict predicate and
 reports `false`; malformed optional metadata does not cause an envelope
 error. This validates the annotation flag's domain, not the simulator's
-correctness or the completeness of SDF annotation.
+correctness or the completeness of SDF annotation; to refuse a run that
+dropped SDF module-path delay, set `require_sdf_delay_complete` on the entry
+(see "Opt-in: `require_sdf_delay_complete`" below).
 
 **`klt pex`'s envelope shape.** At the time issue #871 wired this
 restriction, `klt pex` (Epic #709) did not exist yet, so `klt signoff`
@@ -5359,6 +5361,51 @@ Whether the run was SDF-annotated is **not** a pass/fail input — an
 unannotated regression is a perfectly valid pre-layout check, and satisfies
 item 5 on its own terms. It only gates item 7, via `not_post_layout` (see
 "Item 7 is kind-restricted, per block kind" above).
+
+**Opt-in: `require_sdf_delay_complete` (issue #9512).** Annotation credit
+alone says nothing about *how much* SDF delay the run applied. A `klt
+functional-verification` envelope reports what it dropped in
+`environment.sdf.dropped`
+([`functional-verification.md`](functional-verification.md#sdf-back-annotation-optionssdf)):
+`timingcheck` and the four `zero_delay_*_interconnect` classes cannot change
+a simulated delay, while `iopath_cond_expression`,
+`iopath_ifnone_edge_modpath`, `iopath_bus_bit_modpath` and
+`iopath_empty_delay` mean the run omitted SDF module-path delay detail
+(`iopath_interconnect_only` is the requested net-delay-only mode, which sets
+aside every `IOPATH`). By default none of that is graded: a run that dropped
+`iopath_cond_expression` renders item 7 `met` exactly like one whose
+`dropped` is `{}`. An evidence entry citing the envelope may add
+`"require_sdf_delay_complete": true` (e.g.
+`{"file": "functional.json", "require_sdf_delay_complete": true}`; file- or
+command-backed, same entry-level shape as the `sta` opt-ins above). Then the
+citation grades `unmet` with reason `check_failed` unless **every** key of
+`environment.sdf.dropped` is one of `timingcheck`,
+`zero_delay_alias_port_interconnect`,
+`zero_delay_physical_only_interconnect`,
+`zero_delay_bus_port_source_interconnect`,
+`zero_delay_internal_bus_net_interconnect`. It is an allow-list, not a
+deny-list, so a dropped class a later `klt` adds fails closed.
+`detail.sdf_delay_dropped` lists each offending class as `{class, count}`,
+sorted by class, `count` being the class's own (`null` when absent or not an
+integer). Semantics:
+
+- Absent or `false` → grading is unchanged (the default).
+- An annotated run whose `dropped` is missing or not an object → unmet
+  (fail-closed), with `detail.sdf_delay_dropped: []` and
+  `detail.sdf_dropped_malformed: {dropped, problem}` naming what was read
+  (`dropped` is `null` for an absent member).
+- An unannotated run cited for item 7 still renders `not_post_layout`, not
+  this: the post-layout gate is graded first.
+- Like the post-layout gate it is ordered after `wrong_kind` and
+  `nothing_checked`, so a citation the item does not accept, or one that
+  measured nothing, keeps that reason.
+- A non-boolean value makes the entry malformed (`invalid_evidence`).
+- It has no effect on a citation of any other kind, and it applies wherever
+  a `functional-verification` citation is accepted: item 7, and item 5's
+  digital functional half.
+
+The key and both `detail` fields are additive: no existing field changes
+meaning, so `schema_version` is unchanged.
 
 This verb carries **no shared `provenance` block at all** (its verdict
 depends on no PDK and no rule deck — see
@@ -7348,7 +7395,7 @@ actually ran and failed):
 | `"power_port_layer_disallowed"` | no | **Item 11 only** (issue #2839). The supply's edge-accessible port is on a layer the policy does not allow — by default one that resolves to no LEF routing layer. |
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
 | `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
-| `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. |
+| `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
 | `"nothing_checked"`       | yes | The evidence resolved to a recognised envelope of a kind this item accepts, whose own `coverage` block states that the run checked **nothing** (`coverage.nothing_checked: true`, issue #1996) — a DRC deck gated behind an unset `--deck-var`, a `klt sim` corner matrix that expanded to zero corners, a `klt pex` run with no `delta[]` row (including a `klt pex --extract-only` report, issue #3739). Rendered whether the envelope's own `status` is the kind's success token or the common rollup's zero-coverage token `"not_checked"` (issue #5479) — the two differ only in what the producer called the run, and a run that measured nothing is not a run that failed. The cited check did not fail on its own terms; it measured nothing, so its `status` says nothing about the design. The item carries `detail.nothing_checked_reasons` (the envelope's own reason codes) and `detail.cited_evidence` (which artifact was read, in the same shape a `met` `citation` has); `citation` itself stays `null`, as on every unmet item. See "A check that checked nothing is refused, not reported" above. |
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
 | `"negative_control_not_detected"` | yes | **(issue #2467)** **Item 6 only** today. The cited `klt yield` campaign *did* declare a `negative_control` — a seeded, known-bad variant's own samples — and that self-check **failed**: `negative_control.verdict` is `"not_detected"`, i.e. the deliberate defect did not show up as a statistically distinguishable degradation ([`yield.md`](yield.md)'s "Negative control"). The campaign has demonstrated that its statistics cannot detect a degraded design, which is the opposite of what item 6's "deterministic negative control" requirement asks the citation to establish. Deliberately **not** rendered for a campaign that declared no control at all — that state is *disclosed* on the `"met"` citation instead (`citation.yield_campaign.negative_control: "not_declared"`), never refused. See "Campaign discipline on item 6" below. |
