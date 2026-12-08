@@ -2361,22 +2361,41 @@ retype is a `schema_version` bump (`3` -> `4`); reports committed before
 it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
 "Resolving a list report's `outdir`".
 
-**Which checkout is "the checkout containing the request file" (issue
-#9454).** The nearest `.git` ancestor of the request -- but only while that
-repository does not exclude the request's directory. One that does (`git
-check-ignore`) does not own the request: a `.git`-less copy of a checkout
-staged under an unrelated repository, as a sandbox at
-`<repo>/loom-nt/<id>/<run>/baseline/` is, would otherwise put the sandbox
-prefix on every `klt sim` `{path, scope}` field (`netlist`,
-`environment.netlist_closure[]`, the list reports' `outdir`, ...) under
-`scope: "repo"` -- naming nothing in the checkout the report is committed
-into. Such a run reports `{"path": null, "scope": "external"}` for those
-fields instead; a closure entry's `sha256` still pins its identity. A
-tracked request, an un-ignored untracked one, a `.git` entry with no
-repository behind it, or no git at all keeps the previous output byte for
-byte. No `schema_version` bump: the shape and the `scope` enum are
-unchanged, and `external` is the value the contract already defines for a
-path that will not resolve in the committed checkout.
+**Which checkout is "the checkout containing the request file" (issues
+#9454, #9460).** The nearest `.git` ancestor of the request is the root, and
+whether a path is `scope: "repo"` under it is decided **per path**, by git's
+own answer (`git check-ignore`): a path the repository excludes is `{"path":
+null, "scope": "external"}`; a path it tracks, or merely does not exclude,
+keeps `scope: "repo"`. Tracked content is never "ignored" -- a file
+force-added beneath an ignored directory is a `repo` path.
+
+- A `.git`-less copy of a checkout staged under an unrelated repository, as a
+  sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` is, sits wholly inside the
+  directory that repository excludes, so every entry of the copy is
+  `external` rather than carrying the sandbox prefix under `scope: "repo"`
+  (#9454) -- naming nothing in the checkout the report is committed into.
+- A request run from an ignored scratch directory (`.gitignore` =
+  `scratch/`) reports `scratch/top.spice` as `external`, while a committed
+  `design/dut.spice` it `.include`s from outside that directory stays
+  `{"path": "design/dut.spice", "scope": "repo"}` (#9460). A closure entry's
+  `sha256` pins identity either way.
+- This applies to the run's *input* fields (`netlist`,
+  `environment.netlist_closure[]`, `models_lib`, `param_file`, the model
+  files, ...). The run's *output* paths -- the list reports' `outdir` and
+  `environment.resume.checkpoint_path` -- follow the request's directory
+  instead: `external` only when the repository excludes *that* directory, so
+  the default `.klt/` artifacts directory (ignored by convention) keeps its
+  handle in an ordinary checkout.
+- An input that git ignores in an ordinary checkout (a generated
+  `.klt-*.spice` netlist) reports `external`; every tracked or un-ignored
+  input, a `.git` entry with no repository behind it, git absent or failing
+  or hung, and no git ancestry at all keep the previous output byte for byte.
+  The closure is asked about in one batched `git check-ignore -z --stdin`
+  per report, not one subprocess per entry.
+
+No `schema_version` bump: the shape and the `scope` enum are unchanged, and
+`external` is the value the contract already defines for a path that will
+not resolve in the committed checkout.
 
 **`{path, scope}` envelope fields**, as of `dbb82fbe` (2026-10-02):
 
