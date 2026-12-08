@@ -14,10 +14,16 @@
  * `WaveformViewer.test.tsx`; the rest of the site suite is node-environment
  * pure-logic tests).
  */
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { LayoutCard } from "./LayoutCard";
 import type { Layout } from "@/data/types";
+
+vi.mock("@/components/layout/GdsCanvas", () => ({
+  default: ({ fileUrl, pdkFamily }: { fileUrl?: string; pdkFamily?: string }) => (
+    <div data-testid="card-gds-canvas-stub" data-file-url={fileUrl} data-pdk={pdkFamily ?? ""} />
+  ),
+}));
 
 afterEach(cleanup);
 
@@ -101,5 +107,40 @@ describe("LayoutCard thumbnail selection", () => {
     render(<LayoutCard layout={layout} />);
     const img = screen.getByRole("img") as HTMLImageElement;
     expect(img.getAttribute("src")).toBe("/placeholder-layout.svg");
+  });
+});
+
+describe("LayoutCard 1-click Inspect GDS", () => {
+  it("opens GdsViewer directly from the card when downloadable with a layout_file", async () => {
+    render(
+      <LayoutCard
+        layout={makeLayout({
+          slug: "asap7-riscv-core",
+          name: "Asap7 Riscv Core",
+          downloadable: true,
+          layout_file: "core_top.gds",
+        })}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "Inspect GDS for Asap7 Riscv Core" });
+    fireEvent.click(btn);
+
+    const stub = await screen.findByTestId("card-gds-canvas-stub");
+    expect(stub).toHaveAttribute("data-file-url", "/blocks/asap7-riscv-core/core_top.gds");
+    expect(stub).toHaveAttribute("data-pdk", "asap7");
+  });
+
+  it("omits Inspect GDS on pre-layout blocks with no layout_file", () => {
+    render(
+      <LayoutCard
+        layout={makeLayout({
+          slug: "asap7-npu",
+          status: "in design — simulation evidence",
+          downloadable: true,
+        })}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Inspect GDS/i })).not.toBeInTheDocument();
   });
 });

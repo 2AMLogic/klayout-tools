@@ -3,11 +3,46 @@
 [![CI](https://github.com/2AMLogic/klayout-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/2AMLogic/klayout-tools/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![PyPI](https://img.shields.io/pypi/v/klayout-tools)](https://pypi.org/project/klayout-tools/)
+[![Release](https://img.shields.io/github/v/release/2AMLogic/klayout-tools?label=release)](https://github.com/2AMLogic/klayout-tools/releases/latest)
+[![Site: klayout-tools.org](https://img.shields.io/badge/bench-klayout--tools.org-3ee0e8)](https://klayout-tools.org)
 [![Status: early alpha](https://img.shields.io/badge/status-early%20alpha-yellow.svg)](ROADMAP.md)
 
 **Tools for AI agents to work with IC layout.**
 
-🌐 **[klayout-tools.org](https://klayout-tools.org)** — project site.
+🌐 **[klayout-tools.org](https://klayout-tools.org)** — 12-Stage Agent Tapeout X-Ray, client-side `.gds` inspector (zero upload), live WASM `ngspice` playground, and Silicon Signoff Bench.
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/asap7-riscv-core/">
+        <img src="blocks/asap7-riscv-core/output/renders/overview.png" alt="asap7-riscv-core die render" width="200" /><br />
+        <code>asap7-riscv-core</code>
+      </a><br />
+      <sub>ASAP7 7 nm · 421,430 inst · RV32IMC</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/sky130-sigma-delta-adc/">
+        <img src="blocks/sky130-sigma-delta-adc/output/renders/overview.png" alt="sky130-sigma-delta-adc die render" width="200" /><br />
+        <code>sky130-sigma-delta-adc</code>
+      </a><br />
+      <sub>Sky130 · 67,284 inst · Mixed-signal ΔΣ</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/sg13g2-lc-pll/">
+        <img src="blocks/sg13g2-lc-pll/output/renders/overview.png" alt="sg13g2-lc-pll die render" width="200" /><br />
+        <code>sg13g2-lc-pll</code>
+      </a><br />
+      <sub>IHP SG13G2 SiGe · 62 layers · LC-PLL</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/gf180-efuse-otp/">
+        <img src="blocks/gf180-efuse-otp/output/renders/overview.png" alt="gf180-efuse-otp die render" width="200" /><br />
+        <code>gf180-efuse-otp</code>
+      </a><br />
+      <sub>GF180MCU · 14,529 inst · 1,085 cells</sub>
+    </td>
+  </tr>
+</table>
 
 The [kicad-tools](https://github.com/rjwalters/kicad-tools) playbook, one
 layer down the stack: standalone Python tools that let AI agents (LLMs,
@@ -28,6 +63,18 @@ between them).** [ROADMAP.md](ROADMAP.md) holds the build order,
 work itself is tracked in GitHub issues.
 
 Built in the open by [2AM Logic](https://2amlogic.com).
+
+## Open-PDK silicon showcase
+
+83 public canary block repositories across 5 open PDKs (59 with committed GDSII layouts, layer renders, and interactive browser GDS inspection on **[klayout-tools.org/#gallery](https://klayout-tools.org/#gallery)**):
+
+| Open PDK | Node / Technology | Public Blocks (with GDS) | Flagship Designs on `klayout-tools.org` | Peak Block Scale |
+| --- | --- | --- | --- | --- |
+| **ASAP7** | 7 nm predictive FinFET | 4 (3) | [`asap7-riscv-core`](https://klayout-tools.org/asap7-riscv-core/), [`asap7-ucie-phy`](https://klayout-tools.org/asap7-ucie-phy/) | 421,430 instances · 33 layers |
+| **SkyWater Sky130** | 130 nm CMOS | 27 (18) | [`sky130-sigma-delta-adc`](https://klayout-tools.org/sky130-sigma-delta-adc/), [`sky130-hyperram-ctrl`](https://klayout-tools.org/sky130-hyperram-ctrl/), [`sky130-bandgap`](https://klayout-tools.org/sky130-bandgap/) | 67,284 instances · 3D FEM + PVT |
+| **GlobalFoundries GF180MCU** | 180 nm CMOS / BCD | 31 (21) | [`gf180-efuse-otp`](https://klayout-tools.org/gf180-efuse-otp/), [`gf180-fpga`](https://klayout-tools.org/gf180-fpga/), [`gf180-bandgap`](https://klayout-tools.org/gf180-bandgap/) | 14,529 instances · 1,085 cells |
+| **IHP SG13G2** | 130 nm SiGe BiCMOS | 18 (14) | [`sg13g2-lc-pll`](https://klayout-tools.org/sg13g2-lc-pll/), [`sg13g2-vco`](https://klayout-tools.org/sg13g2-vco/), [`sg13g2-fpga`](https://klayout-tools.org/sg13g2-fpga/) | 62 layers · 3,761 instances |
+| **IHP SG13CMOS5L** | 130 nm 5-metal CMOS | 3 (3) | [`sg13cmos5l-protocol-emulator`](https://klayout-tools.org/sg13cmos5l-protocol-emulator/), [`sg13cmos5l-bandgap`](https://klayout-tools.org/sg13cmos5l-bandgap/) | 39,540 instances · 196 cells |
 
 ## Why agent-focused?
 
@@ -232,7 +279,7 @@ choose against your layout, and publishes a step summary + JSON/render
 artifacts, exactly like a local `klt` invocation:
 
 ```yaml
-- uses: 2AMLogic/klayout-tools@v0.2.0
+- uses: 2AMLogic/klayout-tools@v0.10.0
   with:
     layout: layout/my_block.gds
     verbs: drc,layout-metrics
