@@ -200,6 +200,38 @@ def test_subckt_call_report_reruns_clean_too(tmp_path):
     assert len(_reconciled(result["fresh"])) == 1
 
 
+def test_gate_level_replay_keeps_an_echoed_device_bulk():
+    """The one branch that builds its spec elsewhere: the map is not
+    restricted by form, so it rides a `gate-level-verilog` echo beside that
+    form's own keys, and the replay must re-assert it *after*
+    `_replay_gate_level_conversion` -- a `return` there rebuilds the request
+    without the map, and the rerun compares without the reconciliation and
+    reports that different compare as drift. Pinned echo to replay at the
+    helper level: a `run_lvs` gate-level fixture with a reconcilable device
+    class is out of proportion with the one thing worth pinning (#9377)."""
+    echo = lvs._reference_conversion_echo(
+        "gate-level-verilog",
+        {"library": "lib.v", "device_bulk": _BULK},
+        pin_order_files=None,
+    )
+    assert echo == {
+        "reference_conversion": {
+            "form": "gate-level-verilog",
+            "library": "lib.v",
+            "pdk": None,
+            "pdk_root": None,
+            "pin_order_files": None,
+            "device_bulk": _BULK,
+        }
+    }
+
+    assert lvs._reference_conversion_replay(echo) == {
+        "form": "gate-level-verilog",
+        "library": "lib.v",
+        "device_bulk": _BULK,
+    }
+
+
 @pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
 def test_rerun_refuses_a_report_that_reconciled_before_the_echo_existed(
     tmp_path, capsys, form

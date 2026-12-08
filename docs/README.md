@@ -59,6 +59,7 @@ docs/
     layout-plan.md
     layout-plan-execute.md
     lef-abstract.md
+    liberty.md
     lvs.md
     mom.md
     netlist.md

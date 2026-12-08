@@ -1731,6 +1731,11 @@ Under `batch.runner_version_check: "warn"` the deck-list `--submit-only`
 payload also carries the pre-launch request-feature diagnostic as a top-level
 `diagnostics[]` ([#9032](https://github.com/2AMLogic/klayout-tools/issues/9032));
 the key is absent when there is none (see "Request-feature capability check").
+A required PDK revision match is not assessed at submit: `--submit-only`
+grades nothing, and the `--attach` that collects the job applies its own
+`--require-pdk-match` / `models.pdk_expect.stamp_sha256` (repeat the flag for a
+flag-only policy; see "Requiring a PDK revision match", issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)).
 
 `--job-status JOB_ID` makes one `status.json` read and exits `0` whatever
 the *job's* state — the exit code describes the read, `state` describes the
@@ -3670,7 +3675,7 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | `threads_per_worker` | Positive integer launch pin from the worker's corner-mode simulation report. An unpinned run, missing report, legacy field omission or malformed value gives `null`. |
 | `image_manifest` | Allowlisted fields of a worker-local manifest (`$KLT_IMAGE_MANIFEST`, `/etc/klt-image-manifest.json`, `/opt/klt/image-manifest.json`), or `null` when none exists. This is the worker's own file, not the submitter's AMI selection metadata (`remote.ami_manifest`, `data/remote-sim-ami-manifest.json`, whose `ami_id` is no longer reported since [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)); a selected image is not evidence of the model bytes executed. Whether an image pins its PDK revision is reported only if the worker manifest says so (`pdk_pinned`); otherwise unknown. |
 | `diagnostics` | Bounded list of capture problems (missing binary, unreadable stamp, ...). |
-| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. |
+| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. Under `options.require_pdk_match` it also records `required: true` (and the explicit `expected` pin), and a stamp that cannot stand for the executed files is `not_comparable` whatever the digests say: `models_staged`, or `stamp_scope_image` for a deck unit that executed one of its declared `inputs[]` (issue #7981). On a split deck-list run each `remote.shards[]` entry carries its own `worker_pdk` and `pdk_stamp_comparison` (issue #9399). |
 | `engine_build_comparison` | Issue #3095. `status` of `match`, `mismatch` (with `warning`) or `not_comparable`: the worker's `simulator.version_banner` against the submitting client's own `environment.client_engine_build.version_banner` (whitespace-normalised; issue #5566 — on an off-host report `environment.engine_build` is the worker's, so the client's probe is the one kept under `client_engine_build`). `not_comparable` when either side has no banner — never a proven mismatch. A match proves the same banner, not identical build options. With a valid `binary_sha256` on both sides (the worker's `simulator.binary_sha256`, the client's `environment.client_engine_build.binary_sha256`; issue #7959) the object also carries `digest`: `match` or `mismatch`, the same binary or not. `status` and `digest` are independent — `{"status": "match", "digest": "mismatch"}` is the same version built differently. The member is omitted when either hash is absent, `null` or malformed (an older worker capture, a hash that failed), leaving the banner-only object. |
 
 Each worker, including each `fleet[]` member, reports `install` and
@@ -3882,7 +3887,11 @@ does, on corner-mode runs -- so a deck job's comparison still compares the
 worker image's stamp with the submitter's local PDK stamp. To confirm the bytes
 a deck unit ran, read the `key.inputs` and `key.includes` hashes in its
 `<outdir>/<id>/unit.json`, which cover every declared input and staged include
-by unit-relative name.
+by unit-relative name. Under `options.require_pdk_match` that comparison
+is graded `not_comparable` with reason `stamp_scope_image` (issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)): the image
+stamp does not describe the model bytes that ran, so it can neither pass
+nor fail the check.
 The text summary prints `pdk_stamp: <status> (<reason>)` (plus the `mismatch`
 warning) and `models_staged: <bool>` for batch runs; set
 `options.stage_model_inputs` to execute the submitter's model files
@@ -4312,7 +4321,11 @@ are accepted. `--resume` (`options.resume`) is **accepted** on
 "Resuming a deck run" below — and refused on `remote`. `--submit-only` and
 `--attach <job_id>` apply to a deck list on the `batch` backend (one job, one
 job id; see "Asynchronous submit, status and cancel"); they cannot be combined
-with `--resume`.
+with `--resume`. `--require-pdk-match` (`options.require_pdk_match`) is
+accepted on `batch` and grades each collected unit against its worker's PDK
+revision — see "Requiring a PDK revision match"; it keeps a one-deck request
+on a host-default `batch` backend, is refused on every other backend, and
+cannot be combined with `--resume`.
 
 ### Preservation and isolation
 
@@ -4440,7 +4453,7 @@ directory of the request is left alone.
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 ### Resolving a list report's `outdir` (#9226)
@@ -4539,6 +4552,12 @@ with `--attach` (see the `--attach` notes in that section). `--submit-only` on
 a deck list that would split is refused with
 `error.code: "batch_decks_split_unsupported"` (see `--max-units-per-job`
 above).
+
+**Required PDK revision match.** `--resume` is refused together with
+`--require-pdk-match` / `options.require_pdk_match`, before anything is
+submitted or written (issue [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)):
+a completion record does not say which PDK revision its worker used, so a
+skipped unit could not be graded.
 
 ### Runner support for `decks[]` on the batch backend (issue #3303)
 
@@ -9867,11 +9886,13 @@ them with the job
 ### Requiring a PDK revision match
 
 Set `options.require_pdk_match: true` or pass `--require-pdk-match` to grade
-each batch corner against the PDK revision used on its worker. The flag
-overrides the request option. Set `models.pdk_expect.stamp_sha256` to the
-64-digit hexadecimal SHA-256 of the expected `SOURCES` text. An explicit pin
-takes precedence over the submitter's installed PDK stamp and works without
-a local PDK. Read the pin from a known-good worker's `pdk.stamp_sha256`.
+each batch corner — or each unit of a batch deck-list request (issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)) — against the
+PDK revision used on its worker. The flag overrides the request option. Set
+`models.pdk_expect.stamp_sha256` to the 64-digit hexadecimal SHA-256 of the
+expected `SOURCES` text. An explicit pin takes precedence over the
+submitter's installed PDK stamp and works without a local PDK. Read the pin
+from a known-good worker's `pdk.stamp_sha256`.
 
 A matching stamp passes this check. A different stamp produces an error
 corner with `pdk_stamp_mismatch`. Missing evidence, a different variant
@@ -9885,8 +9906,42 @@ When a worker runs staged models, its image stamp cannot establish the
 revision of the executed files. The required stamp check then reports
 `not_comparable` with reason `models_staged`. The individual file digest
 comparison remains available as `worker_environment.staged_model_comparison`.
-This gate applies to batch corner requests. Other backends and deck-list
-or command-list requests cannot grade a worker revision.
+A deck-list unit that executes one of its own declared `inputs[]` is the
+same case (issue [#7981](https://github.com/2AMLogic/klayout-tools/issues/7981),
+`stamp_scope: "image"`): the required check reports
+`pdk_stamp_not_comparable` with reason `stamp_scope_image` instead of a
+match or mismatch.
+
+The gate applies to batch corner and deck-list requests. Other backends
+and command-list requests cannot grade a worker revision.
+
+**Deck-list requests.** The policy is the submitter's: it is never sent to
+the worker, and `--submit-only` grades nothing — the check runs when the job
+is collected, by a blocking run or by `--attach`. The collected report's
+`environment.remote.worker_environment.pdk` is the stamp the fleet's ngspice
+ran against, and `pdk_stamp_comparison` the verdict. A matching stamp leaves
+each unit's own verdict alone (a simulation error stays that error); a
+mismatch or non-comparable stamp marks every unit of that job `error` with
+the diagnostic beside whatever the engine reported, so the report is
+`status: "error"` (exit `4`) while the streams stay evidence of what ran.
+A split run (see "Deck-list jobs and the fleet's whole-job ceiling") grades
+each shard against its own worker, and `environment.remote.shards[]` keeps
+`worker_pdk` and `pdk_stamp_comparison` per shard — `null` for both when no
+worker was collected (a failed, held-back or unfinished shard). The stamps
+are kept without enforcement too.
+
+*Attaching a gated deck job.* The job's request carries no policy, so the
+attach invocation supplies it: repeat `--require-pdk-match` for a flag-only
+policy (without it the collection is advisory), or carry
+`options.require_pdk_match` and `models.pdk_expect.stamp_sha256` in the
+request file. A shard map records the request it was submitted from: a
+split run gated by the flag refuses an `--attach <map>` that does not repeat
+it (`resume_fingerprint_mismatch`, naming `options.require_pdk_match`).
+Without a pin the expected stamp is resolved from the attaching machine's
+own PDK install; when attaching from another machine, use an explicit pin.
+`--resume` cannot be combined with the gate: a completion record does not
+say which PDK revision its worker used, so the combination is refused before
+anything is submitted.
 
 ### Pinning a PDK build on batch
 
