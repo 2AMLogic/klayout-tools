@@ -392,6 +392,9 @@ reference is the PDK's own CDL, which this engine reads as-is. The same
 CDL fed to the curated deck's reader fails to parse (resistor card without a
 value). Porting the Ruby `CustomBJTExtractor` into the curated deck is out of
 scope (see the sg13g2 HBT note in `decks/sg13g2.py`, issue #1232).
+An xschem `X.. c b e pnpMPA a= p= m=` call needs no hand-written `Q` card:
+with `reference.form: "subckt-call"` the runset engine writes it (issue
+#9437; "IHP bipolar and MOS calls" below).
 Regression tests: `tests/test_lvs_runset_pnpmpa_cmos5l.py`
 (`test_real_runset_recognises_pnpmpa_on_sg13cmos5l`,
 `test_curated_sg13cmos5l_deck_extracts_no_pnpmpa`).
@@ -431,45 +434,66 @@ four-terminal `C` card for `sg13_hv_svaricap`. Terminal order and device
 parameters carry through. Explicit device mappings take precedence, and a
 call to a separately defined subcircuit keeps its hierarchy.
 
-**IHP SG13G2 bipolar and MOS calls (issue #7836).** The `sg13g2.lvs` reader
-turns only `M`/`C`/`R`/`Q`/`L`/`D` cards into devices, so under
+**IHP bipolar and MOS calls (issues #7836, #9437).** The `sg13g2.lvs` and
+`sg13cmos5l.lvs` readers share one delegate (`rule_decks/custom_reader.lvs`),
+which turns only `M`/`C`/`R`/`Q`/`L`/`D` cards into devices, so under
 `reference.form: "subckt-call"` these calls are written as the native card, in
-the form the PDK's own xschem symbols emit for LVS (C/B/E/S or D/G/S/B pin
-order):
+the form the PDKs' own xschem symbols emit for LVS (C/B/E/S or D/G/S/B pin
+order). Either runset name selects the conversion; before issue #9437 only
+`sg13g2.lvs` did, so the same reference under `sg13cmos5l.lvs` still landed
+under `nfet`/`pfet`, lost its poly resistors and dropped its `pnpMPA` calls:
 
 | Call | Native card |
 | --- | --- |
 | `X.. npn13G2v Nx= El=` | `Q.. npn13G2v le=<El>u we=120n m=<Nx>` |
 | `X.. npn13G2l Nx= El=` | `Q.. npn13G2l le=<El>u we=70n m=<Nx>` |
 | `X.. npn13G2 Nx=` | `Q.. npn13G2 le=900n we=70n m=<Nx>` |
+| `X.. c b e pnpMPA a= p= m=` | `Q.. c b e pnpMPA a=<m²> p=<m> m=<m>` |
 | `X.. sg13_{lv,hv}_{n,p}mos w= l= ng= m=` | `M.. <same model> w= l= ng= m=` |
 
 `El` is in micrometres (the symbol's `El * 1e-6` is the `u` suffix) and `Nx`
 defaults to `1`. The MOS card keeps the runset's own class name, so it pairs
 with the layout side instead of landing under the generic `nfet`/`pfet`. The
 card keeps the call's instance name (`XQ2` becomes `QXQ2`, device name
-`XQ2`). A call this conversion cannot write faithfully (not four terminals, a
-bipolar without a plain numeric `El`, a MOS without `w` or `l`) is not
-guessed at: it stays an `X` call and is reported as a
+`XQ2`). The lateral `pnpMPA` is a three-terminal device whose reader takes
+`a`/`p`/`m` in metres. Its symbol states the area and perimeter as
+`a=[ev7 {w * l}] p=[ev7 {(w + l) * 2}]`, and an xschem simulation export keeps
+those expressions in the netlist (`a={ 1u * 2u } p={ ( 1u + 2u ) * 2 } m=1`:
+Tcl does not read SPICE suffixes), so they are evaluated -- from the call's
+own `a`/`p`, or from its `w`/`l` -- and written as the symbol's `ev7` writes
+them (`a=2e-12 p=6e-06 m=1`). A call this conversion cannot write faithfully
+(not four terminals, a bipolar without a plain numeric `El`, a MOS without
+`w` or `l`, or a `pnpMPA` that is not three terminals or whose area and
+perimeter are not both given -- or derivable from `w` and `l` -- as
+suffixed or exponent-form numbers: a bare literal is not assumed to be
+metres) is not guessed at: it stays an `X` call and is reported as a
 `reference.unresolved_subckt_call` error naming the circuit, instance and
 model, while its sibling calls still compare. Explicit
 `reference.device_map` entries take precedence, a call to a separately named
-child circuit keeps its hierarchy, and other bipolar models (for example
-`pnpMPA`) are reported the same way until they are written as plain `Q` cards.
-For this runset the unresolved-call scan no longer exempts a callee just
-because a side declares a device class of that name: its reader converts no
-`X` card, so a declaration cannot show that a given call survived.
+child circuit keeps its hierarchy, and any other bipolar model is reported
+the same way until it is written as a plain `Q` card.
+For both runsets the unresolved-call scan no longer exempts a callee just
+because a side declares a device class of that name: their reader converts no
+`X` card, so a declaration cannot show that a given call survived -- which
+is how a dropped `pnpMPA` used to leave nothing but a census gap.
 Live-verified with klayout 0.30.12 and the pinned IHP-Open-PDK v0.3.0
 (`5cccb161`) `sg13g2.lvs` on the PDK's `bjt_devices/npn13G2v` testcase: all 67
 bipolars rewritten as `X.. npn13G2v Nx= El=` calls compare with the same device
 tallies and findings as the native `Q` netlist, and one swapped card keeps the
-reference count at 67 (it read 66 with no finding before). Regression tests:
-`tests/test_lvs_runset_sg13g2_cards.py` (pinned reader) and
-`tests/test_lvs_runset_reference.py` (hermetic).
+reference count at 67 (it read 66 with no finding before). Also with the
+pinned `dev@f7bca32` (`0d91cb6e`) `sg13cmos5l.lvs` on the PDK's
+`mos_devices/sg13_hv_{n,p}mos`, `res_devices/rppd` and `bjt_devices/pnpMPA`
+testcases: every card rewritten as a call compares with the same device tallies
+and findings as the native netlist (84 of 84 `rppd` paired, where none did).
+Regression tests: `tests/test_lvs_runset_sg13g2_cards.py` and
+`tests/test_lvs_runset_cmos5l_cards.py` (pinned readers),
+`tests/test_lvs_runset_reference.py` and `tests/test_lvs_runset_cmos5l.py`
+(hermetic).
 
-**IHP SG13G2 `cap_cmim` and poly-resistor calls (issue #7855).** The same
-conversion now writes native `C`/`R` cards for the passives, again in the
-form of the PDK's `sg13g2_pr/*.sym`:
+**IHP `cap_cmim` and poly-resistor calls (issues #7855, #9437).** The same
+conversion, under either IHP runset, writes native `C`/`R` cards for the
+passives, again in the form of the PDKs' `sg13g2_pr/*.sym` and
+`sg13cmos5l_pr/*.sym`:
 
 | Call | Native card |
 | --- | --- |
@@ -516,7 +540,7 @@ every call compares with the same device tallies and findings as the native
 netlist, as without the field, and so does `rhigh`'s hand-written
 `sg13_lv_nmos` card (90 of 90 devices paired, as without the field).
 
-For `sg13g2.lvs`, `device_census.reference_source` and the unresolved-call
+For either IHP runset, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
 `R`/`C`/`L` cards the runset's own reader keeps (a stand-in value, a varactor
 or `inductor3` read as an `M` card, any other card KLayout refuses as a device
@@ -550,7 +574,11 @@ through the SG13G2 conversion described above).
 For a `subckt-call` reference, `reference_conversion.passthrough_callees`
 lists the sorted, unique callee names as written, and `passthrough_cards`
 counts the calls left for the runset's reader by the `DEVICE_LIST` rule
-(issue #5796). Both fields are present even when empty (`[]` and `0`).
+(issue #5796). `native_cards` (issue #9437) is `true` when the runset is one
+of IHP's native decks (`sg13g2.lvs`, `sg13cmos5l.lvs`), whose reader converts
+no `X` card and so takes the native-card conversion above, and `false` for
+every other runset; before it the block looked the same whether or not that
+path ran. All three fields are present even when empty (`[]`, `0`, `false`).
 The `form`, `deck`, and `device_map` fields echo the request. These additions
 preserve schema version 3 and older reports still replay under `--check --rerun`.
 
@@ -655,6 +683,45 @@ netlist-indistinguishable from a mirrored spiral — identical terminal
 order, names and findings — and necessarily carries the same named limit;
 electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
+
+**Zero layout pins under a runset: the text layer it reads, named (issue
+#9438).** Under this engine the PDK runset does its own extraction, so net
+names -- and with them pins -- come from whichever text layers *its deck*
+declares (`<name> = labels(<layer>, <datatype>)`, followed through the
+deck's `# %include` closure), not from the curated deck's label purpose.
+For IHP's runsets that is `Metal1.text` (8/25), while the curated
+`sg13cmos5l` deck reads `Metal1.pin` (8/2, `docs/cli/extract.md`). A stream
+drawn to the curated convention therefore extracts with **no named net and
+no pin**, and because those runsets compare in strict-port mode (above), a
+topologically correct layout fails with one `port.name_mismatch` error per
+port against an anonymous `$n` layout net -- or, against a reference that
+mismatches elsewhere, logs no `port.name_mismatch` at all (the strict-port
+check has nothing to say until the compare succeeds) and leaves only the
+`pin.unmatched` warnings, which reads as if the pinless layout were a
+non-issue. When the compared top's layout side carries **0 pins while its
+reference declares some**, `warnings` carries one entry that names the
+cause: how many pins each side has, the text layers the runset reads
+(`8/25 Metal1.text`, …, named from the deck's own variable or the PDK's
+`.lyp`), and the layout's labels that sit outside them (`4 label(s) on 8/2
+Metal1.pin ('A', 'VDD', 'VSS', 'Y') -- for layer 8 it reads 8/25
+Metal1.text`). The entry is written from evidence, so it also says when the
+text layer is *not* the cause: a layout with no text at all, one whose
+labels already sit on the runset's own layers, or a deck declaring no
+`labels(...)` it could read each gets its own wording. The disclosure never
+grades: `status`, `mismatches[]`, `mismatch_count` and `category_counts`
+are exactly what they were, so a `--check --rerun` of a committed report
+does not read it as drift (`warnings` is excluded from that comparison for
+a report that predates the field). The text scan runs only on this path --
+a report whose layout pins are read pays nothing. `klt pex --engine
+klayout-runset` solved the same label-layer mismatch for its merged
+netlist with `--pins` (#7787); this engine has no such binding yet, and the
+disclosure is not one: relabel on the runset's text layer, or compare with
+the curated deck. Measured on the pinned IHP runset (v0.3.0, `5cccb161`,
+KLayout 0.30.12) with the PDK's own `sg13g2_inv_1` cell
+(`tests/fixtures/runset_pins/`); regression tests:
+`tests/test_lvs_runset_pin_disclosure.py` (hermetic, stubbed runset) and
+`tests/test_lvs_runset_pin_disclosure_pdk.py` (PDK-gated, with the
+control).
 
 **gf180mcu 5LM: a top-metal resistor's connections are not verified (issue
 #8371).** On a 5LM `METAL_LEVEL` the pinned open_pdks `f6eeac7` runset
@@ -835,8 +902,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   upper-cased name (a CDL `$[model]` wrapper, as on a few of the PDK's own
   `rppd`/`rhigh`/`rsil`/`cap_cmim` cards, is folded into `MODEL`, so those
   cards count with their siblings), over the reference *source* netlist re-read with the
-  plain SPICE reader (hierarchy intact, no deck delegate; for `sg13g2.lvs`
-  the variant that also keeps its valueless `R`/`C`/`L` cards, issue #7855),
+  plain SPICE reader (hierarchy intact, no deck delegate; for the IHP
+  `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
+  valueless `R`/`C`/`L` cards, issues #7855 and #9437),
   one count per card per circuit definition. In scope are exactly the cards the runset's
   reader delegate is responsible for keeping: subcircuit calls whose callee
   is in the deck's `DEVICE_LIST` (the ones the delegate converts to devices,
@@ -1113,6 +1181,11 @@ on a pin-label layer, `warnings` lists the layer/datatype pairs where text
 was actually drawn. For example, a SKY130 layout whose li1 labels are on
 67/10 can select that purpose with `"label_layers": {"metal0": [67, 10]}`.
 Text inside an instance does not establish that the top cell has port text.
+Under `"klayout-runset"` there is no curated deck to point at another
+purpose: the runset's own text layers decide, and a compared top with no
+layout pin against a reference that declares some gets a `warnings` entry
+naming those layers and the layout's labels they do not cover -- see "Zero
+layout pins under a runset" above.
 
 `ignored_layers` uses the same `{layer, datatype, shapes}` rows and
 stream-wide shape counts as `klt extract`. With a pre-extracted
@@ -4890,7 +4963,7 @@ section this engine buckets rather than fully structures:
 | `reference` | object \| string | The resolved reference netlist as the same `{"path", "scope"}` envelope as `layout` (issue #4984, `schema_version` 3), built from the file `environment.reference_sha256` hashes — no longer the request's verbatim, request-relative echo, which only re-hashed from the directory it was relative to. `--check` resolves it from the report's own repo, independent of cwd. A report predating v3 (and a `klayout-runset` report) carries the bare request string and is still checked as before. **One root per report (issue #5631):** `layout` and `reference` are normalised against a single repo root -- the innermost root containing every input, i.e. the outermost when inputs sit in nested repos (a vendored clone or submodule), falling back to the layout's root for unrelated sibling repos (the other input then reads `scope: "external"`). Residual limitation: `--check` anchors on the report's own nearest `.git`, so a report committed *inside* the nested repo while its inputs are anchored to the outer root does not re-verify; a report written before this rule with an inner-relative `reference` must be regenerated. |
 | `top` | string | The compared top circuit's name (the layout side's resolved top cell/circuit name). |
 | `reference_top` | string | The **reference** side's resolved top circuit name (issue #1205). Equal to `top` for the ordinary compare, but different by construction for an LVS negative control — a deliberately-broken `<cell>_shorted` layout compared against the *intact* `<cell>`'s reference netlist. Recording only one top made such a report unreconstructable by `--check --rerun` (it applied the single `top` to both sides and failed with "top cell/subcircuit not found in reference netlist"). |
-| `reference_conversion` | object | Issue #2673. Present **only** for `reference.form: "subckt-call"` or `"gate-level-verilog"`, and — issue #9183 — for a `plain-element` reference whose request set `reference.source_cards`, or — issue #9362 — `reference.device_bulk` (omitted for every other request). `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved absolute paths\|null>}`. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. `plain-element` (issue #9183): `{"form": "plain-element", "source_cards": <object>}`; with `device_bulk` instead of or beside the policy (issue #9362): `{"form": "plain-element", "device_bulk": <object>}`. `source_cards` rides either SPICE form's block whenever the request set `reference.source_cards` (issue #9183): the applied policy, `{<letter>: "open"\|"short"}` with the letters normalised to upper case, which `--check --rerun` re-applies — without it a reference that only parses because its source cards were filtered could not be re-read. `device_bulk` rides the block of **any** form whenever the request set `reference.device_bulk` (issue #9362), and is the one thing other than the policy that makes a `plain-element` report carry the block at all: the map as given, `{"<device class / model name>": "<reference net name>"}`, which `--check --rerun` re-applies — without it the rerun left the reference class one terminal short and reported its own `device.bulk_reconciled` entry as drift. Like `source_cards`, the key is absent when the request set neither, so every earlier report stays byte-identical. The `"klayout-runset"` engine emits the block the same way for an `"open"` policy on either SPICE form (issue #9316); its `subckt-call` block then carries `passthrough_callees` / `passthrough_cards` too. |
+| `reference_conversion` | object | Issue #2673. Present **only** for `reference.form: "subckt-call"` or `"gate-level-verilog"`, and — issue #9183 — for a `plain-element` reference whose request set `reference.source_cards`, or — issue #9362 — `reference.device_bulk` (omitted for every other request). `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved absolute paths\|null>}`. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. `plain-element` (issue #9183): `{"form": "plain-element", "source_cards": <object>}`; with `device_bulk` instead of or beside the policy (issue #9362): `{"form": "plain-element", "device_bulk": <object>}`. `source_cards` rides either SPICE form's block whenever the request set `reference.source_cards` (issue #9183): the applied policy, `{<letter>: "open"\|"short"}` with the letters normalised to upper case, which `--check --rerun` re-applies — without it a reference that only parses because its source cards were filtered could not be re-read. `device_bulk` rides the block of **any** form whenever the request set `reference.device_bulk` (issue #9362), and is the one thing other than the policy that makes a `plain-element` report carry the block at all: the map as given, `{"<device class / model name>": "<reference net name>"}`, which `--check --rerun` re-applies — without it the rerun left the reference class one terminal short and reported its own `device.bulk_reconciled` entry as drift. Like `source_cards`, the key is absent when the request set neither, so every earlier report stays byte-identical. The `"klayout-runset"` engine emits the block the same way for an `"open"` policy on either SPICE form (issue #9316); its `subckt-call` block then carries `passthrough_callees` / `passthrough_cards` too, and (issue #9437) `native_cards`: `true` when the runset is IHP's `sg13g2.lvs` or `sg13cmos5l.lvs` and the native-card conversion ran, `false` for every other runset -- absent on reports committed before it existed. |
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
 | `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `25` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted; an empty list per class means topology only, issue #9361), `device_class_pairs` (object, issue #9361 — the resolved `{"<layout class>": "<reference class>"}` mapping; present only when the option was given, so a request without it produces a byte-identical report), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form). That key is the request echo, **not** the effective value: read the top-level `top_level_pin_anchoring` block (issue #8197) for whether anchoring ran and how many pins it asserted, and the `topology.top_level_pins_anchored` entry in `mismatches[]` for which pins it anchored. Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted), and `derive_net_anchors` (`true` only when the option was on, issue #9146 — omitted when off, the convention `compare_timeout_s` follows). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
