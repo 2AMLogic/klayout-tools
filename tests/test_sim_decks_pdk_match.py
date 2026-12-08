@@ -211,6 +211,22 @@ class TestDeckPdkMatchAsync:
         assert _comparison(report)["required"] is True
 
 
+def test_grading_a_report_without_a_capture_does_not_alias_the_default():
+    # A report with no collected worker capture grades as "unknown worker";
+    # the block written into it must be its own, not the module default.
+    from klayout_tools import sim_decks_collect as collect
+
+    unknown_before = json.dumps(collect._UNKNOWN_WORKER, sort_keys=True)
+    report = {"units": [{"id": "d0", "status": "pass"}]}
+
+    collect.grade(report, {"options": {"require_pdk_match": True}})
+
+    worker = report["environment"]["remote"]["worker_environment"]
+    assert worker["pdk_stamp_comparison"]["reason"] == "worker_stamp_unavailable"
+    worker["pdk_stamp_comparison"]["status"] = "mutated"
+    assert json.dumps(collect._UNKNOWN_WORKER, sort_keys=True) == unknown_before
+
+
 class TestDeckPdkMatchSplit:
     """A split deck list grades every shard against its own worker and keeps
     each stamp on the shard that ran it."""
@@ -242,6 +258,25 @@ class TestDeckPdkMatchSplit:
         assert second["worker_pdk"]["stamp_sha256"] == _OTHER_SHA
         assert second["pdk_stamp_comparison"]["status"] == "mismatch"
         assert second["pdk_stamp_comparison"]["required"] is True
+
+    def test_split_report_lints_clean_like_the_unsplit_one(self, tmp_path, monkeypatch):
+        # The per-shard worker PDK block carries the worker's PDK root, a path
+        # on the execution host: `klt env-provenance lint-envelope` skips it
+        # as it skips the unsplit `worker_environment` (#5133), so whether a
+        # report's worker facts lint clean does not depend on the run sharding.
+        from klayout_tools import env_provenance as ep
+
+        _no_local_pdk(monkeypatch, tmp_path)
+        _install(monkeypatch, _StampFleet({"d0": _PDK_SHA, "d2": _OTHER_SHA}))
+
+        report = _run(tmp_path, _gated_split_request(tmp_path), max_units_per_job=2)
+
+        remote = report["environment"]["remote"]
+        assert remote["shards"][0]["worker_pdk"]["root"].startswith("/")
+        # The client's own shard-map path is a separate, documented field
+        # (repo-relative inside a git repo; absolute under pytest's tmp dir).
+        remote.pop("shard_map")
+        assert ep.find_absolute_path_fields(report) == []
 
     def test_stamps_are_kept_without_enforcement(self, tmp_path, monkeypatch):
         _no_local_pdk(monkeypatch, tmp_path)

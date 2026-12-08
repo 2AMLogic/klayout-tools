@@ -55,6 +55,55 @@ def test_lint_worker_environment_exemption_is_path_scoped():
     ]
 
 
+def test_lint_exempts_split_deck_shard_worker_pdk():
+    """#9399: a split deck-list run keeps each slice's observed PDK block on
+    ``environment.remote.shards[]``; its ``root`` is the worker's, like the
+    unsplit ``worker_environment.pdk.root``."""
+    pdk = {"variant": "sky130A", "root": "/opt/pdk", "stamp_scheme": "sources-sha256"}
+    comparison = {"status": "match", "required": True}
+    payload = {
+        "environment": {
+            "remote": {
+                "shards": [
+                    {"index": 0, "worker_pdk": pdk, "pdk_stamp_comparison": comparison},
+                    {"index": 1, "worker_pdk": None, "pdk_stamp_comparison": None},
+                    {"index": 2, "worker_pdk": pdk, "pdk_stamp_comparison": comparison},
+                ]
+            }
+        }
+    }
+    assert ep.find_absolute_path_fields(payload) == []
+
+
+def test_lint_split_deck_shard_exemption_is_limited_to_worker_pdk():
+    """Only the worker's PDK block is skipped: any other path a shard summary
+    carries, and a ``worker_pdk`` anywhere but ``remote.shards[<i>]``, is
+    still a finding."""
+    pdk = {"root": "/opt/pdk"}
+    payload = {
+        "worker_pdk": pdk,
+        "environment": {
+            "worker_pdk": pdk,
+            "remote": {
+                "worker_pdk": pdk,
+                "fleet": [{"worker_pdk": pdk}],
+                "shards": [{"worker_pdk": pdk, "work_dir": "/Users/x/work"}],
+                "other": [{"worker_pdk": pdk}],
+            },
+        },
+        "shards": [{"worker_pdk": pdk}],
+    }
+    assert [f["field"] for f in ep.find_absolute_path_fields(payload)] == [
+        "worker_pdk.root",
+        "environment.worker_pdk.root",
+        "environment.remote.worker_pdk.root",
+        "environment.remote.fleet.0.worker_pdk.root",
+        "environment.remote.shards.0.work_dir",
+        "environment.remote.other.0.worker_pdk.root",
+        "shards.0.worker_pdk.root",
+    ]
+
+
 def test_lint_remote_worker_environment_absent_capture_is_clean():
     payload = {
         "environment": {

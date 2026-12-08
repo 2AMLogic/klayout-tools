@@ -31,6 +31,7 @@ and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
 
 from __future__ import annotations
 
+import copy
 import os
 import tempfile
 from collections.abc import Callable
@@ -99,7 +100,7 @@ def grade(report: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     remote = report.setdefault("environment", {}).setdefault("remote", {})
     worker = remote.get("worker_environment")
     if worker is None:
-        worker = remote["worker_environment"] = dict(_UNKNOWN_WORKER)
+        worker = remote["worker_environment"] = copy.deepcopy(_UNKNOWN_WORKER)
     comparison = worker["pdk_stamp_comparison"]
     if comparison["status"] == "match":
         return report
