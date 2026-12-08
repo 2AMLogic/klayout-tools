@@ -188,6 +188,22 @@ def test_binding_members_unwrap_a_path_object(capsys):
     ]
 
 
+def test_binding_member_reason_is_shown_beside_the_status(capsys):
+    """Issue #9471: an unverifiable single-path member carries the cause of
+    its drop as ``reason``; a member without one renders as before."""
+    _print_binding_members(
+        [
+            {"path": "inv.json", "status": "unverifiable", "reason": "untracked"},
+            {"path": "gen/a.json", "status": "unverifiable"},
+        ]
+    )
+
+    assert _out(capsys) == [
+        "        member inv.json: unverifiable (untracked)",
+        "        member gen/a.json: unverifiable",
+    ]
+
+
 def test_binding_members_none_prints_nothing(capsys):
     _print_binding_members(None)
 
