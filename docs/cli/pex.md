@@ -1559,9 +1559,16 @@ curated deck's name and `extraction.model` identifies the curated model.
 `extraction.parasitic_integrity` is `null` because the merged network has no
 integrity assessment. `provenance.runset` carries the
 runset's `deck_file`, `content_hash` and `klayout_application_version`
-either way. The merged leg's own netlist header names the deck and the
-match counts, and its written cards are the curated lumped model (one
-series `R` per matched net, a ground `C`, matched coupling, the substrate
+either way, and `provenance.deck` is likewise the **runset's**
+`{name, content_hash, released}` block — its `name` is the runset file's
+basename and its hash equals `provenance.runset.content_hash`. On a merged
+leg only, `provenance.curated_deck` pins the curated deck the R/C cards came
+from (issue #9391): `{name, content_hash, released}`, the block a
+default-engine report puts at `provenance.deck`, so both deck versions that
+shaped the report are pinned. A plain runset leg and a default-engine report
+carry no `curated_deck` key. The merged leg's own netlist header names the
+deck and the match counts, and its written cards are the curated lumped model
+(one series `R` per matched net, a ground `C`, matched coupling, the substrate
 DC tie) — see
 [`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md)
 for why it is coarser than the curated engine's own star.
@@ -2476,7 +2483,7 @@ full `repo`/`external`/`absent` scope meanings.
 | `device_card_count`  | integer           | Issue #3298 (additive, `--device-only-leg` only). Device cards (non-`R`/`C`) in the device-only netlist. |
 | `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets; `false` means the leg is not purely device-only. |
 | `warnings`           | array\<string\>   | Issue #5203 (additive; **present only when non-empty**, so non-asap7 reports are unchanged). `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. |
-| `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. |
+| `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. Under the runset engine the block also carries `runset`, and `deck` is the **runset's** block; a merged leg (`--deck`) adds `curated_deck`, the curated deck's `{name, content_hash, released}` pin (issue #9391) — see ["Runset engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset). |
 
 For a hierarchical curated FinFET extraction, `extraction.device_count_scope`
 is `"selected_circuit"`: `device_count` counts devices directly in that circuit.

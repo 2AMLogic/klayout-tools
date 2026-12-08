@@ -792,7 +792,12 @@ least one subcircuit, alongside `device_count_scope` and
 `instantiated_device_count` (issue #7615). Under the runset
 engine `klt pex`'s `extraction.device_counts`/`device_count` follow the
 instantiated hierarchy, which for a flat runset is the selected circuit's own
-count.
+count. On a merged leg (`--deck` as well, issue #6606) the `provenance` block
+also carries `curated_deck` (issue #9391): the curated deck's own
+`{name, content_hash, released}` block — the one a default-engine report puts
+at `provenance.deck` — while `deck` stays the runset's. Present only on that
+route: a plain runset leg and a default-engine report are byte-identical to
+before the key existed.
 Consumers that switch on `body_bias.status` already must tolerate an unknown
 value per the rule above. No `schema_version` bump on either verb. See
 [`docs/cli/pex.md`](cli/pex.md)'s "Runset engine".
