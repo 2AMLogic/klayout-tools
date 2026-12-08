@@ -250,6 +250,157 @@ def test_a_retired_original_does_not_fold_the_survivors_devices():
     assert _devices(netlist) == before
 
 
+def _diode_beside(make_second, name):
+    """A diode class (one device on ``A``/``K``) ahead of the class
+    ``make_second()`` builds, both on id ``0``. The second class is the one
+    rebuilt. Returns ``(netlist, second, circuit, nets)`` with the netlist's
+    six pinned nets ``A``, ``K``, ``N1``..``N4``; the caller places the second
+    class's devices on ``N1``..``N4`` -- away from the diode's nets."""
+    netlist = kdb.Netlist()
+    diode = _copied_class(kdb.DeviceClassDiode, "sc_diode")
+    netlist.add(diode)
+    second = _copied_class(make_second, name)
+    netlist.add(second)
+    circuit, nets = _circuit_with_pins(netlist, ("A", "K", "N1", "N2", "N3", "N4"))
+    _add_devices(circuit, diode, 1, nets[:2], (12.4, 41.24))
+    return netlist, second, circuit, nets
+
+
+def _resistor_with_bends():
+    """A resistor class as ``extract_resistor_bends._bend_parameters`` leaves
+    it: one parameter beyond the built-in five."""
+    device_class = kdb.DeviceClassResistor()
+    device_class.add_parameter(
+        kdb.DeviceParameterDefinition("BENDS", "Bends (issue #9428)", 0.0, False)
+    )
+    return device_class
+
+
+def _resistor_with_a_bulk_terminal():
+    """A resistor class with one terminal beyond ``A``/``B``, as
+    ``lvs``'s bulk/well terminal reconciliation leaves a reference class."""
+    device_class = kdb.DeviceClassResistor()
+    device_class.add_terminal(kdb.DeviceTerminalDefinition("BULK", "Bulk"))
+    return device_class
+
+
+def _resistor_without_parallel_combination():
+    device_class = kdb.DeviceClassResistor()
+    device_class.supports_parallel_combination = False
+    return device_class
+
+
+def _finfet_class():
+    from klayout_tools.extract_finfet import finfet_device_class
+
+    return finfet_device_class("nfin")
+
+
+def _parameter_of(netlist, class_name, parameter):
+    return sorted(
+        device.parameter(parameter)
+        for device in netlist.circuit_by_name(_CIRCUIT).each_device()
+        if device.device_class().name == class_name
+    )
+
+
+def test_a_rebuilt_class_keeps_the_parameters_klt_added():
+    """A device class carrying a parameter klt declared on it (``BENDS``, issue
+    #9428) that shares an id with a device-bearing class and comes second of the
+    pair is rebuilt. The rebuilt class is the original's, not a bare built-in:
+    a bare one refuses the ``BENDS`` value when the devices move onto it, and
+    the ``RuntimeError`` propagated out of ``run_lvs`` with no report."""
+    netlist, resistor, circuit, nets = _diode_beside(_resistor_with_bends, "res_bend")
+    _add_devices(circuit, resistor, 1, nets[2:], (100.0, 0.0, 0.0, 0.0, 0.0, 2.0))
+
+    assert lvs_combine._combine_devices_safely(netlist, "layout") is None
+
+    rebuilt = netlist.device_class_by_name("res_bend")
+    assert rebuilt is not resistor
+    assert rebuilt.id() != netlist.device_class_by_name("sc_diode").id()
+    assert rebuilt.has_parameter("BENDS")
+    assert _parameter_of(netlist, "res_bend", "BENDS") == [2.0]
+
+
+def test_a_rebuilt_class_keeps_the_terminals_klt_added():
+    """The same for a terminal: ``_move_devices_to_class`` reconnects every
+    terminal of the original, and a bare replacement has no ``BULK``."""
+    netlist, resistor, circuit, nets = _diode_beside(
+        _resistor_with_a_bulk_terminal, "res_bulk"
+    )
+    _add_devices(circuit, resistor, 1, nets[2:5], (100.0,))
+
+    assert lvs_combine._combine_devices_safely(netlist, "layout") is None
+
+    assert netlist.device_class_by_name("res_bulk") is not resistor
+    (device,) = (
+        device
+        for device in circuit.each_device()
+        if device.device_class().name == "res_bulk"
+    )
+    assert device.net_for_terminal("BULK").name == "N3"
+
+
+def test_a_rebuilt_class_keeps_the_combiner_klt_set():
+    """``finfet_device_class`` gives its MOS4 class ``NFIN``/``FINGERS`` and a
+    combiner that sums both over parallel fingers. A rebuild that kept the
+    parameters but not the combiner would fold with the built-in MOS4 combiner,
+    which leaves ``NFIN`` and ``FINGERS`` at one device's value -- a wrong
+    answer with no error."""
+    netlist, finfet, circuit, nets = _diode_beside(_finfet_class, "nfin")
+    for _ in range(2):
+        device = circuit.create_device(finfet)
+        for terminal, net in zip(("S", "G", "D", "B"), nets[2:], strict=True):
+            device.connect_terminal(terminal, net)
+        for parameter, value in (
+            ("W", 1.0),
+            ("L", 0.1),
+            ("NFIN", 3.0),
+            ("FINGERS", 1.0),
+        ):
+            device.set_parameter(parameter, value)
+
+    assert lvs_combine._combine_devices_safely(netlist, "layout") is None
+
+    assert netlist.device_class_by_name("nfin") is not finfet
+    assert _parameter_of(netlist, "nfin", "NFIN") == [6.0]
+    assert _parameter_of(netlist, "nfin", "FINGERS") == [2.0]
+
+
+def test_a_rebuilt_class_keeps_a_switched_off_combination_predicate():
+    """The two ``supports_*_combination`` predicates are write-only in
+    KLayout's bindings, so a rebuild cannot read them off the original and
+    set them on a bare replacement -- the replacement is the original's own
+    state, or a class whose switched-off pass silently comes back on."""
+    netlist, resistor, circuit, nets = _diode_beside(
+        _resistor_without_parallel_combination, "res_pair"
+    )
+    _add_devices(circuit, resistor, 2, nets[2:], (100.0,))
+
+    assert lvs_combine._combine_devices_safely(netlist, "layout") is None
+
+    assert netlist.device_class_by_name("res_pair") is not resistor
+    assert _parameter_of(netlist, "res_pair", "R") == [100.0, 100.0]
+
+
+def test_a_retry_copys_customised_class_is_rebuilt_with_its_customisation(monkeypatch):
+    """A retry combines a ``Netlist.dup()`` copy of the pristine snapshot, whose
+    classes are copies of copies; the rebuild there takes its state from a
+    class the copied netlist owns. Ids are forced equal because whether a copy
+    collides depends on the heap."""
+    netlist, resistor, circuit, nets = _diode_beside(_resistor_with_bends, "res_bend")
+    _add_devices(circuit, resistor, 1, nets[2:], (100.0, 0.0, 0.0, 0.0, 0.0, 2.0))
+    retry = netlist.dup()
+    monkeypatch.setattr(lvs_combine_ids, "_device_class_id", lambda device_class: 0)
+
+    lvs_combine_ids._disarm_device_class_id_collisions(retry)
+
+    assert retry.device_class_by_name("res_bend__renewed") is not None
+    assert retry.device_class_by_name("res_bend").has_parameter("BENDS")
+    assert _parameter_of(retry, "res_bend", "BENDS") == [2.0]
+    assert _parameter_of(netlist, "res_bend", "BENDS") == [2.0]
+
+
 def test_renewal_is_keyed_on_ids_rather_than_on_shared_nets(monkeypatch):
     """Two classes with devices on the same nets but distinct ids are left
     alone (the issue #3019 criterion rebuilt all but one of them); two that

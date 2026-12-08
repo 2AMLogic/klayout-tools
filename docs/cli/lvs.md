@@ -6424,7 +6424,9 @@ empty `nfet` class's MOS combiner folded four parallel `sc_diode` devices to
 a `device.property` mismatch (#9451). Before every combine, on the netlist
 that call runs against, `klt lvs` therefore switches off the combination
 passes of the classes without devices and rebuilds all but one of the device
-classes that carry devices and share an id on freshly constructed classes,
+classes that carry devices and share an id on freshly constructed classes
+that take over the original's own state (terminals and parameters added to
+it, its combiner and combination switches),
 and it checks the combined result for a class that vanished
 from nets another class still occupies. A rebuilt class's emptied original is
 renamed `<class>__renewed` and stays in the netlist (KLayout refuses to

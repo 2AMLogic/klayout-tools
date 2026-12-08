@@ -131,6 +131,17 @@ def _renew_conflicting_device_classes(netlist: kdb.Netlist) -> int:
     nets (issue #3019), which missed every pairing whose terminal lists
     differ.
 
+    The replacement is the original's own state, taken with
+    ``DeviceClass.assign()`` onto the fresh instance: the terminals and
+    parameters klt declared on the class afterwards (``BENDS`` on a folded
+    resistor, ``NFIN``/``FINGERS`` on a finfet, a bulk terminal on a reference
+    class), a custom combiner, the two ``supports_*_combination`` predicates
+    (write-only in KLayout's bindings, so no copy by hand could carry them)
+    and ``strict`` -- all of which a bare built-in instance lacks, and the lack
+    of which makes the devices refuse to move (a ``RuntimeError`` out of
+    ``klt lvs``) or fold with the wrong combiner. ``assign()`` leaves the fresh
+    instance's own id alone, which is the point of rebuilding.
+
     A class without devices is left alone -- its pass is switched off by
     :func:`_disable_combination_on_deviceless_classes` instead, which needs no
     rebuild. That includes the emptied originals this function leaves behind,
@@ -179,8 +190,8 @@ def _renew_conflicting_device_classes(netlist: kdb.Netlist) -> int:
         taken.add(retired_name)
         old_class.name = retired_name
         new_class = type(old_class)()
+        new_class.assign(old_class)
         new_class.name = name
-        new_class.description = old_class.description
         netlist.add(new_class)
         _move_devices_to_class(netlist, retired_name, new_class)
         renewed += 1
