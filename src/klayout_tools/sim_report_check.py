@@ -36,16 +36,15 @@ is accepted when the report records which PDK revision ran -- the worker's
 own stamp, else ``provenance.pdk`` -- and the payload says so: the
 ``skipped[]`` row carries ``accepted_by: "pdk_stamp"`` and the top-level
 ``pdk_stamp`` names the field taken. It is never hashed, so the verdict is
-``intact`` only over the entries that were. An ``env_var`` include of the
+``intact`` only over the entries that were. An ``env_var`` include of a
 literal ``$PDK_ROOT/...`` that stays inside the root (issue #9468) is
-accepted the same way, but only on a stamp the *worker* observed -- the
-executing host expands that variable itself, so the submitter's
-``provenance.pdk`` describes the wrong tree. Any other ``env_var`` one (a
-``$PDK_ROOT/../...`` that leaves the root included), or a ``pdk_root`` one
-with no stamp, stays unjudged and the diagnosis ``indeterminate``. The
-missing identity is reported as a ``not_recorded`` row -- a non-match that is
-a disclosed gap, not drift -- while an identity recomputed against nothing
-recorded still does not match.
+accepted the same way, but only on a stamp the *worker* observed: the
+executing host expands that variable, so ``provenance.pdk`` describes the
+wrong tree. Any other ``env_var`` one, or a ``pdk_root`` one with no stamp,
+stays unjudged and the diagnosis ``indeterminate``. The missing identity is
+reported as a ``not_recorded`` row -- a non-match that is a disclosed gap,
+not drift -- while an identity recomputed against nothing recorded still
+does not match.
 """
 
 from __future__ import annotations
@@ -81,8 +80,7 @@ NOT_RECORDED = "not_recorded"
 #: stamp vouches for (issue #9462).
 PDK_STAMP = "pdk_stamp"
 
-#: Every field :func:`_pdk_stamp` takes from a worker's own capture starts
-#: here; the submitter's ``provenance.pdk`` does not (issue #9468).
+#: A stamp field taken from a worker's own capture starts here (issue #9468).
 _WORKER_STAMP_PREFIX = "environment.remote."
 
 #: The revision stamps a PDK block can carry, in the order they are taken.
@@ -177,19 +175,41 @@ def _worker_blocks(remote: dict[str, Any]) -> list[tuple[str, Any]]:
     ]
 
 
-def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
-    """The PDK revision the report records (issue #9462): the workers' own
-    stamps when every capture is ``ok`` -- the host-resolved include came
-    from the executing host's tree -- else the submitter's ``provenance.pdk``.
-    ``None`` when neither carries one."""
+def _worker_stamps(report: dict[str, Any]) -> list[dict[str, str] | None]:
+    """Per worker capture, the PDK stamp it observed: ``None`` for a capture
+    that is not ``ok`` or carries no stamp."""
     remote = get_path(report, ("environment", "remote"))
     remote = remote if isinstance(remote, dict) else {}
-    stamps = [
+    return [
         _stamp(f"{where}.pdk", worker.get("pdk"))
         if isinstance(worker, dict) and worker.get("capture") == "ok"
         else None
         for where, worker in _worker_blocks(remote)
     ]
+
+
+def _stamp_disagreement(report: dict[str, Any]) -> list[dict[str, str]]:
+    """The workers' stamps when they do not all carry one value (issue #9474),
+    else ``[]``. A worker with no stamp takes no part: the others still
+    disagree among themselves."""
+    stamps = [stamp for stamp in _worker_stamps(report) if stamp]
+    return stamps if len({stamp["value"] for stamp in stamps}) > 1 else []
+
+
+def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
+    """The PDK revision the report records (issue #9462): the workers' own
+    stamps when every capture is ``ok`` -- the host-resolved include came
+    from the executing host's tree -- else the submitter's ``provenance.pdk``.
+    ``None`` when neither carries one.
+
+    A fleet is one revision only when every member's stamp is equal (issue
+    #9474): shards that ran against different PDK trees leave no revision to
+    accept an include on, so this returns ``None`` there rather than one
+    member's stamp, and never falls back to ``provenance.pdk`` -- the
+    submitter's record would mask the disagreement."""
+    if _stamp_disagreement(report):
+        return None
+    stamps = _worker_stamps(report)
     if stamps and all(stamps):
         return stamps[0]
     return _stamp("provenance.pdk", get_path(report, ("provenance", "pdk")))
@@ -200,58 +220,62 @@ def _under_pdk_root_literal(target: Any) -> bool:
     strictly inside the root, so a worker's PDK stamp describes the tree it
     was read from (issue #9468).
 
-    A prefix match alone is not containment. ``<rel>`` is normalized under a
-    stand-in root, so a ``..`` that walks back out -- ``$PDK_ROOT/../x``,
-    ``$PDK_ROOT/a/../../x``, ``$PDK_ROOT//../x`` -- and a ``<rel>`` that is
-    the root itself (``$PDK_ROOT/``, ``$PDK_ROOT/.``) are not under it. A
-    second ``$`` in ``<rel>`` is not a literal path either: the executing
-    host expands it to anything, ``..`` included, so it is never accepted."""
-    if not isinstance(target, str):
+    A prefix match alone is not containment: ``<rel>`` is normalized under a
+    stand-in root, so a ``..`` that walks out (``$PDK_ROOT/../x``,
+    ``$PDK_ROOT//../x``) or an empty ``<rel>`` is rejected, as is a second
+    ``$`` -- the executing host expands it to anything, ``..`` included."""
+    if not (isinstance(target, str) and target.startswith(_PDK_ROOT_LITERAL_PREFIXES)):
         return False
-    for prefix in _PDK_ROOT_LITERAL_PREFIXES:
-        if target.startswith(prefix):
-            rel = target[len(prefix) :]
-            if "$" in rel:
-                return False
-            return posixpath.normpath("/root/" + rel).startswith("/root/")
-    return False
+    rel = target.partition("/")[2]  # both literal prefixes end at the first "/"
+    return "$" not in rel and posixpath.normpath("/root/" + rel).startswith("/root/")
 
 
 def _unhashed_row(
-    entry: Any, field: str, stamp: dict[str, str] | None
+    entry: Any,
+    field: str,
+    stamp: dict[str, str] | None,
+    disagreement: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The ``skipped[]`` row for a closure entry with no recorded hash.
 
     A ``pdk_root`` include -- under the ``models.pdk_root`` the request
     forwarded -- is accepted on the report's PDK stamp when it recorded one
     (issue #9462), and says so: nothing was hashed. So is an ``env_var``
-    include whose target is a literal ``$PDK_ROOT/<rel>`` that stays inside
-    the root (issue #9468, :func:`_under_pdk_root_literal`), but only on a
-    *worker-observed* stamp: the executing host expands that variable itself,
-    so the submitter's ``provenance.pdk`` describes the wrong tree. Every
-    other unhashed entry is left unjudged -- any other ``$VAR`` names
-    whichever host expands it, a ``$PDK_ROOT/`` path that leaves the root
-    is outside the tree any stamp describes, and an entry with no stamp to
-    stand on has nothing -- and keeps the diagnosis ``indeterminate``."""
+    include of a literal ``$PDK_ROOT/<rel>`` that stays inside the root
+    (issue #9468, :func:`_under_pdk_root_literal`), but only on a
+    *worker-observed* stamp: the executing host expands that variable, so
+    ``provenance.pdk`` describes the wrong tree. Every other unhashed entry
+    is left unjudged and keeps the diagnosis ``indeterminate``. When the
+    fleet's workers recorded different stamps (``disagreement``, issue
+    #9474) the reason of an otherwise acceptable row names that."""
     named = entry if isinstance(entry, dict) else {}
     kind = named.get("unhashed_reason")
     reason = (
         f"include {named.get('target')!r} is resolved by the executing host "
         f"({kind}); its content was never recorded"
     )
-    if kind == "env_var":
-        if not _under_pdk_root_literal(named.get("target")):
-            return {"field": field, "reason": reason}
-        if stamp is None or not stamp["field"].startswith(_WORKER_STAMP_PREFIX):
-            return {
-                "field": field,
-                "reason": reason
-                + "; the executing host expands $PDK_ROOT, and the report records "
-                "no worker-observed PDK stamp to accept it on",
-            }
-    elif kind != "pdk_root":
+    if kind not in ("env_var", "pdk_root") or (
+        kind == "env_var" and not _under_pdk_root_literal(named.get("target"))
+    ):
         return {"field": field, "reason": reason}
-    elif stamp is None:
+    if stamp is None and disagreement:
+        seen = "; ".join(f"{s['field']}={s['value']}" for s in disagreement)
+        return {
+            "field": field,
+            "reason": reason
+            + "; the fleet's workers disagree on the PDK revision stamp "
+            f"({seen}), so none is accepted",
+        }
+    if kind == "env_var" and (
+        stamp is None or not stamp["field"].startswith(_WORKER_STAMP_PREFIX)
+    ):
+        return {
+            "field": field,
+            "reason": reason
+            + "; the executing host expands $PDK_ROOT, and the report records "
+            "no worker-observed PDK stamp to accept it on",
+        }
+    if stamp is None:
         return {
             "field": field,
             "reason": reason
@@ -388,6 +412,7 @@ def check_sim_report(
         }
 
     stamp = _pdk_stamp(report)
+    disagreement = _stamp_disagreement(report)
     resolved: list[str] = []
     raw_ok = True
     readable = True  # every re-hashed closure file was found
@@ -395,7 +420,7 @@ def check_sim_report(
     for index, entry in enumerate(closure):
         field = f"environment.netlist_closure[{index}].sha256"
         if not isinstance(entry, dict) or entry.get("sha256") is None:
-            row = _unhashed_row(entry, field, stamp)
+            row = _unhashed_row(entry, field, stamp, disagreement)
             skipped.append(row)
             unjudged = unjudged or row.get("accepted_by") != PDK_STAMP
             continue

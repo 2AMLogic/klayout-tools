@@ -246,7 +246,9 @@ this document (and the code) win.
   `pdk_root` — a path under the `models.pdk_root` the request forwarded — is
   accepted when the report records which PDK revision ran: the worker's own
   `environment.remote.worker_environment.pdk.stamp_sha256` (every
-  `fleet[]` member under sharding) when the capture is `ok`, else the
+  `fleet[]` member under sharding, and every one must carry the same value —
+  shards that ran against different PDK trees are not one revision, issue
+  #9474) when the capture is `ok`, else the
   submitter's `provenance.pdk.version`, `commit` or `install`. Nothing is
   hashed. The `skipped[]` row stays, carrying `accepted_by: "pdk_stamp"` and
   a reason naming the stamp; the additive top-level `pdk_stamp` is
@@ -265,12 +267,12 @@ this document (and the code) win.
   runner") — is accepted exactly as a `pdk_root` one is (`accepted_by:
   "pdk_stamp"`, the same reason, `pdk_stamp` and `note`), but **only** on the
   worker's own stamp (`environment.remote.worker_environment.pdk.stamp_sha256`,
-  or every `fleet[]` member under sharding, each with `capture: "ok"`). The
-  executing host expands `$PDK_ROOT` itself, so only a stamp it observed
-  describes the tree that was read; the submitter's `provenance.pdk` describes
-  a different host and never accepts it. With only that stamp, no stamp, or a
-  capture that is not `ok`, the entry stays unjudged and the reason says no
-  worker-observed stamp was recorded.
+  or every `fleet[]` member under sharding, each with `capture: "ok"` and all
+  carrying one value, issue #9474). The executing host expands `$PDK_ROOT`
+  itself, so only a stamp it observed describes the tree that was read; the
+  submitter's `provenance.pdk` describes a different host and never accepts
+  it. With only that stamp, no stamp, or a capture that is not `ok`, the entry
+  stays unjudged and the reason says no worker-observed stamp was recorded.
 
   `<relative>` must also stay **inside** the root: a stamp describes the tree
   under `$PDK_ROOT`, and nothing else. The path is normalized first, so a `..`
@@ -283,7 +285,10 @@ this document (and the code) win.
   the same reason as any other `env_var` entry.
 
   A `pdk_root` entry with no stamp, an `env_var` entry the rule above does not
-  cover, or raw drift beside an accepted entry stays `indeterminate`, and an
+  cover, a fleet whose workers recorded differing stamps (its `skipped[]`
+  reason says they disagree; the submitter's `provenance.pdk` does not mask
+  it, and this holds for a literal `$PDK_ROOT/` entry as much as a `pdk_root`
+  one), or raw drift beside an accepted entry stays `indeterminate`, and an
   identity the run did not record but this tree can compute is still a
   non-match.
 

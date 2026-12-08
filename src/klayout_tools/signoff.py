@@ -67,6 +67,8 @@ from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
     citation_uri,
+    evidence_dir_of,
+    evidence_file_of,
     input_artifact_value,
     materialize_citation,
     report_artifact_unavailable,
@@ -4492,7 +4494,7 @@ def _attested_checks_refusal(
             local.append((path, recorded))
     results.extend(
         verify_generic_input_set(
-            local, resolution["spec"], resolution.get("file"), repo_root
+            local, resolution["spec"], evidence_file_of(resolution), repo_root
         )
     )
     results.extend(_rehash_yaml(resolution, repo_root, _resolve_input_artifact_value))
@@ -4526,10 +4528,7 @@ def _bound_artifact(
     if resolution.get("input_members"):
         return None
     spec = resolution["spec"]
-    evidence_file = resolution.get("file")
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
+    evidence_dir = evidence_dir_of(resolution)
     root = (
         repo_root
         if repo_root is not None
@@ -4538,7 +4537,7 @@ def _bound_artifact(
     if root is None:
         return None
     for candidate in _input_artifact_candidates(
-        "generic", resolution["envelope"], spec, evidence_file, repo_root
+        "generic", resolution["envelope"], spec, evidence_file_of(resolution), repo_root
     ):
         if f"sha256:{sha256_file(candidate)}" != resolution["content_hash"]:
             continue
@@ -5062,6 +5061,7 @@ def _resolve_evidence(
         "envelope": envelope,
         "kind": check_kind,
         "file": file_label,
+        "local_file": local_file,
         "command": command_label,
         "exit_status": exit_status,
         "content_hash": actual_hash,

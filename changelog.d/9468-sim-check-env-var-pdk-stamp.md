@@ -5,7 +5,8 @@
   `..` that walks back out, the bare root, or a second `$` in `<relative>` is
   not accepted), no longer forces `indeterminate` when the report carries the
   worker's own stamp (`environment.remote.worker_environment.pdk.stamp_sha256`,
-  or every `fleet[]` member under sharding, each `capture: "ok"`). It is
+  or every `fleet[]` member under sharding, each `capture: "ok"` and all
+  carrying one value, #9474). It is
   accepted the way a `pdk_root` entry is (#9462) — additive `accepted_by:
   "pdk_stamp"` on the `skipped[]` row, top-level `pdk_stamp` and `note` — and
   only on that worker-observed stamp: the executing host expands `$PDK_ROOT`
