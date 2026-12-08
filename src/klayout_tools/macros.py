@@ -27,12 +27,9 @@ independently-invented schemas (issue #2635's own acceptance criteria).
 The three verbs share these fields:
 
 ``cell``
-    Optional netlist module name, defaulting to the LEF's ``MACRO`` name.
-    An explicit JSON ``null`` means the same as omitting the key in all
-    three verbs (issue #9351); only a present value that is not a non-empty
-    string is rejected. STA and place-and-route bind a differently named
-    LEF master to this module in the run directory. Synthesis requires the
-    two names to match.
+    Optional netlist module name, defaulting to the LEF's ``MACRO`` name (also
+    when ``null``, #9351). STA and place-and-route bind a differently named LEF
+    master to this module in the run directory. Synthesis requires equal names.
 ``lef``
     **Required** -- except in ``klt synthesize``, which alone accepts an
     entry that omits it (issue #5612) when ``verilog_blackbox`` is given: the
@@ -203,11 +200,7 @@ def resolve_macro_cell_name(
     error_cls: type[Exception],
     allow_lef_binding: bool = False,
 ) -> str:
-    """Resolve the netlist name. Physical flows can bind the LEF to an alias.
-
-    An explicit JSON ``null`` is the same as an omitted ``cell`` in every
-    verb (issue #9351): the LEF's own ``MACRO`` name is used. Only a value
-    that is present and not a non-empty string is rejected."""
+    """Resolve the netlist name. Physical flows can bind the LEF to an alias."""
     cell = entry.get("cell")
     if cell is None:
         return lef_cell_name
