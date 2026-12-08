@@ -2517,14 +2517,20 @@ jobs:
     # cold one cost 5-6 s in the two cold runs below against 4-8 s warm in
     # the runs above.
     #
-    # The `path=offline` install has not run under 0.30.12 yet. The closure
-    # is saved only by a run on `refs/heads/main` that executes this job --
-    # the daily schedule, or an uncovered push (the #8483 note at the top of
-    # the file) -- and none had by 2026-12-08T14:42Z: the cache listing holds
-    # no `klayout-0.30.12-*` entry, only the 0.28.16 closure on main. Until
-    # then every run takes the cold path measured above (3-5 s of fetch,
-    # 15-23 s of apt), against 10-26 s offline under 0.28.16 the same day:
-    # under 20 s of a 577 s job either way.
+    # The `path=offline` install, measured under 0.30.12. The closure is
+    # saved only by a run on `refs/heads/main` that executes this job -- the
+    # daily schedule, or an uncovered push (the #8483 note at the top of the
+    # file) -- and none had by 2026-12-08T14:42Z, so the five runs above all
+    # took the cold path (3-5 s of fetch, 15-23 s of apt). The first to save
+    # it was the uncovered push of d5d2744b2 (run 48122848892, 17:50Z), itself
+    # cold: 3 s of fetch and 45 s of apt, past that range. The next run, a PR
+    # run at head aaafce38f (48125027002), was warm -- `cache-hit=true
+    # fetched=false path=offline seconds=11` -- with 2 s to restore the
+    # closure, 0 s of fetch and 11 s of install: 13 s, against 21 s cold at
+    # the headline run and 10-26 s offline under 0.28.16 the same day. Its
+    # 609 s of pytest sits inside the range above and is left out of the
+    # medians. Across all seven runs the install took 13-48 s of a 495-678 s
+    # job, so the caps above stand.
     #
     # Under the apt 0.28.16 this job used before #9466, for comparison.
     # Measured on this job's first CI run (PR #8449, GitHub-hosted
