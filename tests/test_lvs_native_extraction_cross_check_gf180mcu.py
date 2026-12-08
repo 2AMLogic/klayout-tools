@@ -749,6 +749,10 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
         "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
         *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
+        # npolyf_u / nplus_u / pplus_u agree on class, R and L/W
+        # (test_extract_gf180mcu_unsalicided_resistors.py). The bulk net `W`
+        # is `SUB` for the first two only on KLayout >= 0.30.9; CI's 0.28.16
+        # leaves it unconnected, so that half is pinned there, not agreed.
         *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees

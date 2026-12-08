@@ -2472,6 +2472,20 @@ jobs:
     # load (KLayout 0.30.12, 2026-12-08): far inside the 900 s row, which is
     # left alone.
     #
+    # What this job's KLayout can and cannot evidence for that node id: the
+    # binary here is the apt 0.28.16, and the module's `W`-net assertion is
+    # version-dependent for `npolyf_u` and `nplus_u`. The deck binds their
+    # bulk terminal to its empty `sub` layer, and KLayout only places a
+    # terminal on an empty layer from 0.30.9 (upstream issue #2345).
+    # Measured on the same fixtures: 0.28.16 leaves `W` on an unconnected
+    # `NC_1`, 0.30.12 puts it on `SUB`; `pplus_u` (bulk = the drawn well net)
+    # is `VDD` on both. So on this job the test evidences class, R and L/W
+    # agreement for all three rows, and pins the unconnected bulk for the two
+    # `sub`-bound ones; the `SUB` agreement is evidenced only on a 0.30.9+
+    # binary. Moving this job's oracle to one is a separate change, tracked
+    # as #9466 (the .deb closure and cache key are shared with
+    # `asap7-drc-deck`).
+    #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
     # Not in the `test` matrix: installing the binary there would switch on
