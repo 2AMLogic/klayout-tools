@@ -27,6 +27,7 @@
 mod contract;
 mod estimate;
 mod sensitivity;
+mod sigma_target;
 mod stats;
 
 use pyo3::exceptions::PyValueError;
