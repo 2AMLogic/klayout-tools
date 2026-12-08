@@ -22,6 +22,7 @@ from .artifact_verify import (
     uri_key,
 )
 from .signoff_store_pin import _resolve_relative_to_checkout, _resolve_relative_to_spec
+from .signoff_unmet_reasons import _REASON_UNVERIFIABLE_PROVENANCE
 
 #: Per kind, the top-level envelope field(s) naming the **input artifact**
 #: whose bytes ``provenance.input.content_hash`` covers -- the file
@@ -301,10 +302,29 @@ def resolve_input_artifact_value(
     not track it is dropped here -- :mod:`klayout_tools._git_tracked`
     holds the contract and the fallbacks.
     """
-    candidates: list[str] = []
+    return [
+        candidate
+        for candidate in _input_artifact_candidates_unfiltered(
+            value, spec, evidence_dir, repo_root
+        )
+        if not is_untracked_working_tree_file(candidate)
+    ]
+
+
+def _input_artifact_candidates_unfiltered(
+    value: Any,
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None = None,
+) -> list[str]:
+    """:func:`resolve_input_artifact_value` before its git-index filter --
+    every candidate as the resolution convention derives it, so the two
+    cannot drift. Only :func:`unverifiable_input_reason` asks for these, on a
+    refusal path, to say which candidates the filter dropped."""
     local = materialize_citation(value)
     if local is not None:
         return [local]
+    candidates: list[str] = []
     if isinstance(value, str) and value:
         candidates.append(_resolve_relative_to_spec(value, spec))
         if evidence_dir is not None:
@@ -321,6 +341,114 @@ def resolve_input_artifact_value(
             candidates.append(checkout_relative)
     elif isinstance(value, Mapping) and value.get("scope") == "repo":
         candidates.extend(repo_scoped_candidates(value, spec, evidence_dir, repo_root))
-    return [
-        c for c in dict.fromkeys(candidates) if not is_untracked_working_tree_file(c)
-    ]
+    return list(dict.fromkeys(candidates))
+
+
+#: ``reason`` on the one ``detail.artifact_binding.members[]`` entry an
+#: unverifiable single-path binding carries (issue #9471), so the reader can
+#: tell which remedy applies: commit the artifact, restore or re-point it,
+#: make it readable, name a repo root, or re-produce the evidence. All but
+#: ``no_recorded_hash`` reuse the vocabulary of
+#: :mod:`klayout_tools.signoff_sim_closure`'s ``unverifiable[]`` rows.
+_NO_RECORDED_HASH = "no_recorded_hash"
+_UNRESOLVABLE_SCOPE = "unresolvable_scope"
+_UNTRACKED = "untracked"
+_UNREADABLE = "unreadable"
+_NOT_FOUND = "not_found"
+
+#: ``detail.hint`` for each ``reason`` above -- the remedy the reason implies.
+_REASONS: dict[str, str] = {
+    _NO_RECORDED_HASH: (
+        "provenance.input.content_hash names no hash to re-hash the artifact "
+        "against; re-produce the envelope with one"
+    ),
+    _UNRESOLVABLE_SCOPE: (
+        'no repo root resolved the {path, scope: "repo"} input; pass '
+        "--repo-root or grade from inside the checkout"
+    ),
+    _UNTRACKED: (
+        "the git index does not track the bound artifact, and the index -- "
+        "not the working tree -- is the grading basis (issue #5857): `git add` "
+        "and commit it, or point provenance.input.path at a committed file"
+    ),
+    _UNREADABLE: (
+        "the bound artifact is on disk here but is not a file the grader can "
+        "read; check that provenance.input.path names a file, and its permissions"
+    ),
+    _NOT_FOUND: (
+        "the bound artifact is not on disk from this grading context; restore "
+        "it (git checkout -- <path> for a tracked file deleted from the working "
+        "tree) or fix provenance.input.path"
+    ),
+}
+
+
+def unverifiable_input_reason(
+    value: Any,
+    recorded_hash: Any,
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None = None,
+) -> str:
+    """Why the input artifact ``value`` could not be re-hashed against
+    ``recorded_hash`` from this grading context (issue #9471) -- one of the
+    ``_REASONS`` keys. Re-derives the pre-filter candidates, so it runs only
+    on a refusal path; the happy path pays nothing.
+
+    ``untracked`` is asked of the git index, never of the working tree: a
+    candidate the index does not track is as untracked when absent (a fresh
+    clone of a never-committed file) as when present (the producing host), so
+    the cause reads alike everywhere, as #5857 already made the verdict. A
+    candidate that is on disk takes precedence over one that is not, and a
+    dropped one over a kept one.
+    """
+    if not (isinstance(recorded_hash, str) and recorded_hash):
+        return _NO_RECORDED_HASH
+    candidates = _input_artifact_candidates_unfiltered(
+        value, spec, evidence_dir, repo_root
+    )
+    if not candidates:
+        return _UNRESOLVABLE_SCOPE
+    dropped = [c for c in candidates if is_untracked_working_tree_file(c)]
+    if any(os.path.isfile(c) for c in dropped):
+        return _UNTRACKED
+    if any(os.path.exists(c) for c in candidates):
+        return _UNREADABLE
+    return _UNTRACKED if dropped else _NOT_FOUND
+
+
+def unverifiable_input_refusal(
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    detail: dict[str, Any] | None,
+) -> str:
+    """:data:`~.signoff_unmet_reasons._REASON_UNVERIFIABLE_PROVENANCE` for an
+    anchored citation whose input artifact did not verify (``input_verified``
+    ``None``), filling ``detail`` for a single-path binding (issue #9471):
+    ``artifact_binding.members`` names the bound artifact with the
+    :func:`unverifiable_input_reason` cause, and ``hint`` the remedy. A set
+    binding already reports its members and is left alone; the verdict is
+    this function's output either way."""
+    if detail is None or resolution.get("input_members"):
+        return _REASON_UNVERIFIABLE_PROVENANCE
+    value = input_artifact_value(resolution["kind"], resolution["envelope"])
+    file_label = resolution.get("file")
+    reason = unverifiable_input_reason(
+        value,
+        resolution["content_hash"],
+        resolution["spec"],
+        os.path.dirname(os.path.abspath(file_label)) if file_label else None,
+        repo_root,
+    )
+    detail["artifact_binding"] = {
+        "members": [
+            {
+                "path": value.get("path") if isinstance(value, Mapping) else value,
+                "content_hash": resolution["content_hash"],
+                "status": "unverifiable",
+                "reason": reason,
+            }
+        ]
+    }
+    detail["hint"] = _REASONS[reason]
+    return _REASON_UNVERIFIABLE_PROVENANCE
