@@ -61,8 +61,6 @@ def _render(result: dict) -> None:
     for check in result["checks"]:
         if check.get("error"):
             print(f"      error: {check['error']}")
-    for item in result.get("skipped", []):
-        print(f"  [SKIPPED] {item['field']}: {item['reason']}")
     print(f"diagnosis: {result['diagnosis']}")
     if result.get("note"):
         print(f"note: {result['note']}")
