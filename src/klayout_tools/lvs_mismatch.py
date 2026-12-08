@@ -66,6 +66,7 @@ from .lvs_net_identity import (
     pair,
     record_circuit_nets,
 )
+from .lvs_resistor_bends import shared_parameter_definitions
 from .lvs_supply_universe import (
     _is_unverified_supply_correspondence,
     _SupplyPinUniverse,
@@ -1403,10 +1404,9 @@ def _degraded_param_pair(
         (t.id(), t.name.lower()) for t in class_b.terminal_definitions()
     ]:
         return None
-    params_a = list(class_a.parameter_definitions())
-    if [(p.id(), p.name.lower()) for p in params_a] != [
-        (p.id(), p.name.lower()) for p in class_b.parameter_definitions()
-    ]:
+    # Issue #9428: the bend parameters may exist on one side only.
+    params_a = shared_parameter_definitions(class_a, class_b)
+    if params_a is None:
         return None
 
     paired, unpaired_layout, unpaired_reference = _net_correspondence(logger)

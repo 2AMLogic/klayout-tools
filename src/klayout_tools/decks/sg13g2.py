@@ -2244,8 +2244,7 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # `rsilG2_rspec` in sg13g2_tech.json (`techName == "SG13G2"`;
-            # `rsil_code.py` reads the `G2` key unconditionally, and the
-            # non-G2 key carries the same 7.0 value).
+            # `rsil_code.py` reads `G2` unconditionally; non-G2 is 7.0 too).
             sheet_rho_ohm_sq=7.0,
             requires=(
                 (111, 0),  # EXTBlock -- upstream's `polyres_mk` head term
@@ -2269,6 +2268,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # the `1.0e-8` m line-width delta converted the same way.
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
+            bend_kappa=1.85,  # `rsil_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rsil"),
         ),
         ResistorDevice(
@@ -2277,8 +2277,7 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # `rppdG2_rspec` in sg13g2_tech.json -- `rppd_code.py` selects the
-            # `G2` suffix for `techName == "SG13G2"` (260.0, vs the non-G2
-            # 250.0 of the older SG13 flavour).
+            # `G2` suffix for `techName == "SG13G2"` (260.0 vs non-G2 250.0).
             sheet_rho_ohm_sq=260.0,
             requires=(
                 (111, 0),  # EXTBlock -- upstream's `polyres_mk` head term
@@ -2302,6 +2301,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # the same way.
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
+            bend_kappa=1.85,  # `rppd_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rppd"),
         ),
         ResistorDevice(
@@ -2310,9 +2310,8 @@ EXTRACTION_DECK = ExtractionDeck(
             marker=(128, 0),  # polyres.drawing -- the resistive body itself
             topology="abutting_heads",  # GatPoly is only the two abutting heads
             # See the "sheet-rho ambiguity" note above: `rhighG2_rspec` in
-            # sg13g2_tech.json, corroborated by `cornerRES.lib`'s
-            # `res_typ` corner (`rsh_rhigh = 1360`) over `rhigh_code.py`'s
-            # isolated `rhigh_rspec` (1300) read.
+            # sg13g2_tech.json, corroborated by `cornerRES.lib`'s `res_typ`
+            # corner (`rsh_rhigh = 1360`) over `rhigh_code.py`'s isolated 1300.
             sheet_rho_ohm_sq=1360.0,
             # `rhigh_res = polyres_mk.and(psd_drw).and(nsd_drw)
             #   .and(salblock_drw)` (res_derivations.lvs) -- unlike
@@ -2345,6 +2344,7 @@ EXTRACTION_DECK = ExtractionDeck(
             # (negative) line-width delta converted the same way.
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
+            bend_kappa=1.85,  # `rhigh_kappa` (sg13g2_tech.json), issue #9428
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rhigh"),
         ),
         # Drawn metal resistors (issue #1235), transcribed from

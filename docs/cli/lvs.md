@@ -2848,6 +2848,30 @@ The same residual gap as #1942 applies: omit the relevant side's `deck` and
 this recognition cannot run. Give `layout.deck`/`reference.deck` whenever a
 pre-extracted netlist may contain drawn-resistor `X` cards.
 
+## Folded (serpentine) resistor bodies (issue #9428)
+
+KLayout's resistor extractor values any body as a straight bar (`L =
+area / W`), which a PDK model that counts bends does not. For a deck class
+that declares a bend model (sg13g2's and sg13cmos5l's `rsil`/`rppd`/`rhigh`),
+`klt extract` values a folded body through the PDK's closed form instead --
+see `docs/cli/extract.md`, "Folded (serpentine) bodies": `L` is the
+model-effective length `(b + 1) * l + (2 / kappa * weff + ps) * b`, and `R`
+follows from it with the class's own coefficients. A folded layout body
+therefore compares equal to a schematic card carrying the model value, e.g.
+`R1 A B SUB <r> rhigh L=<leff>U W=1U` under `options.compare_parameters`
+scoped to `R`/`L`/`W`, with no `device.property` entry on either.
+
+`b` and `ps` themselves are compared when, and only when, the reference card
+states them in the vendor runset's own spelling (`b=31 ps=0.54U`; `ps`
+SI-scaled like `L`/`W`): a differing count or spacing is then a
+`device.property` error on `bends` / `bend_space`. A card that states
+neither is compared on `R`/`L`/`W` alone -- no new error -- and a
+`compare_parameters` scope that names the class still wins: it narrows the
+class to exactly the parameters it lists. The pre-extracted `layout.netlist`
+shape carries no bend measurements (`NetlistSpiceWriter` does not write
+secondary parameters), so `b`/`ps` are compared only for an inline
+`layout.file` extraction.
+
 ## When every device of one class reports `device.unmatched`: check scoped parameter values first (issue #6313)
 
 The most alarming-looking LVS report shape is also the one with the most
