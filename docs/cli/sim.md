@@ -10536,10 +10536,14 @@ a corner grid. A stock ngspice without the module still produces the
     answer per family: `mosfet` from the `mos_*` sections and `resistor` from
     the `res_*` sections, each `active: true` when every one of them ends in
     `_mismatch`, `false` when none does, and `null` when the family has no
-    selected section or they are mixed. `diode` is `active: false` whatever
-    is selected, with a note naming the files above. A request selecting
-    `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt` therefore reports
-    `mosfet` and `resistor` `true` and `diode` `false`.
+    selected section or they are mixed. For a mix — e.g. one corner on
+    `mos_tt_mismatch` and another on plain `mos_ss` — the note names the
+    sections on each side and says mismatch is active at some selected
+    corners and not others; only the no-selected-section case gets the static
+    "could not be determined (set corners.process)" note (#9495). `diode` is
+    `active: false` whatever is selected, with a note naming the files above.
+    A request selecting `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt`
+    therefore reports `mosfet` and `resistor` `true` and `diode` `false`.
     Within a selected `_mismatch` section, each device subcircuit gates its own
     draws on an instance parameter, `mm_ok` (`agauss(nom, sigma, (mm_ok != 1 ?
     0 : 1))`, defaulted to `1` inside the subcircuit), so a *single* instance's
