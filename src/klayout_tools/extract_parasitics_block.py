@@ -23,6 +23,7 @@ from .extract_base import (
 from .extract_mom_crosscheck import _mom_ground_entry_for_crosscheck
 from .extract_netselect import _report_net_selectors, _selects_critical
 from .extract_progress import stage
+from .extract_star_leg_spread import attach_star_leg_spread
 from .extract_validate import _attach_resistance_paths
 
 
@@ -223,6 +224,7 @@ def build_parasitics_report(
                 emit_selected_resistance=emit_selected_resistance,
                 emit_resistance_network=emit_resistance_network,
             )
+            attach_star_leg_spread(parasitics_report, warnings, circuit)
         else:
             parasitics_report = {
                 "r_count": 0,

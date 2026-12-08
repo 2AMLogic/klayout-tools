@@ -6534,6 +6534,65 @@ data, calibrating parasitic-extraction *accuracy* against silicon is an
 explicit non-goal of this first cut (#216 "Non-goals"). The model is fixed,
 not tunable — there is no `fast`/`accurate` mode selector.
 
+### Leg-resistance spread across matched devices (issue #9407)
+
+The per-terminal leg R above is a pure function of layout position: a
+terminal farther from the net's terminal centroid gets more of the total. A
+schematic would call two same-model, same-W/L devices on one net *matched*,
+but the star has no way to know that -- so a current mirror whose sources
+share one ground net gets **unequal source-leg resistances**, a systematic
+source-degeneration mismatch that exists only in the extractor's lumped
+star, not in the layout's current path. In a post-layout bias or
+quiescent-current comparison it appears as a current shift with no physical
+cause.
+
+`--parasitics` therefore checks every lumped star for exactly that case and
+warns. For each `rc_model == "lumped"` net, the leg terminals (those with a
+non-zero `terminals[].resistance_ohm`) are grouped by **(device model, W,
+L, terminal role)**: device model is the extracted device class name (the
+`devices[].class` spelling), W and L are read from the device in
+micrometres (`null` for a class that defines neither, such as a diode),
+and terminal role is the terminal name (`S`, `D`, `G`, `B`, ...). A group
+with two or more members whose largest leg R exceeds its smallest by more
+than **1.5x** is flagged with one `warnings` entry that names the net,
+every member terminal with its leg R, and the cross-check: re-extract with
+`--distributed-rc --critical-net <net>` (see "Distributed (multi-segment)
+RC ladder for critical nets" below), which replaces that net's star with a
+position-ordered ladder and so removes the per-terminal weighting the
+spread comes from. The machine-readable form is the additive
+`parasitics.leg_resistance_spread` field below.
+
+"Matched" is **inferred from layout geometry**, because the extractor has
+no schematic at this stage: two devices land in one group when their model,
+W, L and terminal role agree, whether or not the designer intended them as
+a pair -- the warning says so. The check moves no extraction number: no
+weight, leg value, total or SPICE card changes.
+
+Never flagged:
+
+- a net with `rc_model` `"distributed"` or `"reduced"` (not a star);
+- `drop-r` / `drop-r-body` hub-only terminals, whose `resistance_ohm` is
+  `0.0` (see "--parasitic-variant" below) -- a `drop-r` net has no leg
+  terminals at all to group;
+- a group with a single member, or one whose max/min ratio is `1.5` or less.
+
+A run with nothing to flag adds neither the field nor a warning: its output
+is byte-identical to one produced before this check existed.
+
+| Field | Type | Description |
+|---|---|---|
+| `parasitics.leg_resistance_spread[]` | array\<object\> | One entry per flagged group, in `nets[]` order and then each net's first-appearance group order. **Absent** when no group is flagged. |
+| `leg_resistance_spread[].net` | string | The net's own `nets[].net` spelling -- the value to pass to `--critical-net`. |
+| `leg_resistance_spread[].net_id` | integer | The net object's `nets[].net_id`, which disambiguates same-labelled islands (issue #765). |
+| `leg_resistance_spread[].group` | object | The group key: `{"model", "w_um", "l_um", "terminal"}`. |
+| `leg_resistance_spread[].group.model` | string | The extracted device class name. |
+| `leg_resistance_spread[].group.w_um` / `.l_um` | number \| null | The group's device width / length in micrometres; `null` for a class that defines no such parameter. |
+| `leg_resistance_spread[].group.terminal` | string | The shared terminal role (`"S"`, `"B"`, ...). |
+| `leg_resistance_spread[].min_resistance_ohm` / `.max_resistance_ohm` | number | The smallest / largest `terminals[].resistance_ohm` in the group, exactly as reported on the net. |
+| `leg_resistance_spread[].ratio` | number | `max_resistance_ohm / min_resistance_ohm`, rounded to 4 decimals. Always greater than `threshold_ratio`. |
+| `leg_resistance_spread[].threshold_ratio` | number | The ratio a group must exceed to be flagged (`1.5`). |
+| `leg_resistance_spread[].terminals[]` | array\<object\> | The group's leg terminals in the net's own `terminals[]` order: `{"device", "terminal", "resistance_ohm"}` -- the same values `nets[].terminals[]` carries, so each one's `R<net>_t<i>` card can be found by position. |
+
 ### Coverage: every net with interconnect, not just labelled pins (#283)
 
 Every net with eligible interconnect geometry gets a `parasitics.nets[]`
@@ -7825,8 +7884,9 @@ net-naming options (`--def-net-names`, `--pins`, `--def-pins`,
 `--top-cell-pins`, `--label-layer`, …). `klt lvs` read its layout names off
 the end of those passes, and the rename looks nets up by exactly those
 spellings — the `nets[].name` spelling, so an anonymous net appears as
-`\$4`. A report from another layout, or from a run with different options,
-fails closed (below).
+`\$4` — and, for a name several nets share, by the attachment list, which
+is read off the same extraction's own devices. A report from another
+layout, or from a run with different options, fails closed (below).
 
 **One spelling everywhere.** The rename runs after every other net-rename
 pass and before anything reads a net name — the same place as the
@@ -7850,22 +7910,31 @@ and before the netlist is written, with a documented `error.code`:
 | `lvs_report_unreadable` | The path does not exist, is a directory, is not JSON, is not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row that is not an object with `layout` and `reference` keys), or is a `netgen`-engine report, which records no correspondence (`net_correspondence: []`) — a rename would silently do nothing. |
 | `lvs_report_not_matched` | The report's `status` is not `"match"`. Reference names are only valid for a layout LVS has verified. |
 | `lvs_report_net_unknown` | A row's `layout` name is borne by no net of this extraction — the stale-report case: a different layout, or different net-naming options. |
-| `lvs_report_net_ambiguous` | A `layout` name that two nets of the top circuit share (so the row cannot say which one it means), or one name paired with two different reference names. |
+| `lvs_report_net_ambiguous` | A `layout` name that several nets of the top circuit share and the row's `layout_structural_id` does not single out — an older report without the field, an identity none of them has, or one they all share (so the row cannot say which one it means) — or one net paired with two different reference names. |
 | `lvs_report_net_conflict` | A rename that would put two nets under one name: one reference name for two layout nets, a reference name another net that keeps its name already has, or a reference name containing `.` (ngspice's hierarchy separator, issue #2145). |
 
 A swap-shaped correspondence (`OUT` paired with `Y` while `$2` is paired
 with `OUT`) is not a conflict: every name is resolved before any is
 written.
 
-**Same-named nets are refused, not guessed.** `net_correspondence[]`
-identifies a layout net by display name only, and several distinct nets can
-share one — every sibling copy of an instanced sub-circuit's `y` pin, for
-instance, which the SPICE writer disambiguates as `q|y`, `q|y$1`, `q|y$2`…
-at write time. The rows carry no per-net identity for such nets, so the flag
-cannot say which copy a reference name belongs to, and it refuses the whole
-report (`lvs_report_net_ambiguous`) rather than guess. Give those nets
-distinct labels, or run both commands with `--def-net-names` so the layout
-side has unique names first.
+**Same-named nets are resolved by identity, or refused.** Several distinct
+nets can share one display name — every sibling copy of an instanced
+sub-circuit's `y` pin, for instance, which the SPICE writer disambiguates as
+`q|y`, `q|y$1`, `q|y$2`… only at write time. Since issue #9342 each
+`net_correspondence[]` row carries `layout_structural_id`: the layout net's
+own sorted `<device>.<terminal>` attachment list
+([`klt lvs`, "net_correspondence[] entries"](lvs.md#net_correspondence-entries)),
+which `klt lvs` reads off the very extraction this flag replays onto. A
+`layout` name borne by exactly one top-circuit net renames that net, as
+before; a name several bear is resolved to the one whose attachment list is
+the row's identity, so six sibling `q|y` nets each take the reference name
+LVS proved for *that* sibling. Nothing is guessed: a report without the
+field (written before #9342), an identity none of the same-named nets has
+(a report for another layout or other net-naming options), siblings wired
+identically and so sharing one identity, and nets with no device terminal
+all refuse the whole report (`lvs_report_net_ambiguous`), naming the case.
+Give such nets distinct labels, or run both commands with `--def-net-names`
+so the layout side has unique names first.
 
 **Rows that rename nothing.** A row with `reference: null` (a layout-only
 supply pin of a `gate-level-verilog` reference), one the comparer flagged
@@ -7897,6 +7966,22 @@ existed:
 extraction say which LVS report named its nets (informational: `--check`
 does not re-verify it). A row whose two names already agree renames nothing
 and is counted nowhere.
+
+**Never a silent no-op.** Every report that is *wrong* fails closed, but a
+valid match can still rename nothing: an empty `net_correspondence`, rows
+that were all unapplied, or rows whose reference names the layout already
+bears. That run still exits `0` with the net names unchanged, and — like
+`--def-net-names` when it finds no DEF property — it says so in `warnings`
+rather than leaving `renamed_count: 0` as the only trace:
+
+```
+--net-names-from-lvs: no net was renamed -- the matched LVS report's net_correspondence renames nothing in this extraction (unapplied rows: no_reference 0, heuristic 22, other_circuit 0; every other row's reference name already equals its layout name) -- net names are unchanged
+```
+
+The warning is additive to any other `warnings[]` entries and appears once,
+whatever the report's size. It is emitted only when `renamed_count` is `0`:
+a run that renamed at least one net never carries it, even with unapplied
+rows. Without the flag there is no block and no warning.
 
 **Not replayed by `--check --rerun`.** Like the other unechoed flags ("Full
 mode" below), the report path is not recorded, so a `--rerun` of a flagged
@@ -8591,6 +8676,16 @@ the deck's spelling of such a net is `spice_name` alone. A net whose label is
 plain and unique is unchanged apart from the new field. `terminals[].leg_net`,
 `segments[]` and `coupled[].net` keep the report spelling they had (see the
 `hub_net` row below).
+
+**Additive field, no `schema_version` bump (issue #9407):**
+`leg_resistance_spread` is new and **present only when at least one group is
+flagged** -- a lumped star whose same-model/W/L, same-role leg terminals
+differ by more than 1.5x (see "Leg-resistance spread across matched
+devices" above for the grouping rule and the field table). No documented
+field is renamed or retyped and no extraction number moves; a run with
+nothing to flag carries neither the field nor its `warnings` entry, so its
+output is byte-identical to before this feature existed. A consumer must
+treat the key as optional.
 
 ```json
 "parasitics": {

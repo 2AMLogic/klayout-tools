@@ -103,7 +103,7 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     ):
         return emit_error(
             "sim",
-            "--require-pdk-match applies only to batch corner requests",
+            "--require-pdk-match applies only to batch corner and deck-list requests",
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )

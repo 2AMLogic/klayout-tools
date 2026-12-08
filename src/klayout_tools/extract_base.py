@@ -401,6 +401,25 @@ def spice_safe_net_name(name: str) -> str:
     return escaped
 
 
+def net_attachment_id(net: Any) -> str | None:
+    """A net's attachment-list identity (issue #9342): its sorted
+    ``<device>.<terminal>`` list, comma-joined, for a named or anonymous
+    net alike. Read off the net's own device terminals, so it survives a
+    renumbering of anonymous ``\\$N`` names and separates same-named nets
+    whose wirings differ -- the derivation ``nets[].structural_id`` wraps as
+    ``\\$anon<...>`` for unnamed nets (``extract_report``). ``None`` for a
+    net with no device terminal, or a stand-in without ``each_terminal``.
+    """
+    each_terminal = getattr(net, "each_terminal", None)
+    if each_terminal is None:
+        return None
+    attachments = sorted(
+        f"{ref.device().expanded_name()}.{ref.terminal_def().name.lower()}"
+        for ref in each_terminal()
+    )
+    return ",".join(attachments) or None
+
+
 #: ``FEED`` parameter codes (issue #2445) -- the ``cap_cmomi`` PCell's
 #: feed-structure variant carried through a KLayout ``DeviceParameterDefinition``
 #: (a ``double``) as a small integer enum, mapped back to the upstream
