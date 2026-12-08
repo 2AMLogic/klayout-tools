@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .lvs_combine_ids import drop_renewed_device_class_mismatches
 from .lvs_comparer_setup import _setup_comparer
 from .lvs_device_class_pairs import (
     device_class_pair_disclosures,
@@ -313,6 +314,9 @@ def _run_klayout_compare(
         compare_context=compare_context,
         device_class_pairs=class_pairs,
     )
+    # Issue #9451: a device class rebuilt before combining leaves its emptied
+    # original in the netlist; it is not a class the layout extracted.
+    drop_renewed_device_class_mismatches(logger)
 
     mismatches = lvs._build_mismatches(
         logger,
