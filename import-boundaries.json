@@ -1338,6 +1338,7 @@
         "klayout_tools.sim_decks",
         "klayout_tools.sim_decks_attach",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_split",
         "klayout_tools.sim_decks_split_failure",

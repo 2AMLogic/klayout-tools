@@ -2535,7 +2535,7 @@ the fleet's own, and that one is the limit that loses results when it is hit
 | --- | --- | --- | --- |
 | `options.timeout_s` (default `120`) | The request | **One unit** (one corner or Monte Carlo sample) on the job instance | That unit is killed and reported with its own timeout diagnostic. The other units still run. |
 | `options.wall_clock_budget_s` | The request | The **in-worker dispatch loop**: the job's own `klt sim --backend local-parallel` stops starting units once the budget is spent, and writes a complete report with the rest marked `budget_exceeded` | Only applies if the worker reaches that point. It does **not** save a report when the fleet kills the enclosing job first. `--budget-s` overrides it and is written into the request the job receives ([#3167](https://github.com/2AMLogic/klayout-tools/issues/3167)). |
-| Fleet whole-job ceiling (`batch.max_job_seconds`) | 2am's fleet (`BATCH_MAX_JOB_SECONDS`, default `3600`) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The interrupted `report.json` is not a complete report, so **every** unit of the job comes back `batch_job_timeout`. Units that had finished are not recovered (see "Failed jobs" below). |
+| Fleet whole-job ceiling (`batch.max_job_seconds`) | 2am's fleet (`BATCH_MAX_JOB_SECONDS`, default `3600`) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The interrupted `report.json` is not a complete report, so **every** unit of the job comes back `batch_job_timeout`. Units that had finished are not recovered (see "Failed jobs" below) — for corners; a deck list reports the decks whose completion record verifies (see "Recovering finished decks after a whole-job timeout"). |
 
 **Pre-submit check.** Before the first S3 write, a fresh or resumed batch
 dispatch checks its outstanding units against the ceiling. The check
@@ -3960,7 +3960,10 @@ Its `report.json` is truncated or missing, so every unit stays
 `batch_job_timeout`. The client never parses a partial report, and it never
 infers that a unit completed from status timing. To avoid this, size the job
 before submitting it; see "Three budgets, and the fleet's whole-job ceiling"
-above.
+above. A `decks` request is the one exception: each finished deck's own
+completion record is evidence, so the decks whose record verifies are
+reported — see [Recovering finished decks after a whole-job
+timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412).
 
 **Note.** Only an envelope's structured `message`/`code` reach the JSON; raw
 `stderr.log` text never does, except the bounded, character-sanitized tail
@@ -4440,7 +4443,7 @@ directory of the request is left alone.
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A deck-list job killed at the ceiling adds `unit_recovery` — see "Recovering finished decks after a whole-job timeout" below. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 ### Resolving a list report's `outdir` (#9226)
@@ -4638,6 +4641,75 @@ never changes `status`. A split run keeps the first slice's diagnostic on the
 merged report, on a blocking run and on `--attach <shard map>` alike. The
 remedy is the runner image's: a worker-side fix is outside this repository, so
 size the list's serial bound for the pool you actually got, or update the image.
+
+### Recovering finished decks after a whole-job timeout ([#9412](https://github.com/2AMLogic/klayout-tools/issues/9412))
+
+A deck-list job killed at the ceiling (`status.json`: `state: "timeout"`,
+`exit_code: 124`) never wrote its `report.json` — the job command's redirect
+leaves an empty file, or none. Such a job used to come back as every deck
+`batch_job_timeout` with `duration_s: null`, the finished decks included. Each
+deck that did finish left its completion record (`<outdir>/<id>/unit.json`,
+the one `--resume` reads) in the output tree the harness uploads before it
+posts the timeout, and the client now uses them. On the one collection-only
+download, when no usable deck report is there, a deck whose uploaded record
+**verifies** is reported from that record — its own `status` (`pass`, `error`
+or `timeout`), `exit_code`, measured `duration_s`, `engine_version`,
+`diagnostics` and `stdout`/`stderr`/`outputs` paths — and its tree (streams,
+the declared outputs that exist, the record) is installed under `outdir` as a
+collected one is.
+
+A record verifies by the rules `--resume` applies (current record version,
+this deck's `id`, every recorded output present with its recorded SHA-256,
+both streams present), with two differences. `--resume` accepts a `pass` with
+no missing output; recovery also reports a deck whose own engine error or
+unit timeout was recorded, because that verdict is evidence too. And the
+deck's key is not compared: the job is known to have run this request. A
+record that is missing, truncated, unparseable, of another record version,
+another deck's, or at odds with its tree (a missing or edited output, a
+missing stream) is **not** evidence: that deck stays on the
+`batch_job_timeout` fallback with `duration_s: null`, its tree is not
+installed, and the other decks are not affected. A unit directory the request
+does not declare is ignored. Nothing already under `outdir` counts — every
+unit directory of the request is cleared first — so a previous run's files are
+never reported as this run's evidence.
+
+The result is one entry per deck, in request order, with the counts over
+those entries, and it is still a **failed** run: `status` is `"error"` (exit
+code `4`) and `environment.remote.state` stays `"timeout"`, even when every
+deck's record verified — the job was still killed before it could publish its
+report. `environment.remote.unit_recovery` says what happened:
+
+```json
+"unit_recovery": {
+  "code": "batch_job_timeout",
+  "severity": "error",
+  "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s): the job published no deck-list report; 2 of 3 unit(s) are reported from the completion records the worker wrote before the job was killed; the other 1 unit(s) have no valid record and are reported batch_job_timeout",
+  "recovered_ids": ["tt_27c", "ss_125c"],
+  "unrecovered_ids": ["ff_27c"]
+}
+```
+
+A blocking run, `--attach <job id>` and each shard of a split run (where the
+record rides that shard's `environment.remote.shards[]` entry, and the merged
+report stays `error` for a shard whose job failed even though no unit of it
+shows) all recover the same way. `--attach` keeps its request checks ahead of
+recovery: a job submitted from another deck list is refused before it is
+polled, and a downloaded report naming other decks before anything is
+installed, as before. A job that ended `failed` rather than `timeout` is not
+recovered: its decks report `batch_job_failed` exactly as before.
+
+The recovered decks' measured `duration_s` is the number to size the next
+attempt from, and a later `--resume` skips a recovered deck that passed,
+exactly as after a collected run.
+
+**When nothing is recovered.** A runner image built from a `klt` that
+predates the completion record
+([#3957](https://github.com/2AMLogic/klayout-tools/issues/3957)), a job whose
+output tree did not arrive, or one whose decks were all cut off leaves no
+usable record: every deck is `batch_job_timeout` with `duration_s: null`, as
+before. That all-units fallback is also what a download that itself fails
+reports, its `[output recovery: …]` note naming why. Recovery never retries or
+resubmits the job.
 
 ### Exit codes (deck mode)
 

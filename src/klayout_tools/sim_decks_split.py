@@ -34,6 +34,7 @@ from . import (
     sim_decks,
     sim_decks_attach,
     sim_decks_pool,
+    sim_decks_recovery,
     sim_remote,
 )
 from .sim_decks_split_failure import (
@@ -117,6 +118,7 @@ def merge_reports(
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
     base = reports[0]
+    failed_job = sim_decks_recovery.carry_unit_recovery(reports, shards)
     diagnostics: list[dict[str, Any]] = next(
         (r["diagnostics"] for r in reports if r.get("diagnostics")), []
     )
@@ -141,7 +143,7 @@ def merge_reports(
     }
     return {
         **base,
-        "status": "error" if (errored or timed_out) else "pass",
+        "status": "error" if (errored or timed_out or failed_job) else "pass",
         "unit_count": len(units),
         "passed": passed,
         "errored": errored,

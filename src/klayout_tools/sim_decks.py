@@ -1032,39 +1032,20 @@ def _load_complete_unit(
     unit: dict[str, Any], *, unit_dir: str, key: dict[str, Any]
 ) -> dict[str, Any] | None:
     """The recorded result of a unit that is verifiably complete for ``key``,
-    else ``None`` ("not complete -- run it"). Complete means the record
-    parses, is this version, matches the key, recorded ``pass``, and every
-    declared output and both streams still exist (outputs with their
-    recorded hash). Anything missing, partial, unparseable or mismatched is
-    simply "not complete": nothing is deleted here and nothing raises."""
-    try:
-        with open(
-            os.path.join(unit_dir, UNIT_RECORD_FILENAME), encoding="utf-8"
-        ) as handle:
-            record = json.load(handle)
-        result = record["result"]
-        if (
-            record["record_version"] != UNIT_RECORD_VERSION
-            or result["id"] != unit["id"]
-            or result["status"] != "pass"
-            or result["missing_outputs"]
-            or not _keys_match(record["key"], key)
-        ):
-            return None
-        recorded_hashes = record["output_sha256"]
-        if sorted(recorded_hashes) != sorted(result["outputs"]) or sorted(
-            result["outputs"]
-        ) != sorted(unit.get("outputs", ())):
-            return None
-        for relative, digest in recorded_hashes.items():
-            if _provenance.sha256_file(os.path.join(unit_dir, relative)) != digest:
-                return None
-        for stream in (DECK_STDOUT_FILENAME, DECK_STDERR_FILENAME):
-            if not os.path.isfile(os.path.join(unit_dir, stream)):
-                return None
-        return {**result, "resumed": True}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    else ``None`` ("not complete -- run it"): its record verifies as
+    :func:`sim_decks_recovery.verified_unit_record` requires (``pass`` only, so
+    every declared output is present) and matches ``key``; nothing raises."""
+    from . import sim_decks_recovery
+
+    record = sim_decks_recovery.verified_unit_record(
+        unit, unit_dir=unit_dir, statuses=("pass",)
+    )
+    if record is None:
         return None
+    result = record["result"]
+    if result["missing_outputs"] or not _keys_match(record["key"], key):
+        return None
+    return {**result, "resumed": True}
 
 
 class _EngineSpawn:
@@ -1662,8 +1643,11 @@ def _recover_failed_deck_job(
 ) -> dict[str, Any]:
     """Download outputs once. A usable deck report and its unit trees take
     precedence over the job's failure state. An attach mismatch propagates
-    before installation. Without a usable report, clear stale unit trees
-    and report the job failure with any recovered runner diagnostic."""
+    before installation. Without a usable report, clear stale unit trees and
+    report the job failure with any recovered runner diagnostic -- a job killed
+    at its ceiling keeps first the units whose completion record verifies."""
+    from . import sim_decks_recovery
+
     units = worker_request[DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -1673,6 +1657,7 @@ def _recover_failed_deck_job(
     )
     runner_error: dict[str, Any] | None = None
     note: str | None = None
+    recovered: dict[int, dict[str, Any]] = {}
     environment: dict[str, Any] = {
         **sim_batch.batch_environment(config, job_id, status),
         **sim_batch._read_job_identity(None),
@@ -1707,9 +1692,13 @@ def _recover_failed_deck_job(
                 return report
             if runner_error is None:
                 runner_error, note = sim_batch.read_stderr_envelope(collected)
+            recovered = sim_decks_recovery.recover_failed_job_units(
+                units, state=state, collected=collected, outdir=outdir
+            )
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
-    _install_unit_trees(units, outdir=outdir, source_root=None)
+        recovered = {}
+        _install_unit_trees(units, outdir=outdir, source_root=None)
     message = base_message
     if runner_error is not None:
         message += f": the job's klt reported: {runner_error['message']}"
@@ -1722,11 +1711,12 @@ def _recover_failed_deck_job(
         message += (
             f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
         )
-    return _synthesized_deck_report(
+    return sim_decks_recovery.recovered_report(
         worker_request,
+        recovered,
         code=code,
+        base_message=base_message,
         message=message,
-        outdir="",
         environment=environment,
         runner_code=(runner_error or {}).get("code"),
     )
