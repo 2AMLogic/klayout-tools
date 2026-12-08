@@ -32,12 +32,13 @@ from helpers.drc_portable_fixtures import (
     write_deck,
     write_gds,
 )
-from klayout_tools import _provenance, drc_batch, lvs, place_and_route_request
+from klayout_tools import _provenance, drc_batch, place_and_route_request
 from klayout_tools import env_provenance as ep
 from klayout_tools.cli._drc_batch_cmd import to_request
 from klayout_tools.cli.drc_cmd import _REQUEST_FIELD_DESTS
 from klayout_tools.cli.parser import create_parser
 from klayout_tools.drc import run_drc_klayout_engine
+from klayout_tools.lvs_run_options import _validate_portable_paths
 from test_drc_klayout_engine import (
     _EDGE_PAIR_RDB,
     _stub_klayout_drc_subprocess,
@@ -455,7 +456,7 @@ def test_lint_recommendation_names_only_verbs_that_accept_the_field():
 
     assert set(re.findall(r"klt ([a-z-]+)", text)) == {"lvs", "drc", "place-and-route"}
     assert "portable_paths" in _REQUEST_FIELD_DESTS
-    assert lvs._validate_portable_paths(True) is True
+    assert _validate_portable_paths(True) is True
     assert place_and_route_request._validate_portable_paths(True) is True
     assert text.index("portable_paths") < text.index("--allow-prefix")
 
