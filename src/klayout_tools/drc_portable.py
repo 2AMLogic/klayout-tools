@@ -45,6 +45,16 @@ covered without touching this module. One subtree is kept verbatim:
 ``provenance.deck.options`` is the ``--deck-var`` *input* echo that
 ``--check --rerun`` replays byte for byte.
 
+Which repository places a path is the layout's *checkout*
+(:func:`klayout_tools.env_provenance_repo.checkout_roots`, issue #9514): git
+decides each input -- ``deck``, the envelope's ``file``, the negative
+control, a waivers file -- so a ``.git``-less copy of a checkout staged
+under an unrelated repository is a basename / ``external`` instead of
+carrying that repository's sandbox prefix, while every tracked or un-ignored
+path of an ordinary checkout is byte-identical. The run's one output,
+``deck_artifacts.dir``, follows the layout's directory instead of asking
+git (#9460), so the conventional ignored ``.klt/`` keeps its handle.
+
 A rewritten report carries ``portable_paths: true``. That is how
 ``--check --rerun`` tells a portable committed report from a default one
 and rewrites its own fresh report the same way, so the two are diffed in
@@ -56,7 +66,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance import repo_relative_path
+from .env_provenance_repo import checkout_roots
 from .pdk_root_token import is_pdk_root_token, tokenise_pdk_path
 from .place_and_route_portable import portable_response
 
@@ -99,7 +110,7 @@ def packaged_deck_reference(path: str) -> str | None:
 
 
 def portable_path_string(
-    path: str, *, repo_root: str | None, pdk_root: str | None = None
+    path: str, *, repo_root: Any, pdk_root: str | None = None
 ) -> str:
     """A recorded path as a string that names no host directory.
 
@@ -112,7 +123,10 @@ def portable_path_string(
     ``repo_root`` is given and holds it -- the path relative to that
     repository, else its basename. The last two name a path ``--check`` can
     only place from the repository root or not at all; ``--deck-file``
-    verifies such a report.
+    verifies such a report. ``repo_root`` is whichever root places the leaf
+    (:func:`klayout_tools.env_provenance_repo.checkout_roots`): one git
+    excludes is not "held", and a path outside every repository is its
+    basename as before.
     """
     if not os.path.isabs(path) or is_pdk_root_token(path):
         return path
@@ -140,38 +154,48 @@ def _is_string_path_leaf(key: str, parent: str | None, crosscheck: bool) -> bool
 
 
 def _rewrite_leaves(
-    node: Any, repo_root: str | None, pdk_root: str | None, parent: str | None = None
+    node: Any,
+    roots: tuple[Any, Any],
+    pdk_root: str | None,
+    parent: str | None = None,
 ) -> Any:
     """``node`` with its string-typed path leaves made portable, at every
-    depth (an ``--engine both`` envelope nests each engine's own report)."""
+    depth (an ``--engine both`` envelope nests each engine's own report).
+    ``roots`` is :func:`klayout_tools.env_provenance_repo.checkout_roots`'s
+    ``(inputs, outputs)``: an input leaf is placed by the first, the
+    retained-files directory -- an output -- by the second (issue #9514)."""
     if isinstance(node, dict):
         crosscheck = node.get("mode") == _CROSSCHECK_MODE
         return {
-            key: _rewrite_leaf(key, value, repo_root, pdk_root, parent, crosscheck)
+            key: _rewrite_leaf(key, value, roots, pdk_root, parent, crosscheck)
             for key, value in node.items()
         }
     if isinstance(node, list):
-        return [_rewrite_leaves(item, repo_root, pdk_root) for item in node]
+        return [_rewrite_leaves(item, roots, pdk_root) for item in node]
     return node
 
 
 def _rewrite_leaf(
     key: str,
     value: Any,
-    repo_root: str | None,
+    roots: tuple[Any, Any],
     pdk_root: str | None,
     parent: str | None,
     crosscheck: bool,
 ) -> Any:
     if isinstance(value, str) and _is_string_path_leaf(key, parent, crosscheck):
-        return portable_path_string(value, repo_root=repo_root, pdk_root=pdk_root)
+        inputs, outputs = roots
+        is_output = parent == _ARTIFACTS_DIR_PARENT and key == _ARTIFACTS_DIR_KEY
+        return portable_path_string(
+            value, repo_root=outputs if is_output else inputs, pdk_root=pdk_root
+        )
     if key == "environment" and isinstance(value, dict):
-        environment = _rewrite_leaves(value, repo_root, pdk_root, key)
+        environment = _rewrite_leaves(value, roots, pdk_root, key)
         binary = environment.get("klayout_binary")
         if not isinstance(binary, str):
             return environment
         return {**environment, "klayout_binary": os.path.basename(binary)}
-    return _rewrite_leaves(value, repo_root, pdk_root, key)
+    return _rewrite_leaves(value, roots, pdk_root, key)
 
 
 def _with_verbatim_deck_options(original: Any, rewritten: Any) -> Any:
@@ -193,6 +217,24 @@ def _with_verbatim_deck_options(original: Any, rewritten: Any) -> Any:
     return restored
 
 
+#: The artifacts directory a report that retained none still has: ``.klt/``
+#: beside the layout, where a run's outputs land by convention.
+_CONVENTIONAL_ARTIFACTS_DIR = ".klt"
+
+
+def _artifacts_dir(report: dict[str, Any], request_dir: str) -> str:
+    """The run's artifacts directory, as the walk's ``output_dir``: the
+    retained deck artifacts' own directory when the report names an absolute
+    one, else the conventional ``.klt/`` (issue #9514). Either switches the
+    walk to the checkout rule; nothing lands in ``.klt/`` unasked, so there
+    it only stands for the outputs that would follow the layout's directory."""
+    artifacts = report.get("deck_artifacts")
+    directory = artifacts.get("dir") if isinstance(artifacts, dict) else None
+    if isinstance(directory, str) and os.path.isabs(directory):
+        return directory
+    return os.path.join(request_dir, _CONVENTIONAL_ARTIFACTS_DIR)
+
+
 def portable_report(
     report: dict[str, Any], *, input_path: str, pdk_root: str | None = None
 ) -> dict[str, Any]:
@@ -201,16 +243,23 @@ def portable_report(
     ``input_path`` is the layout the report was produced from: its directory
     anchors the rewrite exactly as it anchors ``file`` -- the repository root
     is discovered from the input itself, never from a request document or
-    the process cwd (:func:`klayout_tools.env_provenance.repo_root_for`).
-    ``pdk_root`` (``--pdk-root``) is tokenised as ``$PDK_ROOT/<relative>``
-    like the engine's own deck token. The input is not mutated; the result
-    carries ``portable_paths: true`` and passes
+    the process cwd -- as the layout's *checkout*
+    (:func:`klayout_tools.env_provenance_repo.checkout_roots`, issue #9514):
+    git decides each input path (#9460), and an output follows the layout's
+    directory. ``pdk_root`` (``--pdk-root``) is tokenised as
+    ``$PDK_ROOT/<relative>`` like the engine's own deck token. The input is
+    not mutated; the result carries ``portable_paths: true`` and passes
     :func:`klayout_tools.env_provenance.find_absolute_path_fields` empty
     unless a ``--deck-var`` value is itself a host path.
     """
     request_dir = os.path.dirname(os.path.abspath(input_path))
-    rewritten = _rewrite_leaves(report, find_repo_root(request_dir), pdk_root)
-    rewritten = portable_response(rewritten, request_dir=request_dir, pdk_root=pdk_root)
+    rewritten = _rewrite_leaves(report, checkout_roots(request_dir), pdk_root)
+    rewritten = portable_response(
+        rewritten,
+        request_dir=request_dir,
+        pdk_root=pdk_root,
+        output_dir=_artifacts_dir(report, request_dir),
+    )
     rewritten = _with_verbatim_deck_options(report, rewritten)
     rewritten[PORTABLE_PATHS_KEY] = True
     return rewritten
