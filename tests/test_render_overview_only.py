@@ -40,9 +40,9 @@ def test_overview_only_writes_the_same_overview_and_nothing_else(tmp_path, monke
     captures: list[str] = []
     real = render_module._save_image
 
-    def counting_save(view, image, width, height, subject):
+    def counting_save(view, image, *args):
         captures.append(image)
-        real(view, image, width, height, subject)
+        real(view, image, *args)
 
     monkeypatch.setattr(render_module, "_save_image", counting_save)
 

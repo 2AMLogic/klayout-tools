@@ -6,7 +6,7 @@ all-layers composite `overview.png`. `--lyp` styles the images from a KLayout
 layer-properties file and `--overview-only` writes just the composite.
 
 ```
-klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--lyp <file>] [--overview-only] [--format text|json]
+klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--oversampling {1,2,3,4}] [--margin-um UM] [--lyp <file>] [--overview-only] [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -52,6 +52,22 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   non-text shapes falls back to `layout`. `--bbox` always wins over `--fit`.
   The [`klt verify` action](../guides/github-action.md) renders with
   `--no-labels --fit geometry` unless `render-labels: "true"`.
+- `--oversampling` — supersampling factor for each output pixel, `1`–`4`
+  (default `1`, unchanged). KLayout averages more samples per pixel
+  (`LayoutView.save_image_with_options`), so sub-micron routes, sealrings and
+  QR/ID structures stay legible on a multi-millimetre die rendered at
+  1024–2048 px, at a run-time cost. The image is still `--width x --height`
+  pixels; `1` is byte-for-byte the image written before this flag existed.
+  A value outside `1`–`4` is a usage error (exit `2`).
+- `--margin-um` — micrometres of empty frame added on all four sides of the
+  viewport (default `0`, unchanged; must be `>= 0`, a negative value exits
+  `1`). The margin is added to the *unpadded* box of the chosen path — the
+  `--bbox` request, the non-text geometry box for `--fit geometry`, or the
+  rendered cell's own bounding box for `--fit layout` (the `--top` cell when
+  given) — *before* the viewport is padded to `--width`/`--height`'s aspect
+  ratio, so it grows the frame on the binding axis and the view stays
+  centred on the design. `actual_extent` reports the result. With `0` every
+  path behaves exactly as before this flag existed.
 - `--lyp` — path to a KLayout `.lyp` layer-properties file whose fill and
   frame colors, draw order, stipple, transparency and visibility are applied
   to the render (issue #9380). Omit to render with KLayout's default
@@ -136,13 +152,21 @@ should show.
   exits `1` with a path-specific error through the usual envelope and
   leaves whatever the directory already held in place.
 
-## Physical extent (`--bbox`)
+## Physical extent (`--bbox`, `--margin-um`)
 
 Coordinates are in micrometres, matching every other `klt` flag that takes a
 physical position (e.g. `klt ring-check --region`). Both `requested_bbox`
 (the window as given) and `actual_extent` (the window actually rendered,
 after aspect-ratio padding) use the same `{left, bottom, right, top}` shape
 as `klt cells`' `bbox_um` — see "JSON schema" below.
+
+`requested_bbox` always echoes the `--bbox` window as given; `--margin-um` is
+reflected only in `actual_extent`, which is the viewport actually rendered:
+the path's box grown by the margin on every side, then padded to
+`--width`/`--height`'s aspect ratio about its centre. For example, an
+18 × 21 µm die on a 220 × 150 canvas with `--margin-um 2` renders
+`(−9.33, −2)‑(27.33, 23)`: 22 × 25 µm of frame, the height binding, the width
+padded to 25 × 220/150 µm and centred on the die.
 
 ## JSON schema (the contract)
 
@@ -170,6 +194,8 @@ all `klt` commands (`schema_version`, error shape, exit codes).
   "requested_layers": null,
   "requested_bbox": null,
   "actual_extent": {"left": 0.0, "bottom": 0.0, "right": 0.03, "top": 0.03},
+  "oversampling": 1,
+  "margin_um": 0.0,
   "layers": [
     {
       "layer": 1,
@@ -217,9 +243,11 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`; always `0` with `--overview-only`. |
 | `requested_layers` | array\<[int,int]\> \| null | The `--layers` selection as `[layer, datatype]` pairs, or `null` when `--layers` was omitted. |
 | `requested_bbox`  | object \| null  | The `--bbox` window as given (micrometres, `{left, bottom, right, top}`), or `null` when `--bbox` was omitted. |
-| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given. |
+| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given; in either case grown by `margin_um` on all four sides before that padding. |
 | `labels`          | boolean         | Whether text labels were drawn (`--labels`/`--no-labels`; default `true`). Additive (#8729). |
 | `fit`             | string          | The `--fit` mode, `layout` or `geometry` (default `layout`); `actual_extent` reports its result. Additive (#8729). |
+| `oversampling`    | integer         | The `--oversampling` factor, `1`–`4` (default `1`); the image size is unchanged by it. Additive (#9382). |
+| `margin_um`       | number          | The `--margin-um` frame in micrometres (default `0.0`); `actual_extent` reports the result. Additive (#9382). |
 | `layers`          | array\<object\> | One entry per layer in the stream's layer table (see below).       |
 
 ### `layers[]` entries
@@ -268,13 +296,16 @@ requested_bbox: (0.0,0.0)-(5.0,5.0)
 actual_extent: (0.0,0.0)-(5.0,5.0)
 ```
 
+Likewise, an `oversampling:` line is printed only for a factor other than
+`1`, and a `margin_um:` line only for a positive margin.
+
 ## Exit codes and errors
 
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout, PNGs written to `output_dir`.     |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, or `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`. |
-| `2`       | Usage error (missing argument, bad `--format` value) — from argparse. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`, or `--margin-um` is negative. |
+| `2`       | Usage error (missing argument, bad `--format` value, `--oversampling` outside `1`–`4`) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
