@@ -357,6 +357,7 @@ jobs:
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_sta.py tests/test_sta_corpus.py
             tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
+            tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
             tests/test_yield_provenance.py tests/test_yield_csv_control.py tests/test_design_centering.py
         run: |
           changed=true
@@ -440,6 +441,7 @@ jobs:
             # These suites consume native yield results, including the fleet signoff case.
             test_paths: >-
               tests/test_yield.py tests/test_yield_campaign.py
+              tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
               tests/test_yield_sensitivity.py tests/test_yield_provenance.py
               tests/test_yield_csv_control.py tests/test_design_centering.py
               tests/test_signoff.py::test_fleet_tier_verdict_changes_once_real_yield_evidence_is_bound
