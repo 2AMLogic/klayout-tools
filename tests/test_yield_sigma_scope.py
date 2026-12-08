@@ -117,6 +117,7 @@ def test_a_named_corner_with_no_attributable_draw_is_never_a_pass(tmp_path):
     ]
 
 
+@requires_native
 @pytest.mark.parametrize(("few", "n"), [([0.1], 1), ([None], 0)])
 def test_a_corner_with_too_few_draws_is_never_a_pass(tmp_path, few, n):
     """One good corner plus a corner with fewer draws than `min_samples`
