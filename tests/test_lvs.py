@@ -12532,7 +12532,7 @@ def test_build_device_binding_map_derived_fallback_shape():
         "nfet_06v0_nvt",
         "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
-        "ppolyf_u",
+        *("ppolyf_u", "npolyf_u", "nplus_u", "pplus_u"),  # unsalicided, #9403
         *(f"ppolyf_u_{v}" for v in ("1k", "2k", "3k")),
         *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
         *(f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")),

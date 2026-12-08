@@ -401,3 +401,44 @@ class TestDeckPdkMatchSplit:
         assert second["worker_pdk"] is None
         assert second["pdk_stamp_comparison"] is None
         assert report["units"][2]["diagnostics"][0]["code"] == "batch_submit_failed"
+
+
+class _KilledAtCeiling(_CapturingFleet):
+    """The same worker after the harness killed the job at its ceiling: the
+    unit trees and the capture come back, the report does not (#9412)."""
+
+    def __init__(self, capture):
+        super().__init__({"state": "timeout", "exit_code": "124"}, capture)
+
+    def collect(self, config, job_id, local_dir, **kwargs):
+        super().collect(config, job_id, local_dir, **kwargs)
+        (Path(local_dir) / sb.BATCH_REPORT_FILENAME).unlink()
+
+
+@pytest.mark.parametrize(
+    ("worker_stamp", "required", "codes"),
+    [
+        (_OTHER_SHA, True, ["pdk_stamp_mismatch"]),
+        (_PDK_SHA, True, []),
+        (_OTHER_SHA, False, []),
+    ],
+    ids=["other-revision", "matching", "advisory"],
+)
+def test_a_recovered_report_is_graded_like_a_collected_one(
+    tmp_path, monkeypatch, worker_stamp, required, codes
+):
+    """Issue #9412: a job killed at the ceiling keeps the decks whose
+    completion record verified. That report is collected evidence, so the
+    gate vets it exactly as a published one -- a different revision fails the
+    recovered deck; a match, or an advisory comparison, leaves its verdict --
+    while the job's own failure stays the run's status."""
+    _no_local_pdk(monkeypatch, tmp_path)
+    _install(monkeypatch, _KilledAtCeiling(_capture(worker_stamp)))
+
+    report = _run(tmp_path, _gated_request(tmp_path, enabled=required))
+
+    remote = report["environment"]["remote"]
+    assert remote["state"] == "timeout"
+    assert remote["unit_recovery"]["recovered_ids"] == ["image"]
+    assert _codes(report["units"][0]) == codes
+    assert report["status"] == "error"

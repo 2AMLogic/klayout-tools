@@ -97,12 +97,22 @@ def _apply_resume(
 
 
 def _recount(report: dict[str, Any]) -> None:
+    """Recompute the counts and ``status`` over ``report["units"]``. ``status``
+    never turns from ``"error"`` into ``"pass"``: an error the units show
+    survives (the resume fold keeps every unit that ran, and the PDK gate only
+    adds errors), so the rule changes nothing for them, and a job killed at
+    its ceiling after all of its decks verified (issue #9412) stays the run's
+    failure."""
     filled = report["units"]
     errored = sum(1 for item in filled if item["status"] == "error")
     timed_out = sum(1 for item in filled if item["status"] == "timeout")
     report.update(
         {
-            "status": "error" if (errored or timed_out) else "pass",
+            "status": (
+                "error"
+                if (errored or timed_out or report["status"] == "error")
+                else "pass"
+            ),
             "unit_count": len(filled),
             "passed": sum(1 for item in filled if item["status"] == "pass"),
             "errored": errored,

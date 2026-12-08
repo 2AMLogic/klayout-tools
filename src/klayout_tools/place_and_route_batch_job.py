@@ -1,4 +1,5 @@
-"""Build the worker command and inputs for one place-and-route batch unit."""
+"""Build the worker command and inputs for one place-and-route batch unit,
+and resolve the fleet config its job runs under."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 
 from . import _batch_common, sim_batch
 from .place_and_route import PlaceAndRouteError
+from .sim_errors import SimError
 
 #: The tree input and the per-unit request under ``inputs/``.
 BATCH_TREE_FILENAME = "tree.tar.gz"
@@ -25,7 +27,48 @@ STAGE_DIRNAME = ".klt/place-and-route"
 #: ``job.json``'s ``tool`` label.
 BATCH_JOB_TOOL = "openroad"
 
+#: The fleet profiles a place-and-route job may run on (issue #9421), first
+#: entry the default for ``request.batch.image_profile``: ``heavy``, the one
+#: published profile whose image carries ``openroad`` (2am's
+#: ``batch-fleet-provision.sh`` ``profile_name_for``; its
+#: ``repo-script-submit.py`` lists heavy as "yosys, OpenROAD, klt"). The
+#: ``sim`` image has no ``openroad``, so a job there fails on the runner after
+#: an instance was launched. Known by name only: whether the image actually
+#: carries the tool is not knowable from this repo.
+PAR_IMAGE_PROFILES = ("heavy",)
+
 BATCH_THREADS_EXCEED_VCPUS_CODE = "batch_threads_exceed_vcpus"
+
+
+def resolve_fleet_config(
+    request: dict[str, Any],
+    pdk_variant: str | None,
+    timeout_s: float,
+    no_fallback: str,
+) -> sim_batch.BatchConfig:
+    """:func:`sim_batch.resolve_batch_config` fed a synthetic request, so the
+    fleet config resolves exactly as for ``klt sim``/``klt netlist``, except
+    that ``request.batch.image_profile`` is read against
+    :data:`PAR_IMAGE_PROFILES` (issue #9421): omitted means ``heavy``, and
+    ``sim``/``simlong`` or any other name is refused here, before any S3
+    write. ``no_fallback`` closes each error, as the calling backend phrases
+    it."""
+    synthetic: dict[str, Any] = {}
+    if pdk_variant:
+        synthetic["models"] = {"pdk": pdk_variant}
+    if isinstance(request.get("batch"), dict):
+        synthetic["batch"] = request["batch"]
+    try:
+        return sim_batch.resolve_batch_config(
+            synthetic,
+            corner_count=1,
+            timeout_s=timeout_s,
+            image_profiles=PAR_IMAGE_PROFILES,
+        )
+    except (SimError, sim_batch.BatchError) as exc:
+        raise PlaceAndRouteError(
+            f"batch backend: {exc} {no_fallback}", code=getattr(exc, "code", None)
+        ) from exc
 
 
 def declared_input_fields(
