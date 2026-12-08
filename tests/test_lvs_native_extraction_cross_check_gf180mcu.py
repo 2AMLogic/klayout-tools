@@ -749,7 +749,7 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
         "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
         *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
-        *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),
+        *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),  # R, L/W
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees

@@ -104,16 +104,19 @@ CROSS_CHECK_RUNSET_SUITES = (
     "tests/test_lvs_runset_name_binding.py",
     "tests/test_lvs_runset_abstract.py",
 )
-#: The native-oracle tests of the gf180mcu sibling modules that back
-#: "agrees with the native runset" verdicts in the gf180mcu cross-check
-#: module's verdict set (issue #9433). Node ids, not whole files: each module
-#: also carries tests with skipifs of its own (the installed-ngspice-models
-#: one in test_gf180mcu_ppolyf_6p0.py) that this job does not gate on.
+#: The native-oracle tests of the gf180mcu sibling modules that back the
+#: agreement verdicts in the gf180mcu cross-check module's verdict set
+#: (issues #9433, #9439). Node ids, not whole files: each module also
+#: carries tests with skipifs of its own (the installed-ngspice-models one
+#: in test_gf180mcu_ppolyf_6p0.py) that this job does not gate on. The
+#: unsalicided-resistor id is parametrized over `npolyf_u`, `nplus_u` and
+#: `pplus_u`, so the bare id runs all three rows.
 CROSS_CHECK_SIBLING_NATIVE_ORACLES = (
     "tests/test_gf180mcu_ppolyf_6p0.py::test_class_and_r_agree_with_native_runset",
     "tests/test_gf180mcu_ppolyf_dw_lvs.py::test_enclosed_body_agrees_with_native_runset",
     "tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset",
     "tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset",
+    "tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck",
 )
 CROSS_CHECK_PYTEST_STEP = "Run the native-deck cross-check tests"
 CROSS_CHECK_NO_SKIP_STEP = "Assert the cross-checks actually ran (no silent skip)"
@@ -439,10 +442,11 @@ def test_cross_check_job_runs_the_klayout_runset_suites() -> None:
 
 
 def test_cross_check_job_runs_the_gf180mcu_sibling_native_oracles() -> None:
-    """Issue #9433. The verdict set in
+    """Issues #9433, #9439. The verdict set in
     test_lvs_native_extraction_cross_check_gf180mcu.py cites these tests as
-    the agreement evidence for `ppolyf_u_1k_6p0` and the two `ppolyf_u_*_dw`
-    resistors, but they live in sibling modules. A node id missing from this
+    the agreement evidence for `ppolyf_u_1k_6p0`, the two `ppolyf_u_*_dw`
+    resistors and the three unsalicided resistors (`npolyf_u`, `nplus_u`,
+    `pplus_u`), but they live in sibling modules. A node id missing from this
     step is skipif-skipped on every leg (no `klayout` binary, no gf180mcuD)
     while the verdict keeps claiming an agreement CI never ran -- the #8443
     hole reopening at the edges. Compared as whole node ids: a whole-file
