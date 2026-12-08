@@ -303,6 +303,15 @@ from .signoff_runset import (
 from .signoff_runset import (
     REASON_RUNSET_UNRECOGNISED_DEVICE as _REASON_RUNSET_UNRECOGNISED_DEVICE,
 )
+
+# The SDF metadata readers (#1959), moved verbatim for this file's size-ratchet
+# ceiling beside the #9512 rule; re-imported by name so `signoff.<name>` resolves.
+from .signoff_sdf_delay import (
+    SDF_DELAY_COMPLETE_OPTION,
+    _is_sdf_annotated,
+    _sdf_metadata,
+    sdf_delay_refusal,
+)
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -1652,30 +1661,6 @@ def _sta_worst_corner(envelope: dict[str, Any]) -> dict[str, Any]:
     return min(entries, key=sort_key)
 
 
-def _sdf_metadata(envelope: dict[str, Any]) -> dict[str, Any]:
-    """Read optional SDF metadata without trusting its container types."""
-    environment = envelope.get("environment")
-    if not isinstance(environment, dict):
-        return {}
-    sdf = environment.get("sdf")
-    return sdf if isinstance(sdf, dict) else {}
-
-
-def _is_sdf_annotated(envelope: dict[str, Any]) -> bool:
-    """Whether a `klt functional-verification` envelope reports a run with
-    back-annotated SDF timing (issue #1959).
-
-    ``environment.sdf`` is ``null`` on an ordinary (zero-delay) run and an
-    object carrying ``annotated: true`` on an annotated one -- per
-    ``docs/cli/functional-verification.md``, "an annotated run is
-    identifiable from the JSON alone", which is exactly the property item 7
-    needs to tell a post-route gate-level re-simulation from the pre-layout
-    regression its own checklist text excludes. Only literal JSON ``true``
-    qualifies; missing or malformed optional metadata gives no annotation
-    credit (issue #2131)."""
-    return _sdf_metadata(envelope).get("annotated") is True
-
-
 def _is_post_layout_evidence(kind: str, envelope: dict[str, Any]) -> bool:
     """Whether a passing, accepted-kind citation actually proves a
     **post-layout** run, for the items that require one
@@ -1684,7 +1669,8 @@ def _is_post_layout_evidence(kind: str, envelope: dict[str, Any]) -> bool:
     - ``"functional-verification"``: only when the regression ran with
       back-annotated SDF timing (:func:`_is_sdf_annotated`) -- an
       unannotated run is the pre-layout zero-delay simulation item 7
-      excludes.
+      excludes. Whether the annotation *dropped* SDF delay is graded only by
+      the entry-level ``require_sdf_delay_complete`` opt-in (issue #9512).
     - Every other kind: ``True``. ``"pex"`` re-simulates an extracted
       netlist by construction, so a passing `klt pex` report is post-layout
       evidence definitionally; kinds an item does not accept at all never
@@ -2261,6 +2247,7 @@ def _kind_gated_check(
     item_id: int | None,
     check_kind: str,
     envelope: dict[str, Any],
+    spec: Mapping[str, Any],
     *,
     allowed_kinds: set[str] | None,
     require_post_layout: bool,
@@ -2273,6 +2260,8 @@ def _kind_gated_check(
     - Item 7 refuses a pex leg that carried no parasitics.
     - :func:`check_runset` -- the pinned-runset check for LVS evidence.
     - :data:`_REASON_NOT_POST_LAYOUT` when the item requires a post-layout run.
+    - :data:`_REASON_CHECK_FAILED` under the ``require_sdf_delay_complete`` opt-in
+      (issue #9512), graded after the post-layout check.
     - :data:`_REASON_UNDERSIZED_SAMPLE` /
       :data:`_REASON_NEGATIVE_CONTROL_NOT_DETECTED` (issue #2467) -- the
       cited `klt yield` campaign's own ``sample_size.verdict`` says its
@@ -2295,6 +2284,8 @@ def _kind_gated_check(
             return refusal, False
     if require_post_layout and not _is_post_layout_evidence(check_kind, envelope):
         return _REASON_NOT_POST_LAYOUT, False
+    if sdf_delay_refusal(check_kind, spec, envelope) is not None:
+        return _REASON_CHECK_FAILED, False
     return _yield_campaign_refusal(check_kind, envelope), rehash_unverifiable
 
 
@@ -3653,15 +3644,17 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     silently reading as "off" -- an opt-in requirement must never fail open.
 
     The ``sta`` booleans (:data:`.signoff_sta_geometry.STA_BOOL_OPTIONS`; issues
-    #3258/#5234/#7711) are boolean-only; ``foundry_cell_exceptions``
-    (disclosed foundry-cell DRC exceptions for item 3) is issue #4530.
+    #3258/#5234/#7711) and ``require_sdf_delay_complete`` (#9512) are boolean-only;
+    ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions for item 3) is
+    issue #4530.
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
     ratchet is on. ``artifact_manifest``/``artifact_member`` (issue #5963)
     name the committed store manifest and optional member for a yield samples
     pin. Both must be strings when present, and the manifest path must be non-empty.
     """
-    flags = {key: raw.get(key, False) for key in STA_BOOL_OPTIONS}
+    keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION)
+    flags = {key: raw.get(key, False) for key in keys}
     if not all(isinstance(value, bool) for value in flags.values()):
         return None
     cell_exceptions = foundry_cell.normalize_exceptions(
@@ -4196,6 +4189,7 @@ def _grade_evidence(
         item_id,
         check_kind,
         envelope,
+        spec,
         allowed_kinds=allowed_kinds,
         require_post_layout=require_post_layout,
     )
@@ -4342,7 +4336,13 @@ def _kind_gated_failure_detail(
     :func:`~.signoff_nothing_checked.nothing_checked_item_detail`, so this
     route names the artifact it read as :func:`_grade_check_outcome`'s does.
     Malformed coverage also names the cited artifact and the validator's error (#5643).
+
+    Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
+    carries :mod:`.signoff_sdf_delay`'s own detail.
     """
+    if kind_gated == _REASON_CHECK_FAILED:
+        refusal = sdf_delay_refusal(check_kind, spec, envelope)
+        return refusal[3] if refusal is not None else {}
     if kind_gated == _REASON_NOTHING_CHECKED:
         return vacuous.nothing_checked_item_detail(
             envelope, _citation(dict(resolution))
