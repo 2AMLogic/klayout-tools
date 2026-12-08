@@ -6520,6 +6520,65 @@ data, calibrating parasitic-extraction *accuracy* against silicon is an
 explicit non-goal of this first cut (#216 "Non-goals"). The model is fixed,
 not tunable — there is no `fast`/`accurate` mode selector.
 
+### Leg-resistance spread across matched devices (issue #9407)
+
+The per-terminal leg R above is a pure function of layout position: a
+terminal farther from the net's terminal centroid gets more of the total. A
+schematic would call two same-model, same-W/L devices on one net *matched*,
+but the star has no way to know that -- so a current mirror whose sources
+share one ground net gets **unequal source-leg resistances**, a systematic
+source-degeneration mismatch that exists only in the extractor's lumped
+star, not in the layout's current path. In a post-layout bias or
+quiescent-current comparison it appears as a current shift with no physical
+cause.
+
+`--parasitics` therefore checks every lumped star for exactly that case and
+warns. For each `rc_model == "lumped"` net, the leg terminals (those with a
+non-zero `terminals[].resistance_ohm`) are grouped by **(device model, W,
+L, terminal role)**: device model is the extracted device class name (the
+`devices[].class` spelling), W and L are read from the device in
+micrometres (`null` for a class that defines neither, such as a diode),
+and terminal role is the terminal name (`S`, `D`, `G`, `B`, ...). A group
+with two or more members whose largest leg R exceeds its smallest by more
+than **1.5x** is flagged with one `warnings` entry that names the net,
+every member terminal with its leg R, and the cross-check: re-extract with
+`--distributed-rc --critical-net <net>` (see "Distributed (multi-segment)
+RC ladder for critical nets" below), which replaces that net's star with a
+position-ordered ladder and so removes the per-terminal weighting the
+spread comes from. The machine-readable form is the additive
+`parasitics.leg_resistance_spread` field below.
+
+"Matched" is **inferred from layout geometry**, because the extractor has
+no schematic at this stage: two devices land in one group when their model,
+W, L and terminal role agree, whether or not the designer intended them as
+a pair -- the warning says so. The check moves no extraction number: no
+weight, leg value, total or SPICE card changes.
+
+Never flagged:
+
+- a net with `rc_model` `"distributed"` or `"reduced"` (not a star);
+- `drop-r` / `drop-r-body` hub-only terminals, whose `resistance_ohm` is
+  `0.0` (see "--parasitic-variant" below) -- a `drop-r` net has no leg
+  terminals at all to group;
+- a group with a single member, or one whose max/min ratio is `1.5` or less.
+
+A run with nothing to flag adds neither the field nor a warning: its output
+is byte-identical to one produced before this check existed.
+
+| Field | Type | Description |
+|---|---|---|
+| `parasitics.leg_resistance_spread[]` | array\<object\> | One entry per flagged group, in `nets[]` order and then each net's first-appearance group order. **Absent** when no group is flagged. |
+| `leg_resistance_spread[].net` | string | The net's own `nets[].net` spelling -- the value to pass to `--critical-net`. |
+| `leg_resistance_spread[].net_id` | integer | The net object's `nets[].net_id`, which disambiguates same-labelled islands (issue #765). |
+| `leg_resistance_spread[].group` | object | The group key: `{"model", "w_um", "l_um", "terminal"}`. |
+| `leg_resistance_spread[].group.model` | string | The extracted device class name. |
+| `leg_resistance_spread[].group.w_um` / `.l_um` | number \| null | The group's device width / length in micrometres; `null` for a class that defines no such parameter. |
+| `leg_resistance_spread[].group.terminal` | string | The shared terminal role (`"S"`, `"B"`, ...). |
+| `leg_resistance_spread[].min_resistance_ohm` / `.max_resistance_ohm` | number | The smallest / largest `terminals[].resistance_ohm` in the group, exactly as reported on the net. |
+| `leg_resistance_spread[].ratio` | number | `max_resistance_ohm / min_resistance_ohm`, rounded to 4 decimals. Always greater than `threshold_ratio`. |
+| `leg_resistance_spread[].threshold_ratio` | number | The ratio a group must exceed to be flagged (`1.5`). |
+| `leg_resistance_spread[].terminals[]` | array\<object\> | The group's leg terminals in the net's own `terminals[]` order: `{"device", "terminal", "resistance_ohm"}` -- the same values `nets[].terminals[]` carries, so each one's `R<net>_t<i>` card can be found by position. |
+
 ### Coverage: every net with interconnect, not just labelled pins (#283)
 
 Every net with eligible interconnect geometry gets a `parasitics.nets[]`
@@ -8593,6 +8652,16 @@ the deck's spelling of such a net is `spice_name` alone. A net whose label is
 plain and unique is unchanged apart from the new field. `terminals[].leg_net`,
 `segments[]` and `coupled[].net` keep the report spelling they had (see the
 `hub_net` row below).
+
+**Additive field, no `schema_version` bump (issue #9407):**
+`leg_resistance_spread` is new and **present only when at least one group is
+flagged** -- a lumped star whose same-model/W/L, same-role leg terminals
+differ by more than 1.5x (see "Leg-resistance spread across matched
+devices" above for the grouping rule and the field table). No documented
+field is renamed or retyped and no extraction number moves; a run with
+nothing to flag carries neither the field nor its `warnings` entry, so its
+output is byte-identical to before this feature existed. A consumer must
+treat the key as optional.
 
 ```json
 "parasitics": {

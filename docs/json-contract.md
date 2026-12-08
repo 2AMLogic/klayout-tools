@@ -457,6 +457,18 @@ carried. Every existing field keeps its meaning: **no `schema_version` bump**
 (`klt extract` stays at 4). See `docs/cli/extract.md`'s "Carrying measured
 parameters".
 
+**A diagnostic field present only when it has a finding is additive the
+same way.** Issue #9407 added `klt extract --parasitics`'s
+`parasitics.leg_resistance_spread`, which records every lumped-star net
+whose same-model/W/L, same-role leg terminals differ by more than 1.5x. It
+is gated on the layout rather than on a flag, but the contract is the same
+"absent rather than `null`" one: a run with nothing to flag carries neither
+the key nor its `warnings[]` entry, and is byte-identical to a report
+produced before the check existed. No leg value, weight, total or other
+documented field changes, so **no `schema_version` bump**. A consumer must
+treat the key as optional. See `docs/cli/extract.md`'s "Leg-resistance
+spread across matched devices".
+
 **A new terminal key on one device class's `nets` map is additive by the
 same per-class reasoning.** Issue #2862 added an `"s"` (substrate) key to
 `devices[].nets` for a bipolar device class of a deck entry that declares
