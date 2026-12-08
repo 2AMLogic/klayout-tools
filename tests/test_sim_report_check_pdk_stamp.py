@@ -62,15 +62,34 @@ def _record(report, **blocks):
     open(report, "w").write(json.dumps(data))
 
 
-def _worker_stamped():
+def _worker_stamped(digest="ab"):
     return {
         "capture": "ok",
         "pdk": {
             "variant": "sky130A",
             "stamp_scheme": "sources-sha256",
-            "stamp_sha256": "ab" * 32,
+            "stamp_sha256": digest * 32,
         },
     }
+
+
+def _worker_unstamped():
+    return {"capture": "absent", "pdk": None}
+
+
+def _fleet_of(report, *workers):
+    """Replace the report's ``environment.remote`` with a fleet whose members
+    carry ``workers`` as their ``worker_environment``."""
+
+    def to_fleet(env):
+        env["remote"] = {
+            "fleet": [
+                {"job_id": f"job-{index}", "worker_environment": worker}
+                for index, worker in enumerate(workers)
+            ]
+        }
+
+    _edit_report(report, to_fleet)
 
 
 def test_pdk_root_include_accepted_on_recorded_pdk_stamp(pdk_tree, capsys):
@@ -192,6 +211,79 @@ def test_worker_stamp_is_preferred_and_fleet_needs_every_member(pdk_tree):
     assert check_sim_report(report)["pdk_stamp"]["field"] == (
         "environment.remote.fleet[0].worker_environment.pdk.stamp_sha256"
     )
+
+
+def _assert_fleet_disagreement_unjudged(result, *members):
+    """The ``pdk_root`` entry stayed ``indeterminate``: no stamp, no
+    acceptance, and a reason that names the disagreement and each member that
+    took part -- not one member's stamp."""
+    assert (result["status"], result["diagnosis"]) == ("drifted", "indeterminate")
+    assert "pdk_stamp" not in result
+    assert "note" not in result
+    assert [row["field"] for row in result["skipped"]] == [_PDK_ENTRY]
+    row = result["skipped"][0]
+    assert "accepted_by" not in row
+    assert "disagree" in row["reason"]
+    assert "no PDK revision stamp" not in row["reason"]
+    for index in members:
+        assert f"environment.remote.fleet[{index}]." in row["reason"]
+    assert result["checks"][-1]["status"] == "not_recorded"
+
+
+def test_fleet_with_differing_stamps_is_not_accepted(pdk_tree, capsys):
+    report, top, inc, closure = pdk_tree
+    # The submitter's own stamp must not stand in for the disagreement.
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    _fleet_of(report, _worker_stamped("ab"), _worker_stamped("cd"))
+    result = check_sim_report(report)
+    _assert_fleet_disagreement_unjudged(result, 0, 1)
+    reason = result["skipped"][0]["reason"]
+    assert "ab" * 32 in reason and "cd" * 32 in reason
+
+    assert main(["sim", "--check", report, "--format", "text"]) == 3
+    out = capsys.readouterr().out
+    assert "status: drifted" in out
+    assert "disagree on the PDK revision stamp" in out
+
+
+def test_fleet_with_one_outlier_among_three_is_not_accepted(pdk_tree):
+    report, top, inc, closure = pdk_tree
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    _fleet_of(
+        report, _worker_stamped("ab"), _worker_stamped("ab"), _worker_stamped("cd")
+    )
+    _assert_fleet_disagreement_unjudged(check_sim_report(report), 0, 1, 2)
+
+
+def test_fleet_disagreement_is_not_masked_by_a_member_with_no_stamp(pdk_tree):
+    report, top, inc, closure = pdk_tree
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    _fleet_of(report, _worker_stamped("ab"), _worker_stamped("cd"), _worker_unstamped())
+    result = check_sim_report(report)
+    _assert_fleet_disagreement_unjudged(result, 0, 1)
+    assert "fleet[2]" not in result["skipped"][0]["reason"]
+
+
+def test_fleet_with_identical_stamps_is_accepted(pdk_tree):
+    report, top, inc, closure = pdk_tree
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    _fleet_of(report, _worker_stamped("ab"), _worker_stamped("ab"))
+    result = check_sim_report(report)
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
+    assert result["skipped"][0]["accepted_by"] == "pdk_stamp"
+    assert result["pdk_stamp"] == {
+        "field": "environment.remote.fleet[0].worker_environment.pdk.stamp_sha256",
+        "value": "ab" * 32,
+    }
+
+
+def test_fleet_agreeing_members_with_one_unstamped_fall_back_to_provenance(pdk_tree):
+    report, top, inc, closure = pdk_tree
+    _record(report, provenance=_STAMPED_PROVENANCE)
+    _fleet_of(report, _worker_stamped("ab"), _worker_stamped("ab"), _worker_unstamped())
+    result = check_sim_report(report)
+    assert result["pdk_stamp"]["field"] == "provenance.pdk.version"
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
 
 
 def test_pdk_stamp_does_not_cover_a_changed_repo_file(pdk_tree):

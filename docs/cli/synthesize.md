@@ -1613,7 +1613,7 @@ separately if it turns out to matter for evidence-record committing.
 | `constraints.dont_use_mode` | string \| omitted | How `constraints.dont_use` combines with the built-in per-library table: `"additive"` (default — both), `"replace"` (only the request's, requires a non-empty `dont_use`), `"none"` (no exclusion at all, rejects a non-empty `dont_use`). An unknown value is an error. |
 | `constraints.abc_constr` | object \| omitted | The `abc -constr` inputs `{driving_cell, load_ff}` (issue #4662): `driving_cell` must exist in the resolved liberty and match none of the exclusion patterns selected by `dont_use_mode`. A conflict is an error naming the cell and pattern. `load_ff` is the output load in femtofarads (finite, > 0). Supplies `-constr` — and with it ABC's load-driven sizing/buffering and `stime` timing — for any `pdk.cell_library`, including ones with no built-in entry (e.g. `asap7sc7p5t_rvt`), and **overrides** the built-in entry when there is one. Omitted, behaviour is unchanged. Missing/unknown keys, an unknown `driving_cell`, or a non-positive/non-finite `load_ff` are errors naming the field. |
 | `structural.expected_latches` | integer \| omitted | The number of latches this design intentionally infers (default `0`). Subtracted from the response's `structural.latches` to produce `structural.unexpected_latches` — see "`structural`" below. Must be a non-negative integer when given. |
-| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error). When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
+| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q, invert_enable?}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error), or of the **opposite** polarity when the optional boolean `invert_enable` is `true` (issue #9411): the generated rule then inserts a Yosys `$_NOT_` on the enable, which `abc -liberty` maps onto a library inverter, so a library with only one latch polarity can serve the other. A non-boolean `invert_enable`, or `true` on a cell of the entry's own polarity, is an error. When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
 | `baseline.response_path` \| `baseline.netlist_path` | string | Optional; names a prior run to compare this one against — see "`baseline`" below. Set **exactly one**, resolved relative to the request file's own directory (like `sources`; `~` and `$VAR` are expanded). |
 | `baseline.ref` | string \| omitted | A label identifying the baseline (e.g. a git ref or `"main"`), echoed verbatim into the response's `baseline.ref`. Defaults, when omitted, to the resolved `response_path`/`netlist_path`'s repo-relative form — or `<outside repo>` when it resolves outside the invocation's repo (issue #1844); never the literal, potentially-absolute request string. |
 | `arithmetic.adders` | string \| omitted | `"auto"`, `"default"`, or a prefix-adder architecture name — substitute a generated parallel-prefix adder for Yosys's own `$add` expansion, and (with `"auto"`) pick the architecture by measured synthesis. Omitted entirely leaves every pre-#1722 request unaffected. See "Arithmetic architecture" above. |
@@ -1951,12 +1951,13 @@ The result has `sky130_fd_sc_hd__dlxtn_1` ×1 in `instance_counts_by_type`, no
 `expected_latches`. A design using both polarities sets both keys; a latch of a
 polarity you did not map still counts in `structural.latches`.
 
-**The entry is a 1:1 pin substitution with no enable inversion**
+**The entry is a 1:1 pin substitution, inverting the enable only on request**
 ([issue #9215](https://github.com/2AMLogic/klayout-tools/issues/9215)). The
 generated rule instantiates the named cell in place of the `$_DLATCH_*_`
 primitive, wiring the primitive's enable, data and output onto the entry's
-three pins and nothing else: no inverter is inserted on the enable. The latch
-therefore has the polarity of the **cell**, not of the key it is listed under:
+three pins and nothing else: without `invert_enable` no inverter is inserted
+on the enable, so the latch has the polarity of the **cell**, not of the key
+it is listed under:
 
 - `positive` must name a latch that is transparent while its enable is
   **high** (sky130 `dlxtp_*`: liberty `enable : "GATE"`); `negative` one that
@@ -1977,6 +1978,41 @@ report, because the rewrite succeeds either way: the run exits `0` with
 `structural.latches: 0`, no `$_DLATCH_*_` in `instance_counts_by_type` and
 `latch_map.validated: true`, while the latch is now transparent on the
 opposite clock phase. `latches: 0` means "mapped", never "mapped correctly".
+
+**`invert_enable: true` maps onto the opposite polarity through a library
+inverter** ([issue #9411](https://github.com/2AMLogic/klayout-tools/issues/9411)).
+The entry's optional boolean `invert_enable` lets it name a latch of the
+*opposite* polarity: `negative` an active-high-enable latch, `positive` an
+active-low one. The generated rule then feeds the primitive's enable through
+a Yosys `$_NOT_` before the cell's enable pin:
+
+```
+module \$_DLATCH_N_ (input E, input D, output Q);
+  wire enable_inv;
+  \$_NOT_ enable_inverter (.A(E), .Y(enable_inv));
+  gf180mcu_fd_sc_mcu7t5v0__latq_1 _TECHMAP_REPLACE_ (.E(enable_inv), .D(D), .Q(Q));
+endmodule
+```
+
+`dfflibmap` leaves that gate alone and the later `abc -liberty` maps it with
+the surrounding logic, so no inverter cell or pin needs to be configured. The
+worked example's clock gate (a transparent-low latch plus AND), mapped onto
+gf180mcu's `latq_1` under `negative` with `invert_enable`, yields `latq_1` ×1,
+`clkinv_1` ×1 and an `and2_*` ×1 in `instance_counts_by_type` — library cells
+only, `structural.latches == 0` — and in `<top>_synth.v` the latch's `E` is
+driven by the inverter's output while the inverter's input is `clk`, so the
+latch stays transparent while `clk` is low. Which inverter ABC picks is its
+own mapping decision (`clkinv_1` here, not `inv_1`), and when the enable comes
+from logic rather than a primary input ABC may fold the inversion into the
+driving gate — a NAND for `!(a & b)` — instead of a separate inverter cell.
+With the flag the polarity check above is **inverted**: the cell must be the
+opposite of the key, so `negative` with `invert_enable: true` names an
+active-high-enable latch, and naming an active-low one — the cell `negative`
+takes without the flag — exits `1` with an error naming the entry, the cell
+and the cell's actual polarity. The pin checks below are unchanged, and so is
+the rule for a liberty that declares no polarity. The flag is echoed as
+`invert_enable: true` in `latch_map.mapped`; omitted or `false` it is absent
+from the response and the rule file is exactly as before #9411.
 
 **The three pin names are checked against the cell the liberty declares**
 ([issue #9245](https://github.com/2AMLogic/klayout-tools/issues/9245)). The
@@ -2011,24 +2047,38 @@ disagree, leaves that role unchecked; a `q` pin with no declared `direction`
 is accepted. Which output pin carries the latch is not inferred — `q` may
 name any output pin, so a latch with complementary outputs takes either.
 
-**A library with only one latch polarity cannot map the other.** gf180mcu's
-`gf180mcu_fd_sc_mcu7t5v0` ships active-high-enable latches only (`latq_*`,
-`latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`), so an active-low latch —
-the usual behavioural integrated-clock-gate shape — has no valid
-`latch_map.negative` target there: every latch cell in that library is refused
-under `negative`, and the latch left unmapped adds the
-`netlist_behavioural_latch` warning. Use a cell library that has the other
-polarity, or edit the RTL so the latch has the polarity the library does;
-inserting an enable inverter is not implemented.
+**A library with only one latch polarity maps the other through
+`invert_enable`.** gf180mcu's `gf180mcu_fd_sc_mcu7t5v0` ships active-high-enable
+latches only (`latq_*`, `latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`),
+so an active-low latch — the usual behavioural integrated-clock-gate shape —
+has no 1:1 `latch_map.negative` target there: every latch cell in that library
+is refused under `negative`, and the latch left unmapped adds the
+`netlist_behavioural_latch` warning. Name one under `negative` with
+`invert_enable: true` instead (issue #9411), which inserts the enable inverter
+described above; the alternatives are a cell library that has the other
+polarity, or RTL edited so the latch has the polarity the library does:
+
+```json
+{
+  "sources": ["clk_gate.v"],
+  "hdl_toplevel": "clk_gate",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu7t5v0"},
+  "latch_map": {
+    "negative": {"cell": "gf180mcu_fd_sc_mcu7t5v0__latq_1", "enable": "E", "data": "D", "q": "Q", "invert_enable": true}
+  }
+}
+```
 
 The response gains an additive `latch_map` object **only when the request sets
 it**: `{mapped, validated, techmap_path}`. `mapped` echoes the resolved
-entries; `validated` is `false` when the liberty's cell list could not be read
-(the cell-existence and pin checks were skipped) and covers those checks only —
-a polarity or pin mismatch is an error, never a `validated: false`;
-`techmap_path` is the rule file. Out of scope: set/reset latches
-(`$_DLATCHSR_*`), ICG-cell substitution, and replacing a named module with a
-cell.
+entries, plus `invert_enable: true` on an entry that requested inversion and
+nothing for an omitted or `false` flag; `validated` is `false` when the
+liberty's cell list could not be read (the cell-existence and pin checks were
+skipped) and covers those checks only — a polarity or pin mismatch is an
+error, never a `validated: false`; `techmap_path` is the rule file. Out of
+scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, a
+user-chosen inverter cell (ABC maps the inserted `$_NOT_`), inversion without
+the flag, and replacing a named module with a cell.
 
 ## Hard macros (`request.macros`)
 

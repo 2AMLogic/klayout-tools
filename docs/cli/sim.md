@@ -246,7 +246,9 @@ this document (and the code) win.
   `pdk_root` — a path under the `models.pdk_root` the request forwarded — is
   accepted when the report records which PDK revision ran: the worker's own
   `environment.remote.worker_environment.pdk.stamp_sha256` (every
-  `fleet[]` member under sharding) when the capture is `ok`, else the
+  `fleet[]` member under sharding, and every one must carry the same value —
+  shards that ran against different PDK trees are not one revision, issue
+  #9474) when the capture is `ok`, else the
   submitter's `provenance.pdk.version`, `commit` or `install`. Nothing is
   hashed. The `skipped[]` row stays, carrying `accepted_by: "pdk_stamp"` and
   a reason naming the stamp; the additive top-level `pdk_stamp` is
@@ -256,7 +258,9 @@ this document (and the code) win.
   not drift. When every re-hashed entry matches, the verdict is then
   `status: "match"`, `intact`, exit `0`, and `note` says what it rests on. A
   variant name alone (`provenance.pdk.name` with no revision) is not a stamp.
-  An `env_var` entry, a `pdk_root` entry with no stamp, or raw drift beside an
+  An `env_var` entry, a `pdk_root` entry with no stamp, a fleet whose workers
+  recorded differing stamps (its `skipped[]` reason says they disagree; the
+  submitter's `provenance.pdk` does not mask it), or raw drift beside an
   accepted entry stays `indeterminate`, and an identity the run did not
   record but this tree can compute is still a non-match.
 
