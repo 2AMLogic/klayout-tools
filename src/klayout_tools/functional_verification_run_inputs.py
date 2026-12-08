@@ -43,7 +43,7 @@ from ._provenance import (
     sha256_file,
     sha256_file_required,
 )
-from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance import find_checkout_root, repo_relative_path
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
@@ -83,7 +83,7 @@ class RunInputs(NamedTuple):
         failures = [test for test in tests if test.get("error_message")]
         if not failures:
             return
-        root = find_repo_root(request_dir) or request_dir
+        root = find_checkout_root(request_dir) or request_dir
         labels: dict[str, str] = {}
         for i, source in enumerate(self.source_paths):
             relative = repo_relative_path(source, repo_root=root)["path"]

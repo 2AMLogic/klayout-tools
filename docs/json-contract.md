@@ -2393,6 +2393,25 @@ force-added beneath an ignored directory is a `repo` path.
   The closure is asked about in one batched `git check-ignore -z --stdin`
   per report, not one subprocess per entry.
 
+**The request-anchored verbs ask the same question of the request (issue
+#9510).** `klt synthesize`/`op-sanity`/`size`/`place-and-route`/`sta`/`em`/
+`functional-verification` anchor on the request file's directory, and `klt
+lef-abstract` on the layout's own, and the per-path rule above applies
+unchanged: an input the repository excludes -- above all anything in a
+`.git`-less copy of a checkout staged under an unrelated repository -- is
+`{"path": null, "scope": "external"}` instead of carrying the sandbox prefix
+under `scope: "repo"`. Their outputs (`netlist_path`, `script_path`, the
+OpenROAD `engine_logs[]` records, `klt em`'s `artifacts`,
+functional-verification's `results_xml` and transcripts, ...) follow the
+request's directory like `klt sim`'s, so the default `.klt/` artifacts
+directory keeps its handle in an ordinary checkout; so does the LEF stub
+`klt synthesize` generates for a LEF-only macro (`blackbox_path`), while a
+generated script's *text* still relativises an ignored source. An input git
+ignores in an ordinary checkout (a generated `top.def`) reports `external`;
+every tracked or un-ignored path is byte-identical. `klt place-and-route
+--portable-paths` rewrites its absolute-path strings by the same rule; `klt
+lvs`/`klt drc --portable-paths` keep the nearest-`.git` root.
+
 No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will
 not resolve in the committed checkout.

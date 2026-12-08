@@ -38,7 +38,7 @@ import os
 import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
-from . import output_lock
+from . import env_provenance_repo, output_lock
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
@@ -62,7 +62,7 @@ from ._report_verify import (
     hash_check,
     load_committed_report,
 )
-from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance import repo_relative_path
 from .evidence_canonicalize import rerun_result_for
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
@@ -942,8 +942,8 @@ def _run_single_corner(
     ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
-    repo_root = find_repo_root(request_dir)
+    # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
+    repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
     (
@@ -1008,7 +1008,7 @@ def _run_single_corner(
             macros,
             output_dir,
             cell_key="cell_name",
-            repo_root=repo_root,
+            repo_root=out_root,
             error_cls=PlaceAndRouteError,
         )
 
@@ -1138,7 +1138,7 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
             threads=threads,
             engine_logs=engine_logs,
-            repo_root=repo_root,
+            repo_root=out_root,
         )
         _check_multicycle_error(completed)
         with completed.diagnostics(PlaceAndRouteError):
@@ -1252,7 +1252,7 @@ def _run_single_corner(
                 hdl_toplevel=hdl_toplevel,
                 library=library,
                 macros=macros,
-                repo_root=repo_root,
+                repo_root=out_root,
             )
 
         stages.append(
@@ -1359,7 +1359,7 @@ def _run_single_corner(
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
-                    repo_root=repo_root,
+                    repo_root=out_root,
                 )
     else:
         def_path = None
@@ -1572,9 +1572,7 @@ def _run_single_corner(
     provenance = build_provenance(
         deck_name=deck_name,
         deck_path=liberty_path,
-        deck_path_envelope=repo_relative_path(
-            liberty_path, repo_root=find_repo_root(request_dir)
-        ),
+        deck_path_envelope=repo_relative_path(liberty_path, repo_root=repo_root),
         pdk=pdk_info,
         input_path=netlist_path,
         # Issue #2027: `klt place-and-route`'s single pinned input is the
@@ -1593,12 +1591,9 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.
-        # content_hash` pins, as the `{path, scope}` envelope (never an
-        # absolute path: an out-of-repo netlist is `scope: "external"`).
-        "netlist": repo_relative_path(
-            netlist_path, repo_root=find_repo_root(request_dir)
-        ),
+        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
+        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
         "status": "failed" if route_open else "ok",
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
@@ -1750,6 +1745,7 @@ def _run_single_corner(
         portable=portable_paths,
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         pdk_root=pdk_info["root"],
+        output_dir=output_dir,
     )
 
 
@@ -1759,10 +1755,13 @@ def _finish_response(
     portable: bool,
     request_dir: str,
     pdk_root: str | None = None,
+    output_dir: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in `portable_paths` rewrite; no-op when not requested."""
     if portable:
-        return portable_response(response, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_response(
+            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
+        )
     return response
 
 
@@ -1892,6 +1891,7 @@ def _run_rebuild_corners(
         response,
         portable=_validate_portable_paths(request.get("portable_paths")),
         request_dir=request_dir,
+        output_dir=stage_root,
     )
 
 
