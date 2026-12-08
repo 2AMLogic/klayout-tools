@@ -710,6 +710,7 @@
         "klayout_tools.lvs_layout_short_nets",
         "klayout_tools.lvs_layout_stage",
         "klayout_tools.lvs_mismatch",
+        "klayout_tools.lvs_mismatch_params",
         "klayout_tools.lvs_mismatch_tolerance",
         "klayout_tools.lvs_mos_options",
         "klayout_tools.lvs_net_identity",

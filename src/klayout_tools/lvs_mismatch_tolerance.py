@@ -219,9 +219,7 @@ def _collect_tolerance_snaps(
     from .lvs_mismatch import _degraded_param_pair
 
     pairs: list[tuple[Any, Any]] = list(getattr(logger, "param_mismatches", ()) or ())
-    degraded = _degraded_param_pair(
-        logger, excluded_parameters, equivalent_classes, exact_differences=True
-    )
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
     if degraded is not None:
         pairs.append((degraded.layout_device, degraded.reference_device))
 
