@@ -253,6 +253,7 @@
         "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_render",
+        "klayout_tools.env_provenance_repo",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
       ]
