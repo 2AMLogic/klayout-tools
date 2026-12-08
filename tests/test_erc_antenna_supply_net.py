@@ -325,6 +325,46 @@ def test_run_of_only_supply_gates_is_not_checked_for_that_reason(tmp_path):
     assert report["erc_status"] == "clean"
 
 
+def test_exemption_holds_with_active_layer_gate_area(tmp_path):
+    """The issue's own stream graded gate area as `poly ∩ diff`
+    (`stackup[0].active_layer`). The exemption is decided per net after that
+    area is measured, so the exempt gate reports the true oxide area, not the
+    raw poly bar -- and the same stream with no supply declaration is still
+    the deterministic `violate`."""
+    active = (65, 20)
+    gds, spec = tmp_path / "tie.gds", tmp_path / "tie.erc.json"
+    _fixture(gds, supply_labels=("D", "HI", "VPWR"))
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    top = layout.top_cell()
+    # A 0.6 x 0.5 um diffusion window under each 1 x 0.5 um poly bar.
+    _box(top, layout.layer(*active), (0.2, 0, 0.8, 0.5))
+    _box(top, layout.layer(*active), (0.2, 5, 0.8, 5.5))
+    layout.write(str(gds))
+
+    def run(nets):
+        _spec(spec, nets=nets)
+        data = json.loads(spec.read_text())
+        data["stackup"][0]["active_layer"] = "65/20"
+        spec.write_text(json.dumps(data))
+        return run_erc(str(gds), str(spec), pdk="sky130")
+
+    exempt = run(SUPPLY)
+    supply = _gate(exempt, "D")
+    assert supply["gate_area_um2"] == pytest.approx(0.3)
+    assert supply["antenna_verdict"] == "unchecked"
+    assert supply["antenna_exemption"] == {"reason": "supply_net", "nets": ["VPWR"]}
+    assert _gate(exempt, "SIG")["antenna_verdict"] == "pass"
+    assert exempt["status"] == "clean"
+
+    graded = run(None)
+    supply = _gate(graded, "D")
+    assert supply["gate_area_um2"] == pytest.approx(0.3)
+    assert supply["antenna_verdict"] == "violate"
+    assert "antenna_exemption" not in supply
+    assert graded["status"] == "violations"
+
+
 def test_findings_only_report_is_unchanged(tmp_path):
     """Nothing is graded under `--findings-only`, so there is nothing to
     exempt: every gate is `findings_only` skipped exactly as before."""

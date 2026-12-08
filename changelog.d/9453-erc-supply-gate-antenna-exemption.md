@@ -20,9 +20,10 @@
   record (`antenna:["<gate_id>"]`, reason `supply_net`) — inapplicable, not
   skipped, so an exemption never turns `clean` into `clean_partial`, and a
   run in which every gate is exempt reports `not_checked` with
-  `nothing_checked_reasons: ["supply_net"]`. On the issue's stream that gate
-  no longer contributes a violation, so the envelope's `status` is whatever
-  the remaining gates and `erc_findings` give. The
+  `nothing_checked_reasons: ["supply_net"]`. Verified on synthetic tie-cell
+  fixtures (with and without `active_layer`) only; the issue's ~900-instance
+  routed stream was not re-run, so a consumer should confirm that block's
+  `status` after upgrading. The
   exemption needs no `--pdk`, moves no `erc_findings`/`erc_status`, leaves
   `--findings-only` reports unchanged, and follows the declaration only: the
   same rail with no `kind: "supply"` entry (or declared `signal`) is still
