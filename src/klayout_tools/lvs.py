@@ -341,6 +341,7 @@ from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs calle
     _apply_reference_placeholder_values,
     _resistor_value_classes,
 )
+from .lvs_portable import lvs_artifacts_dir, portable_lvs_response
 from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
     _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
@@ -392,7 +393,6 @@ from .netlist_capacitor_recovery import (
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
 from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
-from .place_and_route_portable import portable_response
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
 )
@@ -1607,10 +1607,10 @@ def _finish_response(
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in ``portable_paths`` rewrite to the returned report
-    only (the compare itself ran on the real paths); no-op when not
-    requested."""
+    only (the compare itself ran on the real paths), each path measured
+    against the request's checkout; no-op when not requested."""
     if portable:
-        return portable_response(report, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_lvs_response(report, request_dir=request_dir, pdk_root=pdk_root)
     return report
 
 
@@ -2619,7 +2619,7 @@ def _resolve_layout(
         extracted_netlist_path: str | None = None
         if keep_extracted:
             extracted_netlist_path = os.path.join(
-                request_dir, ".klt", "lvs", f"{top_cell_name}.spice"
+                lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
             os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
             writer = kdb.NetlistSpiceWriter()

@@ -2409,8 +2409,22 @@ directory keeps its handle in an ordinary checkout; so does the LEF stub
 generated script's *text* still relativises an ignored source. An input git
 ignores in an ordinary checkout (a generated `top.def`) reports `external`;
 every tracked or un-ignored path is byte-identical. `klt place-and-route
---portable-paths` rewrites its absolute-path strings by the same rule; `klt
-lvs`/`klt drc --portable-paths` keep the nearest-`.git` root.
+--portable-paths` rewrites its absolute-path strings by the same rule.
+
+**`klt lvs`/`klt drc --portable-paths` walk by the same rule (issue #9514).**
+The opt-in rewrite measures every absolute-path string against the
+request's (`klt lvs`) or the layout's (`klt drc`) *checkout* instead of the
+nearest `.git`, so from a `.git`-less copy of a checkout staged under an
+unrelated repository a rewritten path is `{"path": null, "scope":
+"external"}` -- a string-typed leaf (`klt drc`'s `deck`, `deck_artifacts.dir`
+and `--engine both` `file`) its basename -- rather than carrying the sandbox
+prefix. Each run's artifacts follow its directory: `klt lvs`'s kept extracted
+netlist (`environment.extracted_netlist`, under `.klt/lvs/`) and `klt drc`'s
+retained `deck_artifacts.dir` keep their handle in an ordinary checkout
+whatever git says about them. An input git ignores in an ordinary checkout
+(a deck under `build/`) now reads `external` or its basename; every tracked
+or un-ignored path, and everything git cannot answer for, is byte-identical,
+and `--check --rerun` rewrites its own fresh report by the same rule.
 
 No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will

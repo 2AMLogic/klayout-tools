@@ -431,8 +431,9 @@ def test_portable_walk_asks_git_per_value_and_keeps_outputs(tmp_path):
 
 
 def test_portable_walk_without_an_artifacts_directory_is_unchanged(tmp_path):
-    """A caller that names no artifacts directory (`klt lvs`/`klt drc`,
-    #9457's verbs) keeps the nearest-`.git` root it always used."""
+    """A caller that names no artifacts directory keeps the nearest-`.git`
+    root: the walker's own default, which every verb has now left (`klt
+    lvs`/`klt drc` name theirs since #9514), pinned so it does not move."""
     repo = _repo(tmp_path / "repo", gitignore=".klt/\nbuild/\n")
 
     walked = portable_response(

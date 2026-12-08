@@ -1118,6 +1118,16 @@ deck still runs on the real paths — so the envelope lints clean with no
 | `native_deck.deck_file`, `deck_artifacts.dir`, the `--engine both` envelope's own `file` | as emitted | the same string forms as `deck` — the response schema types each one `string` |
 | every other absolute path (`negative_control.file`, `provenance.waivers.file`, paths embedded in `deck_output` or `engine_deck_errors`) | as emitted | the `{path, scope}` envelope, a `$PDK_ROOT/<relative>` token or `<external>` in text — the forms `klt lvs` writes |
 
+Which repository places a path is the layout's *checkout*, the one that
+decides `file` (issue #9514; see [`docs/json-contract.md`](../json-contract.md)
+→ "Which checkout …"): git decides each input, so a deck, a control or a
+waivers file the repository excludes — above all anything in a `.git`-less
+copy of a checkout staged under an unrelated repository — is its basename or
+`{"path": null, "scope": "external"}`, never a path carrying that
+repository's sandbox prefix. `deck_artifacts.dir` is the run's output and
+follows the layout's directory, so the conventional ignored `.klt/` keeps
+its handle. Every tracked or un-ignored path is byte-identical to before.
+
 The report also gains `portable_paths: true`. With the field absent or
 `false` nothing changes: no new key, no changed value. The string leaves
 stay strings because `klt drc --check` reads `deck` as one and the response
