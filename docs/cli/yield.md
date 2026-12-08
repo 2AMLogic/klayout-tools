@@ -716,7 +716,12 @@ never a free ride on the pool's. The block gains a `corners` array, and
   ones the failing corner hid behind. Each `corners[]` entry carries
   `corner`, `n` (usable samples attributed to it), `sigma_to_spec`,
   `lower_bound` and `met`, plus `reason` when its `met` is `null`; corners
-  follow `source_corners`' order.
+  follow first-seen order — `source_corners`' order first, then any corner
+  only `sample_corners` names. Such a corner can only come from a
+  hand-written sample set (a `klt sim`-derived draw fills both lists from the
+  same corner ids); it is gated like the rest, and counts toward the
+  more-than-one-corner test that decides whether the per-corner gate runs at
+  all.
 - **`met` is `false` if any corner is `false`; `null` if any corner is
   `null` and none is `false`; `true` only when every corner is `true`.** A
   definite failure is never masked by a shortfall of evidence, exactly as
