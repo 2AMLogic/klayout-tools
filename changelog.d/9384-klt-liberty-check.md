@@ -9,8 +9,8 @@
   -- `voltage_map`, `define`, `power_rail`, `pin_opposite` and the rest of a listed set -- keep
   every value), and walks the group tree: the library name
   against the file stem, units and `nom_*` as declared, operating conditions, each cell's pins
-  and expanded bus bits, and every `timing()` group with its type, related pin, `when` and
-  tables. Timing tables reject non-numeric and non-finite entries and a `values` shape that does
+  and expanded bus bits, and every `timing()` group (including a bus bit's arcs under the
+  bus's member `pin` groups) with its type, related pin, `when` and tables. Timing tables reject non-numeric and non-finite entries and a `values` shape that does
   not match `index_1 x index_2`, using the table's own indices and its template's as defaults;
   an unresolved template or dimension is a finding when needed to check the shape. With `--lef`,
   each LEF `MACRO` selects the Liberty cell of the same name and the two pin sets (including

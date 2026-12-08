@@ -13,6 +13,7 @@ import json
 import pytest
 
 from helpers.liberty_check_fixtures import (
+    BUS_BIT_CELL,
     check,
     go_offline,
     library,
@@ -152,6 +153,69 @@ def test_report_records_header_pins_and_every_conditional_arc(
         ("cell_fall(tpl)", 2, [2, 2]),
         ("rise_transition(scalar)", 0, [1, 1]),
     ]
+
+
+def test_arcs_under_a_bus_or_bundle_member_pin_are_in_the_report(
+    tmp_path, capsys, offline
+):
+    """``bus(D)/pin(D[0])/timing()`` is an arc like any other: it is listed,
+    owned by the member pin, in document order with the bus's own arcs -- a
+    report that drops it still says ``pass`` and nothing marks the gap."""
+    path = write(tmp_path, "reg.lib", library("reg", BUS_BIT_CELL))
+    code, out, err = check(capsys, str(path), "--format", "json")
+    assert (code, err) == (0, "")
+    report = json.loads(out)
+    assert (report["status"], report["findings"]) == ("pass", [])
+    [cell] = report["files"][0]["cells"]
+    assert [
+        (arc["pin"], arc["timing_type"], arc["when"]) for arc in cell["timing"]
+    ] == [
+        ("D", "setup_rising", None),
+        ("D[0]", "hold_rising", "!EN"),
+        ("D[0]", "hold_falling", None),
+        ("D[1]", "hold_rising", None),
+        ("D", "hold_falling", None),
+        ("Q0", "rising_edge", None),
+    ]
+    # The member pins are an arc's owner, not extra pins of the cell.
+    assert [(pin["kind"], pin["name"]) for pin in cell["pins"]] == [
+        ("pin", "CLK"),
+        ("bus", "D"),
+        ("bundle", "Q"),
+    ]
+    assert cell["timing"][1]["tables"] == [
+        {
+            "name": "rise_constraint(con)",
+            "template": "con",
+            "value_count": 3,
+            "dimension": 1,
+            "shape": [3, 1],
+        }
+    ]
+    assert cell["timing"][5]["tables"][0]["shape"] == [2, 2]
+
+
+def test_a_nested_arc_and_its_table_finding_name_the_same_pin(
+    tmp_path, capsys, offline
+):
+    """The inventory and the findings agree on who owns a bus-bit arc."""
+    text = library("reg", BUS_BIT_CELL).replace(
+        "timing_type : hold_rising;\n          rise_constraint (con) "
+        "{ values (0.1, 0.2, 0.3); }",
+        "timing_type : hold_rising;\n          rise_constraint (con) "
+        "{ values (0.1, 0.2); }",
+    )
+    path = write(tmp_path, "reg.lib", text)
+    code, out, _ = check(capsys, str(path), "--format", "json")
+    report = json.loads(out)
+    [finding] = report["findings"]
+    assert (code, finding["code"], finding["pin"]) == (1, "table_shape", "D[1]")
+    assert finding["group"] == (
+        "library(reg)/cell(reg)/bus(D)/pin(D[1])/timing()/rise_constraint(con)"
+    )
+    [cell] = report["files"][0]["cells"]
+    [arc] = [arc for arc in cell["timing"] if arc["pin"] == finding["pin"]]
+    assert arc["tables"][0]["name"] == "rise_constraint(con)"
 
 
 def test_bus_bits_follow_the_declared_type(tmp_path, capsys, offline):

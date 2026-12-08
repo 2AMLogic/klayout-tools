@@ -89,11 +89,14 @@ carries the bits its `bus_type` expands to (`D[7]` ... `D[0]` from a `type`
 group's `bit_range`, or from `bit_width` and `downto`); a bus whose type
 cannot be expanded gets an `undefined_bus_type` finding and no bits.
 
-Each `timing()` group -- in a `pin`, a `bus` or a `bundle` -- is one entry,
-in document order, with its owning pin, `timing_type`, `timing_sense`,
-`related_pin`, `when` and the tables it holds. Two conditional arcs on the
-same pin pair are two entries, told apart by `when`; nothing is keyed by pin
-pair, so no arc shadows another.
+Each `timing()` group -- in a `pin`, a `bus` or a `bundle`, or in a `pin`
+nested under a `bus` or `bundle` (`bus(D)/pin(D[0])/timing()`, the per-bit
+form) -- is one entry, in document order, with its owning pin,
+`timing_type`, `timing_sense`, `related_pin`, `when` and the tables it holds.
+A nested arc's owning pin is the member (`D[0]`), the same name its table
+findings carry; the member is not added to the cell's `pins`. Two conditional
+arcs on the same pin pair are two entries, told apart by `when`; nothing is
+keyed by pin pair, so no arc shadows another.
 
 ### Timing tables
 
@@ -243,7 +246,8 @@ A file that could not be read or parsed has only `path`, `status` and
   compared and the `liberty_only` / `lef_only` name lists (both empty on a
   match).
 - `timing` -- one entry per `timing()` group under a `pin`, `bus` or
-  `bundle`: the owning `pin`, `timing_type`, `timing_sense`, `related_pin`,
+  `bundle`, or under a `pin` nested in a `bus` or `bundle`: the owning `pin`
+  (the member's name for a nested arc), `timing_type`, `timing_sense`, `related_pin`,
   `when` (each `null` when the group does not declare it) and `tables`. A
   table summary carries the group's `name`, the `template` it names (or
   `null`), how many `value_count` entries it holds, and the `dimension` and

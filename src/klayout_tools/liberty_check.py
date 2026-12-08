@@ -41,6 +41,10 @@ SCHEMA_VERSION = 1
 #: The pin groups a ``timing()`` group can sit in.
 _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 
+#: The groups whose member ``pin`` groups can hold ``timing()`` groups of
+#: their own: ``bus(D)/pin(D[0])/timing()`` is one arc of a bus bit.
+_MEMBER_HOSTS = frozenset({"bus", "bundle"})
+
 _BIT_RANGE_RE = re.compile(r"\[\s*(\d+)\s*:\s*(\d+)\s*\]")
 
 
@@ -312,20 +316,30 @@ def _timing_records(
     host: Group, path: str, tables: dict[int, dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """One entry per ``timing()`` group under ``host``, in document order --
-    two conditional arcs on one pin pair stay two entries."""
-    return [
-        {
-            "pin": host.args[0],
-            "timing_type": group.attributes.get("timing_type"),
-            "timing_sense": group.attributes.get("timing_sense"),
-            "related_pin": group.attributes.get("related_pin"),
-            "when": group.attributes.get("when"),
-            "tables": [
-                tables[id(table)] for table in group.groups if id(table) in tables
-            ],
-        }
-        for group in host.children("timing")
-    ]
+    two conditional arcs on one pin pair stay two entries. A ``bus`` or
+    ``bundle`` host also yields the arcs under its member ``pin`` groups,
+    each owned by that member (``D[0]``), as its table findings are."""
+    records: list[dict[str, Any]] = []
+    for group in host.groups:
+        if group.kind == "timing":
+            records.append(
+                {
+                    "pin": host.args[0],
+                    "timing_type": group.attributes.get("timing_type"),
+                    "timing_sense": group.attributes.get("timing_sense"),
+                    "related_pin": group.attributes.get("related_pin"),
+                    "when": group.attributes.get("when"),
+                    "tables": [
+                        tables[id(table)]
+                        for table in group.groups
+                        if id(table) in tables
+                    ],
+                }
+            )
+        elif host.kind in _MEMBER_HOSTS and group.kind == "pin" and group.args:
+            member = f"{path}/{group_label(group.kind, group.args)}"
+            records.extend(_timing_records(group, member, tables))
+    return records
 
 
 def _lef_checks(

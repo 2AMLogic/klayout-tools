@@ -164,6 +164,63 @@ VENDOR_CELL = """\
 """
 
 
+#: Timing arcs one level below a bus or a bundle, on its member ``pin``
+#: groups -- ``bus(D)/pin(D[0])/timing()`` is the per-bit form vendor
+#: libraries write. The bus-level arc after the members shows document order.
+BUS_BIT_CELL = """\
+  cell (reg) {
+    area : 2.0;
+    pin (CLK) { direction : input; }
+    bus (D) {
+      bus_type : bus8;
+      direction : input;
+      timing () {
+        related_pin : "CLK";
+        timing_type : setup_rising;
+        rise_constraint (con) { values (0.1, 0.2, 0.3); }
+      }
+      pin (D[0]) {
+        timing () {
+          related_pin : "CLK";
+          timing_type : hold_rising;
+          when : "!EN";
+          rise_constraint (con) { values (0.1, 0.2, 0.3); }
+        }
+        timing () {
+          related_pin : "CLK";
+          timing_type : hold_falling;
+          fall_constraint (con) { values (0.1, 0.2, 0.3); }
+        }
+      }
+      pin (D[1]) {
+        timing () {
+          related_pin : "CLK";
+          timing_type : hold_rising;
+          rise_constraint (con) { values (0.1, 0.2, 0.3); }
+        }
+      }
+      timing () {
+        related_pin : "CLK";
+        timing_type : hold_falling;
+        fall_constraint (con) { values (0.1, 0.2, 0.3); }
+      }
+    }
+    bundle (Q) {
+      pins : "Q0, Q1";
+      direction : output;
+      pin (Q0) {
+        timing () {
+          related_pin : "CLK";
+          timing_type : rising_edge;
+          cell_rise (tpl) { values ("0.1, 0.2", "0.3, 0.4"); }
+        }
+      }
+    }
+  }
+}
+"""
+
+
 def library(name: str, cells: str = INV) -> str:
     """A complete library ``name`` holding ``cells``."""
     return HEADER.format(name=name) + cells
