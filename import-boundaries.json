@@ -982,6 +982,7 @@
         "klayout_tools.place_and_route_spef_macros",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_root",
         "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
@@ -1026,7 +1027,8 @@
         "klayout_tools.render",
         "klayout_tools.render_fit",
         "klayout_tools.render_palette",
-        "klayout_tools.render_preset"
+        "klayout_tools.render_preset",
+        "klayout_tools.render_tops"
       ]
     },
     "report": {
