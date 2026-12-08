@@ -163,6 +163,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "resistance_path_max_nodes": "--resistance-path-max-nodes",
     "resistance_path_max_resistors": "--resistance-path-max-resistors",
     "def_net_connections": "--def-net-connections",
+    "lvs_report": "--net-names-from-lvs",
     "mom_rlc_net": "--mom-rlc-net",
     "mom_rlc_resistance_ohm": "--mom-rlc-resistance-ohm",
     "mom_rlc_capacitance_ff": "--mom-rlc-capacitance-ff",

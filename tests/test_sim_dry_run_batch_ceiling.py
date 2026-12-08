@@ -456,6 +456,8 @@ def test_enforce_passes_a_fitting_shard_and_refuses_an_overflowing_one(tmp_path)
 
 
 def test_text_format_prints_the_shard_plan(tmp_path, capsys):
+    # Three 1-unit jobs: the bound is one shard's (60 + 120), not the whole
+    # request as one job (#9355).
     path = _write_request(tmp_path, batch={"max_units_per_job": 1})
     code = main(["sim", path, "--backend", "batch", "--dry-run", "--format", "text"])
     assert code == 0
@@ -463,7 +465,7 @@ def test_text_format_prints_the_shard_plan(tmp_path, capsys):
     plan = [line for line in out.splitlines() if "batch plan:" in line]
     assert plan == [
         "  batch plan: 3 unit(s) in 3 job(s) of at most 1 unit(s) "
-        "each (bound 300s of the 3600s ceiling)"
+        "each (bound 180s of the 3600s ceiling)"
     ]
 
 

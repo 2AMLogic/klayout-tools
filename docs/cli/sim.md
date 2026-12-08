@@ -1526,7 +1526,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The fleet's **whole-job ceiling** the pre-submit check compares against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. A present but non-positive, non-finite, or non-numeric value from any source is rejected before any S3 write. |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
-| `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`. That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
+| `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. **The trade-off is the bound's honesty**: a stated bound that turns out too low kills the whole job at that age, and units that had finished inside it are lost with it, exactly like a fleet-ceiling kill -- state the wall you actually want the job killed at. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
@@ -1584,7 +1584,7 @@ collects:
 | `launched_at` | UTC time the launch returned |
 | `request_sha256` | Digest of the request document, to tie a later read back to it |
 | `unit_count` | Corners × Monte Carlo samples in the job (the number of `decks` for a deck-list request) |
-| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
+| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
 | `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
 Anything it cannot represent fails **before any S3 write** with
@@ -1782,6 +1782,34 @@ file to `--list-jobs` (`klt sim request.json --list-jobs`): its `batch`
 profile and region select the fleet, and a bare `--list-jobs` can query a
 different one and show an empty inventory while the instance still runs. The
 text output prints this command with your request path filled in.
+
+**A cancelled job can come back `running`.** `cancelled` is a fleet-side
+marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
+`klt` keeps no record of a cancel, `state: "cancelled"` lives only in the
+job's `status.json`, and it holds only while nothing overwrites that file.
+What the fleet scripts confirm (`batch-fleet-provision.sh` and the in-guest
+runner `batch-fleet-harness.sh`; 2am `b962ec7c3`, 2026-12-07): the runner
+rewrites `status.json` with its own state at each of its transitions, so an
+instance the cancel could not terminate can write `running` back over the
+marker, and the cancel re-asserts its marker once, right after the terminate
+calls, and never again. A job that still reads `cancelled` is never
+relaunched (`reconcile` closes it and `launch` refuses it), but a job with no
+live instance whose `status.json` says `interrupted`, or `running` with an
+`updated_at` past the fleet's stale window, is a *lost job* that `reconcile
+--apply` re-runs from scratch on a new instance. A cancelled job can
+therefore be reported `running` again, above all when `--cancel` warned that
+it could not terminate the instance. *Not confirmed:* that this is what
+relaunched the job in #9375 — the relaunch was not traced. After a cancel, do
+not treat exit `0` as the end: re-read `klt sim --job-status <job-id>` and
+`klt sim request.json --list-jobs` (the same request file) until the job has
+no live instance and its status is terminal — `cancelled`, or
+`done`/`failed`/`timeout` if the instance ran to its end anyway. Until then
+the job can still come back: while its only instances are terminated ones
+`--cancel` is refused as having nothing to cancel
+(`batch_cancel_nothing_to_cancel`), so keep polling and cancel again once an
+instance reappears. On a job that is back to `running`, `stale: true` /
+`stale_seconds` is the wedge signal: `state` says `running` whether the job
+is working or wedged, and only the age of `updated_at` tells them apart.
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
@@ -2283,8 +2311,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `environment.resume.resumed_corners`, and dispatches only the outstanding
   units (`environment.remote.fleet[]` covers both phases). A member whose
   sharded run already finished is re-reported from its `batch-complete.json`
-  (below): same `status`, `resumed_corners` equal to its unit count, empty
-  `job_ids`, nothing submitted; so "re-run the same set with `--resume` until
+  (below): same `status`, `resumed_corners` equal to its unit count, the
+  `job_ids` of that finished run (kept with its record,
+  [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356)), nothing
+  submitted -- it still counts toward `submitted`, which counts members whose
+  report names a job; so "re-run the same set with `--resume` until
   every member is complete" re-bills nothing. A request with no
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
@@ -2521,7 +2552,10 @@ or predicted ngspice runtime. A job whose units finish quickly can run far
 below it. A request that `remote.hosts` (or `--hosts`) shards is sized by its
 largest shard ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)):
 `units` is `ceil(units / remote.hosts)`, the size of the biggest job the shard
-path submits. The blocking run, `--dry-run`, `--submit-only` and the
+path submits -- or `ceil(units / effective_hosts)` when a cap or `"split"`
+raises the job count above `remote.hosts`
+([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). The
+blocking run, `--dry-run`, `--submit-only` and the
 `--batch-set` preflight use that bound for warnings and refusals. Three corners at `options.timeout_s: 1800` with `remote.hosts: 3` are
 three 1,920 s jobs and draw no warning against the 3600 s ceiling; with
 `remote.hosts: 2` the largest job holds two corners, is bound at 3,720 s, and
@@ -2577,10 +2611,16 @@ tag is absent). `warning` is present only when `exceeds_ceiling` is `true`.
 `recommended_hosts` is `null` when no `hosts` value fits. `unit_count` is
 the number of units to dispatch after any checkpoint reuse.
 `job_unit_count` is the number of units behind
-`job_bound_s` and the warning -- `ceil(unit_count / remote.hosts)`, so
+`job_bound_s` and the warning -- `ceil(unit_count / effective_hosts)`, so
 `unit_count` itself for a one-job request. When `remote.hosts` / `--hosts`
 shards the request, the blocking, dry-run and `--submit-only` assessments also
 carry `split: true` and `effective_hosts`, the number of jobs it runs as.
+The same holds when a cap or `job_ceiling_check: "split"` raises the job
+count above `remote.hosts` ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)):
+`effective_hosts` is then the launched count and the bound is the largest
+shard of *that* plan, so three units at `options.timeout_s: 1500` with
+`max_units_per_job: 2` are bound at 3,120 s -- within a 3,600 s ceiling --
+where the unsplit 4,620 s bound would have been warned about.
 
 **`job_ceiling.instance_memory`** ([#8457](https://github.com/2AMLogic/klayout-tools/issues/8457))
 is present only when the request sets `options.mem_per_worker_mb`; it is
@@ -2712,8 +2752,14 @@ with the same report shape as `remote.hosts: <that many>`, and prints
 `klt sim: notice: splitting ...` to stderr. In the 63-unit example above that is
 3 jobs of 21 units. With an explicit `remote.hosts > 1` the cap applies the
 same way and the job count is `max(remote.hosts, ceil(units / cap))`: 45
-units at `remote.hosts: 5` with a cap of 5 run as nine 5-unit jobs. A
-remainder goes to the first shards (see "Fleet sharding" below), so the jobs
+units at `remote.hosts: 5` with a cap of 5 run as nine 5-unit jobs. The
+assessment reports that launched plan, not the requested host count: its
+bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is the largest
+shard of the launched jobs
+([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)), on
+`--dry-run`, the `--batch-set` preflight and `--submit-only` as on the
+blocking run. A remainder goes to the first shards (see "Fleet sharding"
+below), so the jobs
 of one split are not always the same size. A request that already fits stays
 one job unless a smaller cap is given. Splitting is never silent: each extra job is one more launch
 against the fleet's shared concurrency cap, which is why it is opt-in and
@@ -2879,7 +2925,8 @@ A map written before these fields existed carries no `state` and is only ever po
 **Whole-run batch summary.** A sharded simulation reports
 `environment.remote.run` alongside the invocation's fleet. The original
 requested host count is `declared_hosts`. Each invocation that reaches dispatch
-or finishes by harvesting the full matrix counts as a round. `rounds` gives
+or finishes by harvesting the full matrix counts as a round; one that only
+re-reports a completion record does not. `rounds` gives
 the total when recorded from the start. `observed_rounds` counts the rounds
 tracked in this output directory. `observed_launched_jobs` counts distinct job
 IDs with launch evidence, including failed jobs later replaced. A submission or
@@ -2947,12 +2994,21 @@ the resume `fingerprint`, a `units_sha256` digest of every unit's identity
 so another seed is refused whichever of the two sees it first; the fingerprint
 carries drawn seeds only via
 [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), the
-`engine_version`, `completed_at` and the final
-`corners[]` reports. A later `--resume` with the same `-o` reads it first,
+`engine_version`, `completed_at`, the final
+`corners[]` reports and -- since
+[#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
+provenance: `remote` (the `environment.remote` it reported, so the shard
+jobs each unit came from) and `history` (its `batch-run-history.json`
+observations). A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
-and exit code, `environment.resume.resumed_corners` equal to the unit count,
-no `environment.remote` jobs) and nothing is submitted, so it does not depend
-on the jobs' S3 objects still existing. A record whose fingerprint or units
+and exit code, `environment.resume.resumed_corners` equal to the unit count)
+and nothing is submitted, so it does not depend
+on the jobs' S3 objects still existing. The rebuilt report keeps the
+`environment.remote.fleet[]` / `job_ids` of the report the record was
+written with (harvested shards stay `resumed: true`) and the history file
+keeps its `jobs[]`, so re-running `--resume` on a finished directory to
+regenerate `report.json` loses no fleet provenance; repeating it changes
+nothing, and it counts as no round. A record whose fingerprint or units
 differ (an edited request, another Monte Carlo seed), whose resolved netlist
 differs (`netlist_sha256`: the top netlist plus its transitive `.include`
 closure, so an edit to a second-level include is caught), that predates or
@@ -2967,7 +3023,10 @@ A `batch` run without `--resume` deletes it before
 dispatching; `--dry-run` and `--attach` leave it alone. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record; if the record cannot be written the map is kept
-for the harvest. Nothing in the JSON report changes.
+for the harvest. A record written before #9356 (no `remote` / `history`) is
+reused as it was, with no provenance to carry: its rebuilt report has no
+`environment.remote` jobs, as before. Nothing else in the JSON report
+changes.
 
 The dispatch-time fail-fast probe is skipped for `batch` —
 probing *this* host's ngspice says nothing about the fleet instance's

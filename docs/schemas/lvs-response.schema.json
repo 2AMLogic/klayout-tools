@@ -77,7 +77,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it. The klayout-runset engine emits the block the same way for an \"open\"-only policy on either SPICE form (issue #9316).",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog', and (issue #9183) for a plain-element reference whose request set reference.source_cards, or (issue #9362) reference.device_bulk. `source_cards`, when present, is the applied request.reference.source_cards policy with element letters normalised to upper case; --check --rerun replays it. `device_bulk`, when present on any form, is the request.reference.device_bulk map as given; --check --rerun re-applies it. The klayout-runset engine emits the block the same way for an \"open\"-only policy on either SPICE form (issue #9316).",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -86,6 +86,7 @@
             "deck": {"type": ["string", "null"]},
             "device_map": {"type": ["object", "null"]},
             "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"},
             "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
             "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."}
           }
@@ -97,14 +98,17 @@
             "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
             "pdk": {"type": ["string", "null"]},
             "pdk_root": {"type": ["string", "null"]},
-            "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}}
+            "pin_order_files": {"type": ["array", "null"], "items": {"type": "string"}},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"}
           }
         },
         {
-          "required": ["form", "source_cards"],
+          "required": ["form"],
+          "anyOf": [{"required": ["source_cards"]}, {"required": ["device_bulk"]}],
           "properties": {
             "form": {"const": "plain-element"},
-            "source_cards": {"$ref": "#/$defs/source_card_policy"}
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"}
           }
         }
       ],
@@ -244,6 +248,12 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "device_bulk": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Issue #9362. The request.reference.device_bulk map as given: device-class / model name -> the reference net name its implicit bulk/well/collector terminal carries (issue #506). Present only when the request set it, on any reference form -- and the sole reason a plain-element report carries the reference_conversion block without source_cards. --check --rerun re-applies it; every class it reconciled is one device.bulk_reconciled mismatches[] entry.",
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
     "source_card_policy": {
       "type": "object",
       "minProperties": 1,
@@ -365,7 +375,12 @@
         "parameter_tolerance": {"type": ["number", "null"]},
         "compare_parameters": {
           "type": ["object", "null"],
-          "additionalProperties": {"type": "array", "items": {"type": "string"}}
+          "additionalProperties": {"type": "array", "items": {"type": "string"}, "description": "Per device class, the parameters to compare. An empty array (issue #9361) scopes the class to no parameters at all: topology only."}
+        },
+        "device_class_pairs": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "description": "Issue #9361: options.device_class_pairs as requested, {<layout device class>: <reference device class>}. Present only when set; omitted when the option was not given, so those reports are byte-identical to before. Each declared pair is disclosed as a device.class_paired warning."
         },
         "power_connectivity": {
           "description": "The caller's own options.power_connectivity value verbatim, or null when omitted.",

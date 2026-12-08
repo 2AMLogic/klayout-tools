@@ -357,8 +357,8 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`; capped
   at 64 MiB uncompressed) plus a generated `request.json` the runner executes
   as `klt extract request.json`. The layout and any `def_pins`,
-  `def_net_connections` or `abstract_cell_lef` input must be tracked files
-  under the root. `--pdk` is required (it selects the runner image and its
+  `def_net_connections`, `net_names_from_lvs` or `abstract_cell_lef` input
+  must be tracked files under the root. `--pdk` is required (it selects the runner image and its
   PDK).
 - **What is forwarded.** A [request document](#request-document) is forwarded
   whole. From the command line only the layout, `--deck`, `--top`, `--pdk`,
@@ -466,6 +466,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `mom_rlc_resistance_ohm` / `mom_rlc_capacitance_ff` / `mom_rlc_inductance_nh` | number | the matching `--mom-rlc-*` flags |
 | `def_net_names` | bool | `--def-net-names` |
 | `def_net_connections` | string | `--def-net-connections` |
+| `net_names_from_lvs` | string | `--net-names-from-lvs` (issue #9334): a matched `klt lvs` JSON report whose `net_correspondence` renames the covered nets to their reference names; see "Reference net names from an LVS report" below |
 | `top_cell_pins` | bool | `--top-cell-pins` |
 | `pins` | array\<string\> \| string | `--pins` (an array is joined with commas; an entry containing a comma is rejected, since the flag encoding cannot represent it) |
 | `def_pins` | string | `--def-pins` |
@@ -729,7 +730,8 @@ parasitic-annotated one. That covers `--deck`, `--pdk`/`--pdk-root`,
 `--pins`/`--def-pins`/`--pin-source-cells`, `--top-cell-pins`,
 `--rename-declared-pins`/`--tie-declared-pins`, `--safe-spice-names`,
 `--matched-group`,
-`--def-net-names`/`--def-net-connections`, `--defer-resistor-fixed-offset`.
+`--def-net-names`/`--def-net-connections`, `--net-names-from-lvs`,
+`--defer-resistor-fixed-offset`.
 `--backend batch` is refused too: the batch runner's request cannot ship the
 `klayout` application or the PDK install the runset needs on the executing
 host. `-o/--output`, `--no-netlist`, `--top`, `--device-model`,
@@ -1140,6 +1142,14 @@ Rather than hand-rolling this normalization, `klt extract --check <report>
 bookkeeping, tool metadata" and "`--check` / `--rerun`" below, which also
 name `net_id` and `parasitics.nets[]` ordering as the same class of
 extractor-internal bookkeeping.
+
+**Design-level names instead of `$N`: `--net-names-from-lvs` (issue #9334).**
+When the names a post-LVS flow needs are the schematic's, neither a stable
+number nor a normalized hash is the right tool: `klt lvs` has already proved
+which layout net is which reference net, and `klt extract
+--net-names-from-lvs <report.json>` replays that pairing onto the
+extraction, so each internal node carries its reference name. See "Reference
+net names from an LVS report" below.
 
 **A stable handle per anonymous net: `nets[].structural_id` (issue #5735).**
 The numbering-independent identity above is not only used for hashing —
@@ -5561,32 +5571,41 @@ R$2 MID_A OUT_A 289.2 res_generic_po L=6U W=1U
   `options.flatten_layout` in `klt lvs` — see
   [`klt lvs`](lvs.md) (`options.flatten_layout`).
 - **Case-equivalent node names are refused, not written (issues #7091,
-  #9279).** Any run that would *write* a flat netlist in which two distinct
-  nets of one circuit differ only by case fails instead (exit 1), naming
-  each colliding group: ngspice folds case, so the two nets would become one
-  node — the deck would list the port twice in `.SUBCKT` and silently short
-  two nets the layout keeps separate. A `--parasitics` run (issue #7091)
-  refuses before anything is injected, regardless of which nets
-  `--parasitics-net` / `--critical-net` select, because their net-derived
-  parasitic cards (`RN1_t0` / `Rn1_t0`) would also be rejected as duplicate
-  devices. A device-only run (issue #9279) refuses before the output is
-  opened, comparing the spelling each net will have in the *finished* deck,
-  per circuit: the writer's own `$<n>` suffix for a repeated name (two
-  `Y` nets beside a drawn `y$1` collide as `Y$1` / `y$1`) and its
-  `\xHH` escapes (a literal `a|b` is written `a\x7cb`, so it does not meet
-  the merged `A,B` written `A|B`; non-ASCII labels such as `ß` and `SS` do
-  not meet either, because ngspice folds only ASCII), the ports
-  `--tie-declared-pins` adds, port aliases, and any `--safe-spice-names`
-  spellings (which can join names the default spelling keeps apart, such as
-  `A|B` and `a_b`). A deck can still be written when the writer disambiguates
+  #9279, #9311).** Any run that would *write* a flat netlist — device-only
+  or `--parasitics` — in which two distinct nets of one circuit differ only
+  by case fails instead (exit 1), naming each colliding group: ngspice folds
+  case, so the two nets would become one node — the deck would list the port
+  twice in `.SUBCKT` and silently short two nets the layout keeps separate.
+  The run refuses before the output is opened, comparing the spelling each
+  net will have in the *finished* deck, per circuit: the writer's own `$<n>`
+  suffix for a repeated name (two `Y` nets beside a drawn `y$1` collide as
+  `Y$1` / `y$1`), its `\xHH` escapes (a literal `a|b` is written `a\x7cb`),
+  the ports `--tie-declared-pins` adds, port aliases, and any
+  `--safe-spice-names` spellings (which can join names the default spelling
+  keeps apart, such as `A|B` and `a_b`). A `--parasitics` run is compared
+  after the parasitic elements are injected, so the nodes they add are
+  screened too (issue #9311). It then applies one more refusal, on the
+  names the parasitic cards take: every card is named after its net's own
+  layout name with each unsafe character replaced by `_`, and any two nets
+  whose card names differ only by ASCII case are refused even where the
+  writer spells their nodes apart — the merged `A,B`, written `A|B`,
+  beside a literal `a|b` (issue #7091), or beside a literal `a_b`, whose
+  layout name differs from `A|B` by more than case (issue #9359) — because
+  their net-derived parasitic cards (`RA_B_t0` / `Ra_b_t0`) would be
+  rejected as duplicate devices, whichever nets `--parasitics-net` /
+  `--critical-net` select. The refusal names the colliding nets and the
+  card names they take. Non-ASCII labels such as `ß` and `SS` never meet,
+  because ngspice folds only ASCII, and two names that become the same
+  card name (a literal `A_B` beside a merged `A,B`) are not a collision
+  either: the writer keeps those cards apart with a `_dup<n>` suffix. A
+  deck can still be written when the writer disambiguates
   an internal net (`vpwr` → `vpwr$1` beside a `VPWR` port) or when
   `--hierarchical-cells` places the names in separate circuits. On refusal,
   an existing output file, including the default `<input>.spice`, is left
   untouched. `klt pex` reports `extraction failed` before any simulation.
-  `--no-netlist` still returns
-  the report — both `nets[]` entries and the warning — and is how to take a
-  census of such a layout without relabelling. Several labels on *one* net
-  (`A|a`) are not a collision.
+  `--no-netlist` still returns the report — both `nets[]` entries and the
+  warning — and is how to take a census of such a layout without relabelling.
+  Several labels on *one* net (`A|a`) are not a collision.
 
 ### Flat vs hierarchical
 
@@ -7755,6 +7774,125 @@ graph does not join) reports those names too.
 electrically disconnected islands names one island and leaves the rest
 alone, rather than minting duplicate net names into the SPICE/SPEF output —
 the same posture as the duplicate-net-name limitation noted above.
+
+### Reference net names from an LVS report (`--net-names-from-lvs`, issue #9334)
+
+`--net-names-from-lvs <report.json>` takes a `klt lvs --format json` report
+whose `status` is `"match"` and replays its
+[`net_correspondence[]`](lvs.md#net_correspondence-entries) — the layout net
+↔ reference net pairing the compare *proved* — onto this extraction: every
+top-circuit net the correspondence covers is renamed to its **reference**
+(schematic) name, and every other net keeps the name it has today.
+
+**Why it exists.** An unlabelled net is named by KLayout's `$N` placeholder,
+or from the labels and devices around it, and neither spelling survives a
+layout regeneration ("Anonymous net numbering (`$N`) is NOT a stable
+cross-platform contract" above). `klt lvs` still matches, but a flow that
+wants design-level net names after LVS had to keep an alias table keyed on
+those spellings, and a regenerated layout silently rewired it: every alias
+still resolved, just to a net that was no longer the one meant, and nothing
+in the extract output or the LVS result said so. The correspondence already
+says which layout net is which reference net; this flag applies it, so no
+alias table is needed and a stale one has nothing left to key on.
+
+```
+klt lvs lvs-request.json -o design.lvs.json
+klt extract design.gds --deck sky130 --parasitics \
+  --net-names-from-lvs design.lvs.json -o design.pex.spice --format json
+```
+
+where `lvs-request.json` compares the same `design.gds` against the
+schematic (`{"layout": {"file": "design.gds", "deck": "sky130"},
+"reference": {"netlist": "schematic.spice"}}`).
+
+**Same inputs, same options.** The report must describe *this* layout,
+extracted the way this run extracts it: run both commands with the same
+net-naming options (`--def-net-names`, `--pins`, `--def-pins`,
+`--top-cell-pins`, `--label-layer`, …). `klt lvs` read its layout names off
+the end of those passes, and the rename looks nets up by exactly those
+spellings — the `nets[].name` spelling, so an anonymous net appears as
+`\$4`. A report from another layout, or from a run with different options,
+fails closed (below).
+
+**One spelling everywhere.** The rename runs after every other net-rename
+pass and before anything reads a net name — the same place as the
+hierarchical-name rewrite — so `nets[].name`, `devices[].nets`, the
+`--parasitics` model and its synthesized leg/hub nets, the `--spef` output
+and the written netlist all carry the reference name. A renamed pin net
+takes its `.SUBCKT` port name with it: a port the reference names differently
+from the layout's label is written under the reference name, so a testbench
+instantiating the extracted cell wires to the schematic's port names.
+`merged_net_labels[]` and its `warnings[]` line are keyed on the final name,
+so a covered net whose layout name was a label join (`A|B`) is reported
+under its reference name and no longer listed there — the same effect
+`--def-net-names` and `--rename-declared-pins` have.
+
+**Fail-closed, never a partial rename.** A report that does not describe
+this extraction is an error (exit `1`) raised **before any net is renamed**
+and before the netlist is written, with a documented `error.code`:
+
+| `error.code` | Raised for |
+| --- | --- |
+| `lvs_report_unreadable` | The path does not exist, is a directory, is not JSON, is not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row that is not an object with `layout` and `reference` keys), or is a `netgen`-engine report, which records no correspondence (`net_correspondence: []`) — a rename would silently do nothing. |
+| `lvs_report_not_matched` | The report's `status` is not `"match"`. Reference names are only valid for a layout LVS has verified. |
+| `lvs_report_net_unknown` | A row's `layout` name is borne by no net of this extraction — the stale-report case: a different layout, or different net-naming options. |
+| `lvs_report_net_ambiguous` | A `layout` name that two nets of the top circuit share (so the row cannot say which one it means), or one name paired with two different reference names. |
+| `lvs_report_net_conflict` | A rename that would put two nets under one name: one reference name for two layout nets, a reference name another net that keeps its name already has, or a reference name containing `.` (ngspice's hierarchy separator, issue #2145). |
+
+A swap-shaped correspondence (`OUT` paired with `Y` while `$2` is paired
+with `OUT`) is not a conflict: every name is resolved before any is
+written.
+
+**Same-named nets are refused, not guessed.** `net_correspondence[]`
+identifies a layout net by display name only, and several distinct nets can
+share one — every sibling copy of an instanced sub-circuit's `y` pin, for
+instance, which the SPICE writer disambiguates as `q|y`, `q|y$1`, `q|y$2`…
+at write time. The rows carry no per-net identity for such nets, so the flag
+cannot say which copy a reference name belongs to, and it refuses the whole
+report (`lvs_report_net_ambiguous`) rather than guess. Give those nets
+distinct labels, or run both commands with `--def-net-names` so the layout
+side has unique names first.
+
+**Rows that rename nothing.** A row with `reference: null` (a layout-only
+supply pin of a `gate-level-verilog` reference), one the comparer flagged
+`heuristic: true` (a guessed supply pairing, not a verified one — see
+[`klt lvs`'s "Supply correspondences are not validated supply
+connectivity"](lvs.md#supply-correspondences-are-not-validated-supply-connectivity)),
+and one naming only a pin-only stub circuit's net (`--abstract-cells`) each
+name no verified top-circuit rename: the net keeps its name and the row is
+tallied under `unapplied`.
+
+**Output.** The response gains one additive block, present only when the
+flag is given, so every other report is byte-identical to before the flag
+existed:
+
+```json
+"net_names_from_lvs": {
+  "renamed_count": 4,
+  "renamed_sample": [
+    { "from": "\\$10", "to": "N4" },
+    { "from": "\\$4", "to": "N1" }
+  ],
+  "unapplied": { "no_reference": 0, "heuristic": 0, "other_circuit": 0 },
+  "report_sha256": "<sha256 of the LVS report file>"
+}
+```
+
+`renamed_sample` lists up to five `from -> to` entries sorted by `from`;
+`renamed_count` is the full tally. `report_sha256` lets a committed
+extraction say which LVS report named its nets (informational: `--check`
+does not re-verify it). A row whose two names already agree renames nothing
+and is counted nowhere.
+
+**Not replayed by `--check --rerun`.** Like the other unechoed flags ("Full
+mode" below), the report path is not recorded, so a `--rerun` of a flagged
+report drifts on every renamed net. Use cheap `--check`.
+
+**Not for the runset engine.** `--engine klayout-runset` allocates its own
+anonymous net numbers, independently of the curated engine's, so the flag is
+refused by name there. On `--backend batch` the report is an input file:
+name it in a request document (`net_names_from_lvs`), not on the command
+line.
 
 ### What it does *not* do
 
@@ -10022,7 +10160,8 @@ the report's own `dead_metal_omitted` echo, and `--safe-spice-names`
 (issue #9207), replayed from the presence of the `safe_spice_names` block. Every other optional flag
 (`--parasitics`, `--mom-net`, `--spef`, `--critical-net`,
 `--distributed-rc`, `--def-net-names`, `--def-net-connections`,
-`--mom-rlc-*`, `--top-cell-pins`, `--defer-resistor-fixed-offset`, `--abstract-cells`,
+`--net-names-from-lvs`, `--mom-rlc-*`, `--top-cell-pins`,
+`--defer-resistor-fixed-offset`, `--abstract-cells`,
 `--abstract-cell-lef`, `--matched-group`, `--pdk`/`--pdk-root`) is never
 echoed anywhere in the response, so a report produced with any of them will
 legitimately (and unhelpfully) show drift in the corresponding fields under
@@ -10049,7 +10188,7 @@ error envelope under `--format json`.
 | Code | Meaning                                                                                          |
 | ---- | --------------------------------------------------------------------------------------------------- |
 | `0`  | Extraction succeeded, netlist written. Under `--check`: the committed report still holds (`status: "match"`). |
-| `1`  | Failed to run — bad file, missing/unknown `--deck`, unresolvable PDK (when `--pdk`/`--pdk-root` given), a resolved PDK with no curated model-binding table entry for `--deck` (see "SPICE model binding" above), missing/ambiguous top cell, or an engine error (e.g. device recognition producing a device with an unconnected terminal — most commonly a bipolar device-mark drawn exactly coincident with, rather than strictly enclosing, the terminal geometry it scopes; confirmed clean by this module's own test suite, issue #432). Under `--check`: a missing/unparseable committed report, or `--rerun` given without `--check`. |
+| `1`  | Failed to run — bad file, missing/unknown `--deck`, unresolvable PDK (when `--pdk`/`--pdk-root` given), a resolved PDK with no curated model-binding table entry for `--deck` (see "SPICE model binding" above), missing/ambiguous top cell, an unusable `--net-names-from-lvs` report (exit `1` with a documented `error.code` — see "Reference net names from an LVS report" above), or an engine error (e.g. device recognition producing a device with an unconnected terminal — most commonly a bipolar device-mark drawn exactly coincident with, rather than strictly enclosing, the terminal geometry it scopes; confirmed clean by this module's own test suite, issue #432). Under `--check`: a missing/unparseable committed report, or `--rerun` given without `--check`. |
 | `2`  | Usage error (missing argument, bad `--format` value, or combining `<file>` with `--check`) — from argparse. |
 | `3`  | Under `--check`: the committed report drifted from the current deck/input (`status: "drifted"`) — see "`--check` / `--rerun`" above. |
 | `4`  | Under cheap `--check`, a recorded input is unavailable and every comparable hash matches (`status: "unverifiable"`). |

@@ -15,7 +15,9 @@ name: CI
 # `main-coverage` job asks the forge whether this SHA has a
 # `completed`/`success` `merge_group` run of THIS workflow
 # (scripts/ci-merge-group-coverage.sh, fail-closed); every job except `lint`
-# `needs:` it and skips when the answer is `covered=true`.
+# and `Tests (gate)` `needs:` it and skips when the answer is `covered=true`
+# (`Tests (gate)` reports on a covered push instead of skipping, because a
+# required check that never reports holds the merge group, #9367).
 #
 #   * Fail-closed. A direct push, a failed / cancelled / still-running group
 #     run, an API error, an unreadable answer, or a probe job that itself
@@ -314,16 +316,6 @@ jobs:
         run: |
           git ls-files 'examples/**/*.json' \
             | xargs -r uv run --frozen --extra dev klt env-provenance lint-envelope
-
-      - name: Check prepared release notes
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.base_ref == github.event.repository.default_branch &&
-          startsWith(github.head_ref, 'release/v')
-        env:
-          RELEASE_BRANCH: ${{ github.head_ref }}
-        run: python3 -I scripts/release_prep.py refresh --version "${RELEASE_BRANCH#release/v}" --check
 
   native-changes:
     needs: main-coverage
@@ -1163,6 +1155,24 @@ jobs:
         if: steps.filter.outputs.site_changed == 'true'
         run: npm --prefix site ci
 
+      # `site/src/data/cli.generated.json` is gitignored since issue #5005 (the
+      # release bump commits exactly pyproject.toml + CHANGELOG.md), so a plain
+      # checkout has no `./cli.generated.json` for `src/data/cliData.ts` to
+      # import: `tsc -b` fails TS2307 and `IndexPage.test.tsx` cannot load it.
+      # Generate it first, the same step scripts/deploy-site.sh runs.
+      - name: Set up uv
+        if: steps.filter.outputs.site_changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          # Restore anywhere, save only on main -- see the uv-cache note above
+          # the `jobs:` key (issue #2559).
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Generate landing-page data (cli.generated.json)
+        if: steps.filter.outputs.site_changed == 'true'
+        run: uv run --frozen python scripts/gen_site_cli_data.py
+
       - name: Type check (tsc -b)
         # site/package.json's "check" script -- the same `tsc -b` the
         # "build" script runs before prerendering.
@@ -1772,6 +1782,39 @@ jobs:
         # `klt kb validate` entry point so a malformed kb/ entry breaks the
         # build the same way a real user invocation would surface it.
         run: uv run --frozen --extra dev klt kb validate --format json
+
+  test-gate:
+    name: Tests (gate)
+    # The one stable check the `main` ruleset is meant to require in place of
+    # the five per-version `Tests (Python x.y)` contexts (#9367, PR 1). Once
+    # the operator swaps the ruleset, the `test` matrix can change shape
+    # (#9369) without leaving PRs pending on a check name that no longer
+    # exists.
+    #
+    # `if: always()` with no `covered` test, unlike every other job that
+    # `needs:` the probe: this check must REPORT on every event, including a
+    # covered push, because GitHub holds a merge group for a required check
+    # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
+    # it passes only when every test leg succeeded, or when a probe that
+    # itself succeeded reported covered=true and the legs were skipped. A
+    # failed, cancelled or uncovered-skipped matrix fails it (CI principles
+    # rules 6 and 7).
+    needs: [main-coverage, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did every Tests (Python) leg pass?
+        # GATES -- do not add continue-on-error, and do not pipe the script.
+        env:
+          MAIN_COVERAGE_RESULT: ${{ needs.main-coverage.result }}
+          COVERED: ${{ needs.main-coverage.outputs.covered }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: scripts/ci-test-gate.sh
 
   test-numerical:
     name: Tests (numpy cross-check)

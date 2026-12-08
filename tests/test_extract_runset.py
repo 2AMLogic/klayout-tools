@@ -408,6 +408,7 @@ def test_deck_is_refused_under_the_runset_engine(tmp_path):
         ({"rename_declared_pins": True}, "--rename-declared-pins"),
         ({"apply_resistor_fixed_offset": False}, "--defer-resistor-fixed-offset"),
         ({"omit_dead_metal": True}, "--omit-dead-metal"),
+        ({"lvs_report": "lvs.json"}, "--net-names-from-lvs"),
     ],
 )
 def test_curated_only_flags_are_refused_by_name(tmp_path, kwargs, flag):

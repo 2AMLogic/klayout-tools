@@ -551,10 +551,11 @@ version of the same shape (one macro, one inverter, two top-level ports;
 `tests/test_place_and_route_spef_macro_extraction.py`) and asserts the SDF's
 `INTERCONNECT` endpoints: the top-level port and both macro pins appear in
 the three driver-to-load connections. The run also showed two things #9312
-does not change: the session reads no `macros[].lib`, so `u_sram` has no `CELL`
-block in the SDF (#9322), and the by-product SPICE black box binds about 15
-of the macro's pins to synthesized nets because the pass's `run_extract`
-call carries no PDK layer map (#9323).
+does not change: the session read no `macros[].lib`, so `u_sram` had no `CELL`
+block in the SDF — this run predates the fix in #9322, which has the step-2
+session read every `macros[].lib` ("Post-route SPEF STA" below) — and the
+by-product SPICE black box binds about 15 of the macro's pins to synthesized
+nets because the pass's `run_extract` call carries no PDK layer map (#9323).
 
 ## Stage granularity and invocation shape
 
@@ -2109,6 +2110,23 @@ so it is left flat as before rather than failing the pass. The routed GDS is
 read an extra time, by the pass itself, only to look for those labels on a
 macro whose LEF gave no box.
 
+When a macro's LEF is that pin source, the same extraction is also given the
+PDK the request already resolved — `--pdk <variant> --pdk-root <root>`, the
+install the liberty and the LEFs came from, never a re-search — so each
+`PORT` box is probed on its own declared `LAYER` (issue #2658) instead of
+bottom-up through the deck's metals. Without it a `PORT` on an upper metal
+whose centre sits over the macro's own interior `li1`/`met1` wiring resolves
+onto that wiring's synthesized net: in issue #9323's live run, a 123-pin
+sky130 SRAM with `met3`/`met4` ports had about 15 signal pins of its `X` card
+in `<top>_route_parasitics.spice` bound to `net25`..`net40` instead of their
+DEF nets. The SPEF's `*CONN` entries never had that fault; they come from the
+DEF. Two limits. A resolved PDK also binds device models, so on such a request
+the by-product deck's `M` cards become PDK-bound `X` cards, exactly as `klt
+extract --pdk` writes them (the SPEF and every `spef_sta` field are
+unchanged), while a request with no macro keeps its extraction call exactly as
+before. And `asap7` is excluded, because `klt extract` refuses `--pdk` on a
+FinFET deck.
+
 What this does **not** change:
 
 - The macro's own routing metal stays in the layout. Abstraction keeps a
@@ -2123,9 +2141,10 @@ What this does **not** change:
   `device_extraction` at 4 minutes when killed, while the run that also
   abstracted the standard cells completed in 1,431 s. The runtime question
   is tracked in #9324.
-- The session in step 2 still reads only the standard-cell liberty, never
-  `macros[].lib`: the macro instance is untimed there, so the SDF carries no
-  timing arc through the macro itself.
+- The session in step 2 links the same libraries either way: the abstraction
+  alters only what `klt extract` sees, and that session reads every
+  `macros[].lib` for the run's corner, so a hard macro is timed there too, in
+  `spef_sta` and in the SDF (issue #9322; step 2 above has the contract).
 
 ### Net-name correlation: measured, and it is now complete
 

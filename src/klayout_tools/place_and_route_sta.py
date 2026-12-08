@@ -64,7 +64,7 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .place_and_route_spef_macros import abstract_cell_args
+from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
 from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 
@@ -483,6 +483,7 @@ def _post_route_spef_metrics(
     engine_logs: list[dict[str, Any]] | None = None,
     repo_root: RepoRoot = ANCHOR_CWD,
     macros: list[dict[str, Any]] | None = None,
+    pdk_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -599,8 +600,8 @@ def _post_route_spef_metrics(
     drives a net or the physical wire path to each load), only that they
     are the same net at its own lumped potential.
 
-    ``macros`` (issue #9312): a macro whose pins resolve (LEF ``PORT`` boxes or labels
-    on its GDS cell) is abstracted -- ``place_and_route_spef_macros`` has the contract.
+    ``macros`` (#9312) and ``pdk_info`` (#9323, the PDK the caller resolved): a macro
+    whose pins resolve is abstracted -- ``abstract_cell_kwargs`` has the contract.
 
     The `*CONN`/`*RES` shape above was verified structurally when #961 landed and
     live later (`docs/cli/place-and-route.md`, "*CONN device-terminal pin correlation").
@@ -630,7 +631,7 @@ def _post_route_spef_metrics(
     # no parseable `NETS`, never `None`) -- the docstring's paragraphs say why.
     declared_pins = _def_pin_net_names(def_path)
     net_instance_pins = def_net_instance_pins(def_path)
-    patterns, lef_paths = abstract_cell_args(macros or (), gds_path, extract_deck)
+    abstract = abstract_cell_kwargs(macros, gds_path, extract_deck, pdk_info)
     try:
         extraction = run_extract(
             gds_path,
@@ -654,8 +655,7 @@ def _post_route_spef_metrics(
             # Issue #961: real cell-instance `*CONN`/`*RES` correlation --
             # see this function's docstring, "def_net_connections" paragraph.
             def_net_connections=net_instance_pins,
-            abstract_cell_patterns=patterns,
-            abstract_cell_lef_paths=lef_paths,
+            **abstract,
         )
     except ExtractError as exc:
         raise PlaceAndRouteError(

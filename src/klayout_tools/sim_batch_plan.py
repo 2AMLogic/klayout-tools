@@ -121,7 +121,11 @@ def plan_batch_job(
     refuses on *that* -- never on the whole request as one job, which the
     submit path does not run. The returned job count is then at least
     ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation.
+    ``effective_hosts`` annotation. When the split itself raises the job
+    count above ``hosts`` (a ``max_units_per_job`` cap, or
+    ``job_ceiling_check: "split"``), the assessment is sized by the largest
+    shard of *that* plan too (issue #9355), so the bound never describes a
+    job the split does not submit.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -150,7 +154,53 @@ def plan_batch_job(
         if instance_memory is not None:
             job_ceiling["instance_memory"] = instance_memory
             enforce_instance_memory(instance_memory, quiet=quiet)
-        return _apply_job_split(job_ceiling, config, hosts)
+        assessment, effective_hosts = _apply_job_split(job_ceiling, config, hosts)
+        if effective_hosts > hosts and config.job_timeout_s is None:
+            assessment = _reassess_raised_split(
+                assessment,
+                config,
+                unit_count=unit_count,
+                timeout_s=timeout_s,
+                effective_hosts=effective_hosts,
+            )
+        return assessment, effective_hosts
+
+
+def _reassess_raised_split(
+    assessment: dict[str, Any],
+    config: BatchConfig,
+    *,
+    unit_count: int,
+    timeout_s: float,
+    effective_hosts: int,
+) -> dict[str, Any]:
+    """Size a split plan's assessment by the shards it really submits
+    (issue #9355).
+
+    ``_apply_job_split`` raises the job count above the requested ``hosts``
+    when a ``max_units_per_job`` cap or ``job_ceiling_check: "split"`` needs
+    more jobs than ``remote.hosts`` asked for, but the assessment it
+    annotates was sized by the requested ``hosts``: the largest shard of a
+    plan nobody runs. Re-assess by ``effective_hosts`` (already known to
+    exceed the requested count) and carry over what the planner nested
+    (``image_profile``, ``instance_memory``) and what the split added
+    (``split`` / ``effective_hosts``), in that key order. The first
+    assessment stays the one ``_plan_job_split`` read, since it needs the
+    unsplit ``exceeds_ceiling`` / ``max_units_per_job``. A caller-stated
+    ``batch.job_timeout_s`` (issue #5544) is unit-count-independent, so
+    ``plan_batch_job`` skips this there."""
+    shard = assess_job_ceiling(
+        unit_count=unit_count,
+        per_unit_timeout_s=timeout_s,
+        config=config,
+        hosts=effective_hosts,
+    )
+    shard["image_profile"] = assessment["image_profile"]
+    if "instance_memory" in assessment:
+        shard["instance_memory"] = assessment["instance_memory"]
+    shard["split"] = assessment["split"]
+    shard["effective_hosts"] = assessment["effective_hosts"]
+    return shard
 
 
 def plan_deck_job(

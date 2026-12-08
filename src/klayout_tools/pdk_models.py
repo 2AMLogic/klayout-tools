@@ -226,14 +226,11 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
-        "10v0_asym_n": {
-            "nfet": "nfet_10v0_asym",
-            "pfet": "pfet_10v0_asym",
-        },
-        "10v0_asym_p": {
-            "nfet": "nfet_10v0_asym",
-            "pfet": "pfet_10v0_asym",
-        },
+        # One class per row (issue #9394): `mos_flavour_for_subckt` keeps the
+        # first flavour holding a name, and each row's deck flavour is
+        # `nfet_only`/`pfet_only`, so nothing ever bound a crossed entry.
+        "10v0_asym_n": {"nfet": "nfet_10v0_asym"},
+        "10v0_asym_p": {"pfet": "pfet_10v0_asym"},
     },
     ("sg13g2", "sg13g2"): {
         "hv": {
@@ -430,6 +427,9 @@ def mos_flavour_for_subckt(subckt_name: str) -> str | None:
     tell a reference ``X`` call of a flavoured model apart from a default one.
     A name shared by several decks (``sg13_hv_nmos`` in sg13g2 and
     sg13cmos5l) resolves to the same key in each.
+
+    Within a deck a name must belong to one flavour only: the first table
+    holding it wins (issue #9394).
     """
     subckt_name = MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
     for flavours in _MOS_MODEL_FLAVOURS.values():

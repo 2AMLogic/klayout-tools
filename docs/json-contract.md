@@ -716,6 +716,30 @@ remedies. No `schema_version` bump; `docs/schemas/lvs-response.schema.json`
 describes both members. See `docs/cli/lvs.md`'s "Several power domains:
 `domains` (issue #8996)".
 
+`klt lvs` gains the optional request field `options.device_class_pairs` and
+one new `mismatches[].category` value (`device.class_paired`), both additive
+with no `schema_version` bump (issue #9361). The field declares a layout
+device class and a reference device class to be the same device, which
+`NetlistComparer` — it pairs classes by name only — could not pair by itself,
+so an ideal schematic `R`/`C` card could never match a deck-typed layout
+passive. The response echoes the mapping under `options.device_class_pairs`
+*only when the option was given* (the convention `compare_timeout_s` follows,
+not the always-present-but-nullable one), so every other report is
+byte-identical to before; every declared pair adds one always-`"warning"`
+`device.class_paired` entry, which never feeds grading.
+`options.compare_parameters` likewise accepts an empty list per class
+(topology only), and its `device.parameter_excluded`
+`details.compared_parameters` is then `[]`. One upgrade-visible behaviour
+change rides along for an *existing* request shape: a `layout.form:
+"subckt-call"` request whose converted layout carries a resistor/capacitor
+card now excludes the layout's placeholder `0` from the compare, with a
+`device.placeholder_value` entry whose `details` add `placeholder_side:
+"layout"` and `reference_values` — the behaviour the reference side has had
+since #1907 — so such a request can flip from `"mismatch"` to `"match"` on
+upgrade and carries the new `side: "layout"` warning.
+`docs/schemas/lvs-response.schema.json` describes the new key. See
+`docs/cli/lvs.md`'s "`device.class_paired`".
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
@@ -768,7 +792,12 @@ least one subcircuit, alongside `device_count_scope` and
 `instantiated_device_count` (issue #7615). Under the runset
 engine `klt pex`'s `extraction.device_counts`/`device_count` follow the
 instantiated hierarchy, which for a flat runset is the selected circuit's own
-count.
+count. On a merged leg (`--deck` as well, issue #6606) the `provenance` block
+also carries `curated_deck` (issue #9391): the curated deck's own
+`{name, content_hash, released}` block — the one a default-engine report puts
+at `provenance.deck` — while `deck` stays the runset's. Present only on that
+route: a plain runset leg and a default-engine report are byte-identical to
+before the key existed.
 Consumers that switch on `body_bias.status` already must tolerate an unknown
 value per the rule above. No `schema_version` bump on either verb. See
 [`docs/cli/pex.md`](cli/pex.md)'s "Runset engine".
@@ -3218,6 +3247,11 @@ one and then fails leaves that line ahead of the envelope.
   | `functional-verification` | `missing_optional_dependency` | The `functional-verification` extra (cocotb) is not importable in the interpreter running `klt`. The message names that interpreter and the remedy per install route: put `klayout-tools[functional-verification]` on the install spec for `uv tool install` / `pipx install` / `uvx --from`, or `uv sync --extra functional-verification` for a source checkout. See [docs/cli/functional-verification.md](cli/functional-verification.md#requirements). |
   | `extract` | `finfet_malformed_geometry` | A FinFET deck (`--deck asap7`) found device geometry it refuses to approximate (no crossing fin, clipped fin, wrong gate length, missing select, VT conflict, ...). `error.message` lists each finding with its bounding box. Not retryable: the layout must change. See [docs/cli/extract.md](cli/extract.md) "ASAP7 FinFET extraction". |
   | `extract` | `finfet_dbu_mismatch` | A FinFET deck was run on a layout whose database unit differs from the deck's; it is refused rather than rescaled. See [docs/cli/extract.md](cli/extract.md) "ASAP7 FinFET extraction". |
+  | `extract` | `lvs_report_unreadable` | `--net-names-from-lvs` (issue #9334) names a file that is missing, a directory, not JSON, not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row without `layout`/`reference` keys), or a `netgen`-engine report, which records no correspondence. Exit `1`, raised before any extraction work. See [docs/cli/extract.md](cli/extract.md) "Reference net names from an LVS report". |
+  | `extract` | `lvs_report_not_matched` | The `--net-names-from-lvs` report's `status` is not `"match"` (issue #9334). Exit `1`, before any extraction work. |
+  | `extract` | `lvs_report_net_unknown` | A `net_correspondence` row of the `--net-names-from-lvs` report names a layout net this extraction does not have: a report for another layout, or one produced with different net-naming options (issue #9334). Exit `1`; no net is renamed and no netlist is written. |
+  | `extract` | `lvs_report_net_ambiguous` | The report's rows cannot be attributed to one net: a layout name two top-circuit nets share, or one layout name paired with two reference names (issue #9334). Exit `1`; nothing is renamed. |
+  | `extract` | `lvs_report_net_conflict` | Applying the report would put two nets of the top circuit under one name: one reference name for two layout nets, a reference name another net keeps, or a reference name containing `.` (issue #9334). Exit `1`; nothing is renamed. |
   | `pex` | `schematic_flatten_cycle`, `schematic_flatten_pin_count_mismatch`, `schematic_flatten_unsupported_card`, `schematic_flatten_wrapper_pin_unconnected`, `schematic_flatten_malformed` | `--flatten-schematic` (issue #2889): the schematic DUT could not be flattened faithfully — a subcircuit instantiation cycle, an `X` call whose node count differs from the subcircuit's pin count, a card the flattener cannot rename safely, unbalanced/duplicate `.subckt` definitions, or (issue #4625) a fragment DUT with no net for a pin of the synthesized `.subckt <top>` wrapper. Raised before anything simulates; no partial flatten is written. Not retryable without changing the DUT netlist. See [docs/cli/pex.md](cli/pex.md) "Flattening a hierarchical schematic DUT". |
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
@@ -3642,6 +3676,25 @@ corner grades, measurements and exit codes do not change. A new code in an
 existing diagnostics list is additive, so there is **no `schema_version`
 bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
 partition".
+
+### `klt extract --net-names-from-lvs` (issue #9334)
+
+`klt extract` adds one top-level `net_names_from_lvs` block, present **only**
+when `--net-names-from-lvs` was given, so every other report is
+byte-identical to before the flag existed (additive under the opt-in-flag
+rule; **no `schema_version` bump**). Its fields are `renamed_count` (integer,
+the full tally), `renamed_sample` (at most five `{from, to}` objects sorted
+by `from`), `unapplied` (`{no_reference, heuristic, other_circuit}`, each a
+count of `net_correspondence` rows that named no top-circuit rename) and
+`report_sha256` (the bare 64-hex SHA-256 of the LVS report file read;
+informational, not re-verified by `--check`). No existing field changes
+shape, but with the flag on, the *values* of every field that spells a net
+name follow the rename: `nets[].name`, `devices[].nets`, the `parasitics`
+block and the written netlist all carry the reference name, so
+`netlist_sha256` and `netlist_normalized_sha256` differ from an unflagged
+run of the same layout. The flag's refusals are the five `lvs_report_*`
+codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
+"Reference net names from an LVS report".
 
 ## Static typing of the envelope
 

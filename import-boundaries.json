@@ -408,7 +408,8 @@
         "klayout_tools.extract_preflight",
         "klayout_tools.extract_rerun_replay",
         "klayout_tools.spice_safe_names",
-        "klayout_tools.cli._extract_request"
+        "klayout_tools.cli._extract_request",
+        "klayout_tools.extract_net_renames"
       ]
     },
     "formal": {
@@ -673,9 +674,12 @@
         "klayout_tools.lvs_combine_lineage",
         "klayout_tools.lvs_combine_origin",
         "klayout_tools.lvs_compare_parameters",
+        "klayout_tools.lvs_comparer_setup",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_derived_anchors",
+        "klayout_tools.lvs_device_bulk_replay",
+        "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
@@ -702,6 +706,7 @@
         "klayout_tools.lvs_netgen_includes",
         "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
+        "klayout_tools.lvs_placeholder_values",
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_interface",
         "klayout_tools.lvs_pin_options",
@@ -1001,7 +1006,8 @@
       "modules": [
         "klayout_tools.cli.render_cmd",
         "klayout_tools.render",
-        "klayout_tools.render_fit"
+        "klayout_tools.render_fit",
+        "klayout_tools.render_palette"
       ]
     },
     "report": {
