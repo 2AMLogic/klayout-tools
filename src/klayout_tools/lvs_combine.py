@@ -38,6 +38,7 @@ from .lvs_combine_cross_class import (
 )
 from .lvs_combine_origin import carry_origin
 from .lvs_mismatch import _mismatch
+from .lvs_net_identity import NULL_NET_IDS
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -550,12 +551,11 @@ def _combine_failure_identifiers(
         if terminal_name:
             net = _net_for_terminal_or_none(device, terminal_name)
             if net is not None:
-                # Issue #5833: pre-compare finding -- ids null (none recorded yet).
+                # Issue #5833/#9342: pre-compare finding -- every id null.
                 net_field = {
                     side: net.expanded_name(),
                     other: None,
-                    "layout_id": None,
-                    "reference_id": None,
+                    **NULL_NET_IDS,
                 }
     elif circuit is not None and terminal_name:
         class_names = _device_classes_declaring_terminal(circuit, terminal_name)

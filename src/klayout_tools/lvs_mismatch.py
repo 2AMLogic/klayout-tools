@@ -111,9 +111,9 @@ def _build_net_correspondence(
     alias join is represented identically here), plus a ``pin`` boolean:
     whether the *layout* net is one of the circuit's declared pins
     (``Net.pin_count() > 0``). Issue #5833 adds each side's per-report
-    stable net id as ``layout_id``/``reference_id`` (``None`` where that
-    side has no net) -- see ``lvs_net_identity``; unique within one report
-    and side, so cross-circuit display-name collisions stay joinable.
+    stable net id as ``layout_id``/``reference_id`` (cross-circuit display-
+    name collisions stay joinable) and #9342 the net's own attachment list as
+    ``*_structural_id`` (which also separates same-named nets of one circuit).
     ``same_circuits`` pins the layout/reference
     top circuits together before the compare runs (see ``run_lvs``), so a
     matched pair's declared-pin status agrees on both sides by

@@ -199,12 +199,16 @@ def _same_nets_rejections(
                         "layout",
                         None if top_scope is None else (top_scope, layout_name),
                     ),
+                    # Issue #9342: the hint names nets, it hands over no net
+                    # object to read terminals off -- null, never omitted.
+                    "layout_structural_id": None,
                     "reference": reference_name,
                     "reference_id": lookup(
                         net_ids,
                         "reference",
                         None if top_scope is None else (top_scope, reference_name),
                     ),
+                    "reference_structural_id": None,
                 },
                 details=provenance,
             )

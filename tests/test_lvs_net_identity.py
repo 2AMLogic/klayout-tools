@@ -21,9 +21,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs_net_identity import (
+    lookup,
+    name_key,
+    new_registry,
+    pair,
+    record_circuit_nets,
+)
 from klayout_tools.lvs_supply import supply_fragmentation_findings
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -172,10 +180,16 @@ def test_ids_join_to_net_correspondence(tmp_path):
         assert set(entry) == {
             "layout",
             "layout_id",
+            "layout_structural_id",
             "reference",
             "reference_id",
+            "reference_structural_id",
             "pin",
         }
+        # Issue #9342: every klayout-engine row carries the attachment-list
+        # identity per side, null only where that side's net has no terminal.
+        for side in ("layout", "reference"):
+            assert isinstance(entry[f"{side}_structural_id"], str), entry
     layout_ids = [e["layout_id"] for e in correspondence]
     reference_ids = [e["reference_id"] for e in correspondence]
     assert len(set(layout_ids)) == len(layout_ids) == len(correspondence)
@@ -207,7 +221,7 @@ def test_null_id_on_absent_side_and_key_set_unchanged(tmp_path):
     """One-sided findings carry the id keys with ``null`` on the absent
     side (never omitted), and every pre-existing field is byte-unchanged:
     the entry key set stays the documented eleven, and the ``net`` object
-    gains exactly the two id keys around the untouched name strings."""
+    gains exactly the id keys around the untouched name strings."""
     report = run_lvs(
         _request(tmp_path, _HIERARCHICAL_LAYOUT_SPICE, _HIERARCHICAL_REFERENCE_SPICE)
     )
@@ -228,17 +242,28 @@ def test_null_id_on_absent_side_and_key_set_unchanged(tmp_path):
     for mismatch in report["mismatches"]:
         assert set(mismatch) == entry_keys
     for net in _net_entries(report):
-        assert set(net) == {"layout", "layout_id", "reference", "reference_id"}
+        assert set(net) == {
+            "layout",
+            "layout_id",
+            "layout_structural_id",
+            "reference",
+            "reference_id",
+            "reference_structural_id",
+        }
 
     layout_side = next(n for n in _net_entries(report) if n["layout"] == "\\$0")
     assert isinstance(layout_side["layout_id"], int)
     assert layout_side["reference"] is None
     assert layout_side["reference_id"] is None
+    assert layout_side["reference_structural_id"] is None
+    # The layout net of a one-sided finding still names its own terminals.
+    assert isinstance(layout_side["layout_structural_id"], str)
 
     reference_side = next(n for n in _net_entries(report) if n["reference"] is not None)
     assert isinstance(reference_side["reference_id"], int)
     assert reference_side["layout"] is None
     assert reference_side["layout_id"] is None
+    assert reference_side["layout_structural_id"] is None
 
 
 def test_supply_fragmented_names_a_group_so_ids_stay_null():
@@ -265,6 +290,127 @@ def test_supply_fragmented_names_a_group_so_ids_stay_null():
     assert finding["net"] == {
         "layout": "VDD",
         "layout_id": None,
+        "layout_structural_id": None,
         "reference": None,
         "reference_id": None,
+        "reference_structural_id": None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Attachment-list identity on pair-shaped rows (issue #9342)
+# --------------------------------------------------------------------------- #
+
+
+class _NamedOnly:
+    """A stand-in net exposing just ``expanded_name()`` -- the least any
+    logger double in this module's tests implements."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def expanded_name(self) -> str:
+        return self._name
+
+
+def _sibling_netlist() -> tuple[kdb.Netlist, tuple[kdb.Net, ...]]:
+    """``TOP`` holding the #9342 collision: two distinct nets both named
+    ``q|y``, each the drain of its own device, plus the anonymous ``\\$1``
+    gate net both devices share. Returns the netlist and ``(y0, y1, gate)``.
+    """
+    netlist = kdb.Netlist()
+    fet = kdb.DeviceClassMOS4Transistor()
+    fet.name = "FET"
+    netlist.add(fet)
+    circuit = kdb.Circuit()
+    circuit.name = "TOP"
+    netlist.add(circuit)
+    circuit = netlist.circuit_by_name("TOP")
+    y0, y1, gate = (circuit.create_net(name) for name in ("q|y", "q|y", "$1"))
+    for index, drain in enumerate((y0, y1)):
+        device = circuit.create_device(fet)
+        device.name = f"${2 * index + 1}"
+        device.connect_terminal(2, drain)
+        device.connect_terminal(1, gate)
+    return netlist, (y0, y1, gate)
+
+
+def test_same_named_nets_in_one_circuit_get_distinct_structural_ids():
+    """The gap #9342 closes: ``record_circuit_nets`` keys the ordinal ids on
+    ``(side, scope, expanded_name)``, so two nets named ``q|y`` in one
+    circuit collapse onto the first id -- while the attachment-list identity
+    reads each net's own terminals and tells them apart."""
+    netlist, (y0, y1, gate) = _sibling_netlist()
+    registry, counters = new_registry()
+    circuit = netlist.circuit_by_name("TOP")
+    record_circuit_nets(registry, counters, "layout", 1, circuit)
+    collapsed = (
+        lookup(registry, "layout", name_key(1, y0)),
+        lookup(registry, "layout", name_key(1, y1)),
+    )
+    assert collapsed[0] == collapsed[1], "the ordinal id cannot tell them apart"
+
+    rows = [pair(registry, net, None, (name_key(1, net), None)) for net in (y0, y1)]
+    assert [row["layout_structural_id"] for row in rows] == ["$1.d", "$3.d"]
+    assert [row["layout_id"] for row in rows] == list(collapsed)
+    assert all(row["reference_structural_id"] is None for row in rows)
+    gate_row = pair(registry, gate, None, (name_key(1, gate), None))
+    assert gate_row["layout_structural_id"] == "$1.g,$3.g"
+
+
+def test_structural_ids_survive_anonymous_net_renumbering():
+    """``\\$N`` names are KLayout's per-extraction numbering. Renaming one
+    changes nothing about which terminals the net has, so the structural id
+    is the same before and after -- unlike the name-keyed ordinal id, which
+    the registry no longer finds under the new spelling."""
+    netlist, (y0, y1, gate) = _sibling_netlist()
+    registry, counters = new_registry()
+    circuit = netlist.circuit_by_name("TOP")
+    record_circuit_nets(registry, counters, "layout", 1, circuit)
+    before = pair(registry, gate, None, (name_key(1, gate), None))
+
+    gate.name = "$9"
+    after = pair(registry, gate, None, (name_key(1, gate), None))
+
+    assert before["layout_structural_id"] == after["layout_structural_id"]
+    assert after["layout_id"] is None, "the ordinal was keyed on the old name"
+    for net in (y0, y1):
+        net.name = f"OUT{net.expanded_name()}"
+    renamed = [pair(registry, net, None, (None, None)) for net in (y0, y1)]
+    assert [row["layout_structural_id"] for row in renamed] == ["$1.d", "$3.d"]
+
+
+def test_structural_ids_follow_the_nets_own_terminals_in_sorted_order():
+    """One attachment per ``<device>.<terminal>`` pair, terminal names
+    lower-cased and the list sorted -- the same derivation ``klt extract``'s
+    ``nets[].structural_id`` wraps as ``\\$anon<...>`` (#5735)."""
+    netlist, (y0, _, gate) = _sibling_netlist()
+    circuit = netlist.circuit_by_name("TOP")
+    # ``kdb`` hands out a fresh wrapper per enumeration, so the device is
+    # found by name and the nets re-read off it rather than compared with
+    # ``is`` -- the same reason the extract rename pass keys its targets on
+    # the wrappers of its own single walk (``extract_net_renames``).
+    (device,) = [d for d in circuit.each_device() if d.name == "$1"]
+    y0, gate = device.net_for_terminal("D"), device.net_for_terminal("G")
+    device.connect_terminal(0, y0)  # the same net on S and D of one device
+    device.connect_terminal(3, gate)  # and the gate net gains a bulk terminal
+    row = pair(None, y0, gate, (None, None))
+    assert row["layout_structural_id"] == "$1.d,$1.s"
+    assert row["reference_structural_id"] == "$1.b,$1.g,$3.g"
+
+
+def test_structural_ids_are_null_without_a_net_a_terminal_or_an_each_terminal():
+    """Null, never omitted, on the sides that have nothing to derive from:
+    a missing net, a net with no device terminal, and a stand-in object."""
+    netlist, _ = _sibling_netlist()
+    floating = netlist.circuit_by_name("TOP").create_net("FLOATING")
+    assert pair(None, None, floating, (None, None)) == {
+        "layout": None,
+        "layout_id": None,
+        "layout_structural_id": None,
+        "reference": "FLOATING",
+        "reference_id": None,
+        "reference_structural_id": None,
+    }
+    row = pair(None, _NamedOnly("\\$0"), None, (None, None))
+    assert row["layout_structural_id"] is None

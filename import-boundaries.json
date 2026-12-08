@@ -410,7 +410,8 @@
         "klayout_tools.extract_rerun_replay",
         "klayout_tools.spice_safe_names",
         "klayout_tools.cli._extract_request",
-        "klayout_tools.extract_net_renames"
+        "klayout_tools.extract_net_renames",
+        "klayout_tools.extract_dotted_rename_warnings"
       ]
     },
     "formal": {
@@ -1337,6 +1338,7 @@
         "klayout_tools.sim_deck_expand",
         "klayout_tools.sim_decks",
         "klayout_tools.sim_decks_attach",
+        "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_pool",
         "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",

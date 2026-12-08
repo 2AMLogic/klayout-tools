@@ -164,22 +164,28 @@
     {
       "layout": "VIN",
       "layout_id": 0,
+      "layout_structural_id": "A.d,A.g,B.g",
       "reference": "VIN",
       "reference_id": 0,
+      "reference_structural_id": "1.d,1.g,2.g",
       "pin": true
     },
     {
       "layout": "VOUT",
       "layout_id": 1,
+      "layout_structural_id": "B.d",
       "reference": "VOUT",
       "reference_id": 1,
+      "reference_structural_id": "2.d",
       "pin": true
     },
     {
       "layout": "VSS",
       "layout_id": 2,
+      "layout_structural_id": "A.b,A.s,B.b,B.s",
       "reference": "VSS",
       "reference_id": 2,
+      "reference_structural_id": "1.b,1.s,2.b,2.s",
       "pin": true
     }
   ]

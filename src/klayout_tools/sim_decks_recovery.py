@@ -29,7 +29,10 @@ valid record stays on the ``batch_job_timeout`` fallback exactly as before,
 independently of the others.
 
 Imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports this module
-lazily, inside the functions that use it.
+lazily, inside the functions that use it, and :mod:`sim_decks_collect` -- whose
+:func:`~klayout_tools.sim_decks_collect.recover_failed` is the caller, and
+grades the result under the client's PDK policy like any collected report --
+at load time.
 """
 
 from __future__ import annotations
@@ -180,21 +183,3 @@ def recovered_report(
         ],
     }
     return report
-
-
-def carry_unit_recovery(
-    reports: list[dict[str, Any]], shards: list[dict[str, Any]]
-) -> bool:
-    """For a merged split report, whose ``environment.remote`` is rebuilt from
-    the shard summaries: attach each shard's ``unit_recovery`` record to its
-    summary, and return whether any shard's job failed. Before recovery a
-    failed shard always showed on its own units; a shard whose job was killed
-    after every one of its decks verified does not, and the merged ``status``
-    must still say ``error`` for it."""
-    for report, shard in zip(reports, shards, strict=True):
-        recovery = ((report.get("environment") or {}).get("remote") or {}).get(
-            UNIT_RECOVERY_KEY
-        )
-        if recovery:
-            shard[UNIT_RECOVERY_KEY] = recovery
-    return any(shard["state"] == "failed" for shard in shards)

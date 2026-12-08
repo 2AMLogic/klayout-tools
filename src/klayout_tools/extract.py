@@ -278,6 +278,7 @@ from .extract_device_corrections import (
 from .extract_device_corrections import (
     resistor_r_ohm_for_geometry as resistor_r_ohm_for_geometry,
 )
+from .extract_dotted_rename_warnings import _dotted_rename_warnings
 from .extract_flavour import (
     _extract_flavour_devices,
     _flavour_mos_regions,
@@ -303,7 +304,6 @@ from .extract_mom_crosscheck import (
 from .extract_mos_capacitor import _resolve_mos_capacitors
 from .extract_net_renames import (
     LvsNetNames,
-    _dotted_rename_warnings,
     apply_lvs_net_names,
     load_lvs_net_names,
     lvs_net_names_warnings,

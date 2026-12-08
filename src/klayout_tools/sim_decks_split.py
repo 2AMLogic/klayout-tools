@@ -11,8 +11,11 @@ recorded in the corner path's shard map (``batch-shards.json``, one
 single deck-report shape in request order, and
 ``--attach <shard map> [--collect-partial]`` collects them later.
 
-Imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports this module
-lazily, inside the functions that use it.
+Imports :mod:`sim_decks` and :mod:`sim_decks_collect` at load time;
+:mod:`sim_decks` imports this module lazily, inside the functions that use
+it. Each slice is collected by :func:`sim_decks_collect.collect` under the
+submitter's PDK policy, so every shard is graded against its own worker and
+the merged report keeps each shard's stamp (issue #9399).
 """
 
 from __future__ import annotations
@@ -33,8 +36,8 @@ from . import (
     sim_batch_shards,
     sim_decks,
     sim_decks_attach,
+    sim_decks_collect,
     sim_decks_pool,
-    sim_decks_recovery,
     sim_remote,
 )
 from .sim_decks_split_failure import (
@@ -111,14 +114,18 @@ def merge_reports(
 ) -> dict[str, Any]:
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
-    shards and keeping the first slice's pool diagnostic and report-level
+    shards -- each keeping its own worker's PDK stamp and comparison (issue
+    #9399) -- and keeping the first slice's pool diagnostic and report-level
     ``diagnostics[]``, when any slice reported one."""
+    sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
     base = reports[0]
-    failed_job = sim_decks_recovery.carry_unit_recovery(reports, shards)
+    # A shard's job failure is the run's even when no unit of it shows: one
+    # killed after all of its decks verified (issue #9412).
+    failed_job = any(shard["state"] == "failed" for shard in shards)
     diagnostics: list[dict[str, Any]] = next(
         (r["diagnostics"] for r in reports if r.get("diagnostics")), []
     )
@@ -229,12 +236,13 @@ def run_split(
             manifest.mark(index, "submitted")
             sim_batch.launch_job(config, job_id, on_phase=partial(manifest.mark, index))
             manifest.mark(index, "launched")
-            report = sim_decks._collect_decks_batch(
+            report = sim_decks_collect.collect(
                 config,
                 job_id,
                 worker,
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
+                policy=request,
             )
             refusal.observe(index, report)
             manifest.mark(index, "collected")
@@ -332,7 +340,7 @@ def attach_split(
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
             report, state = _attach_shard(
-                config, job_id, entry, worker, outdir, collect_partial
+                config, job_id, entry, worker, outdir, collect_partial, request
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -361,9 +369,12 @@ def _attach_shard(
     worker: dict[str, Any],
     outdir: str,
     collect_partial: bool,
+    policy: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
-    (``collected`` / ``failed`` / the non-terminal state that was found)."""
+    (``collected`` / ``failed`` / the non-terminal state that was found).
+    ``policy`` is the submitter's request, whose PDK policy grades a
+    collected shard (issue #9399)."""
     if entry.get("state") == "failed" and (
         message := entry.get("runner_version_refusal")
     ):
@@ -400,7 +411,9 @@ def _attach_shard(
             "failed",
         )
     submitted = sim_batch._submitted_job_config(config, job_id)
-    report = sim_decks._collect_decks_batch(submitted, job_id, worker, outdir=outdir)
+    report = sim_decks_collect.collect(
+        submitted, job_id, worker, outdir=outdir, policy=policy
+    )
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
@@ -454,46 +467,6 @@ def attach(
             outdir=outdir,
             collect_partial=collect_partial,
         )
-    return _attach_single_job(request, worker_request, attach_job_id, outdir=outdir)
-
-
-def _attach_single_job(
-    request: dict[str, Any],
-    worker_request: dict[str, Any],
-    job_id: str,
-    *,
-    outdir: str,
-) -> dict[str, Any]:
-    """``--attach <job_id>`` for a deck list (issue #3958): stage, upload and
-    launch nothing; confirm the job exists and was submitted from this
-    request, then poll and collect it exactly as a blocking run would. The
-    request names the unit directories installed under ``outdir``, so a job
-    submitted from another deck list is refused before it is polled
-    (issue #9140), and its collected report is checked again."""
-    units = worker_request[sim_decks.DECKS_FIELD]
-    expected = [unit["id"] for unit in units]
-    serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
-    try:
-        config = sim_batch.resolve_batch_config(
-            request, corner_count=1, timeout_s=serial_worst_s
-        )
-        if not sim_batch.job_exists(config, job_id):
-            raise sim_batch.BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
-            )
-        submitted = sim_batch._submitted_job_config(config, job_id)
-        sim_decks_attach.refuse_mismatched_job(submitted, job_id, expected)
-        return sim_decks._collect_decks_batch(
-            submitted,
-            job_id,
-            worker_request,
-            outdir=outdir,
-            read_report=partial(
-                sim_decks_attach.read_attached_report, job_id, expected
-            ),
-        )
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    return sim_decks_attach.attach_single_job(
+        request, worker_request, attach_job_id, outdir=outdir
+    )
