@@ -245,6 +245,7 @@ from .sim_batch_contract import (  # noqa: F401
     REGION_ENV,
     REQUEST_FEATURE_MIN_RUNNER_VERSION,
     RUNNER_VERSION_CHECK_MODES,
+    SIM_IMAGE_PROFILES,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
@@ -656,7 +657,7 @@ def resolve_batch_config(
     corner_count: int,
     timeout_s: float,
     check_runner: bool = True,
-    sim_image_profiles: bool = True,
+    image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
@@ -682,10 +683,10 @@ def resolve_batch_config(
     _validate_batch_models_lib(request)
     _validate_batch_pdk_root(request)
     batch_spec = request.get("batch") or {}
-    # Non-sim batch verbs also use this config resolver.
-    max_launch_attempts = (
-        _resolve_max_launch_attempts(batch_spec) if sim_image_profiles else None
-    )
+    # `image_profiles` is the verb's fleet-profile vocabulary, first entry its
+    # default (issue #9421); only `klt sim`'s honors `max_launch_attempts` (#7950).
+    sim_set = image_profiles == SIM_IMAGE_PROFILES
+    max_launch_attempts = _resolve_max_launch_attempts(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
     fleet = _read_fleet_config(provision_script)
 
@@ -702,7 +703,7 @@ def resolve_batch_config(
         )
     capacity_wait_s = resolve_capacity_wait_s(batch_spec)
     runner_version_check = _resolve_runner_version_check(batch_spec)
-    image_profile = _resolve_image_profile(batch_spec) if sim_image_profiles else None
+    image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
         batch_spec, fleet, image_profile
     )
@@ -1204,8 +1205,7 @@ def submit_job(
             )
         job_json_path = os.path.join(staging, "job.json")
         with open(job_json_path, "w", encoding="utf-8") as handle:
-            # Every sim mode and shard publishes its profile through this write.
-            if config.image_profile == "simlong":
+            if config.image_profile not in (None, "sim"):
                 spec = replace(spec, image_profile=config.image_profile)
             json.dump(spec.to_job_json(), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")

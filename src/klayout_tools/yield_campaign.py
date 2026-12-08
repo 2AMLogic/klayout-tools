@@ -88,24 +88,24 @@ _REQUIRED_SPEC_FIELDS = ("netlist", "analysis")
 _YIELD_ONLY_FIELDS = ("confidence", "target_ci_halfwidth", "min_samples")
 
 #: Per-measurement ``limits`` keys that are `klt yield`'s own bound, never a
-#: bound `klt sim` was ever meant to apply (issue #2517). `klt sim`'s
-#: ``_RECOGNISED_LIMIT_KEYS`` is ``("min", "max")``, and since issue #2109's
-#: common rollup rule a limit key it does not recognise lands in the
+#: bound `klt sim` was ever meant to apply (issues #2517, #2873, #9408). `klt
+#: sim`'s ``_RECOGNISED_LIMIT_KEYS`` is ``("min", "max")``, and since issue
+#: #2109's common rollup rule a limit key it does not recognise lands in the
 #: measurement-coverage *skip* list (reason ``unrecognized_limit_key``),
 #: which downgrades an otherwise-clean check to ``"pass_partial"``. A
 #: campaign spec declares its limits exactly once, in the shape *both* verbs
-#: read (``{"min": ..., "max": ..., "target_yield": ...}``), so these keys
-#: are stripped from the dispatched `klt sim` request
+#: read, so these keys are stripped from the dispatched `klt sim` request
 #: (:func:`_strip_yield_only_limits`) and put back on the report handed to
-#: `klt yield` (:func:`_restore_yield_only_limits`) -- the campaign path's
-#: own concern, leaving `klt sim`'s coverage contract untouched for every
-#: other caller.
-#:
-#: Deliberately a *closed* list of known yield-only keys rather than
-#: "anything besides ``min``/``max``": a genuinely unrecognised key in a
-#: campaign spec's limits is a real spec bug, and `klt sim`'s coverage skip
-#: is exactly the report that should surface it.
-_YIELD_ONLY_LIMIT_KEYS = ("target_yield", "target_sigma", "min_converged_samples")
+#: `klt yield` (:func:`_restore_yield_only_limits`). Deliberately a *closed*
+#: list of known yield-only keys: a genuinely unrecognised key in a campaign
+#: spec's limits is a real spec bug, and `klt sim`'s coverage skip is exactly
+#: the report that should surface it.
+_YIELD_ONLY_LIMIT_KEYS = (
+    "target_yield",
+    "target_sigma",
+    "target_sigma_scope",
+    "min_converged_samples",
+)
 
 #: Keys a campaign spec's optional ``negative_control`` object may carry
 #: (issue #4047). Closed so a typo is a spec error, not a silently ignored

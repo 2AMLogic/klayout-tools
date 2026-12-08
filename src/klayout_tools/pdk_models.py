@@ -1000,7 +1000,7 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "res_xhigh_po": "sky130_fd_pr__res_xhigh_po",
     },
     ("gf180mcu", "gf180mcu"): {
-        "ppolyf_u": "ppolyf_u",
+        **{n: n for n in ("ppolyf_u", "npolyf_u", "nplus_u", "pplus_u")},  # 3-pin #9403
         # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
         # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
         **{
@@ -1323,11 +1323,11 @@ def resolve_device_bindings(
         subckt = res_table.get(resistor.name)
         if subckt is None:
             continue
-        terminals = ("A", "B", "W") if resistor.bulk_to_substrate else ("A", "B")
+        has_w = resistor.bulk_to_substrate or getattr(resistor.well, "inside", False)
         bindings[resistor.name] = DeviceBinding(
             "resistor",
             subckt,
-            terminals,
+            ("A", "B", "W") if has_w else ("A", "B"),
             res_len,
             res_wid,
             geometry_style=geometry_style,
