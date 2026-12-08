@@ -1,4 +1,4 @@
-"""The run's output directory from creation until the first stage writes.
+"""The run's output directory from creation until the pre-flights complete.
 
 Split out of ``place_and_route.py`` (issue #9424) as a self-contained leaf.
 :func:`klayout_tools.macro_lef_binding.bind_macro_lefs` materializes a
@@ -27,9 +27,10 @@ from .place_and_route_base import PlaceAndRouteError
 def preflight_output_dir(output_dir: str) -> Iterator[None]:
     """Create ``output_dir`` and, should the body raise, restore its listing.
 
-    The body is everything between the directory's creation and the first
-    stage write (macro-LEF binding and the pre-flights). Once a stage has
-    written, a failed run keeps its artifacts as it always has.
+    The body is everything between the directory's creation and the end of
+    the pre-flights (macro-LEF binding and the pre-flight checks); assembling
+    the first stage's script runs after it, outside the window. Once a stage
+    has written, a failed run keeps its artifacts as it always has.
     """
     try:
         os.makedirs(output_dir, exist_ok=True)
