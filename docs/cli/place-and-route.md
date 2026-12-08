@@ -1250,7 +1250,7 @@ error otherwise.
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
 | `cell` | string \| omitted | Additive field (issue #2635), shared with `klt synthesize`/`klt sta`'s own `macros[].cell`. The macro's master name — derived from the LEF's own `MACRO` name when omitted; when given, must match it exactly. |
-| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation for `pdk.corner`, and before the sweep launches for every other corner it sweeps. Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
+| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
 
@@ -1622,9 +1622,12 @@ is timed in every swept corner — in the combined session and in each
 corner's own single-corner session — instead of staying an untimed black box
 in that corner's slack, TNS and library-limit verdicts. A macro `lib` with
 no entry for a swept corner (and no `"default"`) is a `PlaceAndRouteError`
-raised before the sweep launches, naming the macro and the corner: add
-that corner's macro liberty, key one entry `"default"`, or scope
-`pdk.sweep_corners` to the corners the macro is keyed for. A request with
+raised at request validation, before any stage runs, naming the macro and
+the corner (issue #9346 — it used to surface only after `route`, so the
+minutes the stages had already run were spent on a request whose fix would
+invalidate every `--resume` commit; whatever `target_stage` is, nothing is
+run first): add that corner's macro liberty, key one entry `"default"`, or
+scope `pdk.sweep_corners` to the corners the macro is keyed for. A request with
 no `macros`, or none declaring a `lib`, gets the sweep script it got
 before #9340, byte for byte. OpenSTA reports the worst value
 across every **loaded** corner — confirmed live (against a real
@@ -1746,9 +1749,9 @@ never operates at. Issue #1092 closes both gaps additively:
   per-corner breakdown to a caller-named subset of the shipped corners
   (see the request field table). For a library mapped by the PDK descriptor,
   use the descriptor's corner keys. For an unmapped library, use the unfiltered
-  `list_lib_corners` enumeration. After routing, the tool validates the names
-  before starting the timing sweep. An unknown name raises `PlaceAndRouteError`
-  listing the unknown names and all available corners.
+  `list_lib_corners` enumeration. The tool validates the names at request
+  validation, before any stage runs (issue #9346). An unknown name raises
+  `PlaceAndRouteError` listing the unknown names and all available corners.
 
 **Wall-clock cost, updated.** A `sweep_corners`-scoped or naturally
 single-corner run pays exactly the original #949 cost above (one combined
