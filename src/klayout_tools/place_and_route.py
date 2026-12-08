@@ -38,7 +38,6 @@ import os
 import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
-from . import macros as macro_spec
 from . import output_lock
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
@@ -296,6 +295,7 @@ from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
 from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_lines
+from .place_and_route_sta import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_sta import def_pin_names as def_pin_names
 
 # The OpenROAD stage-output subsystem (issue #8224 split) lives in
@@ -991,18 +991,12 @@ def _run_single_corner(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
     # Select hard-macro Liberties for the resolved corner.
-    macro_liberty_paths = [
-        path
-        for path in (
-            macro_spec.macro_lib_for_corner(
-                {**macro, "cell": macro["cell_name"]},
-                corner,
-                error_cls=PlaceAndRouteError,
-            )
-            for macro in macros
-        )
-        if path is not None
-    ]
+    macro_liberty_paths = _sweep_macro_libs(macros, corner)
+    corners = list_sweep_corners(
+        cell_library, pdk_info, PlaceAndRouteError, sweep_corners
+    )
+    for swept in corners:
+        _sweep_macro_libs(macros, swept["name"])
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
@@ -1232,9 +1226,6 @@ def _run_single_corner(
             # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
             # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
-            corners = list_sweep_corners(
-                cell_library, pdk_info, PlaceAndRouteError, sweep_corners
-            )
             (
                 worst_setup_slack_ns,
                 worst_hold_slack_ns,

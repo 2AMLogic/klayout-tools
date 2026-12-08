@@ -151,6 +151,30 @@ def subtract_dummy(
     return (body - dead) - dummy, (scope - dead, anode - dead, cathode - dead)
 
 
+def register_resistor(
+    l2n: kdb.LayoutToNetlist,
+    index: int,
+    spec: ResistorDevice,
+    body: kdb.Region,
+    terminal: kdb.Region,
+    active: tuple[int, int],
+) -> None:
+    """Register a resistor's ``R`` region and, for a plain diffusion resistor,
+    its ``C`` region too (issue #9403).
+
+    ``LayoutToNetlist.extract_devices`` takes only regions the netlist owns:
+    external regions registered with it, and regions derived from those. A
+    poly or metal resistor's terminal *is* the conductor object the caller
+    registered under its own name, but a diffusion resistor's heads are an
+    intermediate object nothing else registers (the MOS split consumes later
+    derivatives of the deck's ``active`` conductor), so that one is
+    registered here. A split terminal registers its own in :func:`extract_device`.
+    """
+    l2n.register(body, f"res{index}_body")
+    if spec.anode_marker is None and spec.body == active:
+        l2n.register(terminal, f"res{index}_terminals")
+
+
 def extract_device(
     l2n: kdb.LayoutToNetlist,
     index: int,
@@ -276,6 +300,13 @@ def orient_terminals(
             device.connect_terminal(other, target_net)
 
 
+#: Registered layer names a diffusion resistor's own terminal layer joins. The
+#: deck's ``active`` conductor reaches the connectivity graph only as these MOS
+#: source/drain layers (default, per-flavour and per-isolation split, hence the
+#: prefix), so a head butting a source/drain shares its net through them.
+_DIFFUSION_LAYERS = ("nfet_sd", "pfet_sd")
+
+
 def connect_terminals(
     l2n: kdb.LayoutToNetlist,
     resistors: Iterable[
@@ -288,12 +319,24 @@ def connect_terminals(
     ],
     contact: kdb.Region,
 ) -> None:
-    """Connect each split-terminal resistor's anode and cathode to ``contact``."""
-    for _spec, _body, _terminal, split in resistors:
+    """Connect each split-terminal resistor's anode and cathode to ``contact``,
+    and a diffusion resistor's registered terminal layer (issue #9403) to
+    ``contact`` and every source/drain layer. A poly or metal resistor's
+    terminal is its registered conductor and needs nothing here."""
+    for index, (_spec, _body, _terminal, split) in enumerate(resistors):
         if split is not None:
             anode, cathode = split
             l2n.connect(anode, contact)
             l2n.connect(cathode, contact)
+            continue
+        heads = l2n.layer_by_name(f"res{index}_terminals")
+        if heads is None:
+            continue
+        l2n.connect(heads)
+        l2n.connect(heads, contact)
+        for name in l2n.layer_names():
+            if name and name.startswith(_DIFFUSION_LAYERS):
+                l2n.connect(heads, l2n.layer_by_name(name))
 
 
 def bodies_with_two_heads(body: kdb.Region, heads: kdb.Region) -> kdb.Region:
