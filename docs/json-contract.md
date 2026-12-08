@@ -3686,7 +3686,10 @@ shape, but with the flag on, the *values* of every field that spells a net
 name follow the rename: `nets[].name`, `devices[].nets`, the `parasitics`
 block and the written netlist all carry the reference name, so
 `netlist_sha256` and `netlist_normalized_sha256` differ from an unflagged
-run of the same layout. The flag's refusals are the five `lvs_report_*`
+run of the same layout. A `renamed_count` of `0` is still a successful run
+(exit `0`, names unchanged) and adds exactly one `warnings[]` entry naming
+the three `unapplied` counts (issue #9371); a positive count adds none. The
+flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
 
