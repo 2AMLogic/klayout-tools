@@ -22,6 +22,7 @@ to exactly the parameters it lists.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from .extract_resistor_bends import (
@@ -37,7 +38,7 @@ _BEND_PARAMS = frozenset({BENDS_PARAM, BEND_SPACE_PARAM, RUN_LENGTH_PARAM})
 _REFERENCE_BEND_PARAMS = {"B": BENDS_PARAM, "PS": BEND_SPACE_PARAM}
 
 
-def _stated_bend_values(params: dict[str, Any]) -> dict[str, float]:
+def _stated_bend_values(params: Mapping[str, Any]) -> dict[str, float]:
     """``{device parameter: value}`` for the bend parameters a card states.
 
     A value the card does not state as a number is ignored exactly as the
@@ -50,7 +51,7 @@ def _stated_bend_values(params: dict[str, Any]) -> dict[str, float]:
         if card_name not in params:
             continue
         try:
-            value = float(params[card_name])  # type: ignore[arg-type]
+            value = float(params[card_name])
         except (TypeError, ValueError):
             continue
         values[parameter] = value * 1e6 if parameter == BEND_SPACE_PARAM else value
@@ -58,7 +59,7 @@ def _stated_bend_values(params: dict[str, Any]) -> dict[str, float]:
 
 
 def attach_reference_bend_parameters(
-    netlist: Any, device: Any, params: dict[str, Any]
+    netlist: Any, device: Any, params: Mapping[str, Any]
 ) -> bool:
     """Carry a reference resistor card's ``b=``/``ps=`` onto ``device``.
 

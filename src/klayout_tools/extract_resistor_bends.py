@@ -112,8 +112,12 @@ def _measure_folded_body(
     bends = region.corners().not_interacting(contacts).count() // 4
     space_um = 0.0
     if bends > 0:
+        # ``metrics`` is not the second positional parameter of
+        # ``Region#notch_check`` (that is ``whole_edges``), so it is passed by
+        # keyword: positionally, ``kdb.Metrics.Projection`` would bind
+        # ``whole_edges=True`` and leave the metric at its Euclidian default.
         notches = region.notch_check(
-            _NOTCH_SEARCH_RUNS * min(run_lengths), kdb.Metrics.Projection
+            _NOTCH_SEARCH_RUNS * min(run_lengths), metrics=kdb.Metrics.Projection
         )
         distances = [pair.distance() for pair in notches.each()]
         if distances:
