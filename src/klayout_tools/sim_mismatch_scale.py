@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import sim_mismatch_gate
-from ._jsonnum import is_finite_number
+from ._jsonnum import is_finite_number, is_int
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
 from .sim_mismatch_scan import SIGMA_SUFFIX, _section_sigma_params
@@ -356,7 +356,7 @@ def _population_spread(block: Any) -> bool | None:
     if not isinstance(block, dict):
         return None
     n = block.get("n")
-    if not isinstance(n, int) or isinstance(n, bool) or n < NO_SPREAD_MIN_SAMPLES:
+    if not is_int(n) or n < NO_SPREAD_MIN_SAMPLES:
         return None
     stddev = block.get("stddev")
     if not is_finite_number(stddev):
