@@ -6683,8 +6683,12 @@ parallel-plate capacitor between the two nets. `--parasitics` models it:
   its own li1 routed under its own met1 strap) is overlap between one net and
   itself; coupling is only ever computed between two *distinct* nets, so that
   area stays on the ground term. On the `gcd` corpus block this is the
-  majority of all crossover area — 77.6 fF-equivalent of 146.3 fF-equivalent
-  total, with 68.4 fF-equivalent genuinely inter-net.
+  majority of all crossover area — 79.2 fF-equivalent of 146.3 fF-equivalent
+  total, with 67.1 fF-equivalent inter-net (66.729 fF-equivalent between
+  distinctly named nets plus 0.376 fF-equivalent between distinct nets that
+  share a label, per issue #9516). These figures are the decomposition
+  measured by `tests/test_extract.py::test_gcd_parasitics_coupling_magnitude`,
+  which is their source — re-measure there before changing them here.
 - **Coupling is per net *object*, keyed by `net_id` (issue #9516).** Where a
   layout gives several genuinely distinct nets the same label (`gcd` has 105
   separate, un-strapped `VGND` rail islands), each pair is keyed by its two
