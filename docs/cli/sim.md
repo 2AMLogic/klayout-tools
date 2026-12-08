@@ -10523,6 +10523,25 @@ a corner grid. A stock ngspice without the module still produces the
     terms are `gauss()` draws gated on `mm_ok`, while the plain `res_<corner>`
     and `res_typ_stat` sections include `resistors_mod.lib`, which pins them
     to the constant `1` (IHP-Open-PDK v0.3.0, 2026-12-08, #9479).
+    `cornerCAP.lib` and `cornerHBT.lib` follow the same two-section pattern
+    for two more families (#9494). `cap_typ_mismatch`, `cap_bcs_mismatch` and
+    `cap_wcs_mismatch` include `capacitors_mod_mismatch.lib`, whose
+    `cap_cmim`/`cap_rfcmim` subcircuits scale the MIM core by
+    `(1 + (cap_carea_mm - 1) / sqrt(l*w*1e12))` with
+    `cap_carea_mm = agauss(1, 0.01, (mm_ok != 1 ? 0 : 1))` — a per-instance
+    area term gated on `mm_ok` — while the plain `cap_<corner>` and
+    `cap_typ_stat` sections include `capacitors_mod.lib`, whose subcircuits
+    set `mm_ok=0` and a constant `scale` (`cap_typ_stat` then adds
+    `capacitors_stat.lib`'s one-draw-per-run `gauss()` process parameters
+    `mc_cap_carea`/`mc_cap_cpara`). Likewise `hbt_typ_mismatch`,
+    `hbt_bcs_mismatch` and `hbt_wcs_mismatch` include
+    `sg13g2_hbt_mod_mismatch.lib`, whose `npn13G2*` subcircuits draw
+    `qarea = agauss(1, 0.1, (mm_ok != 1 ? 0 : 1))` and apply it as the
+    BJT's `area`, while the plain `hbt_<corner>` and `hbt_typ_stat` sections
+    include `sg13g2_hbt_mod.lib`, whose subcircuits carry no `qarea` at all
+    (`hbt_typ_stat` adds `sg13g2_hbt_stat.lib`'s `mc_vbic_*` process
+    statistics instead). The `pnpMPA` subcircuit carries no such term in
+    either deck (IHP-Open-PDK v0.3.0, 2026-12-08, #9494).
     **Diodes have no mismatch section at all**: `cornerDIO.lib` offers only
     `dio_tt`/`dio_ss`/`dio_ff` and `dio_tt_stat` (global process statistics
     for the Schottky device, not per-instance mismatch), `sg13g2_esd.lib`
@@ -10533,17 +10552,20 @@ a corner grid. A stock ngspice without the module still produces the
     `family_mismatch` judges each family from **its own** sections only, so a
     request that names sections of several families — in the explicit
     `corners.process[].sections[]` `{lib, section}` shape or not — gets one
-    answer per family: `mosfet` from the `mos_*` sections and `resistor` from
-    the `res_*` sections, each `active: true` when every one of them ends in
-    `_mismatch`, `false` when none does, and `null` when the family has no
-    selected section or they are mixed. For a mix — e.g. one corner on
+    answer per family: `mosfet` from the `mos_*` sections, `resistor` from
+    the `res_*` sections, `capacitor` from the `cap_*` sections and `bipolar`
+    from the `hbt_*` sections, each `active: true` when every one of them
+    ends in `_mismatch`, `false` when none does, and `null` when the family
+    has no selected section or they are mixed. For a mix — e.g. one corner on
     `mos_tt_mismatch` and another on plain `mos_ss` — the note names the
     sections on each side and says mismatch is active at some selected
     corners and not others; only the no-selected-section case gets the static
     "could not be determined (set corners.process)" note (#9495). `diode` is
     `active: false` whatever is selected, with a note naming the files above.
     A request selecting `mos_tt_mismatch`, `res_typ_mismatch` and `dio_tt`
-    therefore reports `mosfet` and `resistor` `true` and `diode` `false`.
+    therefore reports `mosfet` and `resistor` `true` and `diode` `false`;
+    adding `cap_typ_mismatch` and `hbt_typ` to it also reports `capacitor`
+    `true` and `bipolar` `false`.
     Within a selected `_mismatch` section, each device subcircuit gates its own
     draws on an instance parameter, `mm_ok` (`agauss(nom, sigma, (mm_ok != 1 ?
     0 : 1))`, defaulted to `1` inside the subcircuit), so a *single* instance's
@@ -11308,8 +11330,9 @@ call whose body is in an unscanned file are not expanded.
   the selected deck regardless of the global switch (e.g. gf180mcu's poly
   resistor), or the PDK ships no mismatch model for it at all (ihp-sg13g2's
   diodes) — a hard-zero-mismatch family is **never** reported as sampled.
-  For ihp-sg13g2's section-selected families (MOS, resistor) `false` also
-  means "the selected sections are all plain": the note says which.
+  For ihp-sg13g2's section-selected families (MOS, resistor, capacitor, HBT)
+  `false` also means "the selected sections are all plain": the note says
+  which.
 - **`active: null`** — not independently verified: either the family has no
   curated entry for the resolved PDK, or `models.pdk` was omitted so the PDK
   itself could not be determined. Treat any spread for a `null` family as
@@ -11319,9 +11342,10 @@ The PDK is resolved from `models.pdk` (e.g. `"gf180mcuC"` → PDK family
 `"gf180mcu"`, mirroring the family-prefix resolution `klt extract`'s
 device-model binding already uses); the curated table currently covers
 gf180mcu (MOS/BJT active, resistor structurally disabled — see above),
-sky130 (MOS/BJT active under an `_mm`-suffixed section) and ihp-sg13g2 (MOS
-and resistor active under their own `*_mismatch` sections, diode structurally
-absent — see "Known-good mismatch mechanisms"). Every other family
+sky130 (MOS/BJT active under an `_mm`-suffixed section) and ihp-sg13g2 (MOS,
+resistor, capacitor and HBT active under their own `*_mismatch` sections,
+diode structurally absent — see "Known-good mismatch mechanisms"). Every
+other family
 and every unrecognised/omitted PDK reports `active: null`. This report is
 informational only — `klt sim` does not gate `status` on it, and it is
 independent of the per-measurement statistics rollup described in "Monte
