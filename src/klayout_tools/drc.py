@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
@@ -2101,7 +2101,7 @@ def _assemble_report(
         # Issue #2659: the committable `{path, scope}` shape, never the
         # producing host's absolute path -- see `env_provenance.repo_relative_path`.
         "file": env_provenance.repo_relative_path(
-            path, repo_root=env_provenance.repo_root_for(path)
+            path, repo_root=env_provenance_repo.checkout_root_for(path)
         ),
         "deck": setup.deck_name,
         "dbu_um": setup.layout.dbu,

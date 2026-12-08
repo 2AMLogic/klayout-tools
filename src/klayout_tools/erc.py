@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import _warn, env_provenance
+from . import _warn, env_provenance, env_provenance_repo
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
@@ -2721,7 +2721,7 @@ def run_erc(
         # Normalised to `{path, scope}` (issue #2703) -- the layout
         # `provenance.input.content_hash` above actually hashes.
         "file": env_provenance.repo_relative_path(
-            file, repo_root=env_provenance.repo_root_for(file)
+            file, repo_root=env_provenance_repo.checkout_root_for(file)
         ),
         "top": top_cell.name,
         "spec": spec_path,

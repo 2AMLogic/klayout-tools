@@ -23,6 +23,7 @@ from typing import Any
 
 from . import (
     env_provenance,
+    env_provenance_repo,
     output_lock,
     pex_async,
     pex_binding,
@@ -2012,14 +2013,13 @@ def run_pex(
     )
 
     # Issue #1261: every input-path field this run's own JSON response
-    # echoes (`layout`/`netlist`/`reference_netlist`, each `testbenches[]`
-    # entry's `request`/`schematic_netlist`) is normalised against this one
-    # repo root, resolved once from `layout_path`'s own location -- the same
-    # "walk up from the input" default `env_provenance.find_repo_root` uses
-    # for its own caller.
-    repo_root = env_provenance.find_repo_root(
-        os.path.dirname(os.path.abspath(layout_path))
-    )
+    # echoes (`layout`/`reference_netlist`, each `testbenches[]` entry's
+    # `request`/`netlist`/`schematic_netlist`) is normalised against this one
+    # repo root, resolved once from `layout_path`'s own location -- with
+    # git's per-path verdict (#9457). The netlists this run writes (and the
+    # measurement legs that ran them) follow the layout's directory instead.
+    repo_root = env_provenance_repo.checkout_root_for(layout_path)
+    outputs_root = env_provenance_repo.output_root(repo_root)
 
     # Validate side selectors on every testbench before running extraction.
     requests, probe_names = _load_testbench_requests(testbench_paths, timeout_s)
@@ -2177,7 +2177,7 @@ def run_pex(
             reference_netlist_path,
             work_dir=work_dir,
             top=schematic_top or extract_report["top"],
-            repo_root=repo_root,
+            repo_root=outputs_root,
             wrap_pins=(
                 _subckt_interfaces(_read_text(extracted_netlist_path) or "").get(
                     extract_report["top"].lower(), (None, None)
@@ -2302,7 +2302,7 @@ def run_pex(
             extracted_netlist=extracted_netlist_path,
             work_dir=work_dir,
             timeout_s=_measure_timeout(measure_timeout_s),
-            repo_root=repo_root,
+            repo_root=outputs_root,
             backend=backend,
             device_only_netlist=device_only_netlist_path,
         )
@@ -2548,7 +2548,7 @@ def run_pex(
             layout_path or None, repo_root=repo_root
         ),
         "netlist": env_provenance.repo_relative_path(
-            extracted_netlist_path or None, repo_root=repo_root
+            extracted_netlist_path or None, repo_root=outputs_root
         ),
         "reference_netlist": env_provenance.repo_relative_path(
             reference_netlist_path or None, repo_root=repo_root
@@ -2675,6 +2675,6 @@ def run_pex(
         "provenance": extract_report["provenance"],
     }
     result |= _device_only_result_fields(
-        device_only_netlist_path, device_only_parity, repo_root=repo_root
+        device_only_netlist_path, device_only_parity, repo_root=outputs_root
     )
     return with_fidelity_warnings(result, deck_name)
