@@ -133,11 +133,14 @@ def _renew_conflicting_device_classes(netlist: kdb.Netlist) -> int:
 
     A class without devices is left alone -- its pass is switched off by
     :func:`_disable_combination_on_deviceless_classes` instead, which needs no
-    rebuild. Only KLayout's built-in class types can be rebuilt; any other
-    class is left alone and ``lvs_combine_cross_class._cross_class_folds``
-    still guards the result. Each rebuilt class takes over its devices under
-    the original name; the emptied original is renamed out of the way rather
-    than removed (``Netlist.remove`` refuses classes of a copied netlist).
+    rebuild. That includes the emptied originals this function leaves behind,
+    which :func:`_disarm_device_class_id_collisions` switches off in a second
+    call once they are deviceless. Only KLayout's built-in class types can be
+    rebuilt; any other class is left alone and
+    ``lvs_combine_cross_class._cross_class_folds`` still guards the result.
+    Each rebuilt class takes over its devices under the original name; the
+    emptied original is renamed out of the way rather than removed
+    (``Netlist.remove`` refuses classes of a copied netlist).
     """
     import klayout.db as kdb_module
 
@@ -192,9 +195,15 @@ def _disarm_device_class_id_collisions(netlist: kdb.Netlist) -> None:
     device-carrying classes that share an id
     (:func:`_renew_conflicting_device_classes`). Called before every
     ``combine_devices()`` call ``klt lvs`` makes, on the netlist that call runs
-    against, so a retry's ``Netlist.dup()`` copy is covered too."""
+    against, so a retry's ``Netlist.dup()`` copy is covered too.
+
+    The switch-off runs a second time after the rebuild: a rebuilt class's
+    emptied original stays in the netlist, still carrying the colliding id, and
+    had devices when the first switch-off looked, so only the second one sees
+    that its passes can now act on nothing but another class's devices."""
     _disable_combination_on_deviceless_classes(netlist)
     _renew_conflicting_device_classes(netlist)
+    _disable_combination_on_deviceless_classes(netlist)
 
 
 def drop_renewed_device_class_mismatches(logger: Any) -> None:

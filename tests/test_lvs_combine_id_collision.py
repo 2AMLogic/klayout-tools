@@ -98,6 +98,25 @@ def _capacitor_and_diode_arrays():
     return netlist
 
 
+def _series_diodes_beside_a_resistor():
+    """A diode class ahead of a resistor class, both on id ``0``, with two
+    diodes in series through the internal net ``MID``. The diode class is the
+    survivor of the pair and its own combiner refuses a series fold; the
+    resistor class, second of the pair, is the one rebuilt, and its retired
+    original carries a serial combiner that would accept the fold."""
+    netlist = kdb.Netlist()
+    diode = _copied_class(kdb.DeviceClassDiode, "sc_diode")
+    netlist.add(diode)
+    resistor = _copied_class(kdb.DeviceClassResistor, "res_one")
+    netlist.add(resistor)
+    circuit, (anode, cathode) = _circuit_with_pins(netlist, ("A", "K"))
+    middle = circuit.create_net("MID")
+    _add_devices(circuit, diode, 1, [anode, middle], (12.4, 41.24))
+    _add_devices(circuit, diode, 1, [middle, cathode], (12.4, 41.24))
+    _add_devices(circuit, resistor, 1, [anode, cathode], (100.0,))
+    return netlist
+
+
 def _two_capacitor_classes(second_nets):
     """A netlist with two capacitor classes of two devices each; the second
     class's devices go on ``second_nets(nets)`` of the four pinned nets."""
@@ -211,6 +230,24 @@ def test_two_device_classes_sharing_an_id_are_rebuilt_apart():
         ("cap_one", (4e-12, 4.0, 8.0)),
         ("sc_diode", (49.6, 164.96)),
     ]
+
+
+def test_a_retired_original_does_not_fold_the_survivors_devices():
+    """The rebuild leaves the retired original in the netlist with no devices
+    but still carrying the colliding id, so its passes are switched off like
+    any other empty class's. Left on, the retired resistor class's serial
+    combiner selects the surviving diode class's devices by id and folds two
+    series diodes into one -- which ``DeviceClassDiode`` refuses to do itself
+    -- with no warning, because both merged devices are ``sc_diode`` and
+    nothing looks cross-class."""
+    netlist = _series_diodes_beside_a_resistor()
+    before = _devices(netlist)
+    assert [name for name, _ in before].count("sc_diode") == 2
+
+    assert lvs_combine._combine_devices_safely(netlist, "layout") is None
+
+    assert netlist.device_class_by_name("res_one__renewed") is not None
+    assert _devices(netlist) == before
 
 
 def test_renewal_is_keyed_on_ids_rather_than_on_shared_nets(monkeypatch):
