@@ -29,6 +29,8 @@ from collections.abc import Set
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
+from ._jsonnum import is_int
+
 if TYPE_CHECKING:
     import klayout.db as kdb
     import klayout.lay as lay
@@ -115,7 +117,7 @@ def _checked_datatypes(
         return set()
     datatypes: set[int] = set()
     for datatype in exclude_datatypes:
-        if isinstance(datatype, bool) or not isinstance(datatype, int) or datatype < 0:
+        if not is_int(datatype) or datatype < 0:
             raise error_cls(
                 "--exclude-datatypes entries must be non-negative integers, "
                 f"got {datatype!r}"
