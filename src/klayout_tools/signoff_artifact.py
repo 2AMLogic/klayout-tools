@@ -230,6 +230,33 @@ def materialize_citation(value: Any) -> str | None:
     return resolver.resolve(uri)
 
 
+def evidence_file_of(resolution: Mapping[str, Any]) -> str | None:
+    """The file grading read ``resolution``'s evidence from -- the path every
+    site deriving an evidence directory must start from (issue #9478).
+
+    ``resolution["file"]`` is the citation *label* exactly as the manifest
+    wrote it. For an ``artifact:`` URI that is not a path, and
+    ``os.path.abspath`` of it lands under this process's cwd, so
+    ``find_repo_root`` could walk into whatever checkout the grader happens to
+    sit in and resolve a root the evidence never implied. ``resolution
+    ["local_file"]`` is ``materialize_citation(file) or file`` -- what
+    ``signoff._resolve_evidence`` re-hashed -- and is ``None`` for
+    command-sourced evidence, which has no file. A resolution that predates
+    the key falls back to its label, the same string for a plain-path
+    citation. Read the key, never call :func:`materialize_citation` again
+    here: that would re-resolve the artifact per site and raise
+    :class:`ArtifactUnavailable` outside the resolver context."""
+    return resolution.get("local_file", resolution.get("file"))
+
+
+def evidence_dir_of(resolution: Mapping[str, Any]) -> str | None:
+    """The directory of :func:`evidence_file_of` -- the base a relative input
+    path an envelope names is resolved against -- or ``None`` when the
+    evidence is command-sourced (issue #9478)."""
+    evidence_file = evidence_file_of(resolution)
+    return os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
+
+
 def resolve_input_artifact_value(
     value: Any,
     spec: Mapping[str, Any],

@@ -316,8 +316,12 @@ from .synthesize_driving_cell import (
     DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
 )
 from .synthesize_driving_cell import (
+    LATCH_MAP_POLARITIES as _LATCH_MAP_POLARITIES,
+)
+from .synthesize_driving_cell import (
     first_matching_glob,
     latch_map_liberty_error,
+    latch_map_techmap_text,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
@@ -3397,20 +3401,17 @@ def _compute_leakage(
     return total_nw, dict(sorted(leakage_by_type.items()))
 
 
-#: Latch polarities ``request.latch_map`` may map, to the Yosys internal
-#: primitive each one rewrites (issue #4458). ``$_DLATCH_N_`` is transparent
-#: while its enable is low, ``$_DLATCH_P_`` while high.
-_LATCH_MAP_POLARITIES = {"positive": "$_DLATCH_P_", "negative": "$_DLATCH_N_"}
 _LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
 _LATCH_MAP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
-def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | None:
+def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     """``request.latch_map`` (issue #4458) shape-validated, or ``None`` when
-    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q"}}``: the
-    library latch each inferred ``$_DLATCH_*_`` is mapped onto. An omitted
-    polarity stays unmapped. Raises :class:`SynthesizeError` on any other
-    shape (unknown key, missing pin, non-identifier name, empty object)."""
+    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q",
+    "invert_enable"?}}``: the library latch each inferred ``$_DLATCH_*_`` is
+    mapped onto. An omitted polarity stays unmapped. Raises
+    :class:`SynthesizeError` on any other shape (unknown key, missing pin,
+    non-identifier name, non-boolean flag, empty object)."""
     if "latch_map" not in request:
         return None
     latch_map = request["latch_map"]
@@ -3426,7 +3427,7 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
         "latch_map",
         SynthesizeError,
     )
-    resolved: dict[str, dict[str, str]] = {}
+    resolved: dict[str, dict[str, Any]] = {}
     for polarity in _LATCH_MAP_POLARITIES:
         if polarity not in latch_map:
             continue
@@ -3436,12 +3437,12 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
             raise SynthesizeError(f"{where} must be an object")
         reject_unknown_keys(
             entry,
-            frozenset(("cell", *_LATCH_MAP_PIN_KEYS)),
+            frozenset(("cell", "invert_enable", *_LATCH_MAP_PIN_KEYS)),
             "request",
             f"latch_map.{polarity}",
             SynthesizeError,
         )
-        resolved_entry: dict[str, str] = {}
+        resolved_entry: dict[str, Any] = {}
         for key in ("cell", *_LATCH_MAP_PIN_KEYS):
             value = entry.get(key)
             if not isinstance(value, str) or not _LATCH_MAP_NAME.fullmatch(value):
@@ -3452,12 +3453,25 @@ def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, str]] | N
             resolved_entry[key] = value
         if len(set(resolved_entry[k] for k in _LATCH_MAP_PIN_KEYS)) != 3:
             raise SynthesizeError(f"{where} enable, data and q must be distinct pins")
+        if _latch_map_inverts_enable(where, entry):
+            resolved_entry["invert_enable"] = True
         resolved[polarity] = resolved_entry
     return resolved
 
 
+def _latch_map_inverts_enable(where: str, entry: dict[str, Any]) -> bool:
+    """``entry``'s optional ``invert_enable`` flag (issue #9411): ``True`` only
+    when the request set it, ``False`` when omitted or ``false``, so a resolved
+    entry carries the key only for an inversion; any other value is a
+    :class:`SynthesizeError`."""
+    invert_enable = entry.get("invert_enable", False)
+    if not isinstance(invert_enable, bool):
+        raise SynthesizeError(f"{where}.invert_enable must be a boolean")
+    return invert_enable
+
+
 def _prepare_latch_map(
-    latch_map: dict[str, dict[str, str]] | None,
+    latch_map: dict[str, dict[str, Any]] | None,
     liberty_path: str,
     output_dir: str,
     hdl_toplevel: str,
@@ -3468,7 +3482,7 @@ def _prepare_latch_map(
         return None, None
     report = _validate_latch_map_against_liberty(latch_map, liberty_path)
     techmap_path = os.path.join(output_dir, f"{hdl_toplevel}_latch_map.v")
-    _write_script_text(techmap_path, _latch_techmap_text(latch_map))
+    _write_script_text(techmap_path, latch_map_techmap_text(latch_map))
     return report, techmap_path
 
 
@@ -3489,12 +3503,14 @@ def _attach_latch_map_report(
 
 
 def _validate_latch_map_against_liberty(
-    latch_map: dict[str, dict[str, str]], liberty_path: str
+    latch_map: dict[str, dict[str, Any]], liberty_path: str
 ) -> dict[str, Any]:
     """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
-    does not define (#4458), a wrong-polarity latch (#9215), or a pin the cell
-    lacks or uses in another role (#9245) -- and return the response's ``latch_map``
-    block; with no cell list every check is skipped (``validated: false``)."""
+    does not define (#4458), a wrong-polarity latch (#9215; with
+    ``invert_enable`` the cell must be of the *opposite* polarity, #9411), or
+    a pin the cell lacks or uses in another role (#9245) -- and return the
+    response's ``latch_map`` block; with no cell list every check is skipped
+    (``validated: false``)."""
     cell_names = _liberty_cell_names(liberty_path)
     if cell_names is not None:
         problem = latch_map_liberty_error(latch_map, liberty_path)
@@ -3505,24 +3521,6 @@ def _validate_latch_map_against_liberty(
         "validated": cell_names is not None,
         "techmap_path": None,
     }
-
-
-def _latch_techmap_text(latch_map: dict[str, dict[str, str]]) -> str:
-    """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
-    module per mapped polarity, instantiating the library latch in place of
-    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``)."""
-    chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
-    for polarity, primitive in _LATCH_MAP_POLARITIES.items():
-        entry = latch_map.get(polarity)
-        if entry is None:
-            continue
-        chunks.append(
-            f"module \\{primitive} (input E, input D, output Q);\n"
-            f"  {entry['cell']} _TECHMAP_REPLACE_ "
-            f"(.{entry['enable']}(E), .{entry['data']}(D), .{entry['q']}(Q));\n"
-            "endmodule\n"
-        )
-    return "\n".join(chunks)
 
 
 def _resolve_expected_latches(request: dict[str, Any]) -> int:

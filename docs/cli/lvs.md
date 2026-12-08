@@ -6407,20 +6407,31 @@ again a practical signoff artifact. A `device.combine_incomplete` entry's
 and, when more than one was tried, closes by naming the remedy:
 `"Raise options.combine_devices_max_attempts (was 25) and re-run ..."`.
 
-**Cross-class folds (issue #3019).** The same entry is also emitted when
+**Cross-class folds (issues #3019, #9451).** The same entry is also emitted when
 `Netlist.combine_devices()` returns *normally* but has folded the devices of
 one device class into another class's survivor — seen with two capacitor
 classes in parallel on one net pair (sky130's stacked `sky130_fd_pr__model__cap_mim`
 over `..._cap_mim_m4`), where one class showed `layout_devices: 0` after
 combining under `layout.file` while `layout.netlist` of the same extraction
-matched. KLayout tells classes apart by an internal id that copied classes
-(the extractor's, and every `Netlist.dup()` clone) can carry uninitialised, so
-the fold depends on heap state. `klt lvs` therefore rebuilds all but one of the
-device classes that have devices on the very same nets on freshly constructed
-classes before combining (the emptied original is renamed
-`<class>__renewed`, so the comparer may add one `topology` warning for a class
-with no devices), and checks the combined result for a class that vanished
-from nets another class still occupies. A series fold can empty the folded
+matched. KLayout runs one combination pass per device class of the netlist and
+selects each pass's devices by an internal id (`DeviceClass.id()`) that copied
+classes (the extractor's, and every `Netlist.dup()` clone) carry uninitialised,
+so whether two classes share one — and one pass then folds the other's devices
+with its own combiner — depends on heap state. A class without devices is as
+much a candidate as a populated one: on the gf180mcu Schottky fixture the
+empty `nfet` class's MOS combiner folded four parallel `sc_diode` devices to
+`A=12.4, P=164.96` on about one run in ten, which `klt lvs` then reported as
+a `device.property` mismatch (#9451). Before every combine, on the netlist
+that call runs against, `klt lvs` therefore switches off the combination
+passes of the classes without devices and rebuilds all but one of the device
+classes that carry devices and share an id on freshly constructed classes
+that take over the original's own state (terminals and parameters added to
+it, its combiner and combination switches),
+and it checks the combined result for a class that vanished
+from nets another class still occupies. A rebuilt class's emptied original is
+renamed `<class>__renewed` and stays in the netlist (KLayout refuses to
+remove a class from a copied netlist); it has no devices and is not reported.
+A series fold can empty the folded
 class's own nets, leaving no such signature (issue #9223: on a retry copy an
 inductor was folded through a series capacitor, and the result was adopted as
 a clean combine), so each attempt's devices-per-class totals are also compared

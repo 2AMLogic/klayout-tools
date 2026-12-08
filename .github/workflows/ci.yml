@@ -2429,7 +2429,8 @@ jobs:
     # a liberty-only subset), so all 274 of their tests were collected and
     # skipped on every CI leg: every "# agrees with the native deck" verdict
     # was asserted by a test CI never executed. This job installs the binary
-    # (the same cached apt 0.28.16 .deb closure `asap7-drc-deck` uses) and
+    # (a pinned, sha256-verified KLayout .deb from klayout.org since #9466;
+    # see the KLAYOUT_* env below) and
     # provisions both PDKs at the repo's pinned open_pdks commit with ciel,
     # then runs the cross-checks and FAILS if any test skips, so a
     # provisioning regression turns the job red instead of leaving a green
@@ -2474,19 +2475,22 @@ jobs:
     # load (KLayout 0.30.12, 2026-12-08): far inside the 900 s row, which is
     # left alone.
     #
-    # What this job's KLayout can and cannot evidence for that node id: the
-    # binary here is the apt 0.28.16, and the module's `W`-net assertion is
-    # version-dependent for `npolyf_u` and `nplus_u`. The deck binds their
-    # bulk terminal to its empty `sub` layer, and KLayout only places a
-    # terminal on an empty layer from 0.30.9 (upstream issue #2345).
-    # Measured on the same fixtures: 0.28.16 leaves `W` on an unconnected
-    # `NC_1`, 0.30.12 puts it on `SUB`; `pplus_u` (bulk = the drawn well net)
-    # is `VDD` on both. So on this job the test evidences class, R and L/W
-    # agreement for all three rows, and pins the unconnected bulk for the two
-    # `sub`-bound ones; the `SUB` agreement is evidenced only on a 0.30.9+
-    # binary. Moving this job's oracle to one is a separate change, tracked
-    # as #9466 (the .deb closure and cache key are shared with
-    # `asap7-drc-deck`).
+    # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
+    # The unsalicided-resistor module's `W`-net assertion is version-dependent
+    # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
+    # empty `sub` layer, and KLayout only places a terminal on an empty layer
+    # from 0.30.9 (upstream issue #2345). Measured on the same fixtures:
+    # 0.28.16 leaves `W` on an unconnected `NC_1`, 0.30.12 puts it on `SUB`;
+    # `pplus_u` (bulk = the drawn well net) is `VDD` on both. Under the apt
+    # binary this job evidenced class, R and L/W agreement only, and the test
+    # pinned the unconnected bulk (#9439). Ubuntu 24.04's archive carries
+    # 0.28.x only, so the binary is now klayout.org's own Ubuntu-24 .deb at a
+    # fixed version, checked against a pinned sha256 before it is installed
+    # (a mismatch fails the step; nothing falls back to the apt package). The
+    # test asserts `SUB` / `VDD` unconditionally. `asap7-drc-deck` and the
+    # `test` matrix keep the apt 0.28.16 the ASAP7 deck was validated at:
+    # moving them is a separate decision, so the two jobs no longer share a
+    # .deb closure or a cache key.
     #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
@@ -2513,6 +2517,12 @@ jobs:
     # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
     # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
     # offline .deb install, 6 s the cold ciel fetch + unpack.
+    #
+    # Both measurements above, and the "11 s / 12 s offline .deb install", are
+    # of the apt 0.28.16 this job used before #9466. The pinned 0.30.12 .deb
+    # adds a ~3 s fetch step on a cold klayout cache and installs the same
+    # kind of Qt5 closure offline on a warm one; read the first runs under it
+    # against those figures rather than assuming they carry over.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2533,6 +2543,20 @@ jobs:
       # plus 39 MB of gf180mcu_fd_io in each gf180mcu variant.
       SKY130_LIBS: sky130_fd_pr
       GF180MCU_LIBS: gf180mcu_fd_pr gf180mcu_fd_io
+      # The native oracle (issue #9466): klayout.org's Ubuntu-24 .deb at a
+      # fixed version, NOT the apt package. The floor is 0.30.9 (upstream
+      # issue #2345, empty-layer device terminals -- see the #9466 note above
+      # `runs-on`); 0.30.12 is what the gf180mcu cross-check and the other
+      # tests here were measured under. The sha256 was computed over the file
+      # fetched from the URL below on 2026-12-08 and cross-checked against
+      # the MD5 klayout.de/build.html publishes for it
+      # (0181713e60891e461d6d1664c1b8e213). A bump is all three of these at
+      # once, and the install step refuses a file that does not hash to the
+      # pin. Nothing floats: no `latest`, no apt fallback.
+      KLAYOUT_VERSION: "0.30.12"
+      KLAYOUT_DEB: klayout_0.30.12-1_amd64.deb
+      KLAYOUT_DEB_URL: https://www.klayout.org/downloads/Ubuntu-24/klayout_0.30.12-1_amd64.deb
+      KLAYOUT_DEB_SHA256: 23480767fec91bc9a15e075a9bd6906ba85cd7fdda8b4040dde4ffc95c26a742
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2547,11 +2571,11 @@ jobs:
       - name: Install dependencies (includes the klayout wheel)
         run: uv sync --locked --extra dev
 
-      # The klayout-binary block below is `asap7-drc-deck`'s, deliberately
-      # copied rather than factored into a shared composite action (issue
-      # #8443 keeps that out of scope). Both jobs restore the same key, so
-      # whichever runs first on a fresh runner image populates it for both;
-      # a duplicate main-only save of an existing key only logs a warning.
+      # The klayout-binary block below began as `asap7-drc-deck`'s apt block
+      # (deliberately copied rather than factored into a shared composite
+      # action -- issue #8443 keeps that out of scope). Since #9466 it
+      # installs a pinned klayout.org .deb instead, so it has its own cache
+      # key and the two jobs no longer share a closure.
       - name: Identify the runner package set
         id: klayout-runner
         run: |
@@ -2559,20 +2583,68 @@ jobs:
           echo "digest=${package_set%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached klayout .deb closure
-        # Same cache and key as `asap7-drc-deck` (issue #4392): the apt
-        # `klayout` package drags in a large Qt5 .deb set; restoring it keeps
-        # most runs off the apt mirror.
+        # The pinned klayout .deb plus the Qt5/Ruby/Python .deb set apt pulls
+        # in for it (issue #4392's reason: restoring it keeps most runs off
+        # the apt mirror). The key names the pinned version and its sha256
+        # (issue #9466), so it can never match the apt 0.28.16 closure
+        # `asap7-drc-deck` keeps under `klayout-0.28.16-...`, and a bump of
+        # the pin rolls it. The cached klayout .deb is re-hashed against the
+        # pin before use, so the cache is not a trust root.
         id: klayout-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/klayout-debs
-          key: klayout-0.28.16-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+          key: klayout-${{ env.KLAYOUT_VERSION }}-${{ env.KLAYOUT_DEB_SHA256 }}-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+
+      - name: Fetch the pinned klayout .deb
+        # Issue #9466. Leaves a sha256-verified $KLAYOUT_DEB in
+        # $RUNNER_TEMP/klayout-fetch for the install step, or fails. A cached
+        # copy that still hashes to the pin is used as is (`fetched=false`, no
+        # network); anything else -- no cache, or a cached file that no longer
+        # matches -- is downloaded from klayout.org over https and checked
+        # before the install step can see it. A mismatch fails here and
+        # nothing falls back to the apt klayout. Its own step, so its backstop
+        # does not widen the install step's apt sizing (issues #4059, #2662):
+        # at most 3 x 60s + 2 x 5s = 190s of fetching (typically ~3s for the
+        # 66 MB file) under a 5-minute cap.
+        id: klayout-fetch
+        timeout-minutes: 5
+        run: |
+          HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
+          verify() {
+            printf '%s  %s\n' "$KLAYOUT_DEB_SHA256" "$1" | sha256sum --check --strict -
+          }
+          FETCH="$RUNNER_TEMP/klayout-fetch"
+          rm -rf "$FETCH" && mkdir -p "$FETCH"
+          if [ "$HIT" = "true" ] && verify "$HOME/.cache/klayout-debs/$KLAYOUT_DEB"; then
+            cp "$HOME/.cache/klayout-debs/$KLAYOUT_DEB" "$FETCH/"
+            echo "fetched=false" >> "$GITHUB_OUTPUT"
+            echo "the cached $KLAYOUT_DEB matches the pinned sha256; no download"
+            exit 0
+          fi
+          curl --fail --location --silent --show-error \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 5 \
+            --output "$FETCH/$KLAYOUT_DEB" "$KLAYOUT_DEB_URL"
+          if ! verify "$FETCH/$KLAYOUT_DEB"; then
+            echo "::error::$KLAYOUT_DEB fetched from $KLAYOUT_DEB_URL does not hash to the pinned KLAYOUT_DEB_SHA256 ($KLAYOUT_DEB_SHA256); refusing to install it. Nothing falls back to the apt klayout." >&2
+            exit 1
+          fi
+          echo "fetched=true" >> "$GITHUB_OUTPUT"
+          echo "downloaded $KLAYOUT_DEB; sha256 matches the pin"
 
       - name: Install the klayout binary
-        # Cache hit: install offline from the restored .debs; any failure
-        # falls through to the bounded, mirror-tolerant apt path. Sizing as
-        # in `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 =
-        # 365s fits inside the 380s deadline under the 420s backstop.
+        # Issue #9466. Either the cached closure (offline) or the verified
+        # .deb the fetch step left, installed through the bounded,
+        # mirror-tolerant `ci-apt-install.sh`, which pulls the Qt5/Ruby/Python
+        # dependencies from the apt mirror. The cached klayout .deb and the
+        # fetched one are each re-hashed here against the pin immediately
+        # before they are installed, and `klayout -v` must report exactly the
+        # pinned version afterwards, so a binary already on the runner cannot
+        # satisfy the job. Cache hit: install offline from the restored .debs;
+        # any failure falls through to the apt path. Sizing as in
+        # `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 = 365s
+        # fits inside the 380s deadline under the 420s backstop.
         timeout-minutes: 7
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -2580,26 +2652,44 @@ jobs:
           CI_APT_PER_CMD_TIMEOUT: "150"
         run: |
           DEBS="$HOME/.cache/klayout-debs"
+          FETCH="$RUNNER_TEMP/klayout-fetch"
           HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
+          FETCHED="${{ steps.klayout-fetch.outputs.fetched }}"
           report() {
-            echo "klayout install: cache-hit=${HIT:-false} path=$1 seconds=$SECONDS" \
+            echo "klayout install: cache-hit=${HIT:-false} fetched=${FETCHED:-false} path=$1 seconds=$SECONDS version=$(klayout -v)" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          if [ "$HIT" = "true" ] \
+          verify() {
+            printf '%s  %s\n' "$KLAYOUT_DEB_SHA256" "$1" | sha256sum --check --strict -
+          }
+          is_pinned_version() {
+            [ "$(klayout -v)" = "KLayout $KLAYOUT_VERSION" ]
+          }
+          if [ "$HIT" = "true" ] && [ "$FETCHED" != "true" ] \
+             && verify "$DEBS/$KLAYOUT_DEB" \
              && sudo scripts/ci-apt-install-cached.sh "$DEBS" \
-             && klayout -v; then
-            echo "klayout installed from cached .debs (no network)"
+             && is_pinned_version; then
+            echo "klayout $KLAYOUT_VERSION installed from cached .debs (no network)"
             report offline
             exit 0
           fi
           [ "$HIT" = "true" ] && { sudo dpkg --configure -a || true; }
-          scripts/ci-apt-install.sh klayout
+          if ! verify "$FETCH/$KLAYOUT_DEB"; then
+            echo "::error::$FETCH/$KLAYOUT_DEB does not hash to the pinned KLAYOUT_DEB_SHA256 ($KLAYOUT_DEB_SHA256); refusing to install it." >&2
+            exit 1
+          fi
+          scripts/ci-apt-install.sh "$FETCH/$KLAYOUT_DEB"
+          if ! is_pinned_version; then
+            echo "::error::klayout -v reports '$(klayout -v)', not 'KLayout $KLAYOUT_VERSION'; the native oracle must be the pinned binary." >&2
+            exit 1
+          fi
           rm -rf "$DEBS" && mkdir -p "$DEBS"
           if compgen -G "/var/cache/apt/archives/*.deb" >/dev/null; then
             cp /var/cache/apt/archives/*.deb "$DEBS"/
           else
-            echo "no .debs in /var/cache/apt/archives; nothing to cache"
+            echo "no .debs in /var/cache/apt/archives; nothing to cache beyond the klayout .deb"
           fi
+          cp "$FETCH/$KLAYOUT_DEB" "$DEBS"/
           report apt
 
       - name: Save klayout .deb closure (main only)

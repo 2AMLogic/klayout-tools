@@ -28,7 +28,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import klayout_app, pdk
+from klayout_tools import pdk
 from klayout_tools.decks import history
 from klayout_tools.decks.gf180mcu import EXTRACTION_DECK
 from klayout_tools.extract import run_extract
@@ -438,43 +438,22 @@ def _native_deck() -> str | None:
         return None
 
 
-#: The classes whose `res_extraction.lvs` bulk terminal is `'W' => sub`.
-#: `sub` is the deck's empty layer (`sub = tmp - tmp`), joined to the global
-#: `SUB` only through `connect_global`. `pplus_u` binds `W` to the drawn
-#: `nwell_con` instead, so it is not affected.
-_SUB_BOUND_BULK = frozenset({"npolyf_u", "nplus_u"})
-
-#: KLayout 0.30.9 (upstream issue #2345, "Substrate sequestration") fixed the
-#: behaviour of empty layers in deep mode "which allows placing device
-#: terminals on them". Measured on the same fixtures and the same deck: the
-#: standalone binary at 0.28.16 (the apt version CI's
-#: `native-extraction-cross-check` job installs) leaves `W` on an unconnected
-#: net, `NC_1`, for both `sub`-bound classes; 0.30.12 puts it on `SUB`. The
-#: 0.30.9 boundary is the changelog's, not a measurement: nothing between
-#: 0.28.16 and 0.30.12 was run. A fail-closed default: a version that cannot be
-#: read is treated as fixed, so the strict `SUB` assertion applies (the CI
-#: oracle bump that retires this branch is #9466).
-_EMPTY_LAYER_TERMINALS_FIXED_IN = (0, 30, 9)
-
-
-def _native_binary_predates_empty_layer_terminals() -> bool:
-    reported = klayout_app.klayout_app_version("klayout")
-    if reported is None:
-        return False
-    parts = tuple(int(p) for p in reported.split("."))
-    return parts < _EMPTY_LAYER_TERMINALS_FIXED_IN
-
-
 @pytest.mark.skipif(_native_deck() is None, reason="no klayout/gf180mcuD install")
 @pytest.mark.parametrize("name", sorted(_RHO))
 def test_r_and_w_match_the_native_deck(tmp_path: Path, name: str) -> None:
     """The real `gf180mcu.lvs` extracts the same fixture as the same class
     at the same R and L/W, with `W` on the same net.
 
-    The `W` net is the one half of that agreement a KLayout version can
-    withhold: for the two `sub`-bound classes it is `SUB` only on a binary
-    at 0.30.9 or later (see `_EMPTY_LAYER_TERMINALS_FIXED_IN`); below that
-    the deck leaves it unconnected and the test pins exactly that."""
+    The `W` net needs a KLayout at 0.30.9 or later. `npolyf_u` and `nplus_u`
+    bind their bulk terminal in `res_extraction.lvs` to `sub`, the deck's
+    empty layer (`sub = tmp - tmp`), joined to the global `SUB` only through
+    `connect_global`; before 0.30.9 (upstream issue #2345, empty layers in
+    deep mode) KLayout cannot place a terminal on an empty layer and leaves
+    `W` on an unconnected `NC_*` net. `pplus_u` binds `W` to the drawn
+    `nwell_con`, so it is `VDD` on any version. The `native-extraction-
+    cross-check` CI job installs a pinned 0.30.x binary (`KLAYOUT_VERSION`
+    in `.github/workflows/ci.yml`, #9466), so the assertion is unconditional:
+    on an older binary it fails rather than quietly weakening."""
     from helpers.extract_klayout_oracle import run_extract_klayout_engine
 
     path = str(tmp_path / f"{name}.gds")
@@ -490,11 +469,4 @@ def test_r_and_w_match_the_native_deck(tmp_path: Path, name: str) -> None:
         pytest.approx(compiled["params"]["l_um"]),
         pytest.approx(compiled["params"]["w_um"]),
     )
-    bulk = device["nets"]["W"]
-    if name in _SUB_BOUND_BULK and _native_binary_predates_empty_layer_terminals():
-        # The deck's own netlist, on a KLayout that cannot place a terminal on
-        # the empty `sub` layer: the bulk comes back unconnected. Pinned, not
-        # skipped, so a binary that changes either way is noticed.
-        assert bulk.startswith("NC_"), bulk
-    else:
-        assert bulk == ("VDD" if name == "pplus_u" else "SUB")
+    assert device["nets"]["W"] == ("VDD" if name == "pplus_u" else "SUB")

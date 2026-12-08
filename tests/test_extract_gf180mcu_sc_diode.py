@@ -108,7 +108,10 @@ def test_lvs_anchored_buses(tmp_path, fingers, reverse, open_bus):
             }
         )
     )
-    assert report["status"] == ("mismatch" if open_bus or reverse else "match"), report
+    # The report is printed as JSON: pytest's repr of a dict this size is
+    # elided, which hid the mismatches behind an intermittent failure (#9451).
+    expected = "mismatch" if open_bus or reverse else "match"
+    assert report["status"] == expected, json.dumps(report, indent=2)
 
 
 @pytest.mark.parametrize(
