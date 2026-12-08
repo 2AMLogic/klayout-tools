@@ -1,12 +1,17 @@
 """Case-manifest and placement-CSV model for the macro-packing verifier (#9278).
 
-The data model (:class:`Rect`, :class:`Footprint`, :class:`Placement`,
-:class:`Case`) and the loaders that build it from a case manifest
-(``schema_version`` 1) and a placement CSV (header
-``id,x_nm,y_nm,width_nm,height_nm``). ``verify_macro_packing.py`` re-exports
-every name here, so callers keep importing them from the verifier; this
-module only holds the half that parses and validates inputs, which keeps the
-verifier under the per-file size limit.
+The data model (:class:`Footprint`, :class:`Placement`, :class:`Case`) and the
+loaders that build it from a case manifest (``schema_version`` 1) and a
+placement CSV (header ``id,x_nm,y_nm,width_nm,height_nm``).
+``verify_macro_packing.py`` re-exports every name here, so callers keep
+importing them from the verifier; this module only holds the half that parses
+and validates inputs, which keeps the verifier under the per-file size limit.
+Rectangles, variants and the validators both modules share live in the
+sibling ``macro_packing_variants.py``.
+
+A footprint may offer further realizable rectangles, its :class:`Variant`
+set (#9395). A footprint without variants is one fixed rectangle, so an
+electrically matched group stays atomic unless its author supplies them.
 
 Standard library only, like the verifier: ``python3
 scripts/verify_macro_packing.py`` runs from a clean checkout with a bare
@@ -24,34 +29,29 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from macro_packing_variants import (  # noqa: F401  (re-exported for the other scripts)
+    DEFAULT_VARIANT,
+    InputError,
+    Leaf,
+    Port,
+    Rect,
+    Variant,
+    _fail,
+    _integer,
+    _is_int,
+    _layout,
+    _leaves,
+    _name,
+    _need,
+    _ports,
+    _rectangle,
+    _unique,
+    _variants,
+)
+
 SCHEMA_VERSION = 1
 CSV_COLUMNS = ("id", "x_nm", "y_nm", "width_nm", "height_nm")
 _INTEGER = re.compile(r"-?\d+")
-
-
-class InputError(Exception):
-    """An input that cannot be evaluated at all, so no verdict exists."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def _fail(code: str, message: str) -> None:
-    """Raise :class:`InputError`; a call, so a check fits on one line."""
-    raise InputError(code, message)
-
-
-@dataclass(frozen=True)
-class Rect:
-    x0: int
-    y0: int
-    x1: int
-    y1: int
-
-    @property
-    def area(self) -> int:
-        return (self.x1 - self.x0) * (self.y1 - self.y0)
 
 
 @dataclass(frozen=True)
@@ -61,10 +61,38 @@ class Footprint:
     width: int
     height: int
     orientations: tuple[str, ...] = ("none",)
+    #: Alternatives the author supplied beyond the footprint's own rectangle.
+    variants: tuple[Variant, ...] = ()
+    layout: dict[str, Any] | None = None
+    ports: tuple[Port, ...] = ()
+    leaves: tuple[Leaf, ...] = ()
 
     def at(self, x: int, y: int) -> Rect:
         """The footprint's rectangle when its lower-left corner is ``(x, y)``."""
         return Rect(x, y, x + self.width, y + self.height)
+
+    @property
+    def default(self) -> Variant:
+        """The footprint's own rectangle, as the variant named ``default``."""
+        return Variant(
+            DEFAULT_VARIANT,
+            self.width,
+            self.height,
+            self.orientations,
+            self.layout,
+            self.ports,
+            self.leaves,
+        )
+
+    @property
+    def shapes(self) -> tuple[Variant, ...]:
+        """Every declared rectangle, the default first."""
+        return (self.default, *self.variants)
+
+    @property
+    def sizes(self) -> frozenset[tuple[int, int]]:
+        """The ``(width, height)`` a placement row may carry for this footprint."""
+        return frozenset((v.width, v.height) for v in self.shapes)
 
 
 @dataclass(frozen=True)
@@ -87,37 +115,19 @@ class Case:
     fixed: dict[str, tuple[int, int]] = field(default_factory=dict)
     aspect: tuple[Fraction, Fraction] | None = None
     inclusive: bool = False
+    #: ``(net, block, port)``: the parent's top-level pins, as ``klt
+    #: gen-compose`` ``pins[]`` names them.
+    pins: tuple[tuple[str, str, str], ...] = ()
+    #: The ``klt gen-compose`` ``pdk`` object a replay request carries.
+    pdk: dict[str, Any] | None = None
+
+    @property
+    def has_variants(self) -> bool:
+        """Whether any footprint offers a rectangle beyond its own."""
+        return any(fp.variants for fp in self.footprints.values())
 
 
 # --- inputs -------------------------------------------------------------------
-
-
-def _need(doc: dict, key: str, where: str) -> Any:
-    if key not in doc:
-        _fail("missing_field", f"{where} is missing '{key}'")
-    return doc[key]
-
-
-def _integer(value: Any, where: str) -> int:
-    # ``bool`` is an ``int`` subclass; a JSON ``true`` is not a length.
-    if isinstance(value, bool) or not isinstance(value, int):
-        _fail("invalid_integer", f"{where} must be an integer, got {value!r}")
-    return value
-
-
-def _name(value: Any, where: str) -> str:
-    if not isinstance(value, str) or not value:
-        _fail("invalid_name", f"{where} must be a non-empty string")
-    return value
-
-
-def _rectangle(value: Any, where: str) -> Rect:
-    if not isinstance(value, list) or len(value) != 4:
-        _fail("invalid_rectangle", f"{where} must be [x0, y0, x1, y1]")
-    x0, y0, x1, y1 = (_integer(v, where) for v in value)
-    if x0 >= x1 or y0 >= y1:
-        _fail("invalid_rectangle", f"{where} needs x0 < x1 and y0 < y1")
-    return Rect(x0, y0, x1, y1)
 
 
 def _target(doc: dict) -> tuple[int, int]:
@@ -161,6 +171,10 @@ def _footprints(doc: dict) -> dict[str, Footprint]:
             width,
             height,
             tuple(_name(o, where) for o in orientations),
+            variants=_variants(entry, where),
+            layout=_layout(entry.get("layout"), where),
+            ports=_ports(entry.get("ports"), where, width, height),
+            leaves=_leaves(entry.get("leaves"), where, width, height),
         )
     return out
 
@@ -194,6 +208,46 @@ def _aspect(doc: dict) -> tuple[Fraction, Fraction] | None:
     if not 0 < low <= high:
         _fail("invalid_aspect", "aspect bounds must satisfy 0 < min <= max")
     return low, high
+
+
+def _pins(
+    doc: dict, footprints: dict[str, Footprint]
+) -> tuple[tuple[str, str, str], ...]:
+    """``pins[]`` as ``(net, block, port)``; the port is declared by every variant."""
+    raw = doc.get("pins", [])
+    if not isinstance(raw, list):
+        _fail("invalid_pins", "pins must be an array")
+    out = []
+    for index, entry in enumerate(raw):
+        at = f"pins[{index}]"
+        if not isinstance(entry, dict):
+            _fail("invalid_pins", f"{at} must be an object")
+        net = _name(entry.get("net"), f"{at}.net")
+        block = _name(entry.get("block"), f"{at}.block")
+        port = _name(entry.get("port"), f"{at}.port")
+        if block not in footprints:
+            _fail("invalid_pins", f"{at} names unknown footprint '{block}'")
+        undeclared = [
+            v.name
+            for v in footprints[block].shapes
+            if port not in {p.name for p in v.ports}
+        ]
+        if undeclared:
+            _fail(
+                "invalid_pins",
+                f"{at}: variant '{undeclared[0]}' of '{block}' declares no port "
+                f"'{port}'",
+            )
+        out.append((net, block, port))
+    return tuple(out)
+
+
+def _pdk(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        _fail("invalid_pdk", "pdk must be an object")
+    return value
 
 
 def load_case(path: Path) -> Case:
@@ -235,6 +289,8 @@ def load_case(path: Path) -> Case:
         fixed=_fixed(doc, footprints),
         aspect=aspect,
         inclusive=doc["target"].get("comparison") == "inclusive",
+        pins=_pins(doc, footprints),
+        pdk=_pdk(doc.get("pdk")),
     )
 
 

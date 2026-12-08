@@ -490,7 +490,9 @@ def _imported(path: Path) -> set[str]:
 
 
 def test_script_imports_only_the_standard_library():
-    """No install needed: the script and its one sibling loader are stdlib-only."""
+    """No install needed: the script and its two sibling loaders are stdlib-only."""
     loader = SCRIPT.with_name("macro_packing_case.py")
+    variants = loader.with_name("macro_packing_variants.py")
     assert _imported(SCRIPT) <= sys.stdlib_module_names | {loader.stem}
-    assert _imported(loader) <= sys.stdlib_module_names
+    assert _imported(loader) <= sys.stdlib_module_names | {variants.stem}
+    assert _imported(variants) <= sys.stdlib_module_names
