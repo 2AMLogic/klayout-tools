@@ -441,11 +441,11 @@ cleanly.
   (e.g. two blocks whose actual pads happen to sit at the same coordinate
   by coincidence), which only a real netlist diff can distinguish.
 
-## Requested port coordinates (`pins[].request`, #3971)
+## Requested port coordinates and facing (`pins[].request`, #3971)
 
 By default a `pins[]` entry is promoted exactly where the block drew its
-port. A `pins[]` entry may instead carry an optional `request` to place the
-pin at a coordinate the caller chose:
+port, facing the way that port reported. A `pins[]` entry may instead carry
+an optional `request` to place the pin at a coordinate the caller chose:
 
 ```json
 "pins": [{"net": "A", "block": "U0", "port": "A_in",
@@ -481,22 +481,63 @@ coordinate, and reports the coordinate in the composed `ports[]`.
   `connectivity[]` net routes is rejected (`port_request_on_connectivity_port`):
   the router owns that port's position.
 
+### Stating the side a promoted port faces (`request.direction_deg`, #9522)
+
+A promoted port inherits its sub-block port's `direction_deg`, and the
+level above lets a leg approach a port only from the side it faces (#1895) —
+anything else is declined as reaching the pin from behind. When that
+inherited side is not the side the parent approaches from, `direction_deg`
+states the side the composed cell's port actually faces:
+
+```json
+"pins": [{"net": "A", "block": "U0", "port": "A_out", "request": {"direction_deg": 0}}]
+```
+
+- **Draws nothing.** A request naming only `direction_deg` moves no metal,
+  runs none of the stub checks above, and writes the same stream as a request
+  with no `request` at all. It may also accompany `x_um`/`y_um`, in which
+  case the stub is drawn as usual and the direction describes the port at the
+  coordinate it ends up at.
+- **Value.** One of `0` (east), `90` (north), `180` (west), `270` (south) —
+  the axis-facing set every consumer of a `ports[]` entry assumes; anything
+  else is `port_request_invalid`.
+- **Must face the nearer half.** The level above measures a port's approach
+  allowance from the port to the edge it faces and lets a leg run that far
+  into the block. A port stated to face its cell's far edge would hand a
+  parent-level leg most of the cell as crossing allowance — a leg entering
+  from that side crosses whatever lies between (the port's own device, a
+  sibling sub-block's terminal, an internal route) and draws a silent short.
+  So a stated direction is accepted only when the port is at least as near
+  the edge it claims to face as the opposite one, measured first against the
+  port's own sub-block and then against the composed cell; otherwise it is
+  `port_request_direction_inward` (`error.block`, `error.bbox_um` name the
+  bbox it was measured against). A port whose *inherited* direction already
+  points into the far half keeps it when `direction_deg` is left out; it
+  simply cannot be restated. The nearer-half rule is a guard on the
+  statement, not a check of the cell's interior: the caller vouches for the
+  approach it declares, as for `waypoints_um`.
+
 Response: the `pins[]` and composed `ports[]` entry gain
-`requested` (`{x_um?, y_um?, layer}` — only the axes you asked for) and
-`achieved` (`{x_um, y_um, layer}`). Both coordinates are equal on every
-requested axis: success means the coordinate was honoured exactly.
+`requested` (`{x_um?, y_um?, direction_deg?, layer}` — only the keys you
+asked for) and `achieved` (`{x_um, y_um, direction_deg?, layer}`). Both are
+equal on every requested key: success means the coordinate and the facing
+were honoured exactly, and the composed `ports[]` entry carries the stated
+`direction_deg` for the level above to route by. A request without
+`direction_deg` reports the same two objects as before #9522, with no
+`direction_deg` key.
 
 Failures use the shared error envelope (exit `1`) with a distinct
 `error.code`:
 
 | `error.code` | Meaning |
 | ------------ | ------- |
-| `port_request_invalid` | Malformed `request` (not an object, unknown key, non-numeric / non-finite value, neither axis named) or the port reports no geometry. |
+| `port_request_invalid` | Malformed `request` (not an object, unknown key, non-numeric / non-finite value, none of `x_um`/`y_um`/`direction_deg` named, a `direction_deg` outside `0`/`90`/`180`/`270`) or the port reports no geometry. |
 | `port_request_unsupported_layer` | `layer_role` resolves to a layer other than the port's own. `error.layer_role` and `error.port_layer` are set. |
 | `port_request_off_grid` | A coordinate is off the manufacturing grid (`error.grid_um`) or not representable on the dbu (`error.dbu_um`). |
 | `port_request_out_of_bounds` | The coordinate lies outside the composed placement bounding box (`error.bbox_um`). |
 | `port_request_conflict` | The stub overlaps or is closer than the minimum spacing to other metal; `error.conflicts_with` names the `block`, `net` or `pin`. |
 | `port_request_on_connectivity_port` | `request` on a `(block, port)` that `connectivity[]` routes. |
+| `port_request_direction_inward` | `direction_deg` points into the interior of the port's own sub-block or of the composed cell — the port is nearer the opposite edge. `error.direction_deg`, `error.block` and `error.bbox_um` are set. |
 
 Only sky130 fixtures cover this today; the stub is checked against the same
 deck spacing/width rules `klt drc` uses, but no PDK-wide DRC claim is made
@@ -2663,7 +2704,8 @@ exit codes).
 | `pins[].net` | string | Caller-chosen net name written as the `kdb.Text` label on the port, and echoed in the response. Required and non-empty. |
 | `pins[].block` | string | A `blocks[].id`. Referencing an unknown `id` is an application error (exit 1). |
 | `pins[].port` | string | A port name from that block's own `generator_report.ports[]`. An unknown port is an application error (exit 1). A `(block, port)` that also appears in any `connectivity[]` entry is rejected (exit 1) — the router already labels that shape. The label lands at the port's own composed-frame position on the label layer paired with the port's own drawn layer; a port on a layer with no label convention is not labelled (a `drc_hints.notes[]` partial-success note, not an error). |
-| `pins[].request` | object | Optional (#3971). Ask for the pin at a caller-selected coordinate instead of where the block drew the port — see "Requested port coordinates" below. Absent ⇒ behaviour is byte-identical to a request without the field. Keys: `x_um` and/or `y_um` (number, composed frame, µm; at least one), `layer_role` (string, optional). Unknown keys are rejected. |
+| `pins[].request` | object | Optional (#3971). Ask for the pin at a caller-selected coordinate and/or state which side of the composed cell the promoted port faces — see "Requested port coordinates" below. Absent ⇒ behaviour is byte-identical to a request without the field. Keys: `x_um` and/or `y_um` (number, composed frame, µm), `direction_deg` (integer, `0`/`90`/`180`/`270`, #9522), `layer_role` (string, optional); at least one of `x_um`/`y_um`/`direction_deg`. Unknown keys are rejected. |
+| `pins[].name` | string | Optional (#9522). The name the promoted port is **addressed by** in the composed cell's own `ports[]`, and so by `connectivity[].pins[].port` one level up. Defaults to `net`. It is an address only: the `kdb.Text` label is still `net`, so promoting one net at several points of a cell (a rail reachable from either side) keeps them one net for `klt extract` while each point gets its own name. Without it, a second entry for the same `net` appears under the same name and only one of them is addressable one level up (a `drc_hints.notes[]` entry says so). A `name` equal to the name another entry promotes — its `name`, or its `net` when it has none — is an application error (exit 1): one level up the parent resolves a port by name alone. Non-string or empty is an application error (exit 1); `null` is the default. |
 | `routing` | object | Optional (#1188). **Absent or `{}`** with a non-empty `connectivity[]` is a **declare-only** request: every net's `pins[]` is still validated, but no metal is drawn — each net comes back in `nets[]` with `status: "unrouted"` and `reason: "routing not requested"`, and its label lands in `unrouted_nets[]` (partial-success exit code `3`; see "Response" below). Supplying **any** key of `routing` opts into routing instead, and both `routing.layer_role`/`routing.width_um` become required at that point (a `routing` object with only one of the two set is an application error, exit 1 — there is no unambiguous partial routing spec). A request with an empty `connectivity[]` ignores `routing` either way. |
 | `routing.layer_role` | string | A layer *role* (e.g. `"metal"`) resolved through the **same** per-PDK-family role→layer table every [`klt gen`](gen.md) generator uses — never a raw `{layer, datatype}` pair. **Required** (and must name a role the resolved PDK family actually has a layer for) once any `routing` key is supplied with `connectivity[]` non-empty; omit `routing` entirely for a declare-only request instead (see above). `"metal2"` (#454) runs the backbone on the family's second routing-metal level instead, via-dropping back to each pin's own `"metal"`-role pad through the connecting `"via1"` role — see "Via-drop routing (metal2/via, #454)" below. |
 | `routing.width_um` | number | Route wire width. **Required and must be `> 0`** once any `routing` key is supplied with `connectivity[]` non-empty; omit `routing` entirely for a declare-only request instead (see above). |
@@ -2775,7 +2817,7 @@ exit codes).
 | `pdk` | object | The resolved PDK reference, echoing `klt pdk find`'s own `variant`/`version` fields. |
 | `dbu_um` | number | Database unit (µm) the composed cell was written at — the resolved PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule — see [`klt gen`](gen.md)'s "Output database unit (dbu)"), else the **finest** dbu among all blocks' own streams (#1514). Any block at a different, evenly-related dbu is rescaled onto it exactly (a block finer than the target is measured first and refused by name if any coordinate is off the target grid — never silently rounded; a non-integer-ratio mismatch is still an error), matching [`klt gen`](gen.md)'s field of the same name. Reported so this response can be nested as a `blocks[].generator_report` one level up without re-reading the stream. |
 | `bbox_um` | object | Compose takes the union of the placed blocks' [declared envelopes](#a-declared-bbox_um-is-trusted-not-verified-1679) without measuring the written GDS, so drawn geometry can extend beyond this box. To get the top cell's measured extent (`Cell.dbbox()`), run [`klt cells <gds_path> --top --format json`](cells.md) and read `cells[].bbox_um`, whose `{left, bottom, right, top}` fields correspond to Compose's `{x0, y0, x1, y1}`, respectively. [`klt layout-metrics`](layout-metrics.md) uses the cell report for counts and omits the bounding boxes. |
-| `ports[]` | array\<object\> | The composed cell's **own** named terminals (#1189), in the composed (post-placement) coordinate frame — one per request `pins[]` entry, in request order. Same entry shape as [`klt gen`](gen.md)'s `ports[]` (`name`, `net`, `layer`, `x_um`, `y_um`, `width_um`, `direction_deg`) plus `block`/`port` recording which sub-block port it was promoted from. `name` **and** `net` are the `pins[]` entry's own `net` string — the same name written as the port's `kdb.Text` label — so the composed cell's port name, its drawn label, and the name `klt extract` recovers all agree, and the level above addresses it as `connectivity[].pins[].port`. Always present; **empty when the request supplied no `pins[]`** (backward compatible). Only `pins[]` is promoted: auto-exposing every sub-block port would both flood the parent with internal terminals and collide names across blocks (two `mos_array` blocks both report `U0_D`). A `pins[]` port with no reported `{x_um, y_um, layer}` geometry has no composed-frame position and is skipped (the same `drc_hints.notes[]` entry the label path emits explains why); two `pins[]` entries sharing one `net` name both appear, with a note that only the first is addressable by name one level up. |
+| `ports[]` | array\<object\> | The composed cell's **own** named terminals (#1189), in the composed (post-placement) coordinate frame — one per request `pins[]` entry, in request order. Same entry shape as [`klt gen`](gen.md)'s `ports[]` (`name`, `net`, `layer`, `x_um`, `y_um`, `width_um`, `direction_deg`) plus `block`/`port` recording which sub-block port it was promoted from, and `requested`/`achieved` when the entry carried a `request`. `net` is the `pins[]` entry's own `net` string — the same name written as the port's `kdb.Text` label, so the composed cell's net and the name `klt extract` recovers agree. `name` is the address the level above dials (`connectivity[].pins[].port`): the entry's `pins[].name` when it gave one (#9522), else `net`. So one net promoted at several points of the cell (a rail reachable from either side) reports one entry per point, each addressable under its own `name`; `direction_deg` is the sub-block port's own, or the one `pins[].request.direction_deg` stated. Always present; **empty when the request supplied no `pins[]`** (backward compatible). Only `pins[]` is promoted: auto-exposing every sub-block port would both flood the parent with internal terminals and collide names across blocks (two `mos_array` blocks both report `U0_D`). A `pins[]` port with no reported `{x_um, y_um, layer}` geometry has no composed-frame position and is skipped (the same `drc_hints.notes[]` entry the label path emits explains why). Two `pins[]` entries that end up sharing one name (same `net`, no `name`) both appear under it, with a note that only one is addressable by name one level up — give the extra entry a `pins[].name` to make both addressable. |
 | `blocks[]` | array\<object\> | Per-block placement result — see below. |
 | `nets[]` | array\<object\> | One entry per `connectivity[]` net: an echo of `net`/`pins`, plus `routed` (boolean — `true` only when *every* pin joined one component), `route_length_um` (summed wire length in um across the net's **drawn** legs, or `null` when zero legs were drawn — for a caller doing a first-order parasitic estimate before extraction), `status` (below), and `legs[]` (below). Present for every net including unroutable ones (with `routed: false`). Under a declare-only request (`routing` absent/`{}`, #1188), every net reports `routed: false`, `status: "unrouted"`, `route_length_um: null`, and every leg's `reason: "routing not requested"` — validated against the blocks' own ports, but never drawn. |
 | `nets[].status` | string | One of `"routed"` (every pin connected into one component), `"partial"` (at least one leg drawn, but the net is not fully connected), or `"unrouted"` (no leg was ever accepted, including every net under a declare-only request, #1188) — issue #1169. Distinguishes a partially-drawn net from a fully-undrawn one: both report `routed: false`, so a caller must read `status` (not just count `legs[].routed`) to tell them apart. |
@@ -3483,6 +3525,75 @@ Only `pins[]` entries are promoted. That is deliberate: `pins[]` already means
 declaration of the module's interface. Auto-promoting every sub-block port
 would flood the parent with internal terminals and collide names across blocks
 (two `mos_array` blocks both report `U0_D`).
+
+### One net at several points of a composed block (#9522)
+
+A composed block reports one addressable port per promoted *name*, and the
+level above lets a leg approach a port only from the side it faces. So a net
+shared by three sibling blocks in a row had no hierarchical wiring: the middle
+block's single port faced one neighbour, and the leg arriving from the other
+side was declined (`… on the side *away* from its own pin …`, #1895). Promote
+the net at each point the block is reachable from and give every point but
+the first its own `pins[].name`:
+
+```json
+{
+  "blocks": [
+    { "id": "r1", "generator_report": "r1.json" },
+    { "id": "r2", "generator_report": "r2.json" }
+  ],
+  "placement": { "strategy": "row", "order": ["r1", "r2"], "spacing_um": 2.0 },
+  "connectivity": [
+    { "net": "MID", "pins": [{ "block": "r1", "port": "P2" },
+                             { "block": "r2", "port": "P1" }] }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 },
+  "pins": [
+    { "net": "BUS", "block": "r1", "port": "P1", "name": "BUS_W" },
+    { "net": "BUS", "block": "r2", "port": "P2", "name": "BUS_E" }
+  ],
+  "options": { "cell_name": "stage_0", "output": "stage_0.gds" }
+}
+```
+
+`stage.json.out` reports `ports[]` entries `BUS_W` (the west edge, facing
+west) and `BUS_E` (the east edge, facing east), both carrying `net: "BUS"`.
+Both labels still read `BUS`, so the two points are one net; only the
+*address* differs. The parent then wires the row through the middle block's
+two points, each leg arriving on the side its port faces:
+
+```json
+{
+  "blocks": [
+    { "id": "c0", "generator_report": "c0.json.out" },
+    { "id": "c1", "generator_report": "stage.json.out" },
+    { "id": "c2", "generator_report": "c2.json.out" }
+  ],
+  "placement": { "strategy": "row", "order": ["c0", "c1", "c2"], "spacing_um": 2.0 },
+  "connectivity": [
+    { "net": "BUS", "pins": [{ "block": "c0", "port": "BUS" },
+                             { "block": "c1", "port": "BUS_W" },
+                             { "block": "c1", "port": "BUS_E" },
+                             { "block": "c2", "port": "BUS" }] }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 },
+  "options": { "cell_name": "row_0", "output": "row_0.gds" }
+}
+```
+
+Both legs between neighbours are plain approaches. A 4-pin net is still
+routed as a spanning tree, so the router may also try to join the middle
+block's two points to each other; that leg crosses the block it sits on and
+is accepted or declined by the same checks as any same-block leg. Name two
+2-pin `connectivity[]` entries instead when the block already joins the two
+points internally and no strap is wanted.
+
+When a promoted port's *inherited* side is simply wrong for the parent — any
+pair of blocks whose promoted ports do not face each other — state the side
+it faces with `pins[].request.direction_deg` (see "Stating the side a
+promoted port faces" above) instead of moving it. That cannot make a leg
+enter a block from the side the port is farthest from: a stated direction
+must face the nearer half of the port's sub-block and of the composed cell.
 
 ### Placing a cell out of a library
 
