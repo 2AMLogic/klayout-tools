@@ -4,6 +4,7 @@ import argparse
 import re
 
 from ..render import OVERSAMPLING_VALUES, RenderError, render_report
+from ..render_preset import PRESET_DECKS, PRESETS
 from ._parsing import load_json_path_or_inline, parse_layer_pairs
 from .output import emit_error, emit_success
 
@@ -31,6 +32,8 @@ def run(args: argparse.Namespace) -> int:
             margin_um=getattr(args, "margin_um", 0.0),
             lyp=getattr(args, "lyp", None),
             overview_only=getattr(args, "overview_only", False),
+            preset=getattr(args, "preset", None),
+            pdk=getattr(args, "pdk", None),
             exclude_cells=exclude_cells,
             exclude_datatypes=exclude_datatypes,
         )
@@ -44,8 +47,9 @@ def run(args: argparse.Namespace) -> int:
 def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
     """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729),
     ``--oversampling`` and ``--margin-um`` (issue #9382), ``--lyp`` and
-    ``--overview-only`` (issue #9380), and ``--exclude-cells`` and
-    ``--exclude-datatypes`` (issue #9381)."""
+    ``--overview-only`` (issue #9380), ``--preset`` and ``--pdk`` (issue
+    #9383), and ``--exclude-cells`` and ``--exclude-datatypes`` (issue
+    #9381)."""
     # Two plain flags rather than argparse.BooleanOptionalAction, whose help
     # rendering differs across Python versions (the CLI help snapshots).
     render_parser.add_argument(
@@ -120,6 +124,31 @@ def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
             "PNG (default: off, unchanged); the report still lists every "
             "layer with rendered: false, and stale per-layer PNGs from an "
             "earlier render into the same directory are removed"
+        ),
+    )
+    render_parser.add_argument(
+        "--preset",
+        dest="preset",
+        default=None,
+        choices=PRESETS,
+        help=(
+            "built-in layer-properties palette for the deck named by --pdk, "
+            "loaded like --lyp from a file shipped with klt: 'showcase' "
+            "gives a distinct I/O padring, core substrate and metal stack "
+            "with the deck's marker layers hidden. Requires --pdk and cannot "
+            "be combined with --lyp (either exits 1 with a clean error); an "
+            "unknown value is a usage error"
+        ),
+    )
+    render_parser.add_argument(
+        "--pdk",
+        dest="pdk",
+        default=None,
+        choices=PRESET_DECKS,
+        help=(
+            "open-PDK deck whose built-in --preset palette is drawn: sky130, "
+            "gf180mcu or ihp-sg13g2. Display only (the stream is never "
+            "checked against the deck), and only valid together with --preset"
         ),
     )
     render_parser.add_argument(
@@ -273,6 +302,9 @@ def _print_text(report: dict) -> None:
     if report["requested_bbox"] is not None:
         b = report["requested_bbox"]
         print(f"requested_bbox: ({b['left']},{b['bottom']})-({b['right']},{b['top']})")
+    if report["preset"] is not None:
+        print(f"preset: {report['preset']}")
+        print(f"pdk: {report['pdk']}")
     if not report["labels"] or report["fit"] != "layout":
         print(f"labels: {'on' if report['labels'] else 'off'}")
         print(f"fit: {report['fit']}")

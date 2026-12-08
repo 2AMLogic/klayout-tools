@@ -20,7 +20,9 @@ from typing import TYPE_CHECKING, Any
 from .layers import LayersError, layers_report
 from .render_exclude import load_view_layout
 from .render_fit import FIT_LAYOUT, FIT_MODES, set_viewport
+from .render_output import clear_owned_files
 from .render_palette import LayerNodes, check_layer_props_path, index_layer_nodes
+from .render_preset import resolve_preset
 
 if TYPE_CHECKING:
     import klayout.lay as lay
@@ -28,11 +30,6 @@ if TYPE_CHECKING:
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 768
-
-#: Filename pattern this module owns inside an output directory -- used to
-#: clear stale renders (e.g. from a layer set that shrank on re-render)
-#: without touching files this command didn't write.
-_OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
@@ -74,6 +71,8 @@ def render_report(
     margin_um: float = 0.0,
     lyp: str | None = None,
     overview_only: bool = False,
+    preset: str | None = None,
+    pdk: str | None = None,
     exclude_cells: list[str] | None = None,
     exclude_datatypes: list[int] | None = None,
 ) -> dict[str, Any]:
@@ -154,6 +153,11 @@ def render_report(
             ``rendered: false, path: null``, and ``rendered_count`` is ``0``;
             stale per-layer PNGs from an earlier render into the same
             directory are removed as usual.
+        preset: optional built-in palette (issue #9383), one of
+            :data:`~klayout_tools.render_preset.PRESETS`: needs ``pdk``,
+            excludes ``lyp``, and loads exactly like it through the packaged
+            ``.lyp`` -- see :func:`~klayout_tools.render_preset.resolve_preset`.
+        pdk: the deck of ``preset`` (:data:`~klayout_tools.render_preset.PRESET_DECKS`).
         exclude_cells, exclude_datatypes: display-only decluttering (issue
             #9381): cell-name globs and datatypes dropped from the in-memory
             copy before it is shown; ``layers[]`` keeps the on-disk shape
@@ -187,6 +191,8 @@ def render_report(
             "fit": "layout" | "geometry",
             "oversampling": int,
             "margin_um": float,
+            "preset": "showcase" | None,
+            "pdk": str | None,
             "exclude_cells": [<glob>, ...],
             "exclude_datatypes": [<int>, ...],
             "layers": [
@@ -208,10 +214,11 @@ def render_report(
     ``requested_bbox``, and ``actual_extent`` are additive fields (issue
     #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
     so are the echoed display options ``labels``, ``fit`` (issue #8729),
-    ``oversampling`` and ``margin_um`` (issue #9382), ``exclude_cells`` and
-    ``exclude_datatypes`` (issue #9381). ``lyp`` and ``overview_only`` add
-    no field (issue #9380): the first changes only what is drawn, the
-    second is read from ``rendered_count: 0`` with every ``rendered: false``.
+    ``oversampling`` and ``margin_um`` (issue #9382), ``preset`` and ``pdk``
+    (issue #9383), ``exclude_cells`` and ``exclude_datatypes`` (issue
+    #9381). ``lyp`` and ``overview_only`` add no field (issue #9380): the
+    first changes only what is drawn, the second is read from
+    ``rendered_count: 0`` with every ``rendered: false``.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), excluded by a caller-supplied ``layers`` set, or
@@ -249,6 +256,8 @@ def render_report(
     _validate_render_args(
         width, height, background, fit, layers, bbox, oversampling, margin_um
     )
+    palette = resolve_preset(preset, pdk, lyp, RenderError)
+    lyp = palette.path if palette is not None else lyp
 
     try:
         report = layers_report(path, top=top)
@@ -284,7 +293,7 @@ def render_report(
         view.destroy()
         raise RenderError(f"could not read {subject}: {exc}") from exc
 
-    _clear_owned_files(resolved_output_dir)
+    clear_owned_files(resolved_output_dir)
 
     try:
         actual_extent = _prepare_view(view, top, width, height, bbox, fit, margin_um)
@@ -339,6 +348,8 @@ def render_report(
         "fit": fit,
         "oversampling": oversampling,
         "margin_um": margin_um,
+        "preset": palette.name if palette is not None else None,
+        "pdk": palette.pdk if palette is not None else None,
         "exclude_cells": list(exclude_cells or []),
         "exclude_datatypes": list(exclude_datatypes or []),
         "layers": rendered,
@@ -478,23 +489,3 @@ def _render_per_layer(
             node.visible = False
         rendered.append({**entry, "path": path, "rendered": True})
     return rendered
-
-
-def _clear_owned_files(output_dir: str) -> None:
-    """Remove PNGs this command previously wrote to *output_dir*.
-
-    Only removes files matching this module's own ``<layer>_<datatype>.png``
-    naming pattern, so a re-render (e.g. after a layer was removed from the
-    design) doesn't leave a stale image behind, without touching any other
-    file a caller may have placed in the same directory.
-    """
-    try:
-        entries = os.listdir(output_dir)
-    except OSError:
-        return
-    for name in entries:
-        if _OWNED_FILENAME_RE.match(name):
-            try:
-                os.remove(os.path.join(output_dir, name))
-            except OSError:
-                pass

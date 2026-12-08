@@ -710,6 +710,7 @@
         "klayout_tools.lvs_layout_short_nets",
         "klayout_tools.lvs_layout_stage",
         "klayout_tools.lvs_mismatch",
+        "klayout_tools.lvs_mismatch_params",
         "klayout_tools.lvs_mismatch_tolerance",
         "klayout_tools.lvs_mos_options",
         "klayout_tools.lvs_net_identity",
@@ -898,7 +899,9 @@
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_errors",
+        "klayout_tools.pex_device_delta",
         "klayout_tools.pex_measure_command",
+        "klayout_tools.pex_model_mismatch",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
@@ -1022,7 +1025,9 @@
         "klayout_tools.render",
         "klayout_tools.render_exclude",
         "klayout_tools.render_fit",
-        "klayout_tools.render_palette"
+        "klayout_tools.render_output",
+        "klayout_tools.render_palette",
+        "klayout_tools.render_preset"
       ]
     },
     "report": {
@@ -1134,6 +1139,7 @@
         "klayout_tools.lef_header",
         "klayout_tools.liberty_parse",
         "klayout_tools.macro_blackbox",
+        "klayout_tools.macro_lef_binding",
         "klayout_tools.macros",
         "klayout_tools.metrics",
         "klayout_tools.op_sanity",

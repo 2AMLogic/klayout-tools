@@ -36,6 +36,11 @@ from ..extract import ExtractError
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputDirLockedError, OutputLockError
 from ..pex import PexError, run_pex
+from ..pex_device_delta import (
+    DEVICE_EQUIVALENCE_CODE,
+    DeviceEquivalenceError,
+    parse_device_equivalence,
+)
 from ..pex_dry_run import run_pex_dry_run
 from ._parsing import (
     parse_deck_options,
@@ -220,6 +225,19 @@ def run(args: argparse.Namespace) -> int:
         tie_nets = parse_tie_nets(args.tie_nets, PexError)
         # `--device-model` (issue #4234): shared parser, bound to `PexError`.
         device_models = parse_device_models(args.device_models, PexError)
+        # `--device-equivalence` (issue #9409): a usage error a command
+        # detects itself, past the parser, so the documented envelope is
+        # owed with exit 2 (docs/json-contract.md) -- before either entry
+        # point reads a file.
+        try:
+            device_equivalence = parse_device_equivalence(args.device_equivalence)
+        except DeviceEquivalenceError as exc:
+            return _fail(
+                args,
+                str(exc),
+                code=DEVICE_EQUIVALENCE_CODE,
+                exit_code=EXIT_USAGE_ERROR,
+            )
         # `--measure-command` (issue #2478): one shell-quoted string on the
         # command line, an argv *list* everywhere below -- `shlex.split`
         # here is the only place the string form exists. The command is
@@ -334,6 +352,10 @@ def run(args: argparse.Namespace) -> int:
             # that predates it.
             flatten_schematic=args.flatten_schematic,
             schematic_top=args.schematic_top,
+            # `--device-equivalence` (issue #9409): `{model: expression}`,
+            # `None` when the flag was never given, which is the exact
+            # `run_pex` call every site that predates it makes.
+            device_equivalence=device_equivalence,
             # `--device-only-leg` (issue #3298): a parasitic-free third leg
             # splitting `delta[]` into representation and parasitic parts.
             # `False` when the flag was never given.

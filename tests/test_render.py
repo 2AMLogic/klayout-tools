@@ -200,8 +200,8 @@ def test_json_contract(tmp_path, capsys):
     assert exit_code == 0
     data = json.loads(capsys.readouterr().out)
 
-    additive = {"labels", "fit", "oversampling", "margin_um", "exclude_cells"}
-    assert set(data.keys()) - additive - {"exclude_datatypes"} == {
+    echoed = {"labels", "fit", "oversampling", "margin_um", "preset", "pdk"}
+    assert set(data.keys()) == {
         "schema_version",
         "file",
         "output_dir",
@@ -215,7 +215,7 @@ def test_json_contract(tmp_path, capsys):
         "requested_bbox",
         "actual_extent",
         "layers",
-    }
+    } | echoed | {"exclude_cells", "exclude_datatypes"}
     assert isinstance(data["background"], str)
     assert isinstance(data["overview"], str)
     assert data["schema_version"] == 1

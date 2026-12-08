@@ -901,20 +901,16 @@ def _stage_script_lines(
         f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
     ]
     if stage == "floorplan":
-        # `create_clock` (`_clock_lines`) must come after `link_design` --
-        # see that helper's own docstring; `read_liberty` itself is read
-        # ahead of the design load, matching ORFS's own `load.tcl` order
-        # (liberty -> LEF -> verilog -> link_design -> SDC/clock). Macro
-        # LEFs (issue #438) are read alongside the tech/cell LEF, before
-        # `read_verilog` -- `link_design` needs every macro's physical view
-        # already loaded to resolve the netlist's own macro instances.
+        # ORFS's load order is Liberty, LEF, netlist, link, then clocks.
+        # Several fixed instances can share one physical master.
         lines = [f"read_liberty {_tcl_literal(liberty_path)}"]
         lines += macro_liberty_lines
         lines += [
             f"read_lef {_tcl_literal(tech_lef)}",
             f"read_lef {_tcl_literal(cell_lef)}",
         ]
-        lines += [f"read_lef {_tcl_literal(macro['lef'])}" for macro in macros]
+        macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
+        lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
         lines += [
             f"read_verilog {_tcl_literal(netlist_path)}",
             f"link_design {_tcl_literal(hdl_toplevel)}",

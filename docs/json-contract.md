@@ -2369,6 +2369,7 @@ it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
+| `place-and-route`, `sta` | `provenance.derived_macro_lefs[]` for a bound vendor LEF. Each entry carries the request-repo-scoped path, its `content_hash`, and the run-directory `filename` for use even when the path is external. | 1 (P&R), 2 (STA) | #9326 |
 | `place-and-route`, `sta` | New OpenROAD log fields `engine_logs[]` (P&R), `engine_log` / `corners[].engine_log` (STA): `script_path`, `metrics_path`, `directory`, `stdout_path`, `stderr_path`, `metadata_path`. Since #6764 every field resolves against the repo containing the request file (never the invoking cwd); an `outputs.dir` outside that repo makes the P&R fields `external` | 1 | #2124 |
 | `characterize` | `cell.netlist`, `cells[].cell.netlist` | 1 | #2502 (`cells[]` #2503) |
 | `drc` | `file` (the hashed input layout; both engines) | 3 | #2659 |
@@ -3709,6 +3710,22 @@ the three `unapplied` counts (issue #9371); a positive count adds none. The
 flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
+
+### `klt render --preset` / `--pdk` (issue #9383)
+
+`klt render` adds two always-present top-level echoes: `preset` (string or
+`null`, the built-in palette used — `"showcase"` today) and `pdk` (string or
+`null`, the open-PDK deck whose palette was drawn). Both are `null` unless
+`--preset showcase --pdk <deck>` was given, and a run without them is
+unchanged apart from those two keys, so **no `schema_version` bump**
+(`klt render` stays at `1`). The palette is a packaged `.lyp` loaded through
+the `--lyp` path, so every other field — `layers[]`, `rendered_count`,
+`actual_extent` — keeps its meaning: a layer the preset hides is reported
+like one a `--lyp` file hides (`rendered: false`, `path: null`, shape count
+kept). `--preset` without `--pdk`, `--pdk` without `--preset` and `--preset`
+together with `--lyp` are refusals at exit `1` through the usual error
+envelope; an unknown preset or deck name is argparse's exit `2`. See
+[`cli/render.md`](cli/render.md), "Built-in palettes".
 
 ## Static typing of the envelope
 
