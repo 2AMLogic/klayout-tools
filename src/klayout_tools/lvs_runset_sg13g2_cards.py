@@ -1,23 +1,34 @@
-"""Native SG13G2 bipolar, MOS and passive reference cards for the
-``klayout-runset`` engine (issues #7836, #7855).
+"""Native IHP bipolar, MOS and passive reference cards for the
+``klayout-runset`` engine (issues #7836, #7855, #9437).
 
-IHP's ``sg13g2.lvs`` reader delegate turns only ``M``/``C``/``R``/``Q``/``L``/
-``D`` cards into devices (``CUSTOM_READER`` in ``rule_decks/globals.lvs``). An
-``X`` call to ``npn13G2v`` is therefore read as a call to an undefined
-subcircuit and the device is never compared, and the generic ``subckt-call``
-conversion writes a MOS call as ``nfet``/``pfet``, which no runset class
-matches. This module writes the plain-element card the reader pairs with, in
-exactly the form the pinned PDK's own xschem symbols emit for LVS
-(``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``):
+IHP's ``sg13g2.lvs`` and ``sg13cmos5l.lvs`` readers share one delegate
+(``CUSTOM_READER`` in ``rule_decks/globals.lvs``, ``rule_decks/
+custom_reader.lvs``), which turns only ``M``/``C``/``R``/``Q``/``L``/``D``
+cards into devices. An ``X`` call to ``npn13G2v`` is therefore read as a call
+to an undefined subcircuit and the device is never compared, and the generic
+``subckt-call`` conversion writes a MOS call as ``nfet``/``pfet``, which no
+runset class matches. This module writes the plain-element card the reader
+pairs with, in exactly the form the pinned PDKs' own xschem symbols emit for
+LVS (``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
+``sg13cmos5l_pr`` for the sibling runset):
 
 * ``npn13G2v``: ``Q<n> C B E S npn13G2v le=<El>u we=120n m=<Nx>``
 * ``npn13G2l``: ``Q<n> C B E S npn13G2l le=<El>u we=70n m=<Nx>``
 * ``npn13G2``: ``Q<n> C B E S npn13G2 le=900n we=70n m=<Nx>``
+* ``pnpMPA``: ``Q<n> C B E pnpMPA a=<m^2> p=<m> m=<m>``
 * ``sg13_{lv,hv}_{n,p}mos``: ``M<n> D G S B <model> w= l= ng= m=``
 * ``cap_cmim``: ``C<n> PLUS MINUS cap_cmim w= l= m=``
 * ``rppd``/``rhigh``/``rsil``: ``R<n> A B SUB <model> w= l= m= [b=] [ps=]``
 
 ``El`` is in micrometres, so the symbol's ``El * 1e-6`` is the ``u`` suffix.
+
+The lateral ``pnpMPA`` is a three-terminal device whose reader takes
+``a``/``p``/``m`` in metres (``map_bjt_params``), not ``le``/``we``. Its
+symbol emits ``a=[ev7 {@w * @l}] p=[ev7 {(@w + @l) * 2}]``, and an xschem
+*simulation* export keeps those brace expressions unevaluated (Tcl cannot
+read SPICE suffixes), so the call arrives as ``a={ 1u * 2u }``: the area and
+perimeter are evaluated here, from the call's own ``a``/``p`` or from its
+``w``/``l``, and written as ``ev7`` writes them (``%.7g``).
 
 The passives are written with the generic conversion's ``A=``/``P=`` and
 positional ``0`` value left out on purpose (issue #7855). ``CustomReader``
@@ -52,6 +63,10 @@ _BIPOLAR: dict[str, tuple[str, str | None]] = {
     "NPN13G2L": ("70n", None),
     "NPN13G2": ("70n", "900n"),
 }
+
+#: The lateral PNP (upper-cased): a three-terminal ``C B E`` card whose
+#: ``a``/``p``/``m`` the reader takes in metres (issue #9437).
+_PNP = frozenset({"PNPMPA"})
 
 #: The MOS classes ``rule_decks/mos_extraction.lvs`` extracts.
 _MOS = frozenset({"SG13_LV_NMOS", "SG13_LV_PMOS", "SG13_HV_NMOS", "SG13_HV_PMOS"})
@@ -97,7 +112,7 @@ def sg13g2_model_name(name: object, element: str | None = None) -> str:
 
 def native_primitive_names() -> frozenset[str]:
     """Upper-cased callee names this module writes native cards for."""
-    return frozenset(_BIPOLAR) | _MOS | frozenset(_PASSIVES)
+    return frozenset(_BIPOLAR) | _PNP | _MOS | frozenset(_PASSIVES)
 
 
 def native_source_cards(lines: Sequence[str], explicit: frozenset[str]) -> set[int]:
@@ -145,6 +160,58 @@ def _passive_card(
     )
 
 
+def _pnp_geometry(params: dict[str, str]) -> tuple[float, float] | None:
+    """``(area m^2, perimeter m)`` a lateral-PNP call states: its own ``a``
+    and ``p``, else ``w * l`` and ``2 * (w + l)`` as the reader derives them;
+    ``None`` unless both evaluate to plain numbers.
+
+    A value is a number, a brace expression of them (``{ 1u * 2u }``, also
+    naming the call's other parameters) or a sibling parameter. A *bare*
+    literal (no suffix, no exponent) is refused rather than assumed to be
+    metres, as :func:`netlist_normalize._parse_um` refuses it: every literal
+    the symbol emits is unambiguous, so a bare one is a unit mistake that
+    would otherwise pair the device with a 1e12x-wrong area."""
+    from .netlist_normalize import UnresolvedExpression, resolve_value
+
+    given = ("a", "p") if "a" in params and "p" in params else ("w", "l")
+    values = []
+    for name in given:
+        if name not in params:
+            return None
+        try:
+            value, scaled = resolve_value(params[name], [params])
+        except UnresolvedExpression:
+            return None
+        if not scaled:
+            return None
+        values.append(value)
+    if given == ("w", "l"):
+        return values[0] * values[1], 2 * (values[0] + values[1])
+    return values[0], values[1]
+
+
+def _pnp_card(
+    tokens: list[str], nodes: list[str], callee: str, params: dict[str, str]
+) -> str | None:
+    """``Q<n> C B E pnpMPA a=<m^2> p=<m> m=<m>``, the symbol's ``lvs_format``
+    with its expressions evaluated; ``None`` when the call is not three
+    terminals or states no complete geometry."""
+    geometry = _pnp_geometry(params) if len(nodes) == 3 else None
+    if geometry is None:
+        return None
+    area, perimeter = geometry
+    return " ".join(
+        [
+            f"Q{tokens[0]}",
+            *nodes,
+            callee,
+            f"a={area:.7g}",
+            f"p={perimeter:.7g}",
+            f"m={params.get('m', '1')}",
+        ]
+    )
+
+
 def native_card(
     tokens: list[str], positional: list[str], params: dict[str, str]
 ) -> str | None:
@@ -157,6 +224,8 @@ def native_card(
     key = callee.upper()
     if key in _PASSIVES:
         return _passive_card(tokens, nodes, callee, params)
+    if key in _PNP:
+        return _pnp_card(tokens, nodes, callee, params)
     if len(nodes) != _TERMINALS:
         return None
     if key in _BIPOLAR:
