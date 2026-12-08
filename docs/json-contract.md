@@ -3711,6 +3711,22 @@ flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
 
+### `klt render --preset` / `--pdk` (issue #9383)
+
+`klt render` adds two always-present top-level echoes: `preset` (string or
+`null`, the built-in palette used — `"showcase"` today) and `pdk` (string or
+`null`, the open-PDK deck whose palette was drawn). Both are `null` unless
+`--preset showcase --pdk <deck>` was given, and a run without them is
+unchanged apart from those two keys, so **no `schema_version` bump**
+(`klt render` stays at `1`). The palette is a packaged `.lyp` loaded through
+the `--lyp` path, so every other field — `layers[]`, `rendered_count`,
+`actual_extent` — keeps its meaning: a layer the preset hides is reported
+like one a `--lyp` file hides (`rendered: false`, `path: null`, shape count
+kept). `--preset` without `--pdk`, `--pdk` without `--preset` and `--preset`
+together with `--lyp` are refusals at exit `1` through the usual error
+envelope; an unknown preset or deck name is argparse's exit `2`. See
+[`cli/render.md`](cli/render.md), "Built-in palettes".
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,

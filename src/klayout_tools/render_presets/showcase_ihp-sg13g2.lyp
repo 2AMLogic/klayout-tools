@@ -1,0 +1,585 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The `showcase` preset for the ihp-sg13g2 deck: `klt render` with its
+  `preset` and `pdk` options (klayout-tools issue #9383).
+
+  A curated palette for community-shareable top-level chip artwork: a
+  distinct I/O padring, core substrate and metal stack, with the deck's
+  marker layers hidden. The colors are klayout-tools' own; only the layer
+  numbers and names come from the PDK.
+
+  Cross-checked against IHP-Open-PDK v0.3.0
+  (commit 5cccb161f7492697cfa52eb14dc03beb00bdca9e, the release
+  scripts/fetch-ihp-sg13g2.sh pins):
+    ihp-sg13g2/libs.tech/klayout/tech/sg13g2.lyp - every entry's name and
+                                                    layer/datatype
+    ihp-sg13g2/libs.tech/klayout/tech/sg13g2.map - Metal1..Metal5, Via1..
+                                                    Via4, TopVia1, TopMetal1,
+                                                    TopVia2, TopMetal2
+    ihp-sg13g2/libs.tech/klayout/tech/sg13g2.lyt - the connectivity symbols
+                                                    (Cont, Metal1..TopMetal2)
+    ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc:
+        `pad = dfpad.not_outside(Passiv)`: dfpad (41/0) is the pad layer,
+        Passiv (9/0) the passivation opening around the seal ring
+  All Apache-2.0 open-PDK data; nothing here is NDA'd.
+
+  Hidden ("marker:" entries, <visible>false</visible>) are the deck's
+  marker layers, as they exist in ihp-sg13g2:
+    */10   DigiBnd.drawing0, the only */10 layer
+    plus   the Recog.* device-recognition markers and the DigiBnd.drawing /
+           DigiSub.drawing area markers
+  The deck has no *_MK, */5 or */222 layers.
+
+  Entry names lead with their role - substrate, feol, via, metal, padring,
+  outline, marker - and draw order is file order, the
+  last entry on top. Passiv.drawing is the outline role: it is drawn over
+  the whole die, so it gets the hollow dither I1 (frame only).
+-->
+<layer-properties>
+ <properties>
+  <frame-color>#9d998f</frame-color>
+  <fill-color>#efe8da</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: Substrate.drawing - 40/0</name>
+  <source>40/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#889685</frame-color>
+  <fill-color>#cfe4cb</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: NWell.drawing - 31/0</name>
+  <source>31/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#6d8d66</frame-color>
+  <fill-color>#a6d69c</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: Activ.drawing - 1/0</name>
+  <source>1/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8b9980</frame-color>
+  <fill-color>#d4e8c2</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: nSD.drawing - 7/0</name>
+  <source>7/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8b9980</frame-color>
+  <fill-color>#d4e8c2</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: pSD.drawing - 14/0</name>
+  <source>14/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#979174</frame-color>
+  <fill-color>#e6dcb0</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: SalBlock.drawing - 28/0</name>
+  <source>28/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#995f59</frame-color>
+  <fill-color>#e89088</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: GatPoly.drawing - 5/0</name>
+  <source>5/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: Cont.drawing - 6/0</name>
+  <source>6/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#3c5e8e</frame-color>
+  <fill-color>#5b8fd8</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: Metal1.drawing - 8/0</name>
+  <source>8/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: Via1.drawing - 19/0</name>
+  <source>19/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#57498e</frame-color>
+  <fill-color>#8470d8</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: Metal2.drawing - 10/0</name>
+  <source>10/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: Via2.drawing - 29/0</name>
+  <source>29/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8e4b7e</frame-color>
+  <fill-color>#d873c0</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: Metal3.drawing - 30/0</name>
+  <source>30/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: Via3.drawing - 49/0</name>
+  <source>49/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#935353</frame-color>
+  <fill-color>#e07f7f</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: Metal4.drawing - 50/0</name>
+  <source>50/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: Via4.drawing - 66/0</name>
+  <source>66/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#996e3f</frame-color>
+  <fill-color>#e8a860</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: Metal5.drawing - 67/0</name>
+  <source>67/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: TopVia1.drawing - 125/0</name>
+  <source>125/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#977c32</frame-color>
+  <fill-color>#e6bd4c</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: TopMetal1.drawing - 126/0</name>
+  <source>126/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: TopVia2.drawing - 133/0</name>
+  <source>133/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#9e8638</frame-color>
+  <fill-color>#f0cc55</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: TopMetal2.drawing - 134/0</name>
+  <source>134/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#a8935b</frame-color>
+  <fill-color>#ffe08a</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>padring: dfpad.drawing - 41/0</name>
+  <source>41/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#404040</frame-color>
+  <fill-color>#ffffff</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I1</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <name>outline: Passiv.drawing - 9/0</name>
+  <source>9/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: DigiBnd.drawing - 16/0</name>
+  <source>16/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: DigiSub.drawing - 60/0</name>
+  <source>60/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.drawing - 99/0</name>
+  <source>99/0@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.pin - 99/2</name>
+  <source>99/2@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: DigiBnd.drawing0 - 16/10</name>
+  <source>16/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.esd - 99/30</name>
+  <source>99/30@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.diode - 99/31</name>
+  <source>99/31@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.tsv - 99/32</name>
+  <source>99/32@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.iprobe - 99/33</name>
+  <source>99/33@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.diffprb - 99/34</name>
+  <source>99/34@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.pillar - 99/35</name>
+  <source>99/35@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.sbump - 99/36</name>
+  <source>99/36@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.otp - 99/37</name>
+  <source>99/37@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.pdiode - 99/38</name>
+  <source>99/38@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.mom - 99/39</name>
+  <source>99/39@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: Recog.pcm - 99/100</name>
+  <source>99/100@1</source>
+ </properties>
+</layer-properties>
