@@ -618,6 +618,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Report-level (top-level `diagnostics[]`, issue #5486): a selected
         # `*_mismatch` section whose family `mismatch_scale` did not reach.
         "mismatch_scale_unreached_family",
+        # Report-level (top-level `diagnostics[]`, issue #9441); a warning.
+        "mc_no_spread",
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
     }
@@ -1966,9 +1968,9 @@ def _prepare_sim_request(
     # field this run's own JSON response echoes (`netlist`,
     # `environment.resume.checkpoint_path`, `environment.models_lib`) is
     # normalised against this one repo root, resolved once from the request
-    # file's own location -- the same "walk up from the input" default
-    # `env_provenance.find_repo_root` uses for its own caller.
-    repo_root = env_provenance.find_repo_root(request_dir)
+    # file's own location -- withdrawn (`scope: "external"`) when that repository
+    # excludes the request: a checkout copy under an unrelated one (#9454).
+    repo_root = env_provenance.find_checkout_root(request_dir)
 
     engine = request.get("engine", "ngspice")
     if engine not in SUPPORTED_ENGINES:
@@ -3535,6 +3537,7 @@ def _run_sim_corners(
     sim_mismatch_scale.attach_unreached_families(
         report, monte_carlo_info, dispatch_points
     )
+    sim_mismatch_scale.attach_no_spread(report, monte_carlo_info, request.get("models"))
     _attach_not_reached_count(report, per_corner_specs, corners)
     if plot_dir is not None:
         # Additive/optional: only present when `--plot`/`plot_dir` was
@@ -4009,30 +4012,26 @@ def _nodeset_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]
 # Monte Carlo sampling
 # --------------------------------------------------------------------------- #
 #
-# Two halves of #344's decomposition, each in its own leaf module since
-# issue #8020 and re-exported by this one. *Sampling* (phase 1, #348) is
-# ``sim_monte_carlo``: request schema, seed handling, fan-out mechanics --
-# N reproducibly-seeded samples per corner point. *Statistics* (phase 2,
-# #349) reduce those samples to a verdict in ``sim_monte_carlo_rollup``:
-# see :func:`_sample_statistics` (mean/sigma/quantiles) and
+# Two halves of #344's decomposition, each in its own leaf module since issue #8020
+# and re-exported by this one. *Sampling* (phase 1, #348) is ``sim_monte_carlo``:
+# request schema, seed handling, fan-out mechanics -- N reproducibly-seeded samples per
+# corner point. *Statistics* (phase 2, #349) reduce those samples to a verdict in
+# ``sim_monte_carlo_rollup``: :func:`_sample_statistics` (mean/sigma/quantiles) and
 # :func:`_evaluate_sigma_window` (the optional `mean +/- k*sigma` inside
-# `measurements[].limits` check), both reached from
-# :func:`~klayout_tools.sim_monte_carlo_rollup._monte_carlo_rollup`. What stays here is
-# the runner glue around them: instance gating, netlist subckt overrides, spec-row and
-# plausibility-range validation, and the injected / per-family mismatch
-# report.
+# `measurements[].limits`), both reached from ``_monte_carlo_rollup``. What stays here
+# is the runner glue around them: instance gating, netlist subckt overrides, spec-row
+# and plausibility-range validation, the injected / per-family mismatch report, and the
+# report-level warnings a mismatch sweep can raise (#5486, #9441).
 #
-# ``request.monte_carlo`` is additive and orthogonal to `corners.*`: the PVT
-# axes still select *which* process/supply/temperature points are simulated
-# (including, per docs/cli/sim.md's "Corner axes" section, an
-# already-supported mismatch-enabled `.lib` section like sky130's `tt_mm` --
-# no schema change needed there); `monte_carlo` instead asks for each of
-# those points to be re-run N times with a fresh, reproducible random seed,
-# standing in for the per-instance device variation ``AGAUSS``/``GAUSS``
-# calls in a mismatch-aware model library draw on. See
-# :func:`_expand_monte_carlo` for the seed-derivation contract and
-# docs/cli/sim.md's "Monte Carlo" section for the full request/response
-# shape.
+# ``request.monte_carlo`` is additive and orthogonal to `corners.*`: the PVT axes
+# still select *which* process/supply/temperature points are simulated (including,
+# per docs/cli/sim.md's "Corner axes" section, an already-supported mismatch-enabled
+# `.lib` section like sky130's `tt_mm` -- no schema change needed there); instead
+# `monte_carlo` asks for each of those points to be re-run N times with a fresh,
+# reproducible random seed, standing in for the per-instance device variation
+# ``AGAUSS``/``GAUSS`` calls in a mismatch-aware model library draw on. See
+# :func:`_expand_monte_carlo` for the seed-derivation contract and docs/cli/sim.md's
+# "Monte Carlo" section for the full request/response shape.
 
 
 def _maybe_gate_instances(

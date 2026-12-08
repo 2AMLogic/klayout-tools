@@ -1245,6 +1245,9 @@ For each derived LEF, `provenance.derived_macro_lefs[]` records the vendor
 `lef_master`, netlist `cell`, `filename` in the run directory, and `sha256:`-prefixed
 `content_hash`. The accompanying `{path, scope}` locates the file relative
 to the request’s repository. The response’s `macros[].lef` identifies the source LEF.
+A request the joint floorplan/PDN pre-flight rejects removes the derived LEFs
+it wrote again, so a fresh `outputs.dir` stays as it was and the retry reports
+the request error.
 
 | `macros[]` field | Type | Description |
 | --- | --- | --- |
@@ -1253,8 +1256,8 @@ to the request’s repository. The response’s `macros[].lef` identifies the so
 | `x_um` / `y_um` | number | The macro's lower-left corner, in micrometres, in `place_macro -location`'s own coordinate space. Both required. |
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
-| `cell` | string \| omitted | Netlist module name. Omitting it uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
-| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation for `pdk.corner`, and before the sweep launches for every other corner it sweeps. Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
+| `cell` | string \| null \| omitted | Netlist module name. Omitting it — or giving an explicit `null`, which means the same in all three verbs that take `macros` — uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
+| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
 
@@ -1626,9 +1629,12 @@ is timed in every swept corner — in the combined session and in each
 corner's own single-corner session — instead of staying an untimed black box
 in that corner's slack, TNS and library-limit verdicts. A macro `lib` with
 no entry for a swept corner (and no `"default"`) is a `PlaceAndRouteError`
-raised before the sweep launches, naming the macro and the corner: add
-that corner's macro liberty, key one entry `"default"`, or scope
-`pdk.sweep_corners` to the corners the macro is keyed for. A request with
+raised at request validation, before any stage runs, naming the macro and
+the corner (issue #9346 — it used to surface only after `route`, so the
+minutes the stages had already run were spent on a request whose fix would
+invalidate every `--resume` commit; whatever `target_stage` is, nothing is
+run first): add that corner's macro liberty, key one entry `"default"`, or
+scope `pdk.sweep_corners` to the corners the macro is keyed for. A request with
 no `macros`, or none declaring a `lib`, gets the sweep script it got
 before #9340, byte for byte. OpenSTA reports the worst value
 across every **loaded** corner — confirmed live (against a real
@@ -1750,9 +1756,9 @@ never operates at. Issue #1092 closes both gaps additively:
   per-corner breakdown to a caller-named subset of the shipped corners
   (see the request field table). For a library mapped by the PDK descriptor,
   use the descriptor's corner keys. For an unmapped library, use the unfiltered
-  `list_lib_corners` enumeration. After routing, the tool validates the names
-  before starting the timing sweep. An unknown name raises `PlaceAndRouteError`
-  listing the unknown names and all available corners.
+  `list_lib_corners` enumeration. The tool validates the names at request
+  validation, before any stage runs (issue #9346). An unknown name raises
+  `PlaceAndRouteError` listing the unknown names and all available corners.
 
 **Wall-clock cost, updated.** A `sweep_corners`-scoped or naturally
 single-corner run pays exactly the original #949 cost above (one combined
@@ -2399,7 +2405,7 @@ Neither geometry is `klt`'s to change — one is the foundry's tech LEF, the
 other OpenROAD's `pdngen` — so the DEF→GDS merge applies the same fix PR
 #2075 already shipped on the analog side for `klt gen-compose`'s via-drop
 landing pads: resolve the **landing layer's own** `*.area.*` rule out of the
-resolved PDK family's curated deck (the *same* rule set `klt drc` judges the
+resolved PDK family's deck (the *same* rule set `klt drc` judges the
 geometry with, never a private hard-coded threshold) and floor the drawn
 metal against it. `gen-compose` authors its landing pads itself and can
 simply draw them bigger; the digital flow receives finished geometry, so the
@@ -2408,10 +2414,22 @@ abutting patch drawn into the **top cell** (never into the shared via-cell
 or standard-cell definition, which would replicate it at every other
 instance).
 
+For a family with a curated rule table the rules are read straight from it.
+ASAP7's deck is a KLayout script instead (`klt drc --engine klayout`), which
+this pass cannot read, so until issue #9447 it answered `"status": "skipped"`
+for every ASAP7 block with a reason that read as "no deck" — although the
+script states `M1.A.1`–`M3.A.1` and `M8.A.1`/`M9.A.1`. The pass now reads
+those floors from a transcription of the script's own `*.A.1`, `*.W.1` and
+`*.S.*` values (`src/klayout_tools/decks/asap7_plain_limits.py`), which
+`tests/test_asap7_plain_limits.py` parses the deck to hold in step; the
+authoritative verdict remains the script itself.
+
 Scope is the intersection of two sets: the `(layer, datatype)` pairs the
 PDK's own KLayout layer map (`layer_map` above) names as *routed net*
-geometry, and the layers the resolved family's curated deck carries a plain
-`*.area.*` rule for. For sky130A that is exactly met1–met5. Standard-cell
+geometry, and the layers the resolved family's deck carries a plain
+`*.area.*` rule for. For sky130A that is exactly met1–met5; for asap7, M1–M3
+(`M{1,2,3}.A.1`, 504 nm²) and M8–M9 (`M{8,9}.A.1`, 7520 nm²) — M4–M7 state
+no area rule in the deck, so they are left alone. Standard-cell
 internals on non-routing layers are the foundry's already-signed-off
 geometry and are never touched; a `derived_layer` rule such as
 `met1.holes_area.1` is excluded too, since it checks an interior *void*,
@@ -2441,8 +2459,10 @@ patch narrower than the side it attaches to leaves a concave step, a *notch*
 geometry no rule modelled here scores — the same scoping trade-off PR
 #2075's `_landing_pad_floor_um` already makes for `gen-compose`'s landing
 pads. And because `status: "skipped"` is never reported as clean, a
-run with no resolvable layer map or no curated deck says so explicitly
-rather than implying geometry it did not measure. Run `klt drc` on
+run with no resolvable layer map, or whose family's deck states no area rule
+it can read, says so explicitly rather than implying geometry it did not
+measure — naming a script deck as such, never as "no curated deck". Run
+`klt drc` on
 `gds_path` for the authoritative verdict either way — note that the
 `met*.area.*` rules themselves only entered the curated `sky130` deck with
 issue #1989, so a `klt` release predating it reports `"status": "clean"` on
@@ -4672,7 +4692,13 @@ concurrently. Per job:
   (`batch_input_outside_tree`, `batch_input_too_large`). An absolute path to
   one of these inputs inside the tree is staged in the unit request as its
   archive-relative name, so the worker finds it in its own extracted copy;
-  the request file and the caller's request are left unchanged.
+  the request file and the caller's request are left unchanged. **The PDK
+  deck comes from the fleet image, not the request** (issue #9421): the unit
+  command forwards `--pdk` but not `--pdk-root`, so a `--pdk-root` given to
+  the submitting `klt` is not forwarded, and the runner resolves the
+  corner's Liberty/LEF from the image's own PDK. There is no flag to forward
+  a deck; every input the request declares must live inside the request
+  directory tree, and one outside it is refused rather than uploaded.
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
   setting so the job cannot recursively submit another job. Its
@@ -4682,6 +4708,38 @@ concurrently. Per job:
 - A failed upload, launch, poll or worker run remains a batch failure. The
   submitting host never falls back to running OpenROAD locally.
 - `request.batch.job_timeout_s` (default 14400) bounds one job.
+
+#### Fleet image profile (`request.batch.image_profile`, issue #9421)
+
+Every job names the fleet's `heavy` image profile in its `job.json`. That
+image carries `openroad`; the default `sim` image does not, so before this
+field existed each unit failed on the runner — after a Spot instance had
+already been launched for it — with `could not launch openroad: ... No such
+file or directory`. The launcher reads the profile from `job.json` (`klt`
+passes no `--image-profile`), so it also overrides the routing
+`pdk_variant` would otherwise select, an `ihp-*` variant's included.
+
+| `request.batch.image_profile` | Result |
+| --- | --- |
+| omitted | `heavy` |
+| `"heavy"` | `heavy` |
+| anything else — `"sim"` and `"simlong"` included | Refused before any upload or launch with `batch_image_profile_invalid`, the message naming `request.batch.image_profile`. |
+
+The refusal is by profile name only: whether the published image actually
+carries OpenROAD is not knowable from this repo. The fleet's own vocabulary
+is the authority — `heavy` is the one profile 2am's `repo-script-submit.py`
+documents as "yosys, OpenROAD, klt" — and the other profiles that run that
+image (`heavylong`, `stage`) are not accepted here. The profile's own job
+ceiling (`BATCH_HEAVY_MAX_JOB_SECONDS` in the fleet config, 7200 s in 2am's)
+still clamps a job regardless of `request.batch.job_timeout_s`; a route
+expected to outlive it needs a fleet-side change, not a larger
+`job_timeout_s`.
+
+The submit-side runner gates above read the **sim** image pointer. The
+heavy image publishes no pointer, so the job's own runner-side preflight is
+what checks the image the job actually runs on. The report records the
+selection as `environment.remote.image_profile` (`fleet[]` for a
+multi-corner run).
 
 The aggregated report keeps the shape above and adds:
 

@@ -283,12 +283,12 @@ def convert_reference(
 
 
 def is_sg13g2_runset(deck_file: str) -> bool:
-    """Whether ``deck_file`` is IHP's native ``sg13g2.lvs`` runset."""
-    return os.path.basename(deck_file) == "sg13g2.lvs"
+    """Whether ``deck_file`` is IHP's ``sg13g2.lvs`` or ``sg13cmos5l.lvs``."""
+    return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
 def reference_spice_reader(deck_file: str | None) -> Any:
-    """Use the SG13G2 reader for its census and unresolved-call scan.
+    """Use the SG13G2-family reader for its census and unresolved-call scan.
     All other decks use the plain SPICE reader."""
     import klayout.db as kdb
 
@@ -455,8 +455,8 @@ def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
     devices, which the unresolved-call scan therefore must not report: the
     classes either side declares plus the deck's ``DEVICE_LIST``.
 
-    The SG13G2 reader converts no ``X`` card (issue #7836): declaring a class
-    cannot prove a particular call to it survived, so nothing is exempt."""
+    The IHP readers convert no ``X`` card (issues #7836, #9437): declaring a
+    class cannot prove a call to it survived, so nothing is exempt."""
     if is_sg13g2_runset(deck_file):
         return set()
     from .lvs_runset import _deck_device_list

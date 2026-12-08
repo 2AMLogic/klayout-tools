@@ -253,6 +253,7 @@
         "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_render",
+        "klayout_tools.env_provenance_repo",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
       ]
@@ -288,6 +289,7 @@
         "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
+        "klayout_tools.erc_antenna_supply",
         "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
         "klayout_tools.erc_keepouts",
@@ -387,6 +389,7 @@
         "klayout_tools.extract_label_scope",
         "klayout_tools.extract_layer_coverage",
         "klayout_tools.extract_report",
+        "klayout_tools.extract_resistor_bends",
         "klayout_tools.extract_report_checks",
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
@@ -731,6 +734,7 @@
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
         "klayout_tools.lvs_run_options",
+        "klayout_tools.lvs_resistor_bends",
         "klayout_tools.lvs_runset",
         "klayout_tools.lvs_runset_abstract",
         "klayout_tools.lvs_runset_name_binding",
@@ -740,6 +744,7 @@
         "klayout_tools.lvs_runset_top",
         "klayout_tools.lvs_runset_census",
         "klayout_tools.lvs_runset_findings",
+        "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_ports",
         "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_same_nets",
@@ -822,6 +827,7 @@
         "klayout_tools.pdk_osdi",
         "klayout_tools.decks",
         "klayout_tools.decks.asap7",
+        "klayout_tools.decks.asap7_plain_limits",
         "klayout_tools.decks.asap7_rules",
         "klayout_tools.decks.asap7_v0_gaps",
         "klayout_tools.decks.asap7_v123_gaps",
@@ -835,6 +841,7 @@
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
+        "klayout_tools.decks.gf180mcu_unsalicided_resistors",
         "klayout_tools.decks.gf180mcu_untranscribed",
         "klayout_tools.decks.parasitics",
         "klayout_tools.decks.plain_rules",
@@ -958,6 +965,7 @@
         "klayout_tools.place_and_route_macro_halo",
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
+        "klayout_tools.place_and_route_min_area_limits",
         "klayout_tools.place_and_route_pdn_fit",
         "klayout_tools.place_and_route_pdn_presets",
         "klayout_tools.place_and_route_pin_conductor",
@@ -981,6 +989,7 @@
         "klayout_tools.place_and_route_spef_macros",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_root",
         "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
@@ -1023,9 +1032,12 @@
       "modules": [
         "klayout_tools.cli.render_cmd",
         "klayout_tools.render",
+        "klayout_tools.render_exclude",
         "klayout_tools.render_fit",
+        "klayout_tools.render_output",
         "klayout_tools.render_palette",
-        "klayout_tools.render_preset"
+        "klayout_tools.render_preset",
+        "klayout_tools.render_tops"
       ]
     },
     "report": {
@@ -1345,6 +1357,7 @@
         "klayout_tools.sim_decks_attach",
         "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_split",
         "klayout_tools.sim_decks_split_failure",
@@ -2049,6 +2062,11 @@
       "reason": "Issue #2971: klt lvs power findings reuse the verb's public classify_pin_by_name ground/power name heuristic to decide which pins get the substrate-continuity caveat, so lvs and socket-check never disagree about what a ground pin is."
     },
     {
+      "consumer": "lvs",
+      "exporter": "drc",
+      "reason": "Issue #9438: the klayout-runset LVS engine's zero-layout-pin disclosure reads the runset deck's `labels(l, d)` declarations across the deck's `# %include`/`require` closure, reusing the DRC engine's include walker (drc_deck_includes._deck_script_files, see shared_private_permissions) rather than a second resolver; imported lazily."
+    },
+    {
       "consumer": "mcp",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
@@ -2459,5 +2477,12 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": []
+  "shared_private_permissions": [
+    {
+      "consumer": "klayout_tools.lvs_runset_label_layers",
+      "exporter": "klayout_tools.drc_deck_includes",
+      "symbol": "_deck_script_files",
+      "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    }
+  ]
 }

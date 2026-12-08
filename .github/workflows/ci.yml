@@ -2443,6 +2443,51 @@ jobs:
     # library. No job ran them either, so a red name-binding test reached
     # main unnoticed (#8903, surfaced as #9029).
     #
+    # Issue #9433: the job also runs, by node id, the native-oracle tests of
+    # two gf180mcu sibling modules,
+    #   tests/test_gf180mcu_ppolyf_6p0.py::test_class_and_r_agree_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_enclosed_body_agrees_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset
+    #   tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset
+    # which are the agreement evidence the gf180mcu cross-check module's
+    # verdict set cites for `ppolyf_u_1k_6p0` and the two `ppolyf_u_*_dw`
+    # resistors. They gate on the same binary and the same `gf180mcu.lvs`
+    # as the cross-check files, so they were skipif-skipped on every leg
+    # while those verdicts kept claiming an agreement no CI run made. Node
+    # ids rather than whole files: both modules carry tests with skipifs of
+    # their own that this job does not gate on (the installed-ngspice-models
+    # one in the ppolyf_6p0 module), and a whole file would put those under
+    # the no-skip guard. The 25 tests took 80 s of pytest on a shared 8-vCPU
+    # host under load (KLayout 0.30.12, 2026-12-08): far inside the 900 s
+    # row, which is left alone.
+    #
+    # Issue #9439 (the remainder of #9433, split out until #9429 merged):
+    # the job also runs the native-oracle node id of the unsalicided-resistor
+    # module,
+    #   tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck
+    # which is parametrized over `npolyf_u`, `nplus_u` and `pplus_u` and is
+    # the agreement evidence the same verdict set cites for those three rows.
+    # It gates on the same binary and the same `gf180mcu.lvs`, so it was
+    # skipif-skipped on every leg for the same reason. A node id rather than
+    # the whole file: the module's other tests carry skipifs of their own.
+    # The 3 tests took 11 s of pytest on a shared dispatch worker under
+    # load (KLayout 0.30.12, 2026-12-08): far inside the 900 s row, which is
+    # left alone.
+    #
+    # What this job's KLayout can and cannot evidence for that node id: the
+    # binary here is the apt 0.28.16, and the module's `W`-net assertion is
+    # version-dependent for `npolyf_u` and `nplus_u`. The deck binds their
+    # bulk terminal to its empty `sub` layer, and KLayout only places a
+    # terminal on an empty layer from 0.30.9 (upstream issue #2345).
+    # Measured on the same fixtures: 0.28.16 leaves `W` on an unconnected
+    # `NC_1`, 0.30.12 puts it on `SUB`; `pplus_u` (bulk = the drawn well net)
+    # is `VDD` on both. So on this job the test evidences class, R and L/W
+    # agreement for all three rows, and pins the unconnected bulk for the two
+    # `sub`-bound ones; the `SUB` agreement is evidenced only on a 0.30.9+
+    # binary. Moving this job's oracle to one is a separate change, tracked
+    # as #9466 (the .deb closure and cache key are shared with
+    # `asap7-drc-deck`).
+    #
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
     # Not in the `test` matrix: installing the binary there would switch on
@@ -2653,6 +2698,9 @@ jobs:
         # status (always 0), letting a real deck disagreement go green.
         # The two klayout-runset suites (#9030) ride in the same invocation
         # so the guard below covers them with no guard code of their own.
+        # So do the gf180mcu sibling modules' native-oracle node ids (#9433);
+        # the unsalicided-resistor one is parametrized over `npolyf_u`,
+        # `nplus_u` and `pplus_u` (#9439).
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2663,6 +2711,11 @@ jobs:
             tests/test_golden_deck.py \
             tests/test_lvs_runset_name_binding.py \
             tests/test_lvs_runset_abstract.py \
+            tests/test_gf180mcu_ppolyf_6p0.py::test_class_and_r_agree_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_enclosed_body_agrees_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset \
+            tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset \
+            tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 

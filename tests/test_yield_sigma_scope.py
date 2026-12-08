@@ -118,6 +118,41 @@ def test_a_named_corner_with_no_attributable_draw_is_never_a_pass(tmp_path):
 
 
 @requires_native
+def test_a_corner_only_the_attribution_names_is_gated_after_the_source_corners(
+    tmp_path,
+):
+    """A hand-written sample set whose ``sample_corners`` names a corner
+    ``source_corners`` does not (issue #9426): that corner is gated all the
+    same, in a ``corners[]`` entry after the ``source_corners`` ones, and it
+    counts toward the more-than-one-corner test -- so a failing one is not
+    hidden behind a pool that passes."""
+    path = _write_json(
+        tmp_path / "s.json",
+        {
+            "measurements": [
+                {
+                    "name": "m",
+                    "samples": _grid(2000, 0.0, 0.5) + _grid(2000, 0.0, 1.6),
+                    "source_corners": [_CORNER_A],
+                    "sample_corners": [_CORNER_A] * 2000 + [_CORNER_B] * 2000,
+                    "limits": _PER_CORNER,
+                }
+            ]
+        },
+    )
+    report = run_yield(path)
+    m = report["measurements"][0]
+    st = m["sigma_target"]
+    assert [(c["corner"], c["n"], c["met"]) for c in st["corners"]] == [
+        (_CORNER_A, 2000, True),
+        (_CORNER_B, 2000, False),
+    ]
+    assert st["lower_bound"] >= 3.0
+    assert st["met"] is False and report["status"] == "fail"
+    assert any(f"corner '{_CORNER_B}'" in w for w in m["warnings"])
+
+
+@requires_native
 @pytest.mark.parametrize(("few", "n"), [([0.1], 1), ([None], 0)])
 def test_a_corner_with_too_few_draws_is_never_a_pass(tmp_path, few, n):
     """One good corner plus a corner with fewer draws than `min_samples`

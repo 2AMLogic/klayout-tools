@@ -212,7 +212,7 @@ the same one-status-many-reasons shape as `implausible_solution`, so the
 `--batch-set` aggregate, which only references per-request reports by path) is
 unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s "AC return-ratio metrics".
 
-`klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members.
+`klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members. Issue #9462 adds, additively, a `checks[]` row `status: "not_recorded"`, a `skipped[]` row `accepted_by`, and a top-level `pdk_stamp` (see "A PDK-root include is accepted on the report's PDK stamp" below).
 
 `klt sim` also gains an additive `environment.netlist_identity` (normalised,
 comment/whitespace/path-insensitive netlist-closure hash; `null` plus
@@ -2300,7 +2300,8 @@ and the two coexist deliberately rather than by oversight:
   "scope": "repo"}` when the artifact lives inside the invoking repo,
   `{"path": null, "scope": "external"}` when it does not, `{"path": null,
   "scope": "absent"}` when the field has no artifact to report. Built by
-  `env_provenance.repo_relative_path()` (`src/klayout_tools/env_provenance.py`)
+  `env_provenance.repo_relative_path()` (`src/klayout_tools/env_provenance_repo.py`,
+  re-exported by `env_provenance.py`)
   — see that module's docstring for the full rationale (a repo-relative path
   is committable evidence; a machine-specific absolute path is not).
   `scope` is not decoration: the resolution rule differs per value — a
@@ -2359,6 +2360,23 @@ outside that checkout reports `{"path": null, "scope": "external"}`. The
 retype is a `schema_version` bump (`3` -> `4`); reports committed before
 it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
 "Resolving a list report's `outdir`".
+
+**Which checkout is "the checkout containing the request file" (issue
+#9454).** The nearest `.git` ancestor of the request -- but only while that
+repository does not exclude the request's directory. One that does (`git
+check-ignore`) does not own the request: a `.git`-less copy of a checkout
+staged under an unrelated repository, as a sandbox at
+`<repo>/loom-nt/<id>/<run>/baseline/` is, would otherwise put the sandbox
+prefix on every `klt sim` `{path, scope}` field (`netlist`,
+`environment.netlist_closure[]`, the list reports' `outdir`, ...) under
+`scope: "repo"` -- naming nothing in the checkout the report is committed
+into. Such a run reports `{"path": null, "scope": "external"}` for those
+fields instead; a closure entry's `sha256` still pins its identity. A
+tracked request, an un-ignored untracked one, a `.git` entry with no
+repository behind it, or no git at all keeps the previous output byte for
+byte. No `schema_version` bump: the shape and the `scope` enum are
+unchanged, and `external` is the value the contract already defines for a
+path that will not resolve in the committed checkout.
 
 **`{path, scope}` envelope fields**, as of `dbb82fbe` (2026-10-02):
 
@@ -3544,6 +3562,46 @@ records no `environment.netlist_closure`), the re-hash of the report's recorded
 report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
+
+### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
+
+A `klt sim` closure entry left to the executing host
+(`{"target", "sha256": null, "unhashed_reason"}`) has no content to re-hash,
+and its run records `environment.netlist_identity: null` with
+`netlist_identity_error`. `klt sim --check <report>` reads both additively;
+no existing field changes name, type or meaning, and no `schema_version`
+changes:
+
+- `skipped[]` rows keep their `{"field", "reason"}` shape. A row whose entry
+  has `unhashed_reason: "pdk_root"` **and** whose report records a PDK
+  revision gains `accepted_by: "pdk_stamp"`, and its `reason` names the stamp
+  and says nothing was hashed. The stamp is the first of
+  `environment.remote.worker_environment.pdk.stamp_sha256` (under sharding,
+  every `environment.remote.fleet[].worker_environment.pdk` must carry one,
+  each with `capture: "ok"`), else `provenance.pdk.version`, `commit`,
+  `install.sha256`, `install.version`. A variant name alone is not a stamp.
+  An `env_var` row, or a `pdk_root` row with no stamp, gains nothing and
+  still prevents `status: "match"`.
+- `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
+  reasons, the recorded string verbatim) for the stamp that accepted those
+  rows. Present only when at least one row carries `accepted_by:
+  "pdk_stamp"`; absent from every other payload.
+- `checks[]` row for `environment.netlist_identity` — unchanged
+  `{"field", "expected", "actual", "match"}` with `expected` and `actual`
+  both `null` and `match: false`, plus `status: "not_recorded"` when neither
+  the run recorded an identity nor `--check` could recompute one (and the
+  recorded `error`, when present). It is a non-match that is a disclosed gap,
+  not drift: it does not by itself make `status` `"drifted"`. A recorded
+  `null` with a recomputed identity stays an ordinary non-match row with no
+  `status`.
+- `status` is `"match"` when every re-hashed entry matches, every unhashed
+  entry is stamp-accepted, and the identity is `not_recorded`; `diagnosis`
+  is then `intact` and `note` says what the verdict rests on. Raw drift in
+  that state is `drifted` with `diagnosis: "indeterminate"` (text renders the
+  row `[NOT RECORDED]`, a new label beside `[OK]`/`[DRIFTED]`/
+  `[UNVERIFIABLE]`). Every `diagnosis` token is unchanged.
+
+See [`cli/sim.md`](cli/sim.md)'s `--check`.
 
 ### `klt pex --dry-run` (issues #5464, #5511)
 

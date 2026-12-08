@@ -65,28 +65,44 @@ def _antenna_coverage(
     omit_tables: bool = False,
     compact: bool = False,
 ) -> dict[str, Any]:
-    """Count skipped and reference work for graded runs and collapsed modes."""
+    """Count skipped and reference work for graded runs and collapsed modes.
+
+    A gate carrying ``antenna_exemption`` (issue #9453, a declared supply
+    net) is neither checked nor skipped: all of its levels are one
+    ``inapplicable`` record per gate, so the exemption is disclosed and
+    never makes an otherwise complete run partial."""
     checked = []
     if not findings_only:
         checked = [
             work_id("antenna", gate["gate_id"], level["layer"])
             for gate in gates
+            if "antenna_exemption" not in gate
             for level in gate["levels"][1:]
             if level["verdict"] in {"pass", "violate"}
         ]
     skipped: list[dict[str, Any]] = []
-    inapplicable: list[dict[str, Any]] = []
+    inapplicable: list[dict[str, Any]] = [
+        {
+            "id": work_id("antenna", gate["gate_id"]),
+            "reason": gate["antenna_exemption"]["reason"],
+            "count": len(gate["levels"]),
+        }
+        for gate in gates
+        if "antenna_exemption" in gate
+    ]
+    graded = [gate for gate in gates if "antenna_exemption" not in gate]
     reason = _antenna_skip_reason(pdk, findings_only)
     if not gates:
         # (issue #2896) Nothing to accumulate against: inapplicable, not
         # skipped -- no antenna work was requested that failed to run.
         inapplicable.append({"id": work_id("antenna"), "reason": REASON_NO_GATES})
-    elif checked or omit_tables or compact:
-        skipped, inapplicable = _counted_antenna_records(
-            gates, reason, len(checked), omit_tables
+    elif graded and (checked or omit_tables or compact):
+        skipped, counted = _counted_antenna_records(
+            graded, reason, len(checked), omit_tables
         )
+        inapplicable.extend(counted)
     else:
-        for gate in gates:
+        for gate in graded:
             for index, level in enumerate(gate["levels"]):
                 identity = work_id("antenna", gate["gate_id"], level["layer"])
                 if index == 0:

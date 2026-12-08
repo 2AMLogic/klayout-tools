@@ -12,6 +12,9 @@ The report has two halves, both computed from one layer-by-layer connectivity mo
   the PDK limit selected by ``--pdk`` (see
   :data:`~klayout_tools.erc_antenna._SKY130_ANTENNA_RATIO_MAX_EGAR`), plus
   ``levels[].remedy`` guidance for violations (see :func:`_antenna_remedy`).
+  A gate net that is a declared supply is exempt from grading and disclosed
+  as ``antenna_exemption`` (issue #9453, see
+  :func:`~klayout_tools.erc_antenna_supply._supply_net_exemption`).
 - ``erc_findings``: floating gate, unconnected / multiply-driven net, supply
   short, unlabelled conductor, expected short missing, and missing
   substrate/well tie, driven by the optional ``nets``, ``ties`` and
@@ -95,6 +98,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _skipped_accumulation_levels,
 )
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
+from .erc_antenna_supply import _supply_net_exemption, _supply_nets
 from .erc_deck_devices import _deck_device_cuts
 from .erc_disclosure import (
     FLOATING_GATE_ALLOWED_KEY,
@@ -131,8 +135,10 @@ from .erc_supply_domain import (
 from .erc_tie_anchor import _resolve_anchor_nets
 from .erc_ties import (
     _asserted_ties,
+    _declared_same_net_pairs,
     _degenerate_tie_reasons,
     _register_tie_join,
+    _same_net_group_ids,
     _tie_findings,
     _tie_skip_record,
     match_net_clusters,
@@ -1308,52 +1314,6 @@ def _union_bbox(boxes: list[dict[str, int] | None]) -> dict[str, int] | None:
     }
 
 
-def _declared_same_net_pairs(
-    nets_decl: list[dict[str, Any]],
-) -> list[tuple[str, str]]:
-    """Every intentional tie the spec declared (issue #2463), as unordered
-    ``(a, b)`` name pairs sorted within the pair and deduplicated -- so a
-    spec that writes the relation on both entries (``A: same_net_as B`` and
-    ``B: same_net_as A``, redundant but not ambiguous) declares one tie, not
-    two, and reports at most one finding for it."""
-    pairs: list[tuple[str, str]] = []
-    for decl in nets_decl:
-        other = decl["same_net_as"]
-        if other is None:
-            continue
-        pair = (min(decl["name"], other), max(decl["name"], other))
-        if pair not in pairs:
-            pairs.append(pair)
-    return pairs
-
-
-def _same_net_group_ids(
-    nets_decl: list[dict[str, Any]], pairs: list[tuple[str, str]]
-) -> dict[str, int]:
-    """Which declared names are in the same *intended* net, as a group id
-    per name (issue #2463) -- the transitive closure of
-    :func:`_declared_same_net_pairs`.
-
-    ``same_net_as`` is a pairwise key, but the relation it states is not:
-    declaring ``B ~ A`` and ``C ~ A`` asserts that A, B and C are all one
-    electrical net, so a drawn B-C short is equally the design and must not
-    report. Closing over the declarations is what keeps the suppression
-    consistent with what the spec actually claimed -- reporting B-C while
-    accepting A-B and A-C would be the same "the tool can only read the tie
-    as a fault" friction this key exists to remove. Undeclared names keep a
-    group of their own, so they short against everything exactly as before.
-    """
-    group = {decl["name"]: i for i, decl in enumerate(nets_decl)}
-    for a, b in pairs:
-        keep, drop = sorted((group[a], group[b]))
-        if keep == drop:
-            continue
-        for name, gid in group.items():
-            if gid == drop:
-                group[name] = keep
-    return group
-
-
 def _expected_short_findings(
     pairs: list[tuple[str, str]], clusters_by_name: dict[str, set[int]]
 ) -> list[dict[str, Any]]:
@@ -2043,12 +2003,17 @@ def _accumulate_gates(
     pdk: str | None,
     findings_only: bool,
     antenna_limits: dict[str, tuple[float, str]] | None,
+    supply_nets: dict[str, tuple[str, ...]],
 ) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
     """The antenna half of the report: one ``gates[]`` entry per net carrying
     geometry on the gate role, in ``cluster_id`` order. Returns
     ``(gates, gate_regions, gate_floating)`` -- parallel lists, the last two
     read only by the ``erc.floating_gate`` rule.
-    """
+
+    ``supply_nets`` (issue #9453, see
+    :func:`~klayout_tools.erc_antenna_supply._supply_nets`) names the declared
+    supplies: a gate net carrying one of their labels is exempt from antenna
+    grading -- not accumulated, not graded, ``antenna_exemption`` recorded."""
     gate_layer_index = layer_index[stackup[0]["name"]]
     dbu2_um2 = dbu * dbu
 
@@ -2121,8 +2086,16 @@ def _accumulate_gates(
         # the `nets[]`/`ties[]`-driven findings read them, and the one rule
         # that does (`erc.floating_gate`) has a cheaper equivalent
         # predicate -- so it is skipped outright rather than computed and
-        # then reported `"unchecked"`.
-        if findings_only:
+        # then reported `"unchecked"`. (issue #9453) A declared-supply gate
+        # net is exempt on the same terms -- no rail-wide area measurement,
+        # the floating-gate predicate read off the graph directly -- and
+        # `--findings-only` grades nothing, so there is nothing to exempt.
+        exemption = (
+            None
+            if findings_only
+            else _supply_net_exemption(net.expanded_name(), supply_nets)
+        )
+        if findings_only or exemption is not None:
             levels = _skipped_accumulation_levels(stackup)
             is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
         else:
@@ -2138,15 +2111,16 @@ def _accumulate_gates(
             )
             is_floating = _levels_report_floating(levels)
 
-        gates.append(
-            {
-                "gate_id": f"gate{len(gates)}",
-                "net": net.name or None,
-                "gate_area_um2": round(gate_area_um2, 9),
-                "antenna_verdict": _antenna_verdict(levels),
-                "levels": levels,
-            }
-        )
+        gate = {
+            "gate_id": f"gate{len(gates)}",
+            "net": net.name or None,
+            "gate_area_um2": round(gate_area_um2, 9),
+            "antenna_verdict": _antenna_verdict(levels),
+            "levels": levels,
+        }
+        if exemption is not None:
+            gate["antenna_exemption"] = exemption
+        gates.append(gate)
         gate_regions.append(gate_poly_region)
         gate_floating.append(is_floating)
         if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
@@ -2513,6 +2487,9 @@ def run_erc(
     )
 
     gate_role = stackup[0]["name"]
+    # (issue #9453) Declared supplies, alias-inclusive, for the gate loop's
+    # antenna exemption.
+    supply_nets = _supply_nets(nets_decl)
     gates, gate_regions, gate_floating = _accumulate_gates(
         l2n,
         circuit,
@@ -2525,6 +2502,7 @@ def run_erc(
         pdk=pdk,
         findings_only=findings_only,
         antenna_limits=antenna_limits,
+        supply_nets=supply_nets,
     )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no

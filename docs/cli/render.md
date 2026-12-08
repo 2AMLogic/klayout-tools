@@ -4,10 +4,11 @@ Render one PNG image per non-empty layer of a GDSII or OASIS layout stream,
 built on the same layer enumeration as [`klt layers`](layers.md), plus an
 all-layers composite `overview.png`. `--lyp` styles the images from a KLayout
 layer-properties file, `--preset showcase --pdk <deck>` from one shipped with
-`klt` for an open-PDK deck, and `--overview-only` writes just the composite.
+`klt` for an open-PDK deck, `--overview-only` writes just the composite, and
+`--exclude-cells` / `--exclude-datatypes` drop dummy fill from the images.
 
 ```
-klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--oversampling {1,2,3,4}] [--margin-um UM] [--lyp <file> | --preset showcase --pdk DECK] [--overview-only] [--format text|json]
+klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--oversampling {1,2,3,4}] [--margin-um UM] [--lyp <file> | --preset showcase --pdk DECK] [--overview-only] [--exclude-cells GLOB]... [--exclude-datatypes INT[,INT...]]... [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -18,11 +19,12 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   Both must be positive.
 - `--background` — canvas color as a `#rrggbb`/`#rgb` hex string (default
   `#ffffff`).
-- `--top` — top cell to render when the stream has more than one; omit to
-  render every top cell (today's default, unchanged). The underlying
-  per-layer shape counts (from `klt layers`) and the rendered geometry
-  itself are both scoped to that cell's own hierarchy. A named cell absent
-  from the stream exits `1` with a clean error.
+- `--top` — top cell to render when the stream has more than one. The
+  underlying per-layer shape counts (from `klt layers`) and the rendered
+  geometry itself are both scoped to that cell's own hierarchy. A named
+  cell absent from the stream exits `1` with a clean error. Omit it to
+  render every top cell: the viewport, `overview.png` and every per-layer
+  PNG then cover all of them together (see "Multi-top streams" below).
 - `--layers` — restrict rendering to a caller-supplied layer set: a path to
   a JSON file, or an inline JSON array, of `[layer, datatype]` pairs (e.g.
   `'[[67, 20], [66, 44]]'`) — the same convention `klt ring-check --layers`
@@ -48,7 +50,8 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   unchanged) is KLayout's whole-layout fit, whose extent includes every
   text anchor, so a label far from the drawing shrinks the drawing in the
   frame even with labels hidden. `geometry` fits the bounding box of the
-  non-text shapes reachable from the rendered cell, padded to
+  non-text shapes reachable from the rendered cell — every top cell
+  together when `--top` is omitted — padded to
   `--width`/`--height`'s aspect ratio like `--bbox`; a layout with no
   non-text shapes falls back to `layout`. `--bbox` always wins over `--fit`.
   The [`klt verify` action](../guides/github-action.md) renders with
@@ -64,11 +67,12 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   viewport (default `0`, unchanged; must be `>= 0`, a negative value exits
   `1`). The margin is added to the *unpadded* box of the chosen path — the
   `--bbox` request, the non-text geometry box for `--fit geometry`, or the
-  rendered cell's own bounding box for `--fit layout` (the `--top` cell when
-  given) — *before* the viewport is padded to `--width`/`--height`'s aspect
-  ratio, so it grows the frame on the binding axis and the view stays
-  centred on the design. `actual_extent` reports the result. With `0` every
-  path behaves exactly as before this flag existed.
+  rendered cell's own bounding box for `--fit layout` (the `--top` cell
+  when given, otherwise every top cell together) — *before* the viewport is
+  padded to `--width`/`--height`'s aspect ratio, so it grows the frame on
+  the binding axis and the view stays centred on the design.
+  `actual_extent` reports the result. With `0` every path behaves exactly
+  as before this flag existed.
 - `--lyp` — path to a KLayout `.lyp` layer-properties file whose fill and
   frame colors, draw order, stipple, transparency and visibility are applied
   to the render (issue #9380). Omit to render with KLayout's default
@@ -95,6 +99,24 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   with another deck's layer numbers renders with the wrong colors, not an
   error. Only valid together with `--preset` (`--pdk` alone exits `1`, it is
   never a silent no-op); an unknown deck is a usage error (exit `2`).
+- `--exclude-cells` — cell-name glob (repeatable; `fnmatch` semantics,
+  case-sensitive) whose cells are left out of the images, for post-fill
+  streams whose dummy-fill cells (`*_fill_cell`, `METAL*_FILL`, `COMP_FILL`)
+  paint the core as an opaque wash that hides macros and routing (issue
+  #9381). Every matching cell is dropped from the in-memory copy before
+  rendering, together with every instance of it and every cell that was
+  reachable only through it; a cell another kept cell still instances
+  survives. Omit to render every cell (the default, unchanged). A glob
+  matching no cell removes nothing. See "Excluding fill" below for what the
+  report says and for the refusals. Not validated by argparse: a blank
+  glob, or one that matches the `--top` cell or every top cell, exits `1`
+  with a clean error.
+- `--exclude-datatypes` — datatype whose shapes, on any layer and in every
+  cell, are cleared from the in-memory copy before rendering (issue #9381);
+  repeatable, and each value may itself be a comma-separated list (e.g.
+  `4`, `4,5`). Omit to render every datatype (the default, unchanged). A
+  datatype absent from the stream clears nothing. Not validated by argparse:
+  a non-integer or negative value exits `1` with a clean error.
 - `--format` — `text` (default, a human-readable table) or `json`.
 
 `--layers` and `--bbox` may be used independently or together, and compose
@@ -104,6 +126,8 @@ changes only what is written, and `--lyp` changes only how it is drawn.
 `--preset showcase --pdk <deck>` is `--lyp` with a packaged file, so it
 composes the same way — and, like `--lyp`, is the one palette source: pass
 either a file or a preset, never both.
+`--exclude-cells` and `--exclude-datatypes` compose with all of them too:
+they change what the layout holds before anything else looks at it.
 
 The command runs fully headless via KLayout's `klayout.lay.LayoutView`, which
 renders offscreen without a GUI, Qt display, or X server (no `xvfb` needed)
@@ -143,6 +167,18 @@ render cost. Skipped layers report `"rendered": false, "path": null`. When
 way, even if it has shapes. With `--lyp`, or a `--preset` palette, a layer
 the palette hides is skipped too (see below), and with `--overview-only`
 every layer is.
+
+## Multi-top streams
+
+A stream can have several top cells. Without `--top`, `klt render` shows
+every one of them, just as `klt layers` counts shapes across all of them:
+`overview.png`, each per-layer PNG and `actual_extent` cover the top cells
+together, and `--fit geometry` / `--margin-um` frame their union. KLayout's
+view addresses one cell at a time, so the renderer shows the view an
+in-memory copy of the stream in which one synthetic cell instantiates every
+top cell. The stream on disk is never written, the synthetic cell appears
+in no JSON field, and a single-top stream renders exactly as before. To
+frame one top cell on its own, pass `--top`.
 
 ## Layer properties (`--lyp`)
 
@@ -226,6 +262,38 @@ Layers the palette does not mention keep KLayout's default style, as with any
 partial `--lyp`: a preset is a starting point for artwork, not a layer
 validator — `--pdk` never checks the stream against the deck.
 
+## Excluding fill (`--exclude-cells`, `--exclude-datatypes`)
+
+Both flags are display only, like `--no-labels`: the stream is read once
+into memory, the matching cells and datatypes are removed from that copy,
+and the images are rendered from it. **The input file is never written** —
+its bytes are the same after the run — and nothing is written anywhere
+else, no temporary stream included.
+
+- **`layers[]` keeps describing the stream on disk.** Every layer keeps its
+  name and its `shapes` count, including a layer whose shapes were all
+  excluded, and it still gets its per-layer PNG — blank — with
+  `"rendered": true`. To skip those PNGs as well, select the layers you do
+  want with `--layers`.
+- **`--exclude-cells` removes whole cells.** Every cell whose name matches
+  any glob goes, with every instance of it and every cell that was
+  reachable only through it; a child cell another kept cell still instances
+  survives. `fnmatch` semantics apply: `*` matches any run of characters,
+  `?` one character, `[ab]` one of them, case-sensitively, against the cell
+  name alone. A glob that matches no cell removes nothing and is echoed
+  as given.
+- **`--exclude-datatypes` clears shapes.** Every shape on a matching
+  datatype, on any layer and in every cell, is cleared. The layers stay
+  declared, so the per-layer PNG of a fully cleared layer is written blank.
+- **Both refuse to render nothing.** A glob matching the `--top` cell, or
+  every top cell of the stream when `--top` is omitted, exits `1` with a
+  clean error before any earlier image in the output directory is touched.
+  Excluding one of several top cells while `--top` names another is fine.
+- **They compose with everything else.** `--layers` still selects among the
+  layers that remain, `--lyp` or `--preset` still styles them (a palette
+  cannot bring an excluded cell or datatype back), and `--bbox`, `--fit` and
+  `--margin-um` frame whatever is left.
+
 ## Physical extent (`--bbox`, `--margin-um`)
 
 Coordinates are in micrometres, matching every other `klt` flag that takes a
@@ -237,7 +305,9 @@ as `klt cells`' `bbox_um` — see "JSON schema" below.
 `requested_bbox` always echoes the `--bbox` window as given; `--margin-um` is
 reflected only in `actual_extent`, which is the viewport actually rendered:
 the path's box grown by the margin on every side, then padded to
-`--width`/`--height`'s aspect ratio about its centre. For example, an
+`--width`/`--height`'s aspect ratio about its centre. Without `--top` on a
+stream with several top cells, that box is the union over all of them, so
+every top cell is in frame. For example, an
 18 × 21 µm die on a 220 × 150 canvas with `--margin-um 2` renders
 `(−9.33, −2)‑(27.33, 23)`: 22 × 25 µm of frame, the height binding, the width
 padded to 25 × 220/150 µm and centred on the die.
@@ -251,7 +321,10 @@ without breaking the contract, so consumers should ignore unknown fields.
 `--lyp` and `--overview-only` (issue #9380) add none: the first changes only
 what is drawn, and the second is read from `rendered_count: 0` with every
 `rendered: false`. `--preset`/`--pdk` (issue #9383) add the always-present
-`preset` and `pdk` echoes, `null` when no preset was used. See
+`preset` and `pdk` echoes, `null` when no preset was used.
+`--exclude-cells` and `--exclude-datatypes` (issue #9381) add two,
+`exclude_cells` and `exclude_datatypes`, each `[]` when the flag was not
+given. See
 [`docs/json-contract.md`](../json-contract.md) for the envelope shared across
 all `klt` commands (`schema_version`, error shape, exit codes).
 
@@ -273,6 +346,8 @@ all `klt` commands (`schema_version`, error shape, exit codes).
   "margin_um": 0.0,
   "preset": null,
   "pdk": null,
+  "exclude_cells": [],
+  "exclude_datatypes": [],
   "layers": [
     {
       "layer": 1,
@@ -320,13 +395,15 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`; always `0` with `--overview-only`. |
 | `requested_layers` | array\<[int,int]\> \| null | The `--layers` selection as `[layer, datatype]` pairs, or `null` when `--layers` was omitted. |
 | `requested_bbox`  | object \| null  | The `--bbox` window as given (micrometres, `{left, bottom, right, top}`), or `null` when `--bbox` was omitted. |
-| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given; in either case grown by `margin_um` on all four sides before that padding. |
+| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given; in either case grown by `margin_um` on all four sides before that padding. With several top cells and no `--top`, that viewport covers all of them. |
 | `labels`          | boolean         | Whether text labels were drawn (`--labels`/`--no-labels`; default `true`). Additive (#8729). |
 | `fit`             | string          | The `--fit` mode, `layout` or `geometry` (default `layout`); `actual_extent` reports its result. Additive (#8729). |
 | `oversampling`    | integer         | The `--oversampling` factor, `1`–`4` (default `1`); the image size is unchanged by it. Additive (#9382). |
 | `margin_um`       | number          | The `--margin-um` frame in micrometres (default `0.0`); `actual_extent` reports the result. Additive (#9382). |
 | `preset`          | string \| null  | The built-in palette used (`showcase`), or `null` when `--preset` was omitted. Additive (#9383). |
 | `pdk`             | string \| null  | The deck whose `preset` palette was drawn (`sky130`, `gf180mcu` or `ihp-sg13g2`), or `null` when `--preset` was omitted. Additive (#9383). |
+| `exclude_cells`   | array\<string\> | The `--exclude-cells` globs as given, in order, without repeats; `[]` when the flag was omitted. Display only: `layers[]` keeps the on-disk shape counts. Additive (#9381). |
+| `exclude_datatypes` | array\<int\> | The `--exclude-datatypes` datatypes as given, without repeats; `[]` when the flag was omitted. Display only, like `exclude_cells`. Additive (#9381). |
 | `layers`          | array\<object\> | One entry per layer in the stream's layer table (see below).       |
 
 ### `layers[]` entries
@@ -339,7 +416,7 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `shapes`   | integer          | Shape count for this layer (same semantics as `klt layers`).                |
 | `annotation` | boolean        | `true` when `(layer, datatype)` falls in the reserved annotation range (same semantics as `klt layers` — see [`docs/cli/layers.md`](layers.md) → "Semantics and guarantees"). |
 | `path`     | string \| null   | Path to the rendered PNG, or `null` if this layer was not rendered.         |
-| `rendered` | boolean          | `true` if a PNG was written for this layer: it has `shapes > 0`, is in `--layers` when given, and the palette (`--lyp` or `--preset`) does not hide it. Always `false` with `--overview-only`. |
+| `rendered` | boolean          | `true` if a PNG was written for this layer: it has `shapes > 0` on disk, is in `--layers` when given, and the palette (`--lyp` or `--preset`) does not hide it. Always `false` with `--overview-only`. Unaffected by `--exclude-cells`/`--exclude-datatypes`, whose layers render blank. |
 
 ## Text format
 
@@ -387,12 +464,15 @@ pdk: sky130
 ...
 ```
 
+An `exclude_cells:` or `exclude_datatypes:` line is printed only when its flag
+was given (comma-separated, e.g. `exclude_cells: *_fill_cell,METAL1_FILL`).
+
 ## Exit codes and errors
 
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout, PNGs written to `output_dir`.     |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`, `--margin-um` is negative, the `--lyp`/`--preset` palette cannot be read, or the palette options conflict: `--preset` without `--pdk`, `--pdk` without `--preset`, or `--preset` together with `--lyp`. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--width`/`--height` is not positive, `--background` is not a valid hex color, `--layers` is malformed/empty, `--bbox` is malformed or has `xmax <= xmin`/`ymax <= ymin`, `--margin-um` is negative, the `--lyp`/`--preset` palette cannot be read, the palette options conflict (`--preset` without `--pdk`, `--pdk` without `--preset`, or `--preset` together with `--lyp`), `--exclude-cells` is blank or matches the `--top` cell or every top cell, or `--exclude-datatypes` holds a non-integer or negative value. |
 | `2`       | Usage error (missing argument, bad `--format` value, `--oversampling` outside `1`–`4`, an unknown `--preset` or `--pdk` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
