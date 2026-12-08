@@ -222,6 +222,8 @@ this document (and the code) win.
   | some mismatch | match | `cosmetic` (raw bytes moved, normalized text did not) |
   | some mismatch | mismatch | `electrical` (recorded measurements are stale) |
   | all match | mismatch | `normalization_changed` (the tool's normalization moved, not the netlist; see #5438) |
+  | all match | not recorded | `intact` when the only unhashed entries are accepted on a PDK stamp (below); otherwise `indeterminate` |
+  | some mismatch | not recorded | `indeterminate` (nothing to sort raw drift into cosmetic or electrical) |
 
   `cosmetic` is not always benign: usually it is a comment/whitespace/case
   edit, but a **repointed `.include`** also lands in this row, because
@@ -230,11 +232,33 @@ this document (and the code) win.
 
   `skipped[]` lists entries that cannot be re-hashed — a host-resolved
   `{target, sha256: null}` include, a `scope: "external"`/`"absent"` entry
-  (`path: null`) — and any skipped entry prevents `status: "match"`. A report
-  with `netlist_identity_error`/`netlist_closure_error`, no closure, or a
-  closure file missing from the tree is `drifted`, never `match`. `--root`
-  re-anchors `scope: "repo"` entries; otherwise they resolve from the report's
-  own location. Exit `0` match, `3` drifted, `1` missing/unparseable report.
+  (`path: null`). Any skipped entry other than a stamp-accepted one (below)
+  prevents `status: "match"`. A report with `netlist_identity_error`/
+  `netlist_closure_error`, no closure, or a closure file missing from the tree
+  is `drifted`, never `match`. `--root` re-anchors `scope: "repo"` entries;
+  otherwise they resolve from the report's own location. Exit `0` match, `3`
+  drifted, `1` missing/unparseable report.
+
+  **A PDK-root include is accepted on the report's PDK stamp** (issue #9462).
+  A run that leaves an include to the executing host records no hash for it
+  and no `netlist_identity` (the writer refuses a partial one), so `--check`
+  could never get past `indeterminate`. An entry whose `unhashed_reason` is
+  `pdk_root` — a path under the `models.pdk_root` the request forwarded — is
+  accepted when the report records which PDK revision ran: the worker's own
+  `environment.remote.worker_environment.pdk.stamp_sha256` (every
+  `fleet[]` member under sharding) when the capture is `ok`, else the
+  submitter's `provenance.pdk.version`, `commit` or `install`. Nothing is
+  hashed. The `skipped[]` row stays, carrying `accepted_by: "pdk_stamp"` and
+  a reason naming the stamp; the additive top-level `pdk_stamp` is
+  `{"field", "value"}` for the stamp taken; and the identity row is
+  `{"expected": null, "actual": null, "match": false, "status":
+  "not_recorded"}` (`[NOT RECORDED]` in text) — a gap the diagnosis discloses,
+  not drift. When every re-hashed entry matches, the verdict is then
+  `status: "match"`, `intact`, exit `0`, and `note` says what it rests on. A
+  variant name alone (`provenance.pdk.name` with no revision) is not a stamp.
+  An `env_var` entry, a `pdk_root` entry with no stamp, or raw drift beside an
+  accepted entry stays `indeterminate`, and an identity the run did not
+  record but this tree can compute is still a non-match.
 
   `--netlist-at <index>=<path>` (issue #8865) re-hashes one closure entry at a
   file you name instead of its recorded path. Use it when the recorded path
@@ -1731,6 +1755,11 @@ Under `batch.runner_version_check: "warn"` the deck-list `--submit-only`
 payload also carries the pre-launch request-feature diagnostic as a top-level
 `diagnostics[]` ([#9032](https://github.com/2AMLogic/klayout-tools/issues/9032));
 the key is absent when there is none (see "Request-feature capability check").
+A required PDK revision match is not assessed at submit: `--submit-only`
+grades nothing, and the `--attach` that collects the job applies its own
+`--require-pdk-match` / `models.pdk_expect.stamp_sha256` (repeat the flag for a
+flag-only policy; see "Requiring a PDK revision match", issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)).
 
 `--job-status JOB_ID` makes one `status.json` read and exits `0` whatever
 the *job's* state — the exit code describes the read, `state` describes the
@@ -2535,7 +2564,7 @@ the fleet's own, and that one is the limit that loses results when it is hit
 | --- | --- | --- | --- |
 | `options.timeout_s` (default `120`) | The request | **One unit** (one corner or Monte Carlo sample) on the job instance | That unit is killed and reported with its own timeout diagnostic. The other units still run. |
 | `options.wall_clock_budget_s` | The request | The **in-worker dispatch loop**: the job's own `klt sim --backend local-parallel` stops starting units once the budget is spent, and writes a complete report with the rest marked `budget_exceeded` | Only applies if the worker reaches that point. It does **not** save a report when the fleet kills the enclosing job first. `--budget-s` overrides it and is written into the request the job receives ([#3167](https://github.com/2AMLogic/klayout-tools/issues/3167)). |
-| Fleet whole-job ceiling (`batch.max_job_seconds`) | 2am's fleet (`BATCH_MAX_JOB_SECONDS`, default `3600`) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The interrupted `report.json` is not a complete report, so **every** unit of the job comes back `batch_job_timeout`. Units that had finished are not recovered (see "Failed jobs" below). |
+| Fleet whole-job ceiling (`batch.max_job_seconds`) | 2am's fleet (`BATCH_MAX_JOB_SECONDS`, default `3600`) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The interrupted `report.json` is not a complete report, so **every** unit of the job comes back `batch_job_timeout`. Units that had finished are not recovered (see "Failed jobs" below) — for corners; a deck list reports the decks whose completion record verifies (see "Recovering finished decks after a whole-job timeout"). |
 
 **Pre-submit check.** Before the first S3 write, a fresh or resumed batch
 dispatch checks its outstanding units against the ceiling. The check
@@ -3670,7 +3699,7 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | `threads_per_worker` | Positive integer launch pin from the worker's corner-mode simulation report. An unpinned run, missing report, legacy field omission or malformed value gives `null`. |
 | `image_manifest` | Allowlisted fields of a worker-local manifest (`$KLT_IMAGE_MANIFEST`, `/etc/klt-image-manifest.json`, `/opt/klt/image-manifest.json`), or `null` when none exists. This is the worker's own file, not the submitter's AMI selection metadata (`remote.ami_manifest`, `data/remote-sim-ami-manifest.json`, whose `ami_id` is no longer reported since [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)); a selected image is not evidence of the model bytes executed. Whether an image pins its PDK revision is reported only if the worker manifest says so (`pdk_pinned`); otherwise unknown. |
 | `diagnostics` | Bounded list of capture problems (missing binary, unreadable stamp, ...). |
-| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. |
+| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. Under `options.require_pdk_match` it also records `required: true` (and the explicit `expected` pin), and a stamp that cannot stand for the executed files is `not_comparable` whatever the digests say: `models_staged`, or `stamp_scope_image` for a deck unit that executed one of its declared `inputs[]` (issue #7981). On a split deck-list run each `remote.shards[]` entry carries its own `worker_pdk` and `pdk_stamp_comparison` (issue #9399). |
 | `engine_build_comparison` | Issue #3095. `status` of `match`, `mismatch` (with `warning`) or `not_comparable`: the worker's `simulator.version_banner` against the submitting client's own `environment.client_engine_build.version_banner` (whitespace-normalised; issue #5566 — on an off-host report `environment.engine_build` is the worker's, so the client's probe is the one kept under `client_engine_build`). `not_comparable` when either side has no banner — never a proven mismatch. A match proves the same banner, not identical build options. With a valid `binary_sha256` on both sides (the worker's `simulator.binary_sha256`, the client's `environment.client_engine_build.binary_sha256`; issue #7959) the object also carries `digest`: `match` or `mismatch`, the same binary or not. `status` and `digest` are independent — `{"status": "match", "digest": "mismatch"}` is the same version built differently. The member is omitted when either hash is absent, `null` or malformed (an older worker capture, a hash that failed), leaving the banner-only object. |
 
 Each worker, including each `fleet[]` member, reports `install` and
@@ -3882,7 +3911,11 @@ does, on corner-mode runs -- so a deck job's comparison still compares the
 worker image's stamp with the submitter's local PDK stamp. To confirm the bytes
 a deck unit ran, read the `key.inputs` and `key.includes` hashes in its
 `<outdir>/<id>/unit.json`, which cover every declared input and staged include
-by unit-relative name.
+by unit-relative name. Under `options.require_pdk_match` that comparison
+is graded `not_comparable` with reason `stamp_scope_image` (issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)): the image
+stamp does not describe the model bytes that ran, so it can neither pass
+nor fail the check.
 The text summary prints `pdk_stamp: <status> (<reason>)` (plus the `mismatch`
 warning) and `models_staged: <bool>` for batch runs; set
 `options.stage_model_inputs` to execute the submitter's model files
@@ -3960,7 +3993,10 @@ Its `report.json` is truncated or missing, so every unit stays
 `batch_job_timeout`. The client never parses a partial report, and it never
 infers that a unit completed from status timing. To avoid this, size the job
 before submitting it; see "Three budgets, and the fleet's whole-job ceiling"
-above.
+above. A `decks` request is the one exception: each finished deck's own
+completion record is evidence, so the decks whose record verifies are
+reported — see [Recovering finished decks after a whole-job
+timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412).
 
 **Note.** Only an envelope's structured `message`/`code` reach the JSON; raw
 `stderr.log` text never does, except the bounded, character-sanitized tail
@@ -4312,7 +4348,11 @@ are accepted. `--resume` (`options.resume`) is **accepted** on
 "Resuming a deck run" below — and refused on `remote`. `--submit-only` and
 `--attach <job_id>` apply to a deck list on the `batch` backend (one job, one
 job id; see "Asynchronous submit, status and cancel"); they cannot be combined
-with `--resume`.
+with `--resume`. `--require-pdk-match` (`options.require_pdk_match`) is
+accepted on `batch` and grades each collected unit against its worker's PDK
+revision — see "Requiring a PDK revision match"; it keeps a one-deck request
+on a host-default `batch` backend, is refused on every other backend, and
+cannot be combined with `--resume`.
 
 ### Preservation and isolation
 
@@ -4440,7 +4480,7 @@ directory of the request is left alone.
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. A deck-list job killed at the ceiling adds `unit_recovery` — see "Recovering finished decks after a whole-job timeout" below. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 ### Resolving a list report's `outdir` (#9226)
@@ -4540,6 +4580,12 @@ a deck list that would split is refused with
 `error.code: "batch_decks_split_unsupported"` (see `--max-units-per-job`
 above).
 
+**Required PDK revision match.** `--resume` is refused together with
+`--require-pdk-match` / `options.require_pdk_match`, before anything is
+submitted or written (issue [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)):
+a completion record does not say which PDK revision its worker used, so a
+skipped unit could not be graded.
+
 ### Runner support for `decks[]` on the batch backend (issue #3303)
 
 A fleet runner image baked from a `klt` that predates `decks[]` reads a
@@ -4638,6 +4684,79 @@ never changes `status`. A split run keeps the first slice's diagnostic on the
 merged report, on a blocking run and on `--attach <shard map>` alike. The
 remedy is the runner image's: a worker-side fix is outside this repository, so
 size the list's serial bound for the pool you actually got, or update the image.
+
+### Recovering finished decks after a whole-job timeout ([#9412](https://github.com/2AMLogic/klayout-tools/issues/9412))
+
+A deck-list job killed at the ceiling (`status.json`: `state: "timeout"`,
+`exit_code: 124`) never wrote its `report.json` — the job command's redirect
+leaves an empty file, or none. Such a job used to come back as every deck
+`batch_job_timeout` with `duration_s: null`, the finished decks included. Each
+deck that did finish left its completion record (`<outdir>/<id>/unit.json`,
+the one `--resume` reads) in the output tree the harness uploads before it
+posts the timeout, and the client now uses them. On the one collection-only
+download, when no usable deck report is there, a deck whose uploaded record
+**verifies** is reported from that record — its own `status` (`pass`, `error`
+or `timeout`), `exit_code`, measured `duration_s`, `engine_version`,
+`diagnostics` and `stdout`/`stderr`/`outputs` paths — and its tree (streams,
+the declared outputs that exist, the record) is installed under `outdir` as a
+collected one is.
+
+A record verifies by the rules `--resume` applies (current record version,
+this deck's `id`, every recorded output present with its recorded SHA-256,
+both streams present), with two differences. `--resume` accepts a `pass` with
+no missing output; recovery also reports a deck whose own engine error or
+unit timeout was recorded, because that verdict is evidence too. And the
+deck's key is not compared: the job is known to have run this request. A
+record that is missing, truncated, unparseable, of another record version,
+another deck's, or at odds with its tree (a missing or edited output, a
+missing stream) is **not** evidence: that deck stays on the
+`batch_job_timeout` fallback with `duration_s: null`, its tree is not
+installed, and the other decks are not affected. A unit directory the request
+does not declare is ignored. Nothing already under `outdir` counts — every
+unit directory of the request is cleared first — so a previous run's files are
+never reported as this run's evidence.
+
+The result is one entry per deck, in request order, with the counts over
+those entries, and it is still a **failed** run: `status` is `"error"` (exit
+code `4`) and `environment.remote.state` stays `"timeout"`, even when every
+deck's record verified — the job was still killed before it could publish its
+report. `environment.remote.unit_recovery` says what happened:
+
+```json
+"unit_recovery": {
+  "code": "batch_job_timeout",
+  "severity": "error",
+  "message": "batch job klt-sim-… finished 'timeout' (job exceeded 3600s): the job published no deck-list report; 2 of 3 unit(s) are reported from the completion records the worker wrote before the job was killed; the other 1 unit(s) have no valid record and are reported batch_job_timeout",
+  "recovered_ids": ["tt_27c", "ss_125c"],
+  "unrecovered_ids": ["ff_27c"]
+}
+```
+
+A blocking run, `--attach <job id>` and each shard of a split run (where the
+record rides that shard's `environment.remote.shards[]` entry, and the merged
+report stays `error` for a shard whose job failed even though no unit of it
+shows) all recover the same way. `--attach` keeps its request checks ahead of
+recovery: a job submitted from another deck list is refused before it is
+polled, and a downloaded report naming other decks before anything is
+installed, as before. A job that ended `failed` rather than `timeout` is not
+recovered: its decks report `batch_job_failed` exactly as before. A recovered
+report is collected evidence, so under `options.require_pdk_match` it is
+graded like a published one
+([#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)): a worker at
+another PDK revision fails the recovered decks with `pdk_stamp_mismatch`.
+
+The recovered decks' measured `duration_s` is the number to size the next
+attempt from, and a later `--resume` skips a recovered deck that passed,
+exactly as after a collected run.
+
+**When nothing is recovered.** A runner image built from a `klt` that
+predates the completion record
+([#3957](https://github.com/2AMLogic/klayout-tools/issues/3957)), a job whose
+output tree did not arrive, or one whose decks were all cut off leaves no
+usable record: every deck is `batch_job_timeout` with `duration_s: null`, as
+before. That all-units fallback is also what a download that itself fails
+reports, its `[output recovery: …]` note naming why. Recovery never retries or
+resubmits the job.
 
 ### Exit codes (deck mode)
 
@@ -9867,11 +9986,13 @@ them with the job
 ### Requiring a PDK revision match
 
 Set `options.require_pdk_match: true` or pass `--require-pdk-match` to grade
-each batch corner against the PDK revision used on its worker. The flag
-overrides the request option. Set `models.pdk_expect.stamp_sha256` to the
-64-digit hexadecimal SHA-256 of the expected `SOURCES` text. An explicit pin
-takes precedence over the submitter's installed PDK stamp and works without
-a local PDK. Read the pin from a known-good worker's `pdk.stamp_sha256`.
+each batch corner — or each unit of a batch deck-list request (issue
+[#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)) — against the
+PDK revision used on its worker. The flag overrides the request option. Set
+`models.pdk_expect.stamp_sha256` to the 64-digit hexadecimal SHA-256 of the
+expected `SOURCES` text. An explicit pin takes precedence over the
+submitter's installed PDK stamp and works without a local PDK. Read the pin
+from a known-good worker's `pdk.stamp_sha256`.
 
 A matching stamp passes this check. A different stamp produces an error
 corner with `pdk_stamp_mismatch`. Missing evidence, a different variant
@@ -9885,8 +10006,42 @@ When a worker runs staged models, its image stamp cannot establish the
 revision of the executed files. The required stamp check then reports
 `not_comparable` with reason `models_staged`. The individual file digest
 comparison remains available as `worker_environment.staged_model_comparison`.
-This gate applies to batch corner requests. Other backends and deck-list
-or command-list requests cannot grade a worker revision.
+A deck-list unit that executes one of its own declared `inputs[]` is the
+same case (issue [#7981](https://github.com/2AMLogic/klayout-tools/issues/7981),
+`stamp_scope: "image"`): the required check reports
+`pdk_stamp_not_comparable` with reason `stamp_scope_image` instead of a
+match or mismatch.
+
+The gate applies to batch corner and deck-list requests. Other backends
+and command-list requests cannot grade a worker revision.
+
+**Deck-list requests.** The policy is the submitter's: it is never sent to
+the worker, and `--submit-only` grades nothing — the check runs when the job
+is collected, by a blocking run or by `--attach`. The collected report's
+`environment.remote.worker_environment.pdk` is the stamp the fleet's ngspice
+ran against, and `pdk_stamp_comparison` the verdict. A matching stamp leaves
+each unit's own verdict alone (a simulation error stays that error); a
+mismatch or non-comparable stamp marks every unit of that job `error` with
+the diagnostic beside whatever the engine reported, so the report is
+`status: "error"` (exit `4`) while the streams stay evidence of what ran.
+A split run (see "Deck-list jobs and the fleet's whole-job ceiling") grades
+each shard against its own worker, and `environment.remote.shards[]` keeps
+`worker_pdk` and `pdk_stamp_comparison` per shard — `null` for both when no
+worker was collected (a failed, held-back or unfinished shard). The stamps
+are kept without enforcement too.
+
+*Attaching a gated deck job.* The job's request carries no policy, so the
+attach invocation supplies it: repeat `--require-pdk-match` for a flag-only
+policy (without it the collection is advisory), or carry
+`options.require_pdk_match` and `models.pdk_expect.stamp_sha256` in the
+request file. A shard map records the request it was submitted from: a
+split run gated by the flag refuses an `--attach <map>` that does not repeat
+it (`resume_fingerprint_mismatch`, naming `options.require_pdk_match`).
+Without a pin the expected stamp is resolved from the attaching machine's
+own PDK install; when attaching from another machine, use an explicit pin.
+`--resume` cannot be combined with the gate: a completion record does not
+say which PDK revision its worker used, so the combination is refused before
+anything is submitted.
 
 ### Pinning a PDK build on batch
 
@@ -10786,7 +10941,10 @@ values), *and* reduced to a per-measurement statistical verdict under
     decks). One card; the value *replaces* the switch, whose active value
     is `1`, so `1` reproduces nominal sigma. Echoed as
     `environment.monte_carlo.mismatch_scale` plus `mismatch_param` (the
-    switch applied).
+    switch applied). Omitting the field leaves the deck's own default in
+    place — gf180mcu's `design.ngspice` sets `sw_stat_mismatch=0` — so a
+    `vary: "mismatch"` sweep can come back with `stddev: 0` on every row;
+    the `mc_no_spread` warning (see "Failure classification" below) says so.
   - **Per-sigma library `.param`s** — `sg13g2`, which has no global switch
     (issue #5486). Its MOS mismatch magnitudes are plain `.param`s defined
     by the libraries a `mos_<corner>_mismatch` section pulls in (e.g.
@@ -11494,6 +11652,29 @@ responses are unchanged. `error` and `inconclusive` still outrank a window
 declared) never fails the measurement. For a single-corner request both
 scopes agree.
 
+**A sweep that never varied.** A `stddev` of exactly `0` is not evidence of a
+perfectly matched circuit: it is what a deck whose per-instance mismatch is
+gated by a model-level switch at an *off* default produces, sample after
+sample. gf180mcu's `design.ngspice` sets `sw_stat_mismatch=0`, and a request
+that declares `vary: "mismatch"` without `mismatch_scale` never overrides it,
+so every sample is the nominal run — while `family_mismatch[].mosfet.active`
+still reads `true` (it says the family is *structurally* capable, not that
+the switch was set) and every status is `pass`. When `vary` is `"mismatch"`
+or `"both"` and a measurement's every population with a defined `stddev`
+(each `by_corner[]` row, `n >= 2`) is exactly flat, the report carries one
+report-level `mc_no_spread` warning naming those measurements
+([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)); `vary:
+"process"` never emits it. The populations are the `by_corner[]` rows, each
+its own draw: with a PVT matrix the pooled block is the union across corners,
+so corner-to-corner spread makes it nonzero even when every corner is flat,
+and it must not overrule them — the pooled block is judged only when there
+are no `by_corner[]` rows. A measurement that is constant within every corner
+by construction (a `vdd` probe, a digital output) is therefore named too, as
+it already is in a single-corner run. It changes no status and no exit code —
+a deliberate `mismatch_scale: 0` control is flat by design and is still named,
+with the declared scale quoted instead of the remedy. Declare
+`monte_carlo.mismatch_scale: 1` to turn the switch on at nominal sigma.
+
 **Population limits.** `measurements[].population_limits` (issue #6967)
 bounds the **dispersion itself** — a bound on `k·σ` alone, independent of the
 mean and of per-sample `limits`:
@@ -11995,6 +12176,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `expr_runner_may_predate` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)): a missing off-host expression value on an older or unidentified runner. `measurements` lists the affected names. |
 | `expr_no_value` | Report-level warning for missing off-host expression values when every identified runner supports expressions. Includes client and worker versions, affected names, and the first matching corner diagnostic for a step or top-level derived measurement. The warning appears in the report’s top-level `diagnostics[]`. Selecting `expr_no_value` in `options.fail_on_diagnostic` leaves corner verdicts unchanged. |
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
+| `mc_no_spread` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)): `monte_carlo.vary` is `"mismatch"` or `"both"` and every sample of the named measurements is identical within each population (each `by_corner[]` row), so their `stddev` is `0` because nothing varied — typically the deck's model-level mismatch switch (`sw_stat_mismatch` on gf180mcu) stayed at its off default because no `mismatch_scale` was declared. `measurements` lists them (rollup order) and `mismatch_switch` is the family's switch (`null` for a family without one). Absent for `vary: "process"`, without a `monte_carlo` block, when any `by_corner[]` population of a measurement spreads (the pooled block is judged only when there are no rows), and when no population has `n >= 2` trusted samples. Never changes a status or the exit code. See "Monte Carlo statistics". |
 | `process_leg_check` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5385](https://github.com/2AMLogic/klayout-tools/issues/5385)): two or more `corners.process` legs returned bit-identical values for every finite measurement at each supply/temperature, so they may not have been applied; `legs` lists the identical groups. Absent with one leg or when legs differ. The text output also prints a per-corner value table under each measurement (JSON already carries it in `corners[].measurements[]`). |
 | `batch_convergence_all_failed` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#6720](https://github.com/2AMLogic/klayout-tools/issues/6720)): every unit (at least two) of a `batch` run errored with `singular_matrix` or `nonconvergence`. The message quotes the worker-reported fields to compare against a `--backend local` run and names the one-corner canary; additive `unit_count` and `workers[]` (one per job or `fleet[]` shard: `fleet_index`, `capture`, `engine_build_comparison`, `ngspice_init` as `{source, sha256}`, `omp_num_threads`, `threads_per_worker`) carry the same values as the worker reported them, `null` where the report has no worker capture, never the client's values. Absent when any unit is ok, on any other backend and for other codes. A valid `options.fail_on_diagnostic` code, but a no-op (it never sits on a corner, so it matches none), like its report-level siblings. See "Transient convergence differs between local and batch". |
 | `batch_poll_timeout` | The corner's result was never observed: `batch.poll_timeout_s` elapsed with the job still non-terminal, or the job never published a `status.json` within 1800s (the message says it never started). The job may still be running on the fleet — this is what the client knows, not a claim the run failed. |
@@ -13339,6 +13521,18 @@ of the file's on-disk bytes). A directive left to the executing host is
 `environment.netlist_closure_error` carries the message instead and the report
 is otherwise unchanged.
 
+A `scope: "repo"` path is relative to the checkout containing the request
+file, and that checkout is the nearest `.git` ancestor of the request only
+while the repository does not exclude the request's directory (issue #9454).
+From a `.git`-less copy of a checkout staged under an unrelated repository
+-- a sandbox at `<repo>/loom-nt/<id>/<run>/baseline/` -- the entries would
+otherwise carry the sandbox prefix and name nothing in the checkout the
+report is committed into, so they report
+`{"path": null, "scope": "external", "sha256": ...}` instead; the `sha256`
+still pins each file's identity. The top-level `netlist` follows the same
+root. See `docs/json-contract.md`, "Which checkout is 'the checkout
+containing the request file'".
+
 Like `netlist_sha256` itself, the closure (and each entry's `sha256`) is
 captured once, before the run dispatches any work (issue #5569 -- see "Netlist
 digest scope" below). The entries describe the files at that moment even when
@@ -13521,7 +13715,10 @@ existing `expect_netlist_identity` mismatch error; refresh it by copying
 `environment.netlist_identity` from a report generated with the corrected
 version. `klt sim --check <report>` diagnoses exactly this case — every raw
 `sha256` matches while the identity does not — as `normalization_changed`
-(see `--check` above). The stamp format and the JSON fields do not change.
+(see `--check` above). A `null` identity that `--check` cannot recompute
+either is a `not_recorded` row, not drift (see "A PDK-root include is
+accepted on the report's PDK stamp" under `--check`). The stamp format and
+the JSON fields do not change.
 
 ## Peak memory and timeout progress (issue #4867)
 

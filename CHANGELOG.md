@@ -15,6 +15,53 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt lvs --engine klayout-runset` names the cause when a layout's ports
+  extract with no pin** (#9438, 2026-12-08): the PDK runset names nets from
+  *its* own text layers (IHP: `Metal1.text` 8/25), not from the curated
+  deck's label purpose (`Metal1.pin` 8/2), so a stream drawn to the curated
+  convention extracted with no named net and no pin -- and strict-port mode
+  then failed an otherwise-correct compare with one `port.name_mismatch`
+  error per port, or, against a reference that mismatches elsewhere, said
+  nothing beyond its `pin.unmatched` warnings. The report showed only
+  `counts.pins.layout == 0`. When the compared top's layout side carries 0
+  pins while its reference declares some, the engine now writes one
+  `warnings` entry (the channel the `klayout` engine's label-coverage
+  advisories already use; always present on this engine now, `[]` when
+  there is nothing to disclose) naming the text layers the runset's deck
+  reads (followed through its `# %include` closure, named from the deck's
+  variable or the PDK's `.lyp`), the layout's labels on layers it does not
+  read, and what follows for the port rows. Written from evidence: a
+  layout with no text, one whose labels already sit on the runset's
+  layers, or a deck declaring no `labels(...)` each gets its own wording.
+  The disclosure never grades -- `status`, `mismatches[]`, `mismatch_count`
+  and `category_counts` are unchanged, so `--check --rerun` does not read
+  it as drift -- and the layout text scan runs only on this path. The
+  request-level pin binding (`layout.pins` / `layout.label_layer`) the
+  issue also asked for is not part of this change. Additive; no
+  `schema_version` bump. Docs: `docs/cli/lvs.md`'s "Zero layout pins under
+  a runset" paragraph.
+
+- **`klt extract --parasitics` flags unequal star leg resistances across
+  matched devices on one net** (#9407, 2026-12-08): the lumped star sizes each
+  terminal's leg from its layout position, so a current mirror whose sources
+  share one net got unequal source-leg resistances -- a source-degeneration
+  mismatch that exists only in the extractor's star, not in the layout's
+  current path, and showed up as a post-layout current shift with no physical
+  cause. Every `rc_model == "lumped"` net's leg terminals are now grouped by
+  (device model, W, L, terminal role); a group of two or more whose largest
+  leg R exceeds its smallest by more than 1.5x gains one `warnings` entry
+  (the net, each member terminal with its leg R, and
+  `--distributed-rc --critical-net <net>` as the cross-check) and an entry in
+  the new additive `parasitics.leg_resistance_spread` (group key, min/max
+  ohm, ratio, members). "Matched" is inferred from layout geometry -- the
+  extractor has no schematic at this stage -- and the warning says so.
+  Distributed-ladder and reduced-network nets, `drop-r`/`drop-r-body`
+  hub-only terminals (R = 0) and single-member groups are never flagged, no
+  extraction number changes, and a run with nothing to flag adds neither the
+  field nor a warning, so its output is byte-identical to before. Additive;
+  no `schema_version` bump. Docs: `docs/cli/extract.md`'s "Leg-resistance
+  spread across matched devices" section.
+
 - **`klt lvs` resolves a quoted relative `.include` of a `subckt-call`
   reference against the reference file's directory** (#9313, 2026-12-07): the
   #4605 quoting pass made only *unquoted* include paths absolute, and a

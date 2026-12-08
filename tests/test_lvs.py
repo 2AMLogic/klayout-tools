@@ -44,6 +44,9 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from helpers.lvs_fake_nets import FakeConnectedNet as _FakeConnectedNet
+from helpers.lvs_fake_nets import FakeNamed as _FakeNamed
+from helpers.lvs_fake_nets import wire_together as _wire_together
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _provenance, lvs, lvs_combine, lvs_netgen, lvs_power, pdk
 from klayout_tools.cli import main
@@ -8012,9 +8015,9 @@ def test_combine_incomplete_entry_carries_circuit_device_and_net(tmp_path, monke
     assert warning["device"]["layout"] == "1"
     assert warning["device"]["reference"] is None
     assert warning["device"]["class"] == "NFET"
-    # ...and its gate terminal G is wired to net A. Issue #5833: id keys
-    # present with null ids (built pre-compare; never omitted).
-    assert set(warning["net"]) == {"layout", "layout_id", "reference", "reference_id"}
+    # ...gate G wired to net A; #5833/#9342: id keys present, null (pre-compare).
+    sides, kinds = ("layout", "reference"), ("id", "structural_id")
+    assert set(warning["net"]) == {*sides, *(f"{s}_{k}" for s in sides for k in kinds)}
     assert [warning["net"][k] for k in ("layout", "reference")] == ["A", None]
     # The raw KLayout message is still available verbatim.
     assert warning["details"]["terminal"] == "G"
@@ -8553,16 +8556,6 @@ def test_subckt_call_conversion_flavour_classes_split_only_flavoured_models():
 # --------------------------------------------------------------------------- #
 # Direct classification unit tests (fake logger, no real NetlistComparer run)
 # --------------------------------------------------------------------------- #
-
-
-class _FakeNamed:
-    """Stands in for a `klayout.db.Net`/`Device` object: `.expanded_name()`."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def expanded_name(self) -> str:
-        return self._name
 
 
 class _FakeSubCircuit:
@@ -9495,68 +9488,6 @@ def test_build_mismatches_empty_logger_produces_no_entries():
     assert lvs._build_mismatches(_FakeLogger()) == []
 
 
-class _FakeTerminalDefinition:
-    def __init__(self, terminal_id: int) -> None:
-        self._id = terminal_id
-
-    def id(self) -> int:
-        return self._id
-
-
-class _FakeConnectedDeviceClass:
-    def __init__(self, arity: int) -> None:
-        self._terminals = [_FakeTerminalDefinition(i) for i in range(arity)]
-
-    def terminal_definitions(self) -> list[_FakeTerminalDefinition]:
-        return self._terminals
-
-
-class _FakeConnectedDevice:
-    """Stands in for a `klayout.db.Device` as `lvs._adjacent_nets` reads it:
-    `device_class().terminal_definitions()` + `net_for_terminal()`."""
-
-    def __init__(self, nets: list) -> None:
-        self._nets = list(nets)
-        self._device_class = _FakeConnectedDeviceClass(len(self._nets))
-
-    def device_class(self) -> _FakeConnectedDeviceClass:
-        return self._device_class
-
-    def net_for_terminal(self, terminal_id: int):
-        return self._nets[terminal_id]
-
-
-class _FakeTerminalRef:
-    def __init__(self, device: _FakeConnectedDevice) -> None:
-        self._device = device
-
-    def device(self) -> _FakeConnectedDevice:
-        return self._device
-
-
-class _FakeConnectedNet(_FakeNamed):
-    """Extends `_FakeNamed` with the two `kdb.Net` iterators
-    `lvs._adjacent_nets` walks to build the merge/split locality graph
-    (issue #1533). Wire nets together with `_wire_together`."""
-
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
-        self.terminals: list[_FakeTerminalRef] = []
-
-    def each_terminal(self) -> list[_FakeTerminalRef]:
-        return list(self.terminals)
-
-    def each_subcircuit_pin(self) -> list:
-        return []
-
-
-def _wire_together(*nets: _FakeConnectedNet) -> None:
-    """Attach one shared device to every net, making them mutually adjacent."""
-    ref = _FakeTerminalRef(_FakeConnectedDevice(list(nets)))
-    for net in nets:
-        net.terminals.append(ref)
-
-
 def test_isolated_leftover_net_keeps_its_tolerated_warning_when_pooled_apart():
     """Issue #1533, the severity half: an already-tolerated
     (`severity: "warning"`, issue #282-"explained") one-sided layout net must
@@ -9607,6 +9538,9 @@ def test_connected_leftover_and_renamed_pairing_still_pool_together():
 
     assert [e["category"] for e in entries] == [lvs.CATEGORY_NET_SPLIT]
     assert [entries[0]["net"][k] for k in ("layout", "reference")] == ["A_DANGLE", None]
+    # The row's attachment-list id (issue #9342) comes off the net's own terminal.
+    assert entries[0]["net"]["layout_structural_id"] == "D_A_DANGLE_B_X.t0"
+    assert entries[0]["net"]["reference_structural_id"] is None
 
 
 def test_net_mismatch_pools_fall_back_to_one_pool_without_connectivity():
@@ -12598,7 +12532,7 @@ def test_build_device_binding_map_derived_fallback_shape():
         "nfet_06v0_nvt",
         "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
-        "ppolyf_u",
+        *("ppolyf_u", "npolyf_u", "nplus_u", "pplus_u"),  # unsalicided, #9403
         *(f"ppolyf_u_{v}" for v in ("1k", "2k", "3k")),
         *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
         *(f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")),

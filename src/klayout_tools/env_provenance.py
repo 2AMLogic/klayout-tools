@@ -62,6 +62,12 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import _jsongz
+from .env_provenance_repo import (
+    find_checkout_root,
+    find_repo_root,
+    repo_relative_path,
+    repo_root_for,
+)
 from .env_provenance_scrub import scrub_payload
 from .env_provenance_walk import walk_lintable_string_fields, walk_string_fields
 
@@ -76,6 +82,7 @@ __all__ = [
     "EnvironmentProvenanceError",
     "environment_provenance",
     "find_absolute_path_fields",
+    "find_checkout_root",
     "find_leaks",
     "find_repo_root",
     "lint_envelope_files",
@@ -83,6 +90,7 @@ __all__ = [
     "render_path_field",
     "render_text_lines",
     "repo_relative_path",
+    "repo_root_for",
     "scan_files",
     "scrub_payload",
 ]
@@ -181,96 +189,6 @@ def opaque_host_id(hostname: str | None = None, *, salt: str | None = None) -> s
         salt = os.environ.get(HOST_ID_SALT_ENV_VAR) or DEFAULT_HOST_ID_SALT
     digest = hashlib.sha256(f"{salt}\0{normalised}".encode()).hexdigest()
     return f"{HOST_ID_PREFIX}{digest[:_HOST_ID_HEX_DIGITS]}"
-
-
-# --------------------------------------------------------------------------- #
-# repo-relative paths
-# --------------------------------------------------------------------------- #
-
-
-def find_repo_root(start: str | os.PathLike[str] | None = None) -> str | None:
-    """The nearest ancestor of ``start`` (default: the process's cwd) holding
-    a ``.git`` entry, or ``None`` if there is none.
-
-    A ``.git`` *file* counts as well as a directory, so this resolves
-    correctly from inside a linked git worktree. No subprocess is spawned --
-    a record writer runs this per record, and shelling out to git would be
-    both slower and dependent on git being installed.
-    """
-    current = os.path.realpath(str(start) if start is not None else os.getcwd())
-    while True:
-        if os.path.exists(os.path.join(current, ".git")):
-            return current
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
-
-
-def repo_root_for(path: str | os.PathLike[str] | None) -> str | None:
-    """The repo root a run over ``path`` normalises its input-path fields
-    against -- :func:`find_repo_root` from ``path``'s own directory (``None``
-    for ``None``).
-
-    Anchoring on the input itself, not on a request document or the process
-    cwd, keeps ``scope: "repo"`` meaning the same thing for every verb that
-    emits a :func:`repo_relative_path` field (`klt drc`/`extract`/`lvs`/
-    `erc`/`pex`).
-    """
-    if path is None:
-        return None
-    return find_repo_root(os.path.dirname(os.path.abspath(path)))
-
-
-def repo_relative_path(
-    path: str | os.PathLike[str] | None,
-    *,
-    repo_root: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
-    """Normalise one path into the committable ``{path, scope}`` shape.
-
-    - ``{"path": "<repo-relative POSIX path>", "scope": "repo"}`` when ``path``
-      is inside ``repo_root`` (the repo root itself is ``"."``).
-    - ``{"path": null, "scope": "external"}`` when it is outside -- the
-      absolute path is *never* emitted. This is the case that used to leak:
-      a PDK under the author's home directory. Pin such an input by identity
-      (name/version/content hash), not by location.
-    - ``{"path": null, "scope": "absent"}`` when ``path`` is ``None``, so
-      "not resolved" stays distinguishable from "outside the repo".
-
-    ``repo_root`` defaults to :func:`find_repo_root`'s answer for ``path``'s
-    own directory. With no repo root at all, every path is ``external``: the
-    failure mode is losing detail, never leaking it.
-
-    Every verb emits its input/output path fields through this one
-    normalizer (no module-local wrappers) so they agree on exactly one
-    ``{path, scope}`` shape. Resolve ``path`` first (e.g. against the request
-    file's own directory); a bare relative string resolves against the
-    process cwd. The reader counterpart is
-    :func:`~klayout_tools._report_verify.resolve_committed_path`.
-    """
-    if path is None:
-        return {"path": None, "scope": "absent"}
-
-    resolved = os.path.realpath(str(path))
-    root = (
-        repo_root
-        if repo_root is not None
-        else find_repo_root(os.path.dirname(resolved))
-    )
-    if root is None:
-        return {"path": None, "scope": "external"}
-
-    root_resolved = os.path.realpath(str(root))
-    if resolved == root_resolved:
-        return {"path": ".", "scope": "repo"}
-    # `startswith` on the root *plus a separator* -- `/x/canary-secrets` must
-    # not be read as living inside `/x/canary`.
-    if not resolved.startswith(root_resolved.rstrip(os.sep) + os.sep):
-        return {"path": None, "scope": "external"}
-
-    relative = os.path.relpath(resolved, root_resolved)
-    return {"path": relative.replace(os.sep, "/"), "scope": "repo"}
 
 
 # --------------------------------------------------------------------------- #

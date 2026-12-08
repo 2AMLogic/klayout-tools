@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::sigma_target::{SigmaScope, SigmaTarget};
+
 /// Default two-sided confidence level for every interval this crate reports.
 pub const DEFAULT_CONFIDENCE: f64 = 0.95;
 
@@ -100,6 +102,12 @@ pub struct MeasurementRequest {
     /// draw is visible in the output.
     #[serde(default)]
     pub source_corners: Vec<String>,
+    /// The originating corner of each entry of `samples`, positionally (same
+    /// length and order; `null` for a sample the input could not attribute)
+    /// -- what `limits.target_sigma_scope: "per_corner"` gates on (issue
+    /// #9408). Absent when the input carried no per-sample provenance.
+    #[serde(default)]
+    pub sample_corners: Option<Vec<Option<String>>>,
     /// A seeded, known-bad variant of this measurement -- issue #817's
     /// self-check discipline. When present, its own yield is estimated
     /// against these same `limits` and checked for the degradation its
@@ -257,6 +265,12 @@ pub struct Limits {
     /// `sigma_to_spec_confidence_interval`, consistent with `target_yield`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_sigma: Option<f64>,
+    /// Which population `target_sigma` is judged on (issue #9408): the pooled
+    /// draw (the default) or each originating corner's own draw. Only
+    /// meaningful with `target_sigma`: any other scope without one is
+    /// rejected (`sigma_target::validate`).
+    #[serde(default, skip_serializing_if = "SigmaScope::is_pooled")]
+    pub target_sigma_scope: SigmaScope,
     /// Optional minimum number of *converged* (numeric-valued, i.e. `n`)
     /// samples (issue #2873). A shortfall is an `insufficient_evidence`
     /// outcome, distinct from the `min_samples` hard-error floor.
@@ -342,24 +356,6 @@ pub struct MeasurementReport {
     pub converged_n: Option<ConvergedN>,
     pub status: String,
     pub warnings: Vec<String>,
-}
-
-/// The parametric sigma-multiple qualification verdict (issue #2873).
-#[derive(Debug, Serialize)]
-pub struct SigmaTarget {
-    /// The declared multiple `k`.
-    pub k: f64,
-    /// `capability.sigma_to_spec` (point estimate); `null` for a degenerate fit.
-    pub sigma_to_spec: Option<f64>,
-    /// Lower end of `capability.sigma_to_spec_confidence_interval`.
-    pub lower_bound: Option<f64>,
-    /// Which quantity `met` is judged on -- always `"lower_bound"`.
-    pub gate: String,
-    /// `lower_bound >= k`; `null` when not evaluable (see `reason`).
-    pub met: Option<bool>,
-    /// Why `met` is `null`: `"degenerate_fit"` / `"importance_sampled"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
 }
 
 /// Requested-N vs converged-N (issue #2873).

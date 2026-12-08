@@ -52,8 +52,10 @@ from .pex_body_bias import (  # noqa: F401 -- re-exported, see pex_body_bias
     TIE_SOURCE_DECLARED,
     _body_bias_report,
 )
+from .pex_device_delta import _device_delta, require_device_equivalence
 from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
+from .pex_model_mismatch import _model_mismatch
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -62,7 +64,7 @@ from .pex_multi_top import (
 )
 from .pex_multi_top_flags import resolve_tops
 from .pex_multi_top_report import _extraction_block, _tops_block
-from .pex_netlist_text import (
+from .pex_netlist_text import (  # noqa: F401 -- re-exported, see pex_netlist_text
     _device_model_counts,
     _dut_declares_a_circuit,
     _expand_reference_includes,
@@ -645,171 +647,6 @@ def _flat_dut_mismatch(
             "testbench's own instantiation line can be reused unmodified "
             "on both sides, the same convention `pin_count_mismatch` "
             "already requires"
-        ),
-    }
-
-
-def _model_mismatch(
-    *, reference_netlist: str, extracted_netlist: str, extracted_top: str | None = None
-) -> dict[str, Any] | None:
-    """The structured ``model_mismatch`` diagnostic (issue #2402), or
-    ``None`` when the reference (schematic) and extracted netlists'
-    device model/`.subckt` instantiations agree exactly.
-
-    A *different* condition from :func:`_pin_count_mismatch`/
-    :func:`_flat_dut_mismatch`: those two compare the top-level `.SUBCKT`
-    *interface* each side's testbench-facing wrapper declares (its pin
-    list). This compares what is *inside* that interface -- which concrete
-    device model each side's `M`/`X`/`Q`/`D` cards actually instantiate (see
-    :func:`_device_model_counts`).
-
-    **The canonical trigger.** A layout drawn with no voltage-domain marker
-    geometry always extracts onto a PDK family's *default* MOS flavour
-    (`klt extract --pdk`'s documented fallback -- see ``docs/cli/extract.md``
-    -- e.g. sky130's thin-oxide ``sky130_fd_pr__nfet_01v8``), while a
-    reference netlist naming a different flavour (e.g. the thick-oxide/
-    high-voltage ``sky130_fd_pr__nfet_g5v0``) is *topologically* identical --
-    same device count, same connectivity, same top-level pin list -- and
-    therefore invisible to `pin_count_mismatch`/`flat_dut_mismatch`. The two
-    netlists are nonetheless electrically unrelated: every `delta[]` row
-    this run produces compares two different physical devices, not a
-    parasitic effect, yet nothing else in the `klt pex` envelope reports it.
-
-    **A hierarchical reference is a known false-positive shape.** When the
-    reference netlist is hierarchical (:func:`_reference_is_hierarchical`),
-    a divergence can be a pure hierarchy-vs-flat representation artifact
-    (issue #1085) rather than a real device-flavour mismatch -- the
-    ``detail`` names this explicitly instead of asserting the two sides are
-    electrically unrelated, since that claim is not reliable in this shape.
-
-    **Reported, not enforced.** Never changes `status`/grade -- the same
-    "surface it structurally and let the caller decide" precedent
-    :func:`_body_bias_report` established (issue #1983). A caller
-    deliberately comparing a schematic against a different flavour (e.g.
-    stress-testing at a different voltage domain) is a legitimate use that
-    should not be blocked; the point is only that the divergence must be
-    *visible* rather than silently folded into an ordinary, gradeable delta.
-
-    **A hierarchical extraction is expanded, not scanned** (issue #6559): the
-    runset engine writes every circuit it produced, so the extracted side is
-    counted as the devices instantiated from ``extracted_top``
-    (:func:`_instantiated_model_counts`) -- a local cell name is never a
-    device family. A flat extraction counts exactly as before.
-
-    The comparison is a multiset (instance *count* per model name, not just
-    which names appear): a run whose two sides name the same models but a
-    different number of each still reports the divergence, since that
-    could equally mean a device was dropped/duplicated on one side.
-
-    The additive ``kind`` field (issue #3054) separates the two meanings:
-    ``"model_set"`` when either ``*_only`` list is non-empty (a wrong model
-    flavour), ``"count_only"`` when the model sets are identical and only
-    the instance counts differ (usually finger/multiplier decomposition),
-    each with its own ``detail`` wording.
-    """
-    reference_text = _read_text(reference_netlist) or ""
-    reference_counts = _device_model_counts(
-        _expand_reference_includes(reference_text, reference_netlist)
-    )
-    extracted_counts = _instantiated_model_counts(
-        _read_text(extracted_netlist) or "", extracted_top
-    )
-
-    reference_multiset = {
-        key: count for key, (_name, count) in reference_counts.items()
-    }
-    extracted_multiset = {
-        key: count for key, (_name, count) in extracted_counts.items()
-    }
-    if reference_multiset == extracted_multiset:
-        return None
-
-    reference_only = sorted(
-        name
-        for key, (name, _count) in reference_counts.items()
-        if key not in extracted_multiset
-    )
-    extracted_only = sorted(
-        name
-        for key, (name, _count) in extracted_counts.items()
-        if key not in reference_multiset
-    )
-
-    kind = "model_set" if reference_only or extracted_only else "count_only"
-    hierarchical_reference = _reference_is_hierarchical(reference_text)
-    if not reference_counts and _has_include_card(reference_text):
-        unrelated_clause = (
-            "the reference netlist yielded no device cards, and it contains "
-            "an `.include` that could not be resolved or read (missing "
-            "file, `$VAR` path, or include cap), so this divergence may "
-            "only reflect the unread include rather than a genuine "
-            "model-set mismatch. "
-        )
-    elif hierarchical_reference:
-        unrelated_clause = (
-            "the reference netlist is hierarchical (it instantiates at least one "
-            "locally-defined `.subckt`), while `klt extract`'s curated engine "
-            "writes a flat netlist (`--engine klayout-runset` may write a "
-            "hierarchical one) -- see docs/cli/extract.md's \"Extraction is flat, "
-            "not hierarchical\" note and issue #1085 (the same shape `klt lvs`'s "
-            "`options.flatten_reference` exists for). This divergence may simply "
-            "be a hierarchy-representation artifact -- a device nested inside a "
-            "locally-defined `.subckt` is counted once per definition here, not "
-            "once per physical instance -- rather than a genuine device-flavour "
-            "mismatch; re-run with `klt pex --flatten-schematic` (issue #2889), "
-            "which flattens the schematic DUT to PDK leaf devices before the "
-            "schematic-side run, before treating this as evidence the two sides "
-            "are unrelated. "
-        )
-    elif kind == "count_only":
-        unrelated_clause = (
-            "the reference (schematic) and extracted netlists instantiate "
-            "the same device models/`.subckt`s and differ only in how many "
-            "instances of each they carry. The usual cause is "
-            "finger/multiplier decomposition: the layout draws a device as "
-            "several fingers while the schematic has one instance (with "
-            "`nf`/`m`, or none), a difference `klt lvs` has already "
-            "reconciled. It does not by itself make `delta[]` unrelated, "
-            "but representation effects (fingering, AS/AD) are folded "
-            "into `delta[]` alongside the parasitics. "
-        )
-    else:
-        unrelated_clause = (
-            "the reference (schematic) and extracted netlists instantiate "
-            "different device models/`.subckt`s, and the two sides may be "
-            "electrically unrelated, so `delta[]` rows could compare two "
-            "different physical devices rather than a parasitic effect. "
-        )
-
-    return {
-        "kind": kind,
-        "reference_only": reference_only,
-        "extracted_only": extracted_only,
-        "counts": {
-            "reference": dict(sorted(reference_counts.values())),
-            "extracted": dict(sorted(extracted_counts.values())),
-        },
-        "detail": (
-            unrelated_clause
-            + (
-                f"Only in the reference netlist: {', '.join(reference_only)}. "
-                if reference_only
-                else ""
-            )
-            + (
-                f"Only in the extracted netlist: {', '.join(extracted_only)}. "
-                if extracted_only
-                else ""
-            )
-            + (
-                "A common cause: the layout carries no voltage-domain "
-                "marker geometry, so `klt extract --pdk` bound every MOS "
-                "to the PDK family's default flavour while the reference "
-                "netlist names a different one -- see docs/cli/pex.md's "
-                "`model_mismatch` section"
-                if kind == "model_set" and not hierarchical_reference
-                else "See docs/cli/pex.md's `model_mismatch` section"
-            )
         ),
     }
 
@@ -2025,6 +1862,7 @@ def run_pex(
     measure_timeout_s: float | None = None,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    device_equivalence: Mapping[str, str] | None = None,
     device_only_leg: bool = False,
     extract_only: bool = False,
     submit_only: bool = False,
@@ -2068,8 +1906,9 @@ def run_pex(
       ``status`` is ``"not_checked"``. Testbenches, ``measure_command``,
       ``measure_timeout_s``, ``device_only_leg`` and ``flatten_schematic``
       raise :class:`PexError`; ``reference_netlist`` is the one accepted
-      extra, since ``model_mismatch`` and ``instance_params_not_carried``
-      compare the two netlists' text and need no measurement leg.
+      extra, since ``model_mismatch``, ``instance_params_not_carried`` and
+      ``device_delta`` compare the two netlists' text and need no
+      measurement leg.
 
     **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
     and the extraction options (``deck_options`` through
@@ -2077,10 +1916,13 @@ def run_pex(
     :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`). ``tie_nets`` is
-    applied to the extracted netlists after extraction, before any leg
-    runs. ``backend``, ``timeout_s`` and the batch sharding flags reach
-    every :func:`~klayout_tools.sim.run_sim` call.
+    multi-top mode (:mod:`klayout_tools.pex_multi_top`).
+    ``device_equivalence`` (``{model: expression}``, the CLI's repeatable
+    ``--device-equivalence``) is compiled up front, so a malformed or
+    non-arithmetic expression raises :class:`PexError` before any I/O.
+    ``tie_nets`` is applied to the extracted netlists after extraction,
+    before any leg runs. ``backend``, ``timeout_s`` and the batch sharding
+    flags reach every :func:`~klayout_tools.sim.run_sim` call.
     ``submit_only``/``attach`` handle every leg asynchronously
     (:mod:`klayout_tools.pex_async`) and are refused with
     ``measure_command``, ``extract_only`` and ``device_only_leg``;
@@ -2101,9 +1943,9 @@ def run_pex(
     ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
     measurement-command and extraction-only mode, since all three
     diagnose the testbench ``X...``-line reuse contract neither mode uses;
-    ``model_mismatch`` and ``instance_params_not_carried`` never change
-    ``status``; ``backend_failure`` and ``unfinished`` record an extracted
-    leg that failed or lost shards.
+    ``model_mismatch``, ``instance_params_not_carried`` and ``device_delta``
+    never change ``status``; ``backend_failure`` and ``unfinished`` record an
+    extracted leg that failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
     whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
@@ -2111,6 +1953,9 @@ def run_pex(
     :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
     ``run_sim`` calls inherit that ownership. ``_ownership`` is internal.
     """
+    # Issue #9409: a malformed `--device-equivalence` expression is refused
+    # before any I/O -- `run_pex_dry_run`'s first check too.
+    equivalence = require_device_equivalence(device_equivalence)
     # Issue #4619: refuse unrepresentable async combinations before any I/O.
     pex_async.validate_async_flags(
         submit_only=submit_only,
@@ -2367,13 +2212,20 @@ def run_pex(
     # with a `--reference-netlist` too, where they are reported, not
     # enforced (`status` stays `not_checked`, the exit code stays 4). See
     # each function's own docstring; `run_pex` states why once.
+    # Issues #9409 and #9422: in multi-top mode every `--top`'s cards are the
+    # extracted side, so no comparison can leave a second top's cards out.
     netlist_pair = dict(
         reference_netlist=schematic_netlist_path,
         extracted_netlist=extracted_netlist_path,
-        extracted_top=extract_report["top"],
+        extracted_top=None if multi_top else extract_report["top"],
     )
     model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
     instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
+    device_delta = _device_delta(
+        **netlist_pair,
+        extracted_tops=tops if multi_top else None,
+        device_equivalence=equivalence,
+    )
 
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
@@ -2808,6 +2660,12 @@ def run_pex(
         # parameter names the reference sets and the extracted cards do not
         # (`null` without a reference, `{}` when all are carried); never enforced.
         "instance_params_not_carried": instance_params_not_carried,
+        # Additive field (issue #9409): per shared leaf model, the
+        # parameters whose *values* the two sides disagree on, or that are
+        # not plain numbers (`unevaluated`) -- and, for a model named by
+        # `--device-equivalence`, that expression's per-card values instead.
+        # `null` without a reference, `[]` when nothing differs; never enforced.
+        "device_delta": device_delta,
         # Additive fields (issue #2889): echo of `--flatten-schematic`
         # (`false` when not given) and, when given, the flattened schematic
         # DUT the schematic leg ran -- path, sha256 and inlining summary

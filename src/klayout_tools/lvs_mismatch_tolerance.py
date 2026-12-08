@@ -137,6 +137,7 @@ def _tolerated_device_pair(
     """
     from .lvs import _name_or_none
     from .lvs_mismatch import _param_pair_is_comparable
+    from .lvs_resistor_bends import shared_parameter_definitions
 
     device_class = a.device_class()
     try:
@@ -150,7 +151,8 @@ def _tolerated_device_pair(
         return None
 
     records: list[_ToleratedParam] = []
-    for param in device_class.parameter_definitions():
+    # Issue #9428: index the other device only by parameters both classes declare.
+    for param in shared_parameter_definitions(device_class, b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if a_value == b_value:
@@ -219,9 +221,7 @@ def _collect_tolerance_snaps(
     from .lvs_mismatch import _degraded_param_pair
 
     pairs: list[tuple[Any, Any]] = list(getattr(logger, "param_mismatches", ()) or ())
-    degraded = _degraded_param_pair(
-        logger, excluded_parameters, equivalent_classes, exact_differences=True
-    )
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
     if degraded is not None:
         pairs.append((degraded.layout_device, degraded.reference_device))
 

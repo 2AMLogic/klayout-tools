@@ -18,8 +18,8 @@ Two tiers:
 - **Stubbed-engine runs** through `run_place_and_route`: the combined
   all-corners session and each per-corner session read the macro liberties, a
   request whose sweep covers a corner the macro `lib` has no entry for fails
-  before the sweep's own OpenROAD launches, and `pdk.sweep_corners` naming
-  only keyed corners passes.
+  at request validation before any stage script is handed to the engine
+  (issue #9346), and `pdk.sweep_corners` naming only keyed corners passes.
 
 The engine is stubbed exactly as in `tests/test_place_and_route.py`: these
 tests assert the script text the real session is handed, not the timing it
@@ -350,18 +350,22 @@ def test_stubbed_lef_only_macro_leaves_the_sweep_script_byte_identical(
     ]
 
 
-def test_stubbed_macro_lib_missing_a_swept_corner_fails_before_the_sweep_launches(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("target_stage", ["floorplan", "route"])
+def test_stubbed_macro_lib_missing_a_swept_corner_fails_before_any_stage_launches(
+    tmp_path, monkeypatch, target_stage
 ):
     """A `lib` keyed for the nominal corner only, on a library that ships a
-    second corner: the four stages run, then the sweep fails at the
-    `macro_lib_for_corner` error naming the macro and the uncovered corner --
-    before the sweep's own OpenROAD launches, so no sweep script is written."""
+    second corner: the run fails at the `macro_lib_for_corner` error naming
+    the macro and the uncovered corner during request validation, before any
+    stage script is written or handed to the engine -- whatever
+    `target_stage` is, since a `--resume` commit made before the fix would be
+    invalidated by it (issue #9346)."""
     _write_macro_lef(tmp_path / "analog_block.lef")
     _write_macro_lib(tmp_path / "analog_tt.lib")
     request_path = _setup_success_env(
         tmp_path,
         monkeypatch,
+        target_stage=target_stage,
         macros=[
             _request_macro(
                 "analog_block", "analog_block.lef", {_TT: "analog_tt.lib"}, y=20.0
@@ -380,11 +384,8 @@ def test_stubbed_macro_lib_missing_a_swept_corner_fails_before_the_sweep_launche
     assert "macro 'analog_block'" in message
     assert f"nothing for corner '{_SS}'" in message
     assert "declares a liberty for tt_025C_1v80" in message
-    # The stages ran to the route checkpoint; the sweep's own sessions did not.
-    assert [name for name in launched if name.endswith(".tcl")] == [
-        f"pnr_gcd_{stage}.tcl" for stage in ("floorplan", "place", "cts", "route")
-    ]
-    assert not list(_output_dir(request_path).glob("*route_corner*"))
+    assert [name for name in launched if name.endswith(".tcl")] == []
+    assert not list(_output_dir(request_path).glob("*.tcl"))
 
 
 def test_stubbed_sweep_corners_restricted_to_the_keyed_corner_pass(

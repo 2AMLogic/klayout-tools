@@ -269,6 +269,7 @@ def test_subckt_call_filters_before_the_conversion_and_keeps_the_passthrough(
         "source_cards": {"I": "open"},
         "passthrough_callees": ["inductor"],
         "passthrough_cards": 1,
+        "native_cards": False,
     }
     _assert_conforms_to_shipped_schema(report)
     assert _disclosures(report) == _curated(

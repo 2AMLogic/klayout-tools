@@ -150,6 +150,20 @@ def _resolve_one_resistor_spec(
     return candidate, _RecognisedResistor(spec, body, terminal_layer, split), dropped
 
 
+def _diffusion_heads(conductor: kdb.Region, poly: kdb.Region, body: kdb.Region):
+    """A diffusion resistor's terminal: the pieces of ``conductor`` that touch
+    the body, cut where a gate crosses them (issue #9403).
+
+    Unlike poly or metal, the diffusion conductor is never itself a registered
+    layer -- the MOS split consumes derivatives of it -- so this terminal is
+    registered on its own and joined to those derivatives
+    (:func:`~klayout_tools.extract_split_terminal.connect_terminals`). It has
+    to be cut exactly where they are (``active - poly``): one piece spanning a
+    gate would otherwise join a transistor's source and drain through the join.
+    """
+    return (conductor - poly).interacting(body)
+
+
 def _resolve_resistors(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
@@ -183,7 +197,9 @@ def _resolve_resistors(
     declared enclosure bands severed. The connectivity graph uses these
     same regions, including for the MOS gate/source-drain split.
     A body or terminal layer outside the deck conductors raises
-    :class:`ExtractError`.
+    :class:`ExtractError`. A plain resistor on the deck's ``active`` layer
+    gets the pieces touching its body as terminals (:func:`_diffusion_heads`);
+    every other resistor gets its whole conductor.
 
     Subtract the optional dummy marker from each candidate body, counting
     fully covered components as dropped (#462). Dummy-covered areas stay
@@ -229,15 +245,23 @@ def _resolve_resistors(
         bases,
     )
 
-    resistors = [
-        (
-            spec,
-            body,
-            bases[terminal_layer] if split is None else split[1] | split[2],
-            None if split is None else (split[1], split[2]),
-        )
-        for spec, body, terminal_layer, split in recognised
-    ]
+    resistors: list[
+        tuple[
+            ResistorDevice,
+            kdb.Region,
+            kdb.Region,
+            tuple[kdb.Region, kdb.Region] | None,
+        ]
+    ] = []
+    for spec, body, terminal_layer, split in recognised:
+        if split is not None:
+            resistors.append((spec, body, split[1] | split[2], (split[1], split[2])))
+        elif terminal_layer == deck.active:
+            resistors.append(
+                (spec, body, _diffusion_heads(bases[terminal_layer], poly, body), None)
+            )
+        else:
+            resistors.append((spec, body, bases[terminal_layer], None))
     return (
         resistors,
         bases[deck.poly],

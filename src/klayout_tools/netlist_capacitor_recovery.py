@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from .extract_base import MOM_FEED_TOKENS
 from .extract_passive_regions import mom_capacitor_device_class
+from .lvs_resistor_bends import attach_reference_bend_parameters
 from .netlist_class_registry import shared_device_class as _shared_device_class
 from .netlist_inductor_recovery import recover_inductor_x_card
 from .netlist_resistor_recovery import (
@@ -322,6 +323,20 @@ def _recover_bare_capacitor_c_card(
     return True
 
 
+def _attach_bend_parameters(
+    circuit: kdb.Circuit, name: str, params: Mapping[str, Any]
+) -> None:
+    """Issue #9428: carry a resistor card's ``b=``/``ps=`` onto the device
+    the reader just created for it (see :mod:`klayout_tools.lvs_resistor_bends`).
+    The name lookup is a linear scan, so it runs only for a card that states
+    one of the two."""
+    if "B" not in params and "PS" not in params:
+        return
+    device = circuit.device_by_name(name)
+    if device is not None:
+        attach_reference_bend_parameters(circuit.netlist(), device, params)
+
+
 def _recover_x_card(
     circuit: kdb.Circuit,
     name: str,
@@ -430,9 +445,13 @@ def make_capacitor_class_recovery_reader(
                 if _recover_x_card(
                     circuit, name, model, nets, params, lookups, class_registry
                 ):
+                    _attach_bend_parameters(circuit, name, params)
                     return True
-            return super().element(
+            handled = super().element(
                 circuit, element_type, name, model, value, nets, params
             )
+            if element_type == "R":
+                _attach_bend_parameters(circuit, name, params)
+            return handled
 
     return kdb.NetlistSpiceReader(_CapacitorClassRecoveringDelegate())

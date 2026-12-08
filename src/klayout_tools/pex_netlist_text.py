@@ -389,16 +389,17 @@ def _instance_params_not_carried(
     For every leaf device model *both* netlists instantiate -- ``M``/``X``/
     ``Q``/``D``/``N`` cards matched case-insensitively, the reference's
     ``.include``\\ s read through, a ``klayout-runset`` hierarchy expanded
-    from ``extracted_top`` -- the lowercased call-site parameter names the
-    reference cards set that the extracted cards of that model do not,
-    keyed by the reference's spelling of the model and sorted. A model with
-    nothing left out is omitted, so ``{}`` means every reference parameter
-    on a shared model is carried. No value is compared and no expression is
-    evaluated: the names are the disclosure, there so a ``delta[]`` reader
-    can tell a parameter-default shift (a schematic symbol's ``nrd``/``nrs``
-    against the PDK subcircuit's own default) from parasitics. Models only
-    one side instantiates are :func:`klayout_tools.pex._model_mismatch`'s
-    to report, not this field's.
+    from ``extracted_top``, or with no single top (a multi-top run's combined
+    file, issue #9422) every root's cards, one root per ``--top`` -- the
+    lowercased call-site parameter names the reference cards set that the
+    extracted cards of that model do not, keyed by the reference's spelling
+    of the model and sorted. A model with nothing left out is omitted, so
+    ``{}`` means every reference parameter on a shared model is carried. No
+    value is compared and no expression is evaluated: the names are the
+    disclosure, there so a ``delta[]`` reader can tell a parameter-default
+    shift (a schematic symbol's ``nrd``/``nrs`` against the PDK subcircuit's
+    own default) from parasitics. Models only one side instantiates are
+    :func:`klayout_tools.pex._model_mismatch`'s to report, not this field's.
     """
     if not reference_netlist:
         return None

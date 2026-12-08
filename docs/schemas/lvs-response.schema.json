@@ -88,7 +88,8 @@
             "source_cards": {"$ref": "#/$defs/source_card_policy"},
             "device_bulk": {"$ref": "#/$defs/device_bulk"},
             "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
-            "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."}
+            "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."},
+            "native_cards": {"type": "boolean", "description": "klayout-runset engine only (issue #9437): true when the runset is IHP's sg13g2.lvs or sg13cmos5l.lvs, whose shared reader converts no X card, so the subckt-call reference took the native-card conversion (MOS, bipolar incl. pnpMPA, cap_cmim and poly-resistor calls written as the reader's own M/Q/C/R cards); false for every other runset. Optional: absent on other engines and on reports committed before it existed."}
           }
         },
         {
@@ -213,7 +214,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",
@@ -761,13 +762,15 @@
         "side": {"enum": ["layout", "reference", "both"]},
         "net": {
           "type": ["object", "null"],
-          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset engine's objects carry the two name keys only.",
+          "description": "{layout, reference} names plus (klayout engine, issue #5833) each side's per-report stable net id and (issue #9342) each side's attachment-list structural id — null on a side with no net, or naming a supply group for net.supply_fragmented. Ids are unique within one report and side only; the klayout-runset engine's objects carry the two name keys only.",
           "required": ["layout", "reference"],
           "properties": {
             "layout": {"type": ["string", "null"]},
             "layout_id": {"type": ["integer", "null"], "minimum": 0},
+            "layout_structural_id": {"type": ["string", "null"], "description": "Layout net's sorted <device>.<terminal> attachment list, comma-joined (issue #9342, klayout engine); separates same-named nets of one circuit that share layout_id. Null when the event carried no layout net or that net has no device terminal."},
             "reference": {"type": ["string", "null"]},
-            "reference_id": {"type": ["integer", "null"], "minimum": 0}
+            "reference_id": {"type": ["integer", "null"], "minimum": 0},
+            "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."}
           },
           "additionalProperties": true
         },
@@ -809,8 +812,10 @@
       "properties": {
         "layout": {"type": ["string", "null"], "description": "Layout net name; aliases are |-joined and anonymous nets backslash-escaped."},
         "layout_id": {"type": ["integer", "null"], "minimum": 0, "description": "Layout net's per-report stable id (issue #5833, klayout engine; null when the event carried no layout net)."},
+        "layout_structural_id": {"type": ["string", "null"], "description": "Layout net's sorted <device>.<terminal> attachment list, comma-joined (issue #9342, klayout engine); separates same-named nets of one circuit that share layout_id. Null when the event carried no layout net or that net has no device terminal."},
         "reference": {"type": ["string", "null"], "description": "Paired reference net; null for e.g. layout-only supply pins of a gate-level-verilog run."},
         "reference_id": {"type": ["integer", "null"], "minimum": 0, "description": "Reference net's per-report stable id (issue #5833, klayout engine; null when the event carried no reference net)."},
+        "reference_structural_id": {"type": ["string", "null"], "description": "Reference net's attachment list, same derivation as layout_structural_id. Null when the event carried no reference net or that net has no device terminal."},
         "pin": {"type": "boolean"},
         "heuristic": {"type": "boolean", "description": "Present only for gate-level-verilog runs with a derivable supply universe."}
       },

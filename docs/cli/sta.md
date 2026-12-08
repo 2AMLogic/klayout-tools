@@ -355,6 +355,20 @@ loaded masters. This command's own error message appends a hint naming the
 `request.macros` entry that would fix an `ORD-2013` failure, rather than
 leaving a caller to search the OpenROAD source for what a LEF master is.
 
+The optional `cell` names the netlist module (or DEF component master).
+For example, `{"lef": "X.lef", "cell": "Y"}` binds the vendor's `MACRO X`
+to `Y`. STA reads a derived LEF from the run directory with the opening
+and closing master names changed to `Y`. The vendor file, `FOREIGN`, and
+pin names are preserved. Omitting `cell`, giving an explicit
+`"cell": null` — the same as omitting it, in all three verbs that take
+`macros` — or specifying `"cell": "X"` reads the source LEF directly. A
+supplied Liberty must declare the cell under its netlist name.
+
+`macros[].lef` in the report identifies the source. For each derived LEF,
+`provenance.derived_macro_lefs[]` records `lef_master`, `cell`, the `filename`
+in the STA run directory, and a `sha256:`-prefixed `content_hash`. Its
+`{path, scope}` locates the file relative to the request’s repository.
+
 Each entry's optional `lib` (alias `liberty`) — a per-corner liberty map,
 exactly as `klt synthesize` takes it — is `read_liberty`'d alongside the
 standard-cell library for whichever corner is being analysed, so the

@@ -521,6 +521,17 @@ envelope — see [`docs/json-contract.md`](../json-contract.md)).
 | `klt_sdf_output_concat_sources/<n>/<file>` | Written only when the SDF carries a nonzero `INTERCONNECT` onto a bit of a top-level output port the netlist drives through separate per-bit assigns (issue #7534). A copy of each request source declaring such a port, with those assigns replaced by the equivalent whole-vector `assign y = {bN,…,b0};`; an escaped-identifier right-hand side — the `\sub.block_any` spelling a flattening P&R writer emits for every hierarchical net name — qualifies as the same scalar (issue #7693), its concat element keeping the terminating space (`assign y = {\sub.b1 ,\sub.b0 };`). `environment.sdf.output_assign_rewritten` lists `{port, bits, file}` per rewritten port. The caller's own files are untouched, and shapes the rewrite cannot prove equivalent are never copied (the #6937 refusal fires instead). |
 | `sim_build_icarus/<hdl_toplevel>.fst` (Icarus) or `dump.vcd` (Verilator) | The waveform trace, on `options.trace: true` runs only (Epic #1585 Phase 3, issue #1845) — location and format are cocotb's own per-engine convention, not a request choice: Icarus writes into `sim_build_icarus/`, Verilator writes directly into `.klt/functional-verification/`. Echoed by path/format/size in the response's `trace` field. Copy its `path` and `format` into a [wave-build request](wave.md) to query it. |
 
+Each artifact's `sha256` — `environment.results_xml`, `environment.test_log`,
+`environment.build_log`, coverage `info_path` — is the digest of the file's
+raw bytes at run time. Those bytes are the simulator's and cocotb's own
+output, which can embed the run host's absolute paths (the interpreter and
+cocotb install locations, Python traceback file paths), so an artifact cannot
+be scrubbed of host paths and still verify: **any post-run edit to an artifact
+voids its digest** (issue #9449). Only `klt`'s own text is host-path-free: a
+`--mutations` run's `mutants/mutant_<i>.log` labels each concatenated
+transcript by file name alone (`--- build log (build_icarus.log) ---`), the
+same repo-relative-or-`null` rule the `{path, scope}` envelopes above follow.
+
 ## Coverage
 
 `options.coverage: true` **requires `engine: "verilator"`** — Icarus has no

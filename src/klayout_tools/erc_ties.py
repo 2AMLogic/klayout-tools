@@ -10,7 +10,9 @@ degenerate-declaration grading (``_degenerate_tie_reasons`` and the
 ``REASON_DEGENERATE_*`` / ``REASON_EMPTY_WELL_REGION`` tokens), and the
 choice between a tie's labelled net (``match_net_clusters``, which ``erc.py``
 imports back for the ``nets[]`` and substrate rules) and its ``anchor``
-(issue #9067). The geometry of an anchor lives in
+(issue #9067). The ``nets[].same_net_as`` closure (``_declared_same_net_pairs``
+and ``_same_net_group_ids``, which ``erc.py`` imports back for the short and
+substrate rules) lives here too. The geometry of an anchor lives in
 :mod:`klayout_tools.erc_tie_anchor`; the well-region / well-selection
 helpers live in :mod:`klayout_tools.erc_well_regions`.
 """
@@ -179,6 +181,55 @@ def match_net_clusters(circuit: Any, name: str) -> list[Any]:
         ),
         key=lambda net: net.cluster_id,
     )
+
+
+def _declared_same_net_pairs(
+    nets_decl: list[dict[str, Any]],
+) -> list[tuple[str, str]]:
+    """Every intentional tie the spec declared (issue #2463), as unordered
+    ``(a, b)`` name pairs sorted within the pair and deduplicated -- so a
+    spec that writes the relation on both entries (``A: same_net_as B`` and
+    ``B: same_net_as A``, redundant but not ambiguous) declares one tie, not
+    two, and reports at most one finding for it.
+
+    A pure move out of ``erc.py``, which imports it back (file-size
+    ratchet); ``erc_antenna_supply`` reads the same closure."""
+    pairs: list[tuple[str, str]] = []
+    for decl in nets_decl:
+        other = decl["same_net_as"]
+        if other is None:
+            continue
+        pair = (min(decl["name"], other), max(decl["name"], other))
+        if pair not in pairs:
+            pairs.append(pair)
+    return pairs
+
+
+def _same_net_group_ids(
+    nets_decl: list[dict[str, Any]], pairs: list[tuple[str, str]]
+) -> dict[str, int]:
+    """Which declared names are in the same *intended* net, as a group id
+    per name (issue #2463) -- the transitive closure of
+    :func:`_declared_same_net_pairs`.
+
+    ``same_net_as`` is a pairwise key, but the relation it states is not:
+    declaring ``B ~ A`` and ``C ~ A`` asserts that A, B and C are all one
+    electrical net, so a drawn B-C short is equally the design and must not
+    report. Closing over the declarations is what keeps the suppression
+    consistent with what the spec actually claimed -- reporting B-C while
+    accepting A-B and A-C would be the same "the tool can only read the tie
+    as a fault" friction this key exists to remove. Undeclared names keep a
+    group of their own, so they short against everything exactly as before.
+    """
+    group = {decl["name"]: i for i, decl in enumerate(nets_decl)}
+    for a, b in pairs:
+        keep, drop = sorted((group[a], group[b]))
+        if keep == drop:
+            continue
+        for name, gid in group.items():
+            if gid == drop:
+                group[name] = keep
+    return group
 
 
 def _tie_nets(circuit: Any, tie: dict[str, Any]) -> list[Any]:
