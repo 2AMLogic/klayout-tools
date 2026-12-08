@@ -486,11 +486,11 @@ def _print_input_verified(citation: dict) -> None:
 
 
 def _print_binding_members(members: list[dict] | None) -> None:
-    """Print each member of a set-bound generic citation (issue #3044) with
-    its verification status, so a drifted member is named on the row."""
+    """Print each member's status (issue #3044) and its ``reason``, if any (#9471)."""
     for member in members or []:
         path = member_label(member.get("path"))
-        print(f"        member {path}: {member.get('status')}")
+        suffix = f" ({member['reason']})" if member.get("reason") else ""
+        print(f"        member {path}: {member.get('status')}{suffix}")
 
 
 def _print_artifact_binding(item: dict, citation: dict) -> None:
