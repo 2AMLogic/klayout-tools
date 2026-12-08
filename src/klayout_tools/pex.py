@@ -2212,16 +2212,15 @@ def run_pex(
     # with a `--reference-netlist` too, where they are reported, not
     # enforced (`status` stays `not_checked`, the exit code stays 4). See
     # each function's own docstring; `run_pex` states why once.
+    # Issues #9409 and #9422: in multi-top mode every `--top`'s cards are the
+    # extracted side, so no comparison can leave a second top's cards out.
     netlist_pair = dict(
         reference_netlist=schematic_netlist_path,
         extracted_netlist=extracted_netlist_path,
-        extracted_top=extract_report["top"],
+        extracted_top=None if multi_top else extract_report["top"],
     )
     model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
     instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
-    # Issue #9409: the value comparison beside the two name comparisons. In
-    # multi-top mode every `--top`'s devices are the extracted side -- a
-    # comparison that counts values cannot leave a second top's cards out.
     device_delta = _device_delta(
         **netlist_pair,
         extracted_tops=tops if multi_top else None,
