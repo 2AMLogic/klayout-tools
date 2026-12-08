@@ -180,5 +180,20 @@ def add_lvs_parser(
             "--rerun replays the omission from the report's own echo"
         ),
     )
+    lvs_parser.add_argument(
+        "--markers",
+        default=None,
+        metavar="PATH",
+        help=(
+            "also write the layout locations of every net.merged/net.split "
+            "entry to PATH as a KLayout report database (.lyrdb) that opens "
+            "on the layout (issue #9502): one item per located entry, in the "
+            "report's top cell, carrying each location's bbox and the located "
+            "layout net's name. Read off the report's layout_locations, so it "
+            "is empty (the file is still written) for a clean compare or a "
+            "pre-extracted layout.netlist. An unwritable PATH is a clean "
+            "error (exit 1). Rejected with --check. Off by default"
+        ),
+    )
     add_format_arg(lvs_parser)
     lvs_cmd.configure(lvs_parser)  # -o/--output (issue #4984) + func=run

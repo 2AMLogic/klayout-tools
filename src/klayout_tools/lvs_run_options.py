@@ -338,3 +338,16 @@ def _parse_lvs_run_options(
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
     )
+
+
+def _validate_portable_paths(value: Any) -> bool:
+    """Optional ``request.portable_paths`` (issue #3798, mirroring
+    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
+    the response to a committable form (see
+    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
+    ``False``: the default response is unchanged."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise LvsError("request.portable_paths must be a boolean")
+    return value

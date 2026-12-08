@@ -15,6 +15,31 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim` `monte_carlo.family_mismatch` answers for sg13g2 capacitors
+  and HBTs instead of `active: null`** (#9494, 2026-12-08): a `vary:
+  "mismatch"` request on `ihp-sg13g2` whose netlist instantiates MIM
+  capacitors (`cap_cmim`/`cap_rfcmim`) or SG13G2 HBTs (`npn13G2*`) reported
+  `capacitor` / `bipolar` as "not independently verified" whatever sections
+  it selected, although `cornerCAP.lib` (`cap_<corner>_mismatch`) and
+  `cornerHBT.lib` (`hbt_<corner>_mismatch`) select per-instance mismatch with
+  the same `<prefix>_<corner>_mismatch` section mechanism #9479 covered for
+  MOS and resistors. Both families are now section-dependent entries judged
+  from their own sections: `capacitor` from the `cap_*` sections and
+  `bipolar` from the `hbt_*` sections (`*_mismatch` -> `active: true`, plain
+  `cap_<corner>`/`hbt_<corner>` and `cap_typ_stat`/`hbt_typ_stat` ->
+  `false`; none selected or mixed -> `null`). The mechanism is re-derived
+  per family rather than copied from the resistor row: the MIM mismatch deck
+  scales the core by an `mm_ok`-gated `cap_carea_mm` `agauss()` term that
+  the plain deck replaces with a constant scale, and the HBT mismatch deck
+  applies an `mm_ok`-gated `qarea` `agauss()` as the BJT `area` that the
+  plain deck omits (`pnpMPA` carries no such term in either deck). Without
+  `corners.process` the new static entries fall back to `null` with a "set
+  corners.process" note, like MOS and resistor. Additive: the
+  `family_mismatch` entry shape is unchanged; other PDK families are
+  untouched. Internally the sg13g2 section-family table and its resolver
+  move verbatim to `sim_mismatch_sg13g2.py` (the per-file size ratchet) and
+  stay re-exported from `sim_mismatch_activity`. See
+  [`docs/cli/sim.md`](docs/cli/sim.md) "Known-good mismatch mechanisms".
 - **`klt sim` `monte_carlo.family_mismatch` answers per family on ihp-sg13g2
   instead of `active: null` for everything** (#9479, 2026-12-08): on a
   `vary: "mismatch"` request that selects sections of several device

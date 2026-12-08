@@ -151,6 +151,7 @@ from .extract import (
     apply_resistor_fixed_offset_corrections,
     extract_netlist_from_layout,
 )
+from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
 from .lvs_abstract_cells import (
@@ -219,6 +220,7 @@ from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     RULE_POWER_UNEXPECTED_PIN_NET,
     STATUS_INCONCLUSIVE,
     LvsError,
+    _force_mismatch_on,
     find_device_class,
 )
 from .lvs_body import (
@@ -284,7 +286,6 @@ from .lvs_include_closure import (
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
-    _annotate_case_collision_merges,
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
     _build_net_correspondence,  # noqa: F401
@@ -308,6 +309,10 @@ from .lvs_net_identity import (
     _name_or_none,  # noqa: F401
     _subcircuit_parent_name,  # noqa: F401
     _subcircuit_ref_name,  # noqa: F401
+)
+from .lvs_net_merge_split import (
+    _annotate_case_collision_merges,
+    layout_locations_rerun_excludes,
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
@@ -1305,6 +1310,8 @@ def run_lvs(
         )
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
+    from .lvs_run_options import _validate_portable_paths
+
     portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
     # Issue #5610: the request key is validated even when the CLI flag won,
     # so a malformed value stays visible; the flag (a `store_true`, so it can
@@ -1368,6 +1375,7 @@ def run_lvs(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        layout_net_locations,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1430,6 +1438,7 @@ def run_lvs(
             reference_deck_name=reference_spec.get("deck"),
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
+            layout_net_locations=layout_net_locations,
         )
     else:
         (
@@ -1574,19 +1583,6 @@ def run_lvs(
         request_dir=request_dir,
         opts=opts,
     )
-
-
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value
 
 
 def _run_runset_response(
@@ -2151,7 +2147,10 @@ def rerun_lvs_report(
     ):
         if not isinstance(committed_options, dict) or option not in committed_options:
             exclude.add(("options", option))
-    exclude.update(_combine_lineage_rerun_excludes(committed, fresh))
+    exclude.update(
+        _combine_lineage_rerun_excludes(committed, fresh),
+        layout_locations_rerun_excludes(committed, fresh),
+    )
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
@@ -2370,6 +2369,7 @@ def _resolve_layout(
     coverage: dict[str, Any] | None = None,
     *,
     join_same_named_nets: bool = False,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2609,6 +2609,7 @@ def _resolve_layout(
                 def_net_names=def_net_names,
                 def_pins=def_pins,
                 detect_dead_metal=False,
+                net_locations=net_locations,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -4192,13 +4193,6 @@ def _unresolved_reference_subckt_calls(
                 )
             )
     return findings
-
-
-def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
-    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
-    unchanged (issue #2952's verdict override, factored out so the caller
-    adds no branch)."""
-    return "mismatch" if findings else status
 
 
 # --------------------------------------------------------------------------- #

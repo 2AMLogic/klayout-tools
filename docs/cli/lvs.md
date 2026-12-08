@@ -6,7 +6,7 @@ Epic #153, following the layout-vs-schematic pattern
 [`klt extract`](extract.md) established for extraction.
 
 ```
-klt lvs <request> [--expect-deck-hash <hash>] [-o <report.json[.gz]>] [--format text|json]
+klt lvs <request> [--expect-deck-hash <hash>] [-o <report.json[.gz]>] [--markers <markers.lyrdb>] [--format text|json]
 klt lvs --check <report.json> [--layout <path>] [--reference <path>] [--rerun] [--format text|json]
 ```
 
@@ -76,6 +76,15 @@ cleanly.
   reads the committed report as-is, and whose `--rerun` replays the
   omission from the report's own echo) — see "`--check` / `--rerun`" below
   and the `mismatches_omitted` response field.
+- `--markers PATH` — also write the layout locations of every `net.merged`
+  / `net.split` entry to `PATH` as a KLayout report database (`.lyrdb`) that
+  opens on the layout (issue #9502): one item per located entry, in the
+  report's top cell, carrying each location's bbox and the located layout
+  net's name. Read off the report's own `layout_locations`, so the file is
+  still written but empty for a clean compare or a pre-extracted
+  `layout.netlist` compare. An unwritable `PATH` is a clean error (exit 1).
+  Rejected with `--check`. Off by default — see "`net.merged` / `net.split`:
+  layout locations and `--markers`" below.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -5036,6 +5045,7 @@ compared circuit's own `each_net()` enumeration (see
 | `circuit` | object \| `null` | Issue #1132: `{"layout": <name\|null>, "reference": <name\|null>}` — the circuit (module) involved, for a `net.supply_fragmented` entry or a `topology` entry from an unmatched *circuit* (the circuit itself has no counterpart) or an unmatched subcircuit *instance* (the circuit **containing** the instance, not the instance's own name — see `instance`/`subcircuit` below). Issue #9149 also populates it for a `pin.unmatched` entry naming an abstracted cell (see "Mixed-level LVS" above): the layout cell and the reference stub, each as that side spells it. `null` for every other entry, matching `net`/`device`'s own "populated only on the categories that involve one" convention. Currently only the `"klayout"` engine populates this field — the `"netgen"`-engine `net.unmatched`/`device.unmatched` entries (see `details` above) do not name a circuit, since netgen's own report does not structure one out. |
 | `instance` | object \| `null` | Issue #1132: `{"layout": <name\|null>, "reference": <name\|null>}` — the subcircuit instance's own name (e.g. `"Xfill_1_0"`), populated only for an unmatched-subcircuit-*instance* `topology` entry. `null` for an unmatched-*circuit* entry (there is no instance — the whole circuit definition has no counterpart) and for every other category. |
 | `subcircuit` | object \| `null` | Issue #1132: `{"layout": <name\|null>, "reference": <name\|null>}` — the name of the circuit the unmatched instance refers to (its "cell type", e.g. `"sky130_fd_sc_hd__fill_1"`), populated only alongside `instance` above. `null` everywhere `instance` is `null`. |
+| `layout_locations` | array\<object\> \| omitted | Issue #9502. Present only on a `net.merged` / `net.split` entry of an inline-extraction (`layout.file`) run, and only when at least one of the layout nets the entry's own compare events tie it to could be located. One item per located layout net, `{"net": <string>, "cell": <string>, "layer": <integer>, "datatype": <integer>, "bbox_um": {"left", "bottom", "right", "top": <float>}}` — the bounding box of the net's **first drawn conductor shape** in top-cell coordinates (micrometres, the same `bbox_um` shape `klt extract` reports): the first of the deck's interconnect layers in stack order (`poly`, `contact`, each metal and the via below it, then `nwell`/`tap`) that the net has a shape on, and on that layer the shape whose box sorts first by `(left, bottom, right, top)`, so the same layout always reports the same box. A location is a point to jump to, not a reconstruction of the net. For a `net.merged` entry — whose `net.layout` is `null` — the items name the layout net that absorbed the leftover reference net(s) under `net`; for a `net.split` entry they list the entry's own leftover layout net first, then the fragment(s) the comparer still paired with the reference net, so the break lies between the two boxes. The key is **omitted, never `null`**: for every other category, for a pre-extracted `layout.netlist` compare (no layout was read), for a net drawn on no conductor layer (a bare device terminal), and on `"engine": "netgen"` / `"klayout-runset"`. See "`net.merged` / `net.split`: layout locations and `--markers`" below. |
 
 `mismatches` is sorted by `(category, side, device.layout, device.reference,
 net.layout, net.reference)` (missing fields sort first) so repeated runs
@@ -6733,6 +6743,66 @@ are unchanged. Fix: extract the composed layout hierarchically with
 name `klt gen-compose` gives each cell) and compare that netlist with
 `options.flatten_layout: true`, so each cell keeps its own namespace.
 
+#### `net.merged` / `net.split`: layout locations and `--markers` (issue #9502)
+
+A merge or a split is a layout-side connection the report used to name only
+by net ids — and a `net.merged` entry names no layout net at all, since its
+`net` object is the reference net that lost its counterpart. On an
+inline-extraction run (`layout.file`) each such entry now carries
+`layout_locations`: where in the layout the nets the entry's own compare
+events tie it to are drawn. For a merge (two reference nets collapsed into
+one layout net) that is the absorbing layout net; for a split (one reference
+net's role divided across several layout nets) the entry's own leftover
+fragment first, then the fragment the comparer still paired, so the open
+lies between the two boxes.
+
+The repro from the issue: a standalone cell of marked resistors whose
+terminal nets a strap wider than the resistor body merges, where it reaches
+into the marked segment. The report says
+
+```json
+{
+  "category": "net.merged",
+  "side": "reference",
+  "net": {"layout": null, "reference": "SENSE", "...": "..."},
+  "layout_locations": [
+    {
+      "net": "\\$1",
+      "cell": "RES",
+      "layer": 66,
+      "datatype": 20,
+      "bbox_um": {"left": 0.0, "bottom": 0.0, "right": 3.0, "top": 1.0}
+    }
+  ]
+}
+```
+
+— the reference net `SENSE` was merged into the anonymous layout net `\$1`,
+whose first conductor shape is the 3 µm poly head at the origin, inside the
+strap. Which shape is "first" is fixed by the `layout_locations` row above:
+the deck's interconnect layers in stack order, then the smallest box.
+
+**`--markers PATH`** writes the same locations as a KLayout report database
+(`.lyrdb`): open it beside the layout (Markers browser) to jump to each
+entry. One item per located `net.merged` / `net.split` entry, in the
+report's top cell, under a category named after the entry's own; each item
+carries one polygon per location (its `bbox_um`) and one label per location
+naming the located layout net, and its comment spells the entry out in the
+report's own net names (`reference net SENSE merged into layout net \$1`).
+The file is read off the report alone, so a committed `klt lvs --format
+json` report can be turned into markers later, and a run with nothing to
+locate (a clean compare, a pre-extracted `layout.netlist` compare,
+`--omit-mismatches`) still writes it, empty. `--markers` never changes the
+report, the exit code, or `--check --rerun`'s diff, and is rejected with
+`--check`. `--omit-mismatches` and `--markers` together therefore write an
+empty database: the locations ride on the omitted entries.
+
+Not located, by design: the netgen and `klayout-runset` engines, which read
+no layout netlist extractor this can query, and the pre-extracted
+`layout.netlist` shape — their merge/split entries omit the key exactly as
+before. No `schema_version` bump: the field is additive and optional. See
+[`../json-contract.md`](../json-contract.md).
+
 #### `topology.flattened`: `options.flatten_reference`/`options.flatten_layout` collapsed a side's hierarchy before comparing
 
 Only possible when `options.flatten_reference: true` and/or
@@ -8351,7 +8421,11 @@ reporting false drift (the false-drift shape issue #1205 produced for
 `_reconstruct_runset_request` the same way. A report committed before the
 `mismatches_omitted` echo existed has that field excluded from its drift
 diff (a field it never carried cannot itself have drifted) and reruns
-uncompacted, exactly as it was produced.
+uncompacted, exactly as it was produced. The same rule covers the
+`net.merged`/`net.split` `layout_locations` of issue #9502: a report that
+carries the key on no entry has those paths excluded, since a fresh rerun of
+an inline `layout.file` compare now attaches them, while a report that does
+carry them compares every location like any other field.
 `hints.same_nets` **is** replayed (issue #8670) from the report's top-level
 `same_nets_applied` echo — the declared pairs, whether the comparer confirmed
 or refused each one — and `hints.constant_nets` likewise from
