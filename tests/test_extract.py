@@ -13046,7 +13046,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 2
+    assert para["model_revision"] == 3
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13867,6 +13867,7 @@ def test_parasitics_vertical_overlap_coupling_exact_values(tmp_path):
     assert by_net["A"]["coupled"] == [
         {
             "net": "B",
+            "net_id": by_net["B"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
@@ -13876,6 +13877,7 @@ def test_parasitics_vertical_overlap_coupling_exact_values(tmp_path):
     assert by_net["B"]["coupled"] == [
         {
             "net": "A",
+            "net_id": by_net["A"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
@@ -13995,12 +13997,14 @@ def test_parasitics_via_stack_deduction_is_unioned_not_summed(tmp_path, monkeypa
     assert by_net["B"]["coupled"] == [
         {
             "net": "A",
+            "net_id": by_net["A"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
         },
         {
             "net": "C",
+            "net_id": by_net["C"]["net_id"],
             "capacitance_ff": 0.13386,
             "levels": [[1, 2]],
             "lateral_levels": [],
@@ -14121,6 +14125,7 @@ def test_lateral_coupling_exact_value_and_lookback_cutoff(tmp_path):
     assert by_net["VIC"]["coupled"] == [
         {
             "net": "AGR",
+            "net_id": by_net["AGR"]["net_id"],
             "capacitance_ff": pytest.approx(0.044),
             "levels": [],
             "lateral_levels": [1],  # met1 is metals[1] (li1, met1, ...)
@@ -14129,6 +14134,7 @@ def test_lateral_coupling_exact_value_and_lookback_cutoff(tmp_path):
     assert by_net["AGR"]["coupled"] == [
         {
             "net": "VIC",
+            "net_id": by_net["VIC"]["net_id"],
             "capacitance_ff": pytest.approx(0.044),
             "levels": [],
             "lateral_levels": [1],
@@ -15098,29 +15104,26 @@ def test_gcd_parasitics_coupling_magnitude(gcd_parasitics_reports):
     footprint* from the net-agnostic area, which Section 1.5 labels "a crude
     floor, not a correction" in the same breath as "determining the inter-net
     share requires the connectivity the implementation would supply". This
-    implementation supplies it, and the answer is a clean, exactly-closing
-    decomposition of that same 146.33 fF (measured on this corpus file, this
-    deck, by `_compute_parasitics` itself):
+    implementation supplies it, and the answer decomposes that same 146.33
+    fF as follows (measured on this corpus file, this deck; the two coupling
+    rows re-measured at issue #9516, which made same-named pairs real):
 
-        same-net (one net's own via stack / self-overlap)
-                              77.611 fF-equivalent  (53.0%)
-        same-*name*, distinct nets -- collapses to one node downstream,
-        so skipped and left on ground (see
-        `test_gcd_parasitics_no_self_coupled_pair`)
-                               0.324 fF-equivalent   (0.2%)
-        inter-net, reported as coupling
-                              68.393 fF-equivalent  (46.7%)
+        inter-net, distinct names -- reported as coupling
+                              66.729 fF-equivalent  (45.6%)
+        same-*name*, distinct nets -- two distinct netlist nodes, so
+        coupling too since issue #9516 (`..._no_self_coupled_pair`)
+                               0.376 fF-equivalent   (0.3%)
+        same-net (one net's own via stack / self-overlap), excluded:
+                              79.223 fF-equivalent  (54.1%), the remainder
         -----------------------------------------------------
         total                146.328 fF  == the roadmap's net-agnostic 146.33
 
-    The same-net share is ~77.6 fF-equivalent, not the ~25 fF-equivalent the
+    The same-net share is ~79.2 fF-equivalent, not the ~25 fF-equivalent the
     via footprint accounts for, because a standard cell routes its *own* li1
     directly beneath its *own* met1 pin/rail over long stretches that carry
-    no via at every point -- overlap that is genuinely same-net but that
-    subtracting the drawn via shapes cannot see. So the real inter-net total
-    lands *below* the roadmap's crude floor, and this test asserts the
-    rigorous ceiling plus the real measured value rather than a floor the
-    roadmap had already flagged as provisional.
+    no via at every point. So the real inter-net total lands *below* the
+    roadmap's crude floor, and this test asserts the rigorous ceiling plus
+    the real measured value rather than that floor.
     """
     with_coupling, _without_coupling = gcd_parasitics_reports
     para = with_coupling["parasitics"]
@@ -15158,41 +15161,38 @@ def test_gcd_parasitics_no_self_coupled_pair(gcd_parasitics_reports):
     (issue #760). `gcd` is the case that makes this reachable: it has 105
     genuinely distinct, un-strapped `VGND` rail-island nets and 88 `VPWR`
     ones, i.e. many `parasitics.nets[]` entries sharing one `net` string.
-    Coupling pairs are keyed by that name, and `_inject_parasitics` attaches
-    each pair's `C` card between two per-*name* hubs (`hub_by_net`), so a
-    same-name pair would put both terminals on one hub net. Such overlap is
-    therefore skipped in `_compute_parasitics` rather than emitted as a
-    self-loop that would contribute nothing electrically while inflating
-    `total_coupling_capacitance_ff`. (Since issue #765 the ground entries
-    themselves resolve by `net_id`, and KLayout's SPICE writer renames
-    duplicate net names on write -- `VGND`, `VGND$1`, ... -- so the islands
-    are *not* collapsed into a single node downstream; the self-loop risk
-    lives in this pass's name-keyed pair/hub model.)
+    Since issue #9516 pairs are keyed by `net_id` and `_inject_parasitics`
+    attaches each pair's `C` card between its two nets' *own* hubs, a pair of
+    two same-named islands is a capacitor between two distinct nodes (KLayout's
+    SPICE writer renames duplicates on write -- `VGND`, `VGND$1`, ...), not
+    the self-loop the name-keyed model had to skip: a `coupled[]` entry may
+    name its own net *string*, never its own `net_id`.
 
-    Also pins the aggregate invariant that keeping the pair list name-keyed
-    buys: `total_coupling_capacitance_ff` equals the sum over *distinct*
-    pairs, each counted exactly once rather than once per endpoint (the
-    per-net `coupled[]` view reports each pair from both sides, so a naive
-    sum over `nets[]` would double it)."""
+    Also pins the aggregate invariant: `total_coupling_capacitance_ff` equals
+    the sum over distinct pairs, each counted once (the per-net `coupled[]`
+    view reports each pair from both sides, so a naive sum would double it)."""
     with_coupling, _without_coupling = gcd_parasitics_reports
     para = with_coupling["parasitics"]
+    nets = para["nets"]
 
-    # `nets[]` really does carry duplicate names on this layout -- otherwise
-    # this test would be vacuous (it would pass on any layout at all).
-    names = [entry["net"] for entry in para["nets"]]
-    assert len(names) > len(set(names))
+    # `nets[]` carries duplicate names here (otherwise this test would be
+    # vacuous) with one `net_id` each, and same-named islands really do
+    # overlap each other -- so the per-id keying is exercised.
+    ids = {n["net_id"] for n in nets}
+    assert len(ids) == len(nets) > len({n["net"] for n in nets})
+    assert any(c["net"] == n["net"] for n in nets for c in n["coupled"])
 
-    for entry in para["nets"]:
+    for entry in nets:
         for coupled in entry["coupled"]:
-            assert coupled["net"] != entry["net"], entry["net"]
+            assert coupled["net_id"] in ids, coupled
+            assert coupled["net_id"] != entry["net_id"], entry["net"]
 
-    # Reconstruct the distinct pair set from the per-net view and check it
-    # sums back to the reported total -- i.e. `total_coupling_capacitance_ff`
-    # counts each pair once, and `cc_count` is that pair count.
-    pairs: dict[tuple[str, str], float] = {}
-    for entry in para["nets"]:
+    # The distinct pair set, reconstructed from the per-net view, sums back
+    # to the reported total and counts `cc_count` pairs.
+    pairs: dict[frozenset[int], float] = {}
+    for entry in nets:
         for coupled in entry["coupled"]:
-            key = tuple(sorted((entry["net"], coupled["net"])))
+            key = frozenset((entry["net_id"], coupled["net_id"]))
             pairs[key] = coupled["capacitance_ff"]
     assert len(pairs) == para["cc_count"]
     assert sum(pairs.values()) == pytest.approx(

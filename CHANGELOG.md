@@ -15,6 +15,36 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt extract --parasitics` keys coupling capacitors by net id, so
+  same-labelled islands each keep their own** (#9516, 2026-12-08): when one
+  drawn label sits on several unconnected nets (a sub-cell instanced twice,
+  each carrying the same label on an internal node), KLayout's SPICE writer
+  keeps them apart as `Y`, `Y$1`, ..., but the coupling pass keyed its pairs
+  by *label*. Every capacitor between `X` and a `Y` island therefore shared
+  one device name (`Ccc_X_Y`), and since KLayout's netlist keeps one device
+  per name the written netlist carried a single card -- on whichever island
+  registered last, with the pairs' *summed* value -- while the other
+  islands' capacitors vanished; `parasitics.nets[].coupled[]` listed the
+  union for every `Y` island, so the report could not be used to repair the
+  netlist; and `--spef` gave each `*D_NET Y` block the same merged coupling
+  list. Overlap between two same-labelled nets was skipped outright (left
+  on ground). No warning was emitted: `status` stayed `extracted` and
+  `cc_count` was simply low. Coupled pairs, the hub maps and the per-net
+  `coupled[]` lists are now keyed by `net_id`: each pair is its own `cc_*`
+  card on the right two hubs with its own value (a pair whose name an
+  earlier same-named pair already took gets `_dup<n>`, the per-net
+  instance-name convention of #765), and a same-labelled pair is a real
+  capacitor between two distinct nodes. On the `gcd` corpus block `cc_count`
+  goes from 4867 to 9266 and `total_coupling_capacitance_ff` from 66.73 to
+  67.10 fF (the 83 formerly skipped same-named pairs). Additive: each
+  `coupled[]` entry gains `net_id` (the counterpart's
+  `parasitics.nets[].net_id`); no field is removed or renamed and
+  `schema_version` is unchanged. Values change on layouts with a repeated
+  label, so `parasitics.model_revision` is bumped to `3`; a layout without
+  one produces a byte-identical netlist, SPEF and report apart from the new
+  field. See [`docs/cli/extract.md`](docs/cli/extract.md)
+  "Vertical-overlap coupling capacitance".
+
 - **`klt sim` `monte_carlo.family_mismatch` answers for sg13g2 capacitors
   and HBTs instead of `active: null`** (#9494, 2026-12-08): a `vary:
   "mismatch"` request on `ihp-sg13g2` whose netlist instantiates MIM

@@ -3392,11 +3392,11 @@ def extract_netlist_from_layout(
     is the ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
     returns: ``ground_nets`` a list of ``{"net", "resistance_ohm",
     "capacitance_ff"}`` dicts (one per net carrying ground-eligible
-    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b",
-    "capacitance_ff", "levels", "lateral_levels"}`` dicts (one per distinct
-    net pair with non-zero vertical-overlap coupling capacitance, issue
-    #760, and/or -- when ``critical_nets`` names one side of the pair --
-    lateral coupling capacitance, issue #976) -- both computed from
+    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b", "net_a_id",
+    "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` dicts (one
+    per distinct net pair, keyed by its ``net_id``s, issue #9516, with
+    non-zero vertical-overlap coupling capacitance, issue #760, and/or --
+    when ``critical_nets`` names one side -- lateral, issue #976) -- computed
     ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry. The
     caller (:func:`run_extract`) injects them into the netlist as ``R``/``C``
     devices before writing. The netlist itself is unchanged by this
