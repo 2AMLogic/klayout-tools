@@ -2815,7 +2815,8 @@ same stale values in individual `device.property` entries.
 
 Since issue #1157, `klt extract`'s bare (non-`--pdk`) output writes a
 **three-terminal** (bulk-bearing) drawn-resistor class — sky130's
-`res_high_po`/`res_xhigh_po`, gf180mcu's `ppolyf_u` family, sg13g2's
+`res_high_po`/`res_xhigh_po`, gf180mcu's `ppolyf_u` family and its
+`npolyf_u`/`nplus_u`/`pplus_u` (issue #9403), sg13g2's
 `rsil`/`rppd`/`rhigh` — as an `X` subcircuit call rather than the
 KLayout-shaped 3-net `R` card, because ngspice's native `R` element accepts
 exactly two nodes and the old card was not a simulatable deck at all (see

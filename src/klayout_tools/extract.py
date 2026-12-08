@@ -6471,8 +6471,8 @@ def _extract_netlist(
         l2n, deck, inductors, metals, metal_labels, nwell, isolation_islands
     )
 
-    # Drawn resistors (`R` segment, `C` head, `W` substrate or well; `R` is
-    # never `connect`ed) and inside-well taps for resistors/MOS bodies (#8896).
+    # Drawn resistors (`R` segment, `C` head, `W` substrate or well; `R` is never
+    # `connect`ed), inside-well taps (#8896); a diffusion `C` is registered (#9403).
     resistor_wells = register_resistor_wells(
         l2n,
         layout,
@@ -6484,7 +6484,7 @@ def _extract_netlist(
         diode_wells=(d.cathode_well for d, _, _ in diode_regions if d.cathode_well),
     )
     for index, (spec, body, terminal, split) in enumerate(resistors):
-        l2n.register(body, f"res{index}_body")
+        _split_terminal.register_resistor(l2n, index, spec, body, terminal, deck.active)
         bulk = resistor_bulk(spec, nfet_body, resistor_wells)
         if split is not None:
             _split_terminal.extract_device(l2n, index, spec, body, terminal, split)
