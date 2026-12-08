@@ -1245,6 +1245,9 @@ For each derived LEF, `provenance.derived_macro_lefs[]` records the vendor
 `lef_master`, netlist `cell`, `filename` in the run directory, and `sha256:`-prefixed
 `content_hash`. The accompanying `{path, scope}` locates the file relative
 to the request’s repository. The response’s `macros[].lef` identifies the source LEF.
+A request the joint floorplan/PDN pre-flight rejects removes the derived LEFs
+it wrote again, so a fresh `outputs.dir` stays as it was and the retry reports
+the request error.
 
 | `macros[]` field | Type | Description |
 | --- | --- | --- |
