@@ -1,6 +1,7 @@
 """``klt render`` command: serialise the render report as text or JSON."""
 
 import argparse
+import re
 
 from ..render import OVERSAMPLING_VALUES, RenderError, render_report
 from ..render_preset import PRESET_DECKS, PRESETS
@@ -12,6 +13,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         layers = _load_layers(args.layers)
         bbox = _load_bbox(args.bbox)
+        exclude_cells = _load_exclude_cells(getattr(args, "exclude_cells", None))
+        exclude_datatypes = _load_exclude_datatypes(
+            getattr(args, "exclude_datatypes", None)
+        )
         report = render_report(
             args.file,
             output_dir=args.output,
@@ -29,6 +34,8 @@ def run(args: argparse.Namespace) -> int:
             overview_only=getattr(args, "overview_only", False),
             preset=getattr(args, "preset", None),
             pdk=getattr(args, "pdk", None),
+            exclude_cells=exclude_cells,
+            exclude_datatypes=exclude_datatypes,
         )
     except RenderError as exc:
         return emit_error("render", str(exc), args.format)
@@ -40,8 +47,9 @@ def run(args: argparse.Namespace) -> int:
 def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
     """Register ``--labels``, ``--no-labels`` and ``--fit`` (issue #8729),
     ``--oversampling`` and ``--margin-um`` (issue #9382), ``--lyp`` and
-    ``--overview-only`` (issue #9380), and ``--preset`` and ``--pdk``
-    (issue #9383)."""
+    ``--overview-only`` (issue #9380), ``--preset`` and ``--pdk`` (issue
+    #9383), and ``--exclude-cells`` and ``--exclude-datatypes`` (issue
+    #9381)."""
     # Two plain flags rather than argparse.BooleanOptionalAction, whose help
     # rendering differs across Python versions (the CLI help snapshots).
     render_parser.add_argument(
@@ -143,6 +151,36 @@ def add_view_arguments(render_parser: argparse.ArgumentParser) -> None:
             "checked against the deck), and only valid together with --preset"
         ),
     )
+    render_parser.add_argument(
+        "--exclude-cells",
+        action="append",
+        metavar="GLOB",
+        default=None,
+        help=(
+            "cell-name glob (fnmatch, case-sensitive; repeatable) whose "
+            "cells are dropped from the in-memory copy before rendering, "
+            "with every instance of them and every cell reachable only "
+            "through them. The file on disk is never written and layers[] "
+            "keeps the on-disk shape counts. Omit to render every cell "
+            "(default, unchanged). Not validated by argparse -- a blank "
+            "glob, or one matching the --top cell or every top cell, exits "
+            "1 with a clean error"
+        ),
+    )
+    render_parser.add_argument(
+        "--exclude-datatypes",
+        action="append",
+        metavar="INT[,INT...]",
+        default=None,
+        help=(
+            "datatype whose shapes (any layer, all cells) are cleared from "
+            "the in-memory copy before rendering; repeatable, and each "
+            "value may be a comma-separated list (e.g. 4,5). The file on "
+            "disk is never written and layers[] keeps the on-disk shape "
+            "counts. Not validated by argparse -- a non-integer or negative "
+            "value exits 1 with a clean error"
+        ),
+    )
 
 
 def _load_layers(value: str | None) -> list[tuple[int, int]] | None:
@@ -203,6 +241,51 @@ def _load_bbox(value: str | None) -> tuple[float, float, float, float] | None:
     return (xmin, ymin, xmax, ymax)
 
 
+def _load_exclude_cells(values: list[str] | None) -> list[str]:
+    """Resolve the repeatable ``--exclude-cells`` values into cell-name
+    globs, in the order given and without verbatim repeats; ``[]`` when the
+    flag was omitted (renders every cell, unchanged)."""
+    globs: list[str] = []
+    for value in values or []:
+        if not value.strip():
+            raise RenderError(
+                "--exclude-cells entries must be non-empty cell-name globs, "
+                f"got {value!r}"
+            )
+        if value not in globs:
+            globs.append(value)
+    return globs
+
+
+def _load_exclude_datatypes(values: list[str] | None) -> list[int]:
+    """Resolve the repeatable ``--exclude-datatypes`` values into datatypes
+    -- each value one non-negative integer or a comma-separated list of
+    them -- in the order given and without repeats; ``[]`` when the flag
+    was omitted (renders every datatype, unchanged)."""
+    datatypes: list[int] = []
+    for value in values or []:
+        for token in value.split(","):
+            token = token.strip()
+            if not re.fullmatch(r"[0-9]+", token):
+                raise RenderError(
+                    "--exclude-datatypes entries must be non-negative integers, "
+                    f"got {token!r} (e.g. --exclude-datatypes 4,5)"
+                )
+            if int(token) not in datatypes:
+                datatypes.append(int(token))
+    return datatypes
+
+
+def _print_exclusions(report: dict) -> None:
+    """The ``exclude_cells:`` and ``exclude_datatypes:`` lines, each only
+    when its flag was given (comma-separated, in the order echoed)."""
+    if report["exclude_cells"]:
+        print(f"exclude_cells: {','.join(report['exclude_cells'])}")
+    if report["exclude_datatypes"]:
+        joined = ",".join(str(d) for d in report["exclude_datatypes"])
+        print(f"exclude_datatypes: {joined}")
+
+
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"output_dir: {report['output_dir']}")
@@ -229,6 +312,7 @@ def _print_text(report: dict) -> None:
         print(f"oversampling: {report['oversampling']}")
     if report["margin_um"] > 0:
         print(f"margin_um: {report['margin_um']}")
+    _print_exclusions(report)
     extent = report["actual_extent"]
     print(
         f"actual_extent: ({extent['left']},{extent['bottom']})-"
