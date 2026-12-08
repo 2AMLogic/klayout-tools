@@ -2618,6 +2618,48 @@ device. `tests/test_extract_gf180mcu_sab_resistor.py` covers the
 compliant, exact-body, wide-lead and shared-halo (two SAB bodies at SB.2's
 0.42 µm minimum, in series through the gap) cases.
 
+#### Folded (serpentine) bodies (issue #9428)
+
+KLayout's resistor extractor values every recognised body as a straight
+bar: `L` is half the non-port edge length (`area / W` for a constant-width
+body) and `R = L / W * sheet_rho`. A folded (serpentine) body therefore
+reads as one long bar, although the PDK model counts every bend separately,
+so a body drawn in the PCell's folded convention could not match its own
+schematic card.
+
+For a class that declares a bend model (`ResistorDevice.bend_kappa`; the
+sg13g2 and sg13cmos5l poly resistors `rsil`/`rppd`/`rhigh`), a body with
+corners is measured the way IHP-Open-PDK's own LVS runset measures it
+(`custom_extractor.lvs`, `calc_res_params`):
+
+| `params` key  | meaning                                                              |
+| ------------- | -------------------------------------------------------------------- |
+| `b`           | bends: corner points of the body not touching a terminal, divided by 4 |
+| `ps_um`       | the body's smallest notch (the gap between two runs)                 |
+| `run_l_um`    | the vendor runset's `l`: the shortest port-adjacent edge, plus `w`    |
+
+and the device is valued through the PDK's closed form (the `leff`
+parameter of the `.subckt rhigh`/`rppd`/`rsil` models in
+`libs.tech/ngspice/models/resistors_mod.lib`, the same expression the
+PCell's `CbResCalc` helper computes):
+`L = (b + 1) * l + (2 / kappa * weff + ps) * b` with `weff = W +
+width_offset_um`. `R` is re-derived from that `L`, so the class's own
+end-term and width-offset corrections finish it unchanged; `l_um` is that
+model-effective length -- what a straight-bodied schematic card of the same
+model value carries -- while `area_um2` / `perimeter_um` stay the drawn
+geometry. A straight body reports none of the three keys and is unchanged
+bit-for-bit.
+
+A class that declares no bend model keeps the straight-bar `l_um`, and each
+of its devices with corners is listed in `resistor_bend_approximations`, so
+the approximation cannot be mistaken for the model's value.
+
+In `klt lvs`, `b`/`ps` take part in the compare only when the reference card
+states them (`b=31 ps=0.54U` on the `R` or `X` card, the vendor runset's own
+spelling; `ps` SI-scaled like `L`/`W`). A card that states neither is
+compared on `R`/`L`/`W` alone, and `options.compare_parameters` naming the
+class still narrows the compare to the parameters it lists.
+
 #### Drawn resistors inside an isolation well
 
 gf180mcu's high-sheet-rho poly bodies (issue #8355) are judged **whole**
@@ -9972,6 +10014,7 @@ numbering described in
 | `voltage_domain_warnings` | array\<object\>     | One entry per voltage-domain marker layer with **no** matching `mos_flavours` coverage (issue #552, narrowed by issue #1111 — see "Voltage-domain markers and per-flavour MOS binding" below) whose geometry overlaps extracted MOS device geometry, each `{ "marker": "<layer>/<datatype>", "description": str }`. A matching prose entry is also appended to `warnings[]`. Always present, empty for a deck that registers no such marker, a marker fully covered by `mos_flavours` (e.g. gf180mcu's `Dualgate` as of issue #1111 — see the linked section for what "covered" means), or a layout that draws none of the remainder overlapping MOS geometry. |
 | `missing_flavour_markers` | array\<object\> | One entry per `mos_flavours` marker layer the deck declares that has **zero shapes anywhere in the layout** (issue #2417), each `{ "deck": str, "flavour": str, "marker": "<layer>/<datatype>" }`. With no marker geometry flavour selection never fires and every MOS device silently binds the deck's default flavour. A matching prose entry is appended to `warnings[]`. Only evaluated under `--pdk` (flavour selection changes the bound model name only when a PDK resolves the binding). Not raised when the marker is present but overlaps no MOS active area. Always present, empty for a deck with no `mos_flavours` or whose markers all have geometry. |
 | `unsupported_devices` | array\<object\> | One entry per deck `unsupported_device_markers` layer that carries shapes in the extracted cell (issue #2919), each `{ "kind": str, "marker": "<layer>/<datatype>", "count": int, "bbox_um": {"left", "bottom", "right", "top"}, "description": str }`. `count` is the number of merged marker shapes and `bbox_um` bounds all of them. The deck cannot extract that device class, so those devices are **absent from the netlist** although `status` stays `"extracted"`; a matching prose entry is appended to `warnings[]`. Today only `gf180mcu` declares one: `MOS_CAP_MK` (166/5) with `kind: "mos_capacitor"` (`cap_nmos_*`/`cap_pmos_*`), and only for marker components the deck's MOS-capacitor recogniser could not classify (a recognised capacitor is in `devices[]`, not here). Treat a non-empty field as an incomplete netlist. Always present, empty for a deck that declares no such marker or a layout with no shapes on it. |
+| `resistor_bend_approximations` | array\<object\> | Additive field (issue #9428): always a list, empty when no recognised resistor body with corners belongs to a class carrying no bend model -- one entry `{"device": str, "class": str, "bends": int}` per such device, whose `l_um` is the straight-bar `area / W` rather than a model-effective length. See "Folded (serpentine) bodies" above. |
 | `unbiased_pmos_body_nets` | array\<object\>  | One entry per extracted PMOS device whose body (`"b"`) terminal ties to an anonymous, KLayout-synthesized net rather than a real, named one (issue #555 — see "Known gap: an anonymous PMOS body net has no DC bias path" above), each `{ "device": "<device name>", "net": "<anonymous net name>" }`. A single aggregate prose entry (count baked in, e.g. `"148 PMOS devices tie their body to..."`) is also appended to `warnings[]` when this field is non-empty — not one line per device (issue #599). Always present, empty when no PMOS device's body net is anonymous — i.e. every device whose `nwell` island a drawn or derived well tie reaches (issue #1084). Present regardless of `--parasitics`/`--pdk`. |
 | `single_terminal_nets` | array\<object\>    | One entry per net with `device_count == 1` and `pin: false` (issue #596 — see "Single-device-terminal nets" above), each `{ "net": "<net name>", "device": "<owning device name>", "terminal": "<lower-cased terminal key>", "terminal_kind": "gate" \| "source" \| "drain" \| "body" \| "<literal terminal key>" }`. Up to two aggregate prose entries (one per `terminal_kind` bucket — `"gate"` vs. everything else — each with its bucket's count baked in) are also appended to `warnings[]`, phrased more strongly for the `"gate"` bucket — not one line per net (issue #599). Always present, empty when every net either has zero or 2+ device terminals, or is a declared pin. |
 | `dead_metal`       | array\<object\>            | One entry per connected cluster of routing-stack (`metals`/`vias`) geometry that joins no extracted net (issue #676 — see "Dead metal" above), each `{ "role": "metal<i>" \| "via<i>", "layer": int, "datatype": int, "bbox_um": {"left", "bottom", "right", "top"}, "shapes": int, "area_um2": number }`, sorted by `(layer, datatype, left, bottom)`. `role`'s `<i>` indexes the deck's own `metals`/`vias` tuple (`0` = bottom-most level); `shapes` counts the drawn shapes on that stream layer the cluster covers (one entry per *cluster*, not per polygon). XY overlap between adjacent metal levels is **not** connection — only a same-layer touch or a via landing joins two shapes, so a wire passing over another with no via between them is still dead. A labelled floating cluster (power strap, seal ring, bond pad) survives as a real named net and never appears here. A non-empty list also appends a single aggregate prose entry to `warnings[]` (count baked in, issue #599). `[]` under `--omit-dead-metal` (issue #5545) whatever the layout draws — see `dead_metal_omitted` below. Always present, empty when every metal/via shape joins a net. |

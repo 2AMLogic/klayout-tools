@@ -145,6 +145,7 @@ from typing import TYPE_CHECKING, Any
 # its imports of this module's own helpers to call time.
 from . import extract_dead_metal as _dead_metal
 from . import extract_label_scope, extract_rerun_replay, extract_runset
+from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
 from ._annotation import is_reserved_annotation_layer
 from ._jsonnum import is_int
@@ -2373,6 +2374,7 @@ def run_extract(
     deck = get_extraction_deck(deck_name, deck_options, label_layers)
 
     circuit = netlist.circuit_by_name(top_cell_name)
+    bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
     if circuit is not None:
         # The extractor already applied the capacitor perimeter and resistor offset
         # corrections (#512, #518). Both JSON and SPICE read those same devices.
@@ -2583,6 +2585,7 @@ def run_extract(
         voltage_domain_warnings=voltage_domain_warnings,
         warnings=warnings,
         lvs_net_names=lvs_net_names,
+        resistor_bend_approximations=bend_approximations,
     )
 
     result.update(device_census)
@@ -7232,18 +7235,15 @@ def _extract_netlist(
     apply_lvs_net_names(netlist, top_cell.name, lvs_net_names, lvs_net_names_out)
     warnings.extend(lvs_net_names_warnings(lvs_net_names_out))
 
-    # Post-extraction device-parameter corrections (issues #512, #518, #521):
-    # applied to the live `kdb.Device` objects here -- *before* the netlist is
-    # handed to `NetlistSpiceWriter` (`run_extract`) or `NetlistComparer`
-    # (`lvs.py`'s inline-extraction path) -- so every consumer sees the same
-    # corrected value the JSON `devices[].params` report shows. See
-    # `_apply_device_parameter_corrections` for the full rationale.
-    #
-    # The resistor `fixed_offset_ohm` term is gated by
-    # `apply_resistor_fixed_offset` (issue #559): `lvs.py`'s
-    # `options.combine_devices` path passes `False` here and applies it
-    # itself, once, *after* combining -- see this function's docstring and
-    # `apply_resistor_fixed_offset_corrections`.
+    # Folded resistor bodies (issue #9428) are valued through their class's bend
+    # model first, so the corrections below finish `R` as for a straight body.
+    # The corrections (issues #512, #518, #521) are applied to the live
+    # `kdb.Device` objects here, before the netlist reaches `NetlistSpiceWriter`
+    # or `NetlistComparer` -- see `_apply_device_parameter_corrections`. The
+    # resistor `fixed_offset_ohm` term is gated by `apply_resistor_fixed_offset`
+    # (issue #559): `lvs.py`'s `options.combine_devices` path passes `False` here
+    # and applies it itself once, after combining (see the docstrings).
+    _bends.apply_resistor_bend_models(netlist, deck, resistors, layout.dbu)
     _apply_device_parameter_corrections(
         netlist, deck, apply_resistor_fixed_offset=apply_resistor_fixed_offset
     )
