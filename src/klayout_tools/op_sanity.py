@@ -1132,7 +1132,7 @@ def run_op_sanity(
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    repo_root = env_provenance.find_repo_root(request_dir)
+    repo_root = env_provenance.find_checkout_root(request_dir)
 
     netlist_path = resolve_relative(request["netlist"], request_dir)
     if not os.path.isfile(netlist_path):

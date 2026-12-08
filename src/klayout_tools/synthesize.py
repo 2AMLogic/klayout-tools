@@ -230,7 +230,7 @@ import tempfile
 import uuid
 from typing import Any, NamedTuple
 
-from . import env_provenance, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
 from . import synthesize_timeout as ytimeout
@@ -937,7 +937,7 @@ def run_synthesize(
     request = load_request(request_path)
     mapping = synthesize_abc.resolve_mapping(request, request_path, SynthesizeError)
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    repo_root = env_provenance.find_repo_root(request_dir)
+    repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     engine = request.get("engine", "yosys")
     if engine not in SUPPORTED_ENGINES:
@@ -1144,7 +1144,7 @@ def run_synthesize(
             hdl_toplevel=hdl_toplevel,
             engine_options=engine_options,
             equiv_timeout_s=equiv_timeout_s,
-            repo_root=repo_root,
+            repo_root=out_root,
             parameters=parameters,
             defines=defines,
         )
@@ -1198,7 +1198,7 @@ def run_synthesize(
         _assert_inputs_unchanged(input_state)
         return exc.report(
             hdl_toplevel,
-            repo_root,
+            out_root,
             provenance,
             mapping,
             arithmetic=arithmetic,
@@ -1323,7 +1323,7 @@ def run_synthesize(
             resolved_sources=elab_sources,
             max_iterations=restructure_max_iterations,
             equiv_timeout_s=equiv_timeout_s,
-            repo_root=repo_root,
+            repo_root=out_root,
             parameters=parameters,
             defines=defines,
         )
@@ -1359,17 +1359,16 @@ def run_synthesize(
         # `null` when that cannot be established from the resolved liberty.
         # Always present; additive fields, no `schema_version` bump
         # (docs/json-contract.md).
-        # `blackbox_source`/`blackbox_path` additionally record *how* each
-        # macro was made visible to Yosys (`"liberty"` /
-        # `"verilog_blackbox"` / `"lef"`, the last being a stub this run
-        # generated into the run directory) -- see
-        # `_macro_blackbox_inputs`.
+        # `blackbox_source`/`blackbox_path` record *how* each macro was made visible
+        # to Yosys: `"liberty"`, `"verilog_blackbox"`, or `"lef"` -- the last a stub
+        # this run generated, an output (#9460). See `_macro_blackbox_inputs`.
         "macros": [
             {
                 **entry,
                 "blackbox_source": macro_input["source"],
                 "blackbox_path": env_provenance.repo_relative_path(
-                    macro_input["path"], repo_root=repo_root
+                    macro_input["path"],
+                    repo_root=out_root if macro_input["source"] == "lef" else repo_root,
                 ),
             }
             for entry, macro_input in zip(
@@ -1449,14 +1448,14 @@ def run_synthesize(
         "memory_mapping": memory_mapping,
         "blackbox_modules": blackbox_modules,
         "netlist_path": env_provenance.repo_relative_path(
-            netlist_path, repo_root=repo_root
+            netlist_path, repo_root=out_root
         ),
         # Issues #2452/#7277: the exact-file digest and its banner-normalised
         # companion, both from the internal absolute path after final
         # processing — see `_digest.netlist_digest_fields`.
         **netlist_digest_fields(netlist_path),
         "script_path": env_provenance.repo_relative_path(
-            script_path, repo_root=repo_root
+            script_path, repo_root=out_root
         ),
         # Issue #1870: the script Yosys was actually handed. Equal to
         # `script_path` whenever no `$PDK_ROOT` token was written (a liberty
@@ -1465,7 +1464,7 @@ def run_synthesize(
         # nameable, and never has to be inferred from a filename convention.
         # Additive field, no `schema_version` bump (docs/json-contract.md).
         "run_script_path": env_provenance.repo_relative_path(
-            executed_script_path, repo_root=repo_root
+            executed_script_path, repo_root=out_root
         ),
         "provenance": provenance,
         **ytimeout.timeout_fields(budget_s),
@@ -1476,7 +1475,7 @@ def run_synthesize(
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
     _attach_latch_map_report(
-        response, latch_map_report, latch_techmap_path, repo_root=repo_root
+        response, latch_map_report, latch_techmap_path, repo_root=out_root
     )
     if arithmetic is not None:
         arithmetic["selected_measured"] = _candidate_measurement(

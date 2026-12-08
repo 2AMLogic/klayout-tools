@@ -26,6 +26,13 @@ checkout's reports are byte-identical.
 :func:`output_root` draws: they follow the anchor, not their own ignore
 status, because ``.klt/`` -- where they land by default -- is ignored by
 convention and would otherwise lose its handle in every such checkout.
+
+:func:`checkout_roots` is the one root choice a request-anchored verb makes
+(the two roots above, from its request's directory; issue #9510),
+:func:`input_envelope` the same rule for one input file anchored on its own
+directory (``klt lef-abstract``'s layout), and :func:`plain_root` the root as
+a plain string, for the consumers that only do path arithmetic with it (the
+text of a generated script, a run's ``cwd``).
 """
 
 from __future__ import annotations
@@ -41,7 +48,10 @@ __all__ = [
     "CheckoutRoot",
     "find_checkout_root",
     "find_repo_root",
+    "checkout_roots",
+    "input_envelope",
     "output_root",
+    "plain_root",
     "prime_exclusions",
     "repo_relative_path",
     "repo_root_for",
@@ -344,3 +354,45 @@ def output_root(repo_root: Any) -> Any:
     if not isinstance(repo_root, CheckoutRoot):
         return repo_root
     return NO_REPO_ROOT if repo_root.anchor_excluded() else str(repo_root)
+
+
+def plain_root(repo_root: Any) -> Any:
+    """``repo_root`` as :func:`find_repo_root` answers it: a plain string
+    (``None`` and every other root are returned unchanged).
+
+    For the consumers that use a root as a *string* -- the paths a generated
+    script embeds, a run's ``cwd`` -- where the only question is whether a
+    path resolves inside it. :func:`repo_relative_path` asks a
+    :class:`CheckoutRoot` one question more (does the repository exclude the
+    path), and a script's text must not turn on that answer: an RTL source
+    under an ignored ``build/`` still embeds repo-relative, as before.
+    """
+    return str(repo_root) if isinstance(repo_root, CheckoutRoot) else repo_root
+
+
+def checkout_roots(
+    start: str | os.PathLike[str] | None = None,
+) -> tuple[CheckoutRoot | None, Any]:
+    """The two roots a request-anchored verb normalises against, from its one
+    anchor (the request file's directory): ``(inputs, outputs)`` --
+    :func:`find_checkout_root` of the anchor, and :func:`output_root` of
+    that -- so a verb makes its one root choice in a single line (issue
+    #9510). An input asks git whether the repository excludes it; an output
+    follows the anchor.
+    """
+    inputs = find_checkout_root(start)
+    return inputs, output_root(inputs)
+
+
+def input_envelope(path: str | os.PathLike[str] | None) -> dict[str, Any]:
+    """:func:`repo_relative_path` for an input *file* anchored on its own
+    directory -- the layout verbs' anchor (#9457) -- in one call, with git's
+    verdict for the path: a file the repository above it excludes, above all
+    one in a copy of a checkout staged under an unrelated repository, is
+    ``external`` instead of carrying that repository's sandbox prefix (issue
+    #9510). ``None`` stays ``absent``.
+    """
+    if path is None:
+        return {"path": None, "scope": "absent"}
+    directory = os.path.dirname(os.path.abspath(path))
+    return repo_relative_path(path, repo_root=find_checkout_root(directory))

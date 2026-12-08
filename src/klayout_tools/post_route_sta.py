@@ -345,6 +345,7 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
+from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
@@ -763,13 +764,13 @@ def run_sta(
         verilog_path=verilog_path,
         spef_path=spef_path,
         spef_map=spef_map,
-        repo_root=env_provenance.find_repo_root(request_dir),
+        repo_root=env_provenance.find_checkout_root(request_dir),
     )
     bindings = bind_macro_lefs(
         macros,
         output_dir,
         cell_key="cell",
-        repo_root=env_provenance.find_repo_root(request_dir),
+        repo_root=report_paths._repo_root,
         error_cls=PostRouteStaError,
     )
     run = _StaRunConfig(
@@ -878,12 +879,11 @@ class _ReportPaths:
         # `request.spef` (`None` otherwise); `spef_path` is `None` then.
         self.spef_paths = spef_paths
         self._replacements = replacements
-        self._repo_root = repo_root
+        self._repo_root = output_root(repo_root)
 
     def output_envelope(self, engine_path: str) -> dict[str, Any]:
         """The ``{path, scope}`` identity of a file this command *wrote*
-        (issue #2886's per-corner SDF), resolved against the same repo root
-        as the three inputs above -- never an absolute host path."""
+        (issue #2886's per-corner SDF): the request's checkout, as an output (#9460)."""
         return env_provenance.repo_relative_path(engine_path, repo_root=self._repo_root)
 
     @classmethod
