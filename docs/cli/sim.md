@@ -10841,7 +10841,10 @@ values), *and* reduced to a per-measurement statistical verdict under
     decks). One card; the value *replaces* the switch, whose active value
     is `1`, so `1` reproduces nominal sigma. Echoed as
     `environment.monte_carlo.mismatch_scale` plus `mismatch_param` (the
-    switch applied).
+    switch applied). Omitting the field leaves the deck's own default in
+    place — gf180mcu's `design.ngspice` sets `sw_stat_mismatch=0` — so a
+    `vary: "mismatch"` sweep can come back with `stddev: 0` on every row;
+    the `mc_no_spread` warning (see "Failure classification" below) says so.
   - **Per-sigma library `.param`s** — `sg13g2`, which has no global switch
     (issue #5486). Its MOS mismatch magnitudes are plain `.param`s defined
     by the libraries a `mos_<corner>_mismatch` section pulls in (e.g.
@@ -11549,6 +11552,23 @@ responses are unchanged. `error` and `inconclusive` still outrank a window
 declared) never fails the measurement. For a single-corner request both
 scopes agree.
 
+**A sweep that never varied.** A `stddev` of exactly `0` is not evidence of a
+perfectly matched circuit: it is what a deck whose per-instance mismatch is
+gated by a model-level switch at an *off* default produces, sample after
+sample. gf180mcu's `design.ngspice` sets `sw_stat_mismatch=0`, and a request
+that declares `vary: "mismatch"` without `mismatch_scale` never overrides it,
+so every sample is the nominal run — while `family_mismatch[].mosfet.active`
+still reads `true` (it says the family is *structurally* capable, not that
+the switch was set) and every status is `pass`. When `vary` is `"mismatch"`
+or `"both"` and a measurement's every population with a defined `stddev`
+(pooled and each `by_corner[]` row, `n >= 2`) is exactly flat, the report
+carries one report-level `mc_no_spread` warning naming those measurements
+([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)); `vary:
+"process"` never emits it. It changes no status and no exit code — a
+deliberate `mismatch_scale: 0` control is flat by design and is still named,
+with the declared scale quoted instead of the remedy. Declare
+`monte_carlo.mismatch_scale: 1` to turn the switch on at nominal sigma.
+
 **Population limits.** `measurements[].population_limits` (issue #6967)
 bounds the **dispersion itself** — a bound on `k·σ` alone, independent of the
 mean and of per-sample `limits`:
@@ -12050,6 +12070,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `expr_runner_may_predate` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)): a missing off-host expression value on an older or unidentified runner. `measurements` lists the affected names. |
 | `expr_no_value` | Report-level warning for missing off-host expression values when every identified runner supports expressions. Includes client and worker versions, affected names, and the first matching corner diagnostic for a step or top-level derived measurement. The warning appears in the report’s top-level `diagnostics[]`. Selecting `expr_no_value` in `options.fail_on_diagnostic` leaves corner verdicts unchanged. |
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
+| `mc_no_spread` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)): `monte_carlo.vary` is `"mismatch"` or `"both"` and every sample of the named measurements is identical, so their `stddev` is `0` because nothing varied — typically the deck's model-level mismatch switch (`sw_stat_mismatch` on gf180mcu) stayed at its off default because no `mismatch_scale` was declared. `measurements` lists them (rollup order) and `mismatch_switch` is the family's switch (`null` for a family without one). Absent for `vary: "process"`, without a `monte_carlo` block, when any population of a measurement spreads, and when no population has `n >= 2` trusted samples. Never changes a status or the exit code. See "Monte Carlo statistics". |
 | `process_leg_check` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5385](https://github.com/2AMLogic/klayout-tools/issues/5385)): two or more `corners.process` legs returned bit-identical values for every finite measurement at each supply/temperature, so they may not have been applied; `legs` lists the identical groups. Absent with one leg or when legs differ. The text output also prints a per-corner value table under each measurement (JSON already carries it in `corners[].measurements[]`). |
 | `batch_convergence_all_failed` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#6720](https://github.com/2AMLogic/klayout-tools/issues/6720)): every unit (at least two) of a `batch` run errored with `singular_matrix` or `nonconvergence`. The message quotes the worker-reported fields to compare against a `--backend local` run and names the one-corner canary; additive `unit_count` and `workers[]` (one per job or `fleet[]` shard: `fleet_index`, `capture`, `engine_build_comparison`, `ngspice_init` as `{source, sha256}`, `omp_num_threads`, `threads_per_worker`) carry the same values as the worker reported them, `null` where the report has no worker capture, never the client's values. Absent when any unit is ok, on any other backend and for other codes. A valid `options.fail_on_diagnostic` code, but a no-op (it never sits on a corner, so it matches none), like its report-level siblings. See "Transient convergence differs between local and batch". |
 | `batch_poll_timeout` | The corner's result was never observed: `batch.poll_timeout_s` elapsed with the job still non-terminal, or the job never published a `status.json` within 1800s (the message says it never started). The job may still be running on the fleet — this is what the client knows, not a claim the run failed. |
