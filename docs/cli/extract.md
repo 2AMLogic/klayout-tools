@@ -7884,6 +7884,22 @@ extraction say which LVS report named its nets (informational: `--check`
 does not re-verify it). A row whose two names already agree renames nothing
 and is counted nowhere.
 
+**Never a silent no-op.** Every report that is *wrong* fails closed, but a
+valid match can still rename nothing: an empty `net_correspondence`, rows
+that were all unapplied, or rows whose reference names the layout already
+bears. That run still exits `0` with the net names unchanged, and — like
+`--def-net-names` when it finds no DEF property — it says so in `warnings`
+rather than leaving `renamed_count: 0` as the only trace:
+
+```
+--net-names-from-lvs: no net was renamed -- the matched LVS report's net_correspondence renames nothing in this extraction (unapplied rows: no_reference 0, heuristic 22, other_circuit 0; every other row's reference name already equals its layout name) -- net names are unchanged
+```
+
+The warning is additive to any other `warnings[]` entries and appears once,
+whatever the report's size. It is emitted only when `renamed_count` is `0`:
+a run that renamed at least one net never carries it, even with unapplied
+rows. Without the flag there is no block and no warning.
+
 **Not replayed by `--check --rerun`.** Like the other unechoed flags ("Full
 mode" below), the report path is not recorded, so a `--rerun` of a flagged
 report drifts on every renamed net. Use cheap `--check`.

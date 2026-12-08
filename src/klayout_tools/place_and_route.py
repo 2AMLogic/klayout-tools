@@ -1227,11 +1227,10 @@ def _run_single_corner(
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
 
-            # Issue #949: sweep every corner `cell_library` ships for setup/hold
-            # slack, as a second OpenROAD invocation over the checkpoint this
-            # stage's script just wrote -- `_run_corner_sweep`/
-            # `_corner_sweep_script_lines` explain why this is a separate
-            # session rather than more Tcl appended above.
+            # Issue #949: sweep every corner `cell_library` ships for setup/hold slack,
+            # as a second OpenROAD invocation over the checkpoint this stage's script
+            # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
+            # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
             corners = list_sweep_corners(
                 cell_library, pdk_info, PlaceAndRouteError, sweep_corners
@@ -1266,6 +1265,7 @@ def _run_single_corner(
                 output_dir=output_dir,
                 hdl_toplevel=hdl_toplevel,
                 library=library,
+                macros=macros,
                 repo_root=repo_root,
             )
 
