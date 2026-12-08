@@ -108,6 +108,7 @@ from . import (
     sim_crossings,
     sim_cycle_mean,
     sim_decks,
+    sim_decks_resume,
     sim_derive,
     sim_energy,
     sim_eye,
@@ -1462,7 +1463,8 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote``: all refused by name. See
+      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
     - **Command-list requests** (issue #4443): a ``commands`` list of
@@ -1514,8 +1516,8 @@ def run_sim(
       ``status: "inconclusive"``; an unrecognised code raises
       :class:`SimError`. See the guide's
       "Grading a recovered diagnostic as inconclusive".
-    - ``require_pdk_match``: ``batch`` corner requests only -- grade each
-      corner against its worker's PDK revision. See the guide's
+    - ``require_pdk_match``: ``batch`` corner and deck-list requests --
+      grade each unit against its worker's PDK revision. See the guide's
       "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
@@ -1756,10 +1758,13 @@ def _dispatch_deck_request(
     # A deck request's engine is always ngspice (plan_deck_units
     # enforces it), so the host-default's ngspice-only condition holds. A
     # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance.
+    # under a host default rather than waiting on a Spot instance -- unless
+    # a required PDK match (issue #9399) keeps it on batch, or is refused.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
-        from_host_default,
+        sim_batch_pdk.allow_backend_fallback(
+            request, resolved_backend, from_host_default
+        ),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
     # Issue #3958: a deck list is one batch job with one job id, so
@@ -1794,12 +1799,7 @@ def _dispatch_deck_request(
         )
     if resume is None:
         resume = bool((request.get("options") or {}).get("resume", False))
-    if resume and resolved_backend == "remote":
-        raise SimError(
-            "--resume/options.resume is not yet supported for deck-list "
-            "requests on backend 'remote' -- use backend 'local', "
-            "'local-parallel' or 'batch'"
-        )
+    sim_decks_resume.refuse(request, resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
