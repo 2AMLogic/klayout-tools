@@ -178,7 +178,13 @@ export function loadLayout(blockPath: string): Layout {
   }
 
   const layout = validateLayout(parsed, slug);
-  return layout ?? makeStub(slug);
+  if (!layout) return makeStub(slug);
+
+  const emExportName = `${slug}.em-export.json`;
+  if (existsSync(join(blockPath, "output", emExportName))) {
+    return { ...layout, em_export_file: emExportName };
+  }
+  return layout;
 }
 
 /**

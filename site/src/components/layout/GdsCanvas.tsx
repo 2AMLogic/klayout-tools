@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import {
+  ALL_PDK_FAMILIES,
+  PDK_FAMILY_LABELS,
+  detectPdkFamilyFromLayers,
   fitView,
   flattenGds,
   panView,
@@ -33,14 +36,20 @@ import type { FlatLayout, LayerStyle, PdkFamily, View } from "@/lib/gds";
  * `renderToString` prerendering at all.
  */
 export interface GdsCanvasProps {
-  /** Same-origin URL of the block's staged GDS file. */
-  fileUrl: string;
-  /** Block display name, used in status text and the canvas aria-label. */
+  /** Same-origin URL of a staged GDS file (optional when `fileBuffer` is supplied). */
+  fileUrl?: string;
+  /** Raw GDSII bytes read locally in the browser (zero upload). */
+  fileBuffer?: ArrayBuffer;
+  /** Block or file display name, used in status text and the canvas aria-label. */
   displayName: string;
-  /** PDK family for layer coloring; omitted styles layers by fallback hue. */
+  /** PDK family for layer coloring; omitted styles layers by fallback hue (or auto-detects when `allowPdkSwitch` is set). */
   pdkFamily?: PdkFamily;
   /** `"<layer>/<datatype>" -> name` overrides, from the block's renders map. */
   layerNames?: Record<string, string>;
+  /** Show an interactive 5-PDK `.lyp` palette selector (used by the local GDS drop inspector). */
+  allowPdkSwitch?: boolean;
+  /** Compact inline layout mode for mounting directly inside the Tapeout X-Ray bench. */
+  compact?: boolean;
 }
 
 type LoadState =
@@ -160,9 +169,12 @@ export function drawLayout(
 
 export default function GdsCanvas({
   fileUrl,
+  fileBuffer,
   displayName,
   pdkFamily,
   layerNames,
+  allowPdkSwitch = false,
+  compact = false,
 }: GdsCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -171,10 +183,34 @@ export default function GdsCanvas({
   const [view, setView] = useState<View | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [pdkOverride, setPdkOverride] = useState<PdkFamily | "fallback" | "auto">("auto");
 
-  // Fetch + parse. Runs only in the browser: this component is lazily
-  // imported from a click handler, so it never executes during prerender.
   useEffect(() => {
+    setPdkOverride("auto");
+    setHidden(new Set());
+  }, [fileUrl, fileBuffer, pdkFamily]);
+
+  // Parse local buffer or fetch + parse same-origin URL.
+  useEffect(() => {
+    if (fileBuffer) {
+      setView(null);
+      try {
+        const data = flattenGds(parseGds(fileBuffer));
+        setState({ status: "ready", data });
+      } catch (error: unknown) {
+        setState({
+          status: "error",
+          message: error instanceof Error ? error.message : "failed to parse GDS stream",
+        });
+      }
+      return;
+    }
+
+    if (!fileUrl) {
+      setState({ status: "error", message: "no GDS source specified" });
+      return;
+    }
+
     const controller = new AbortController();
     let cancelled = false;
     setState({ status: "loading" });
@@ -202,7 +238,7 @@ export default function GdsCanvas({
       cancelled = true;
       controller.abort();
     };
-  }, [fileUrl]);
+  }, [fileUrl, fileBuffer]);
 
   // Track the drawing surface's CSS size (canvas needs explicit pixels).
   useEffect(() => {
@@ -221,13 +257,29 @@ export default function GdsCanvas({
 
   const data = state.status === "ready" ? state.data : null;
 
+  const autoDetectedPdk = useMemo(() => {
+    if (pdkFamily) return pdkFamily;
+    if (!allowPdkSwitch || !data) return undefined;
+    return detectPdkFamilyFromLayers(data.layers.map((l) => l.key));
+  }, [pdkFamily, allowPdkSwitch, data]);
+
+  const effectivePdkFamily: PdkFamily | undefined =
+    pdkOverride === "auto"
+      ? autoDetectedPdk
+      : pdkOverride === "fallback"
+        ? undefined
+        : pdkOverride;
+
   const styles = useMemo(() => {
     const map = new Map<string, LayerStyle>();
     for (const layer of data?.layers ?? []) {
-      map.set(layer.key, resolveLayerStyle(layer.layer, layer.datatype, pdkFamily, layerNames));
+      map.set(
+        layer.key,
+        resolveLayerStyle(layer.layer, layer.datatype, effectivePdkFamily, layerNames),
+      );
     }
     return map;
-  }, [data, pdkFamily, layerNames]);
+  }, [data, effectivePdkFamily, layerNames]);
 
   // Fit the layout to the surface once, as soon as BOTH the layout and a
   // non-zero surface measurement exist. The size check is load-bearing: the
@@ -348,7 +400,7 @@ export default function GdsCanvas({
     : "empty";
 
   return (
-    <div className="flex min-h-0 flex-1 gap-3">
+    <div className={`flex min-h-0 flex-1 gap-3 ${compact ? "max-sm:flex-col" : ""}`}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -372,6 +424,24 @@ export default function GdsCanvas({
           >
             Fit
           </button>
+          {allowPdkSwitch && (
+            <select
+              aria-label="PDK layer palette"
+              value={pdkOverride}
+              onChange={(e) => setPdkOverride(e.target.value as PdkFamily | "fallback" | "auto")}
+              className="rounded-lg border border-border bg-panel px-2 py-[0.3rem] font-mono text-[0.75rem] text-cyan focus-visible:border-cyan focus-visible:outline-none"
+            >
+              <option value="auto">
+                Auto palette ({autoDetectedPdk ? PDK_FAMILY_LABELS[autoDetectedPdk] : "Golden-angle"})
+              </option>
+              {ALL_PDK_FAMILIES.map((family) => (
+                <option key={family} value={family}>
+                  {PDK_FAMILY_LABELS[family]} (.lyp)
+                </option>
+              ))}
+              <option value="fallback">Generic layer hues</option>
+            </select>
+          )}
           <p data-testid="gds-canvas-summary" className="font-mono text-[0.75rem] text-fog-dim">
             {layout.topName || "(unnamed top)"} · {layout.shapeCount.toLocaleString()} shapes ·{" "}
             {layout.layers.length} layers · {bboxLabel}
@@ -381,7 +451,7 @@ export default function GdsCanvas({
         <div
           ref={containerRef}
           data-testid="gds-canvas-surface"
-          className="min-h-0 flex-1 cursor-grab touch-none overflow-hidden rounded-lg border border-border bg-night active:cursor-grabbing"
+          className={`min-h-0 flex-1 cursor-grab touch-none overflow-hidden rounded-lg border border-border bg-night active:cursor-grabbing ${compact ? "min-h-[16rem]" : ""}`}
           onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -403,7 +473,7 @@ export default function GdsCanvas({
       <div
         data-testid="gds-canvas-layers"
         aria-label="Layer visibility"
-        className="flex w-[13rem] shrink-0 flex-col gap-1 overflow-y-auto rounded-lg border border-border bg-panel p-2"
+        className={`flex shrink-0 flex-col gap-1 overflow-y-auto rounded-lg border border-border bg-panel p-2 ${compact ? "w-[10.5rem] max-sm:max-h-36 max-sm:w-full" : "w-[13rem]"}`}
       >
         <div className="flex gap-2 pb-1">
           <button

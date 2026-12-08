@@ -70,6 +70,12 @@ jobs:
         with:
           version: "latest"
 
+      # Populate pdks/cell-netlists/ (8.7 MB, SHA-256 verified) so
+      # site/scripts/stage-models.mjs stages the sky130 BSIM4 model decks
+      # that the in-browser WASM ngspice-45.2 StimulusPlayground fetches.
+      - name: Fetch pinned standard-cell SPICE models
+        run: scripts/fetch-cell-netlists.sh
+
       - name: Build and deploy
         # scripts/deploy-site.sh builds site/dist/ then runs
         # `npx wrangler pages deploy`. It fails fast on its own
