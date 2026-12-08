@@ -293,18 +293,27 @@ def _print_text(report: dict) -> None:
     for gate in report["gates"]:
         print()
         label = gate["net"] if gate["net"] else gate["gate_id"]
+        # (issue #9453) A declared-supply gate is exempt from grading; say
+        # so on the gate line rather than leaving a bare `unchecked`.
+        exemption = gate.get("antenna_exemption")
+        exempt = (
+            f" antenna_exemption={exemption['reason']} ({', '.join(exemption['nets'])})"
+            if exemption
+            else ""
+        )
         print(
             f"{gate['gate_id']} ({label}): gate_area={gate['gate_area_um2']} um^2 "
-            f"antenna_verdict={gate['antenna_verdict']}"
+            f"antenna_verdict={gate['antenna_verdict']}{exempt}"
         )
         for level in gate["levels"]:
             if level["step_area_um2"] is None:
                 # `--findings-only` (issue #2219): the accumulation was
                 # never performed, so say that rather than rendering the
-                # nulls as if they were measurements.
+                # nulls as if they were measurements. An exempt gate names
+                # its exemption reason instead (issue #9453).
+                why = f"({exemption['reason']})" if exemption else "(--findings-only)"
                 print(
-                    f"  {level['layer']}: accumulation skipped "
-                    "(--findings-only)  verdict=unchecked"
+                    f"  {level['layer']}: accumulation skipped {why}  verdict=unchecked"
                 )
                 continue
             print(

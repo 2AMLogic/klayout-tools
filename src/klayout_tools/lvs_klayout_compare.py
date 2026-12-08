@@ -18,6 +18,7 @@ from .lvs_device_class_pairs import (
     resolve_device_class_pairs,
 )
 from .lvs_placeholder_values import _apply_layout_placeholder_values
+from .lvs_resistor_bends import enable_bend_parameter_comparison
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -149,6 +150,11 @@ def _run_klayout_compare(
     # report-side recovery of a device pair the comparer never made (issue
     # #282) reads, so it pairs classes exactly as the comparer just did.
     equivalent_classes = equivalent_class_names(class_pairs)
+
+    # Issue #9428: a reference resistor card that states `b=`/`ps=` puts the
+    # folded-body measurements in the compare for that class -- before the
+    # scopes below, so an explicit `compare_parameters` still wins.
+    enable_bend_parameter_comparison(layout_netlist, reference_netlist)
 
     # Issues #1928, #4312: same placement rationale -- `enable_parameter` has
     # to run before the comparer is built, after `combine_devices()`. The

@@ -48,6 +48,7 @@
     "extract.nets_count": 25,
     "extract.pin_count": 2,
     "extract.probes_count": 0,
+    "extract.resistor_bend_approximations_count": 0,
     "extract.schema_version": 4,
     "extract.single_terminal_nets_count": 23,
     "extract.split_net_labels_count": 0,
