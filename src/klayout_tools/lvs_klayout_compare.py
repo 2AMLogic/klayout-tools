@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks.extraction import ExtractionDeck
+    from .extract_net_locations import LayoutNetLocations
     from .lvs import _ConstantNetBinding
     from .lvs_derived_anchors import _DerivedAnchors
     from .lvs_pin_anchors import _TopLevelPinAnchor
@@ -75,8 +76,15 @@ def _run_klayout_compare(
     reference_deck_name: str | None,
     combine_lineage: Any = None,
     layout_placeholder_classes: Mapping[str, str] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> _CompareResult:
-    """Apply the request hooks, compare the circuits and classify mismatches."""
+    """Apply the request hooks, compare the circuits and classify mismatches.
+
+    ``layout_net_locations`` (issue #9502) is the inline extraction's
+    net-shape handle, handed to the classification so its ``net.merged``/
+    ``net.split`` entries can say where in the layout they are; ``None``
+    for every layout shape but an inline ``layout.file``.
+    """
     from . import lvs
     from .lvs_derived_anchors import derived_anchor_warnings
     from .lvs_passive_pairing import curated_pairing
@@ -332,6 +340,7 @@ def _run_klayout_compare(
         excluded_parameters=excluded_parameters,
         combine_lineage=combine_lineage,
         equivalent_classes=equivalent_classes,
+        layout_net_locations=layout_net_locations,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.

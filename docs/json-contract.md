@@ -3827,6 +3827,38 @@ flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
 
+### `klt lvs` `net.merged` / `net.split` `layout_locations` and `--markers` (issue #9502)
+
+A `mismatches[]` entry of category `net.merged` or `net.split` gains an
+optional `layout_locations` array on an inline-extraction run
+(`layout.file`, `"klayout"` engine), saying where in the layout the nets the
+entry's own compare events tie it to are drawn -- the position the report
+never gave the extra connection or the break. One item per located layout
+net, `{"net", "cell", "layer", "datatype", "bbox_um": {"left", "bottom",
+"right", "top"}}`: `net` is the located layout net under the report's own
+net-name spelling (so a `net.merged` entry, whose `net.layout` is `null`,
+still names the net that absorbed the reference net), and `bbox_um` is the
+net's **first drawn conductor shape** in top-cell coordinates, in
+micrometres -- the same `{left, bottom, right, top}` shape `klt extract`'s
+`bbox_um` fields use. "First" is fixed: the first of the deck's interconnect
+layers in stack order the net has a shape on, then the shape whose box sorts
+lowest. For `net.merged` the items are the absorbing layout net; for
+`net.split` the entry's own leftover fragment first, then the fragment the
+comparer still paired. The key is **omitted, never `null`**, when nothing
+was located, on every other category, for a pre-extracted `layout.netlist`
+compare (no layout was read), and on `"engine": "netgen"` /
+`"klayout-runset"`; an entry that carries none is byte-identical to its
+pre-issue shape, so **no `schema_version` bump** (`klt lvs` stays at `2`).
+`status`, `mismatch_count`, `category_counts` and every existing entry field
+are unchanged; the shipped `lvs-response` schema describes the field.
+`klt lvs --check --rerun` compares it like any other field, except against
+a committed report that carries it nowhere -- the rule every additive field
+follows. `--markers PATH` writes the same locations to a KLayout report
+database (`.lyrdb`) beside the report and changes nothing in the envelope
+(never combinable with `--check`; an unwritable `PATH` is the usual error
+envelope at exit `1`). See [`cli/lvs.md`](cli/lvs.md), "`net.merged` /
+`net.split`: layout locations and `--markers`".
+
 ### `klt render --preset` / `--pdk` (issue #9383)
 
 `klt render` adds two always-present top-level echoes: `preset` (string or
