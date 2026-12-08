@@ -5,6 +5,69 @@ import json
 import pytest
 
 from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs_coverage import _implausible_dimensions
+
+
+class _Parameter:
+    def __init__(self, name, param_id):
+        self.name = name
+        self._id = param_id
+
+    def id(self):
+        return self._id
+
+
+class _DeviceClass:
+    """Stands in for a `kdb.DeviceClass` that reports a fixed `id()`.
+
+    A copied class (a `Netlist.dup()` clone, the extractor's) carries an
+    indeterminate id, so two classes of one netlist can report the same one;
+    that cannot be forced deterministically on real objects (the value is
+    heap garbage on Linux), so the collision is forced here instead."""
+
+    def __init__(self, name, class_id, parameters):
+        self.name = name
+        self._id = class_id
+        self._parameters = parameters
+
+    def id(self):
+        return self._id
+
+    def parameter_definitions(self):
+        return [_Parameter(name, param_id) for name, param_id in self._parameters]
+
+
+class _Device:
+    def __init__(self, name, device_class, values):
+        self._name = name
+        self._device_class = device_class
+        self._values = values
+
+    def expanded_name(self):
+        return self._name
+
+    def device_class(self):
+        return self._device_class
+
+    def parameter(self, param_id):
+        return self._values[param_id]
+
+
+class _Circuit:
+    def __init__(self, name, devices):
+        self.name = name
+        self._devices = devices
+
+    def each_device(self):
+        return list(self._devices)
+
+
+class _Netlist:
+    def __init__(self, device_classes):
+        self._device_classes = device_classes
+
+    def each_device_class(self):
+        return list(self._device_classes)
 
 
 def compare(tmp_path, layout, reference, *, deck=None, options=None):
@@ -116,3 +179,29 @@ def test_reference_hint_names_the_option_scale_directive(tmp_path):
     assert ".option scale" in by_side["reference"]
     assert ".option scale" not in by_side["layout"]
     assert all("Check SPICE length suffixes" in d for d in by_side.values())
+
+
+def test_classes_reporting_the_same_id_keep_the_implausible_dimension_warning():
+    # Issue #9470: the W/L table was keyed on `DeviceClass.id()`, which two
+    # classes of one netlist can share. The later-iterated class -- here the
+    # parameterless `bjt`, as in the gf180mcu deck -- overwrote the MOS
+    # entry and the warning for every MOS device silently disappeared.
+    nfet = _DeviceClass("nfet", 0, [("L", 0), ("W", 1)])
+    bjt = _DeviceClass("bjt", 0, [])
+    m0 = _Device("M0", nfet, {0: 0.15, 1: 1_000_000})
+    netlist = _Netlist([nfet, bjt])
+    findings = _implausible_dimensions(netlist, [_Circuit("top", [m0])], "layout")
+    assert [finding["category"] for finding in findings] == [
+        "device.implausible_dimensions"
+    ]
+    assert findings[0]["severity"] == "warning"
+    assert findings[0]["side"] == "layout"
+    assert findings[0]["device"] == {
+        "layout": "M0",
+        "reference": None,
+        "class": "nfet",
+    }
+    assert findings[0]["details"] == {
+        "circuit": "top",
+        "dimensions_um": {"W": 1_000_000},
+    }
