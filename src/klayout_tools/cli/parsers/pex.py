@@ -199,6 +199,25 @@ def add_pex_parser(
         ),
     )
     pex_parser.add_argument(
+        "--device-equivalence",
+        dest="device_equivalence",
+        action="append",
+        default=None,
+        metavar="MODEL:EXPR",
+        help=(
+            "compare one device model's cards through a model-effective rule "
+            "instead of parameter by parameter in device_delta (issue #9409). "
+            "EXPR is plain arithmetic over the card's own parameters -- "
+            "parameter names, numbers with SPICE suffixes, + - * / ** and "
+            "parentheses, nothing else -- e.g. `nfet:w*l`. Repeatable, once "
+            "per model. That model then gets exactly one device_delta entry, "
+            "whose `parameter` is the expression and whose values are its "
+            "value per card, so two cards with different raw parameters that "
+            "are one device under the rule read `equal`. A malformed or "
+            "non-arithmetic expression is a usage error (exit 2)."
+        ),
+    )
+    pex_parser.add_argument(
         "--device-only-leg",
         dest="device_only_leg",
         action="store_true",
