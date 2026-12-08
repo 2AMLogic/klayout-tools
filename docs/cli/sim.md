@@ -222,6 +222,8 @@ this document (and the code) win.
   | some mismatch | match | `cosmetic` (raw bytes moved, normalized text did not) |
   | some mismatch | mismatch | `electrical` (recorded measurements are stale) |
   | all match | mismatch | `normalization_changed` (the tool's normalization moved, not the netlist; see #5438) |
+  | all match | not recorded | `intact` when the only unhashed entries are accepted on a PDK stamp (below); otherwise `indeterminate` |
+  | some mismatch | not recorded | `indeterminate` (nothing to sort raw drift into cosmetic or electrical) |
 
   `cosmetic` is not always benign: usually it is a comment/whitespace/case
   edit, but a **repointed `.include`** also lands in this row, because
@@ -230,11 +232,33 @@ this document (and the code) win.
 
   `skipped[]` lists entries that cannot be re-hashed — a host-resolved
   `{target, sha256: null}` include, a `scope: "external"`/`"absent"` entry
-  (`path: null`) — and any skipped entry prevents `status: "match"`. A report
-  with `netlist_identity_error`/`netlist_closure_error`, no closure, or a
-  closure file missing from the tree is `drifted`, never `match`. `--root`
-  re-anchors `scope: "repo"` entries; otherwise they resolve from the report's
-  own location. Exit `0` match, `3` drifted, `1` missing/unparseable report.
+  (`path: null`). Any skipped entry other than a stamp-accepted one (below)
+  prevents `status: "match"`. A report with `netlist_identity_error`/
+  `netlist_closure_error`, no closure, or a closure file missing from the tree
+  is `drifted`, never `match`. `--root` re-anchors `scope: "repo"` entries;
+  otherwise they resolve from the report's own location. Exit `0` match, `3`
+  drifted, `1` missing/unparseable report.
+
+  **A PDK-root include is accepted on the report's PDK stamp** (issue #9462).
+  A run that leaves an include to the executing host records no hash for it
+  and no `netlist_identity` (the writer refuses a partial one), so `--check`
+  could never get past `indeterminate`. An entry whose `unhashed_reason` is
+  `pdk_root` — a path under the `models.pdk_root` the request forwarded — is
+  accepted when the report records which PDK revision ran: the worker's own
+  `environment.remote.worker_environment.pdk.stamp_sha256` (every
+  `fleet[]` member under sharding) when the capture is `ok`, else the
+  submitter's `provenance.pdk.version`, `commit` or `install`. Nothing is
+  hashed. The `skipped[]` row stays, carrying `accepted_by: "pdk_stamp"` and
+  a reason naming the stamp; the additive top-level `pdk_stamp` is
+  `{"field", "value"}` for the stamp taken; and the identity row is
+  `{"expected": null, "actual": null, "match": false, "status":
+  "not_recorded"}` (`[NOT RECORDED]` in text) — a gap the diagnosis discloses,
+  not drift. When every re-hashed entry matches, the verdict is then
+  `status: "match"`, `intact`, exit `0`, and `note` says what it rests on. A
+  variant name alone (`provenance.pdk.name` with no revision) is not a stamp.
+  An `env_var` entry, a `pdk_root` entry with no stamp, or raw drift beside an
+  accepted entry stays `indeterminate`, and an identity the run did not
+  record but this tree can compute is still a non-match.
 
   `--netlist-at <index>=<path>` (issue #8865) re-hashes one closure entry at a
   file you name instead of its recorded path. Use it when the recorded path
@@ -13691,7 +13715,10 @@ existing `expect_netlist_identity` mismatch error; refresh it by copying
 `environment.netlist_identity` from a report generated with the corrected
 version. `klt sim --check <report>` diagnoses exactly this case — every raw
 `sha256` matches while the identity does not — as `normalization_changed`
-(see `--check` above). The stamp format and the JSON fields do not change.
+(see `--check` above). A `null` identity that `--check` cannot recompute
+either is a `not_recorded` row, not drift (see "A PDK-root include is
+accepted on the report's PDK stamp" under `--check`). The stamp format and
+the JSON fields do not change.
 
 ## Peak memory and timeout progress (issue #4867)
 

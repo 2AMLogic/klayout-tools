@@ -212,7 +212,7 @@ the same one-status-many-reasons shape as `implausible_solution`, so the
 `--batch-set` aggregate, which only references per-request reports by path) is
 unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s "AC return-ratio metrics".
 
-`klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members.
+`klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members. Issue #9462 adds, additively, a `checks[]` row `status: "not_recorded"`, a `skipped[]` row `accepted_by`, and a top-level `pdk_stamp` (see "A PDK-root include is accepted on the report's PDK stamp" below).
 
 `klt sim` also gains an additive `environment.netlist_identity` (normalised,
 comment/whitespace/path-insensitive netlist-closure hash; `null` plus
@@ -3562,6 +3562,46 @@ records no `environment.netlist_closure`), the re-hash of the report's recorded
 report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
+
+### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
+
+A `klt sim` closure entry left to the executing host
+(`{"target", "sha256": null, "unhashed_reason"}`) has no content to re-hash,
+and its run records `environment.netlist_identity: null` with
+`netlist_identity_error`. `klt sim --check <report>` reads both additively;
+no existing field changes name, type or meaning, and no `schema_version`
+changes:
+
+- `skipped[]` rows keep their `{"field", "reason"}` shape. A row whose entry
+  has `unhashed_reason: "pdk_root"` **and** whose report records a PDK
+  revision gains `accepted_by: "pdk_stamp"`, and its `reason` names the stamp
+  and says nothing was hashed. The stamp is the first of
+  `environment.remote.worker_environment.pdk.stamp_sha256` (under sharding,
+  every `environment.remote.fleet[].worker_environment.pdk` must carry one,
+  each with `capture: "ok"`), else `provenance.pdk.version`, `commit`,
+  `install.sha256`, `install.version`. A variant name alone is not a stamp.
+  An `env_var` row, or a `pdk_root` row with no stamp, gains nothing and
+  still prevents `status: "match"`.
+- `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
+  reasons, the recorded string verbatim) for the stamp that accepted those
+  rows. Present only when at least one row carries `accepted_by:
+  "pdk_stamp"`; absent from every other payload.
+- `checks[]` row for `environment.netlist_identity` — unchanged
+  `{"field", "expected", "actual", "match"}` with `expected` and `actual`
+  both `null` and `match: false`, plus `status: "not_recorded"` when neither
+  the run recorded an identity nor `--check` could recompute one (and the
+  recorded `error`, when present). It is a non-match that is a disclosed gap,
+  not drift: it does not by itself make `status` `"drifted"`. A recorded
+  `null` with a recomputed identity stays an ordinary non-match row with no
+  `status`.
+- `status` is `"match"` when every re-hashed entry matches, every unhashed
+  entry is stamp-accepted, and the identity is `not_recorded`; `diagnosis`
+  is then `intact` and `note` says what the verdict rests on. Raw drift in
+  that state is `drifted` with `diagnosis: "indeterminate"` (text renders the
+  row `[NOT RECORDED]`, a new label beside `[OK]`/`[DRIFTED]`/
+  `[UNVERIFIABLE]`). Every `diagnosis` token is unchanged.
+
+See [`cli/sim.md`](cli/sim.md)'s `--check`.
 
 ### `klt pex --dry-run` (issues #5464, #5511)
 
