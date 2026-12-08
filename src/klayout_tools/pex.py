@@ -2566,7 +2566,7 @@ def run_pex(
         ),
         # Additive field (issue #5494): `None` on a zero/one-`--top` run;
         # otherwise one block per `--top`, where per-top attribution lives.
-        # See `pex_multi_top._tops_block`.
+        # See `pex_multi_top._tops_block`; its per-top `netlist` is an output.
         "tops": _tops_block(
             per_top_reports,
             per_top_preflight,
@@ -2575,7 +2575,7 @@ def run_pex(
             resistance_graph=resistance_graph,
             resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
             resistance_graph_caps=resistance_graph_caps,
-            repo_root=repo_root,
+            repo_root=outputs_root,
         ),
         # Additive field (issue #1983): whether the extracted netlist this
         # run re-simulated has a DC bias path for every device body, reduced

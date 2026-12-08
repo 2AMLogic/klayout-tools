@@ -19,6 +19,7 @@ the other suites use exercise no index.
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -53,6 +54,7 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires gi
 _DBU = 0.001
 _PITCH = 10.0
 _EXTERNAL = {"path": None, "scope": "external"}
+_SPICE = ".SUBCKT top A Y VSS\nR1 A Y 1k\n.ENDS\n"
 
 #: The `klayout -b -r <deck> -rd report=<path>` launch of `klt drc --engine
 #: klayout`, stubbed to write this database (`tests/test_drc.py`'s own).
@@ -166,6 +168,33 @@ def _lvs_runset(monkeypatch, directory: Path) -> tuple[Path, dict]:
     return directory / "l.gds", run_lvs(fx.request(directory, 1))["layout"]
 
 
+def _lvs_curated_report(directory: Path) -> dict:
+    """The default `--engine klayout` report on pre-extracted netlists (no
+    KLayout run): both sides sit in `directory`."""
+    (directory / "layout.spice").write_text(_SPICE, encoding="utf-8")
+    (directory / "ref.spice").write_text(_SPICE, encoding="utf-8")
+    request = directory / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {"netlist": "layout.spice", "top": "top"},
+                "reference": {"netlist": "ref.spice", "top": "top"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = run_lvs(str(request))
+    assert report["engine"] == "klayout"
+    return report
+
+
+def _lvs_curated(monkeypatch, directory: Path) -> tuple[Path, dict]:
+    """The curated engine, `klt lvs`'s default (`lvs_report.py`): its root
+    choice is `common_repo_root`'s (#5631), a different call site from the
+    `klayout-runset` engine's, so that engine's fix did not reach it."""
+    return directory / "layout.spice", _lvs_curated_report(directory)["layout"]
+
+
 def _pex(monkeypatch, directory: Path) -> tuple[Path, dict]:
     """The full `klt pex` run in `--measure-command` mode (no simulator):
     every `{path, scope}` field the real report carries is built here."""
@@ -209,6 +238,7 @@ _VERBS: tuple[Callable, ...] = (
     _erc,
     _extract,
     _extract_runset,
+    _lvs_curated,
     _lvs_runset,
     _pex,
     _pex_dry_run,

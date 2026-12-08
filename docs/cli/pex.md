@@ -2608,7 +2608,7 @@ staged under an unrelated repository (a sandbox at
 rather than `repo`-scoped to that repository with the sandbox prefix --
 naming nothing in the checkout the report is committed into. The netlists
 this run *writes* (`netlist`, `schematic_flatten.netlist`,
-`device_only_netlist`) and the whole `measurement.sides` block are outputs
+`device_only_netlist`, each multi-top `tops[].netlist`) and the whole `measurement.sides` block are outputs
 and follow the layout's directory instead, so the default `.klt/pex/`
 artifacts directory, ignored by convention, keeps its handle in an ordinary
 checkout.

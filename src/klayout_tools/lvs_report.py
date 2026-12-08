@@ -191,9 +191,13 @@ def assemble_lvs_report(
             reference_pin_order_sources, (reference_pdk_info or {}).get("root")
         )
 
+    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
+    # field by git's verdict on that path (a `.git`-less copy of a checkout
+    # under an unrelated repository reports `external`); `common_repo_root`
+    # still picks the one root per report (#5631).
     repo_root = common_repo_root(
         [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_repo_root,
+        find_repo_root=env_provenance.find_checkout_root,
     )
     report = {
         "schema_version": SCHEMA_VERSION,
