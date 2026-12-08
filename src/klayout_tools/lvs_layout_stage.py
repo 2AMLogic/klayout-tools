@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_NETLIST
+from .extract_net_locations import LayoutNetLocations
 from .lvs import (
     _reachable_circuits,
     _resolve_layout,
@@ -79,6 +80,11 @@ class _LayoutStage(NamedTuple):
     #: classes (`{}` for every other layout shape), excluded from the compare
     #: by the engine branches.
     layout_placeholder_classes: dict[str, str]
+    #: Issue #9502: the inline extraction's net-shape handle -- it keeps that
+    #: extraction's `LayoutToNetlist` alive so the `net.merged`/`net.split`
+    #: entries can read layout locations back after the compare; `None` for
+    #: the pre-extracted `layout.netlist` shape, which reads no layout.
+    layout_net_locations: LayoutNetLocations | None
 
 
 def _resolve_layout_stage(
@@ -95,6 +101,11 @@ def _resolve_layout_stage(
     findings, per-circuit combine, FinFET bulk policy and the optional
     `flatten_layout`. Returns the locals later stages read; the warning lists
     are created here and appended to later (collect-early/append-late)."""
+    # Issue #9502: the handle the inline extraction keeps its
+    # `LayoutToNetlist` in for the compare's `net.merged`/`net.split`
+    # locations; there is no layout to read back for the `layout.netlist`
+    # shape, so it never gets one.
+    net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -125,6 +136,7 @@ def _resolve_layout_stage(
         progress,
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
+        net_locations=net_locations,
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
@@ -324,6 +336,7 @@ def _resolve_layout_stage(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        net_locations,
     )
 
 
