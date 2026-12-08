@@ -3325,7 +3325,8 @@ report a pass. Policy: **reject before simulating**.
   only in a minor, per the release discipline above), so there is no known
   request key it would reject -- but `warn` is still detection after
   execution and not a behavioral guarantee, which is why the pinned-client
-  run is the documented remedy.
+  run is the documented remedy. To move a repo's own pin instead of running
+  one-off, see [Bumping a consumer's `klt` pin](#bumping-a-consumers-klt-pin).
 
 ```json
 "remote": {
@@ -3350,6 +3351,54 @@ image's minor -- for an older client, concretely
 ([#7857](https://github.com/2AMLogic/klayout-tools/issues/7857)). Jobs that
 never reach a terminal state (`batch_poll_timeout`)
 report `runner_klt_version: null` and `runner_compatibility: "unknown"`.
+
+#### Bumping a consumer's `klt` pin
+
+A repo that pins an older `klt` so its recorded evidence stays comparable is
+refused by `--backend batch` once the batch image pointer publishes a runner
+of a newer major.minor. The one-off
+`uvx --from "klayout-tools==<image major.minor>.*"` run above unblocks a
+single request and changes nothing in the repo. To move the repo's own pin to
+follow the runner
+([#9496](https://github.com/2AMLogic/klayout-tools/issues/9496)):
+
+1. **Pin a release of the runner's major.minor.** Every minor release is
+   published to PyPI and gets a rebaked runner image, so one always exists. An
+   exact `==<major.minor>.<patch>` is admitted (a patch release matches its
+   major.minor, per the table above) and keeps `provenance.klt_version`
+   stable until the next deliberate bump; a `==<major.minor>.*` wildcard can
+   later resolve to a different patch build. A `.devN+g<sha>` build is on no
+   index and cannot be pinned by version
+   ([Reproducing a recorded pin](version.md#reproducing-a-recorded-pin-issue-3985)).
+2. **Re-run the sims whose records the repo still cites**, under the new
+   pin, and commit the new reports. Each one records the new
+   `provenance.klt_version`, which stays the *submitting client's* build on
+   `--backend batch` too; the runner's build is
+   `environment.remote.runner_klt_version`.
+3. **Do not mix records across minors.**
+   [`docs/json-contract.md`](../json-contract.md) lists
+   `provenance.klt_version` among the fields that vary with the tool build
+   and says reports are comparable only for the same tool build, so a
+   comparison, table or `--check` baseline should cite records from one pin.
+   Records already committed are not rewritten (evidence records are
+   append-only, see
+   [Provenance hygiene in evidence records](../design-evidence-tiers.md#provenance-hygiene-in-evidence-records));
+   they stay the history of what the old pin computed.
+4. **Expect `build_drift: stale` on anything still citing the old pin.**
+   `klt signoff` compares each cited check's `provenance.klt_version` with
+   the running build and marks a difference `stale`
+   ([Build drift](signoff.md#build-drift-a-verdict-from-a-different-klt-build-issue-4223)).
+   The marker is report-only: it changes no `passed`, `status` or exit code.
+   Re-run the verb under the new pin and re-cite the result to clear it;
+   `klt signoff --attest --check` can gate on it with `--require-build-match`.
+
+**Unverified:** whether a repo's own evidence policy treats a `klt` build
+change alone as invalidating a record or downgrading a tier.
+[`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) defines
+staleness against source revisions and content hashes and states no `klt`
+version rule; `build_drift` above is the only documented build-sensitive
+signal. Nor do these docs promise that a minor bump changes any particular
+result, only that comparability is stated per build.
 
 #### Request-feature capability check ([#3249](https://github.com/2AMLogic/klayout-tools/issues/3249))
 
