@@ -27,9 +27,9 @@ independently-invented schemas (issue #2635's own acceptance criteria).
 The three verbs share these fields:
 
 ``cell``
-    Optional netlist module name, defaulting to the LEF's ``MACRO`` name.
-    STA and place-and-route bind a differently named LEF master to this
-    module in the run directory. Synthesis requires the two names to match.
+    Optional netlist module name, defaulting to the LEF's ``MACRO`` name (also
+    when ``null``, #9351). STA and place-and-route bind a differently named LEF
+    master to this module in the run directory. Synthesis requires equal names.
 ``lef``
     **Required** -- except in ``klt synthesize``, which alone accepts an
     entry that omits it (issue #5612) when ``verilog_blackbox`` is given: the
@@ -202,7 +202,7 @@ def resolve_macro_cell_name(
 ) -> str:
     """Resolve the netlist name. Physical flows can bind the LEF to an alias."""
     cell = entry.get("cell")
-    if cell is None and (not allow_lef_binding or "cell" not in entry):
+    if cell is None:
         return lef_cell_name
     if not isinstance(cell, str) or not cell:
         raise error_cls(f"{label}.cell must be a non-empty string when given")
