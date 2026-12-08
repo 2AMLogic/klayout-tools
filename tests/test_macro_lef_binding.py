@@ -9,6 +9,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import place_and_route as pnr
 from klayout_tools import post_route_sta as sta
+from klayout_tools import synthesize
 from klayout_tools.macro_lef_binding import bind_macro_lefs
 from test_place_and_route import _setup_success_env as setup_pnr
 from test_place_and_route import _stage_script, _write_macro_lef_with_power_pins
@@ -244,11 +245,37 @@ def test_alias_cannot_shadow_another_declared_lef_master(tmp_path):
         )
 
 
-@pytest.mark.parametrize("cell", [None, "", 17, "Y\nZ"])
-def test_invalid_explicit_cell(tmp_path, cell):
+# Each verb's own ``request.macros`` validator, the error class it raises,
+# and the key naming the resolved cell in the record it returns.
+VALIDATORS = {
+    "synthesize": (synthesize._validate_macros, synthesize.SynthesizeError, "cell"),
+    "sta": (sta._validate_macros, sta.PostRouteStaError, "cell"),
+    "pnr": (pnr._validate_macros, pnr.PlaceAndRouteError, "cell_name"),
+}
+
+
+def cell_entry(verb, cell):
+    entry = {"lef": "vendor.lef", "cell": cell}
+    if verb == "pnr":
+        entry.update(instance="u1", x_um=0, y_um=0)
+    return entry
+
+
+@pytest.mark.parametrize("verb", VALIDATORS)
+def test_explicit_null_cell_is_omitted(tmp_path, verb):
     (tmp_path / "vendor.lef").write_bytes(LEF)
-    with pytest.raises(sta.PostRouteStaError, match=r"request\.macros\[0\]\.cell"):
-        sta._validate_macros([{"lef": "vendor.lef", "cell": cell}], str(tmp_path))
+    validate, _, key = VALIDATORS[verb]
+    (macro,) = validate([cell_entry(verb, None)], str(tmp_path))
+    assert macro[key] == "X"
+
+
+@pytest.mark.parametrize("verb", VALIDATORS)
+@pytest.mark.parametrize("cell", ["", 17, "Y\nZ"])
+def test_invalid_explicit_cell(tmp_path, verb, cell):
+    (tmp_path / "vendor.lef").write_bytes(LEF)
+    validate, error, _ = VALIDATORS[verb]
+    with pytest.raises(error, match=r"request\.macros\[0\]\.cell"):
+        validate([cell_entry(verb, cell)], str(tmp_path))
 
 
 def test_power_pin_layer_lookup_uses_the_vendor_master(tmp_path):
