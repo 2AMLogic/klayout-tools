@@ -203,7 +203,9 @@ def test_json_equal_matches_the_same_json_value(left, right):
         ([], {}),
         ({"a": 1}, {"b": 1}),
         ({"a": 1}, {"a": 1, "b": 2}),
-        ("9/1", object()),
+        # An explicit id: ``ids=repr`` of a bare ``object()`` is its heap
+        # address, which differs per xdist worker and aborts collection.
+        pytest.param("9/1", object(), id="'9/1'-non-json-object"),
     ],
     ids=repr,
 )
