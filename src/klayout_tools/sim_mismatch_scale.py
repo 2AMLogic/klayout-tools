@@ -367,16 +367,20 @@ def _population_spread(block: Any) -> bool | None:
 def flat_measurements(measurements: list[dict[str, Any]]) -> list[str]:
     """Names of the ``measurements[]`` entries whose every population with a
     defined ``stddev`` is exactly flat (and at least one is defined), in
-    rollup order. Entries without a ``monte_carlo`` block are skipped."""
+    rollup order. Entries without a ``monte_carlo`` block are skipped.
+
+    The populations are the ``by_corner[]`` rows, each its own draw; the
+    pooled block is judged only when there are none. With a PVT matrix the
+    pooled block is the union across corners, so corner-to-corner spread
+    makes it nonzero even when every corner's own population is flat, and
+    it must not overrule them (see ``sim_monte_carlo_rollup``)."""
     flat: list[str] = []
     for entry in measurements:
         stats = entry.get("monte_carlo")
         if not isinstance(stats, dict):
             continue
-        spread = [
-            _population_spread(block)
-            for block in (stats, *(stats.get("by_corner") or []))
-        ]
+        populations = stats.get("by_corner") or [stats]
+        spread = [_population_spread(block) for block in populations]
         if any(s is True for s in spread) or not any(s is False for s in spread):
             continue
         flat.append(str(entry.get("name")))

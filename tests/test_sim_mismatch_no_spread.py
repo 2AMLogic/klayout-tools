@@ -105,6 +105,39 @@ def test_a_measurement_with_one_spreading_population_is_not_named():
     assert diag["measurements"] == ["idd"]
 
 
+def test_flat_within_every_corner_is_named_though_the_pooled_block_spreads():
+    """A PVT x mismatch sweep: the pooled block is the union across corners,
+    so corner-to-corner spread makes it nonzero even when every corner's own
+    population is exactly flat (a dead mismatch sampler). The `by_corner[]`
+    rows are the populations; the pooled block must not overrule them."""
+    corners = [[1.0e-3] * 32, [1.1e-3] * 32, [0.9e-3] * 32]
+    entry = _entry("idd", [v for corner in corners for v in corner], corners)
+    assert entry["monte_carlo"]["stddev"] > 0
+    assert [row["stddev"] for row in entry["monte_carlo"]["by_corner"]] == [0, 0, 0]
+
+    info = _vary("mismatch")
+    diag = sim_mismatch_scale.no_spread(info, [entry], "gf180mcuD")
+    assert diag is not None and diag["measurements"] == ["idd"]
+
+
+def test_one_spreading_corner_among_flat_ones_is_not_named():
+    spread = [3.0 + 1e-3 * (index % 5) for index in range(32)]
+    corners = [[3.0] * 32, [3.3] * 32, spread]
+    entry = _entry("vdd", [v for corner in corners for v in corner], corners)
+    assert sim_mismatch_scale.no_spread(_vary("mismatch"), [entry], "gf180mcuD") is None
+
+
+@pytest.mark.parametrize("by_corner", [None, []], ids=["absent", "empty"])
+def test_the_pooled_block_is_judged_only_without_by_corner_rows(by_corner):
+    flat, spread = _entry("idd", FLAT), _entry("gain", SPREAD)
+    for entry in (flat, spread):
+        entry["monte_carlo"].pop("by_corner")
+        if by_corner is not None:
+            entry["monte_carlo"]["by_corner"] = by_corner
+    diag = sim_mismatch_scale.no_spread(_vary("mismatch"), [flat, spread], "gf180mcuD")
+    assert diag["measurements"] == ["idd"]
+
+
 def test_none_when_no_population_has_a_defined_sigma():
     """`stddev` is `null` below two trusted samples: undefined, never `0`."""
     measurements = [_entry("idd", [1.0e-3], populations=[[1.0e-3]])]
