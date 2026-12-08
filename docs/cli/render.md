@@ -19,11 +19,12 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   Both must be positive.
 - `--background` — canvas color as a `#rrggbb`/`#rgb` hex string (default
   `#ffffff`).
-- `--top` — top cell to render when the stream has more than one; omit to
-  render every top cell (today's default, unchanged). The underlying
-  per-layer shape counts (from `klt layers`) and the rendered geometry
-  itself are both scoped to that cell's own hierarchy. A named cell absent
-  from the stream exits `1` with a clean error.
+- `--top` — top cell to render when the stream has more than one. The
+  underlying per-layer shape counts (from `klt layers`) and the rendered
+  geometry itself are both scoped to that cell's own hierarchy. A named
+  cell absent from the stream exits `1` with a clean error. Omit it to
+  render every top cell: the viewport, `overview.png` and every per-layer
+  PNG then cover all of them together (see "Multi-top streams" below).
 - `--layers` — restrict rendering to a caller-supplied layer set: a path to
   a JSON file, or an inline JSON array, of `[layer, datatype]` pairs (e.g.
   `'[[67, 20], [66, 44]]'`) — the same convention `klt ring-check --layers`
@@ -49,7 +50,8 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   unchanged) is KLayout's whole-layout fit, whose extent includes every
   text anchor, so a label far from the drawing shrinks the drawing in the
   frame even with labels hidden. `geometry` fits the bounding box of the
-  non-text shapes reachable from the rendered cell, padded to
+  non-text shapes reachable from the rendered cell — every top cell
+  together when `--top` is omitted — padded to
   `--width`/`--height`'s aspect ratio like `--bbox`; a layout with no
   non-text shapes falls back to `layout`. `--bbox` always wins over `--fit`.
   The [`klt verify` action](../guides/github-action.md) renders with
@@ -65,11 +67,12 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   viewport (default `0`, unchanged; must be `>= 0`, a negative value exits
   `1`). The margin is added to the *unpadded* box of the chosen path — the
   `--bbox` request, the non-text geometry box for `--fit geometry`, or the
-  rendered cell's own bounding box for `--fit layout` (the `--top` cell when
-  given) — *before* the viewport is padded to `--width`/`--height`'s aspect
-  ratio, so it grows the frame on the binding axis and the view stays
-  centred on the design. `actual_extent` reports the result. With `0` every
-  path behaves exactly as before this flag existed.
+  rendered cell's own bounding box for `--fit layout` (the `--top` cell
+  when given, otherwise every top cell together) — *before* the viewport is
+  padded to `--width`/`--height`'s aspect ratio, so it grows the frame on
+  the binding axis and the view stays centred on the design.
+  `actual_extent` reports the result. With `0` every path behaves exactly
+  as before this flag existed.
 - `--lyp` — path to a KLayout `.lyp` layer-properties file whose fill and
   frame colors, draw order, stipple, transparency and visibility are applied
   to the render (issue #9380). Omit to render with KLayout's default
@@ -164,6 +167,18 @@ render cost. Skipped layers report `"rendered": false, "path": null`. When
 way, even if it has shapes. With `--lyp`, or a `--preset` palette, a layer
 the palette hides is skipped too (see below), and with `--overview-only`
 every layer is.
+
+## Multi-top streams
+
+A stream can have several top cells. Without `--top`, `klt render` shows
+every one of them, just as `klt layers` counts shapes across all of them:
+`overview.png`, each per-layer PNG and `actual_extent` cover the top cells
+together, and `--fit geometry` / `--margin-um` frame their union. KLayout's
+view addresses one cell at a time, so the renderer shows the view an
+in-memory copy of the stream in which one synthetic cell instantiates every
+top cell. The stream on disk is never written, the synthetic cell appears
+in no JSON field, and a single-top stream renders exactly as before. To
+frame one top cell on its own, pass `--top`.
 
 ## Layer properties (`--lyp`)
 
@@ -290,7 +305,9 @@ as `klt cells`' `bbox_um` — see "JSON schema" below.
 `requested_bbox` always echoes the `--bbox` window as given; `--margin-um` is
 reflected only in `actual_extent`, which is the viewport actually rendered:
 the path's box grown by the margin on every side, then padded to
-`--width`/`--height`'s aspect ratio about its centre. For example, an
+`--width`/`--height`'s aspect ratio about its centre. Without `--top` on a
+stream with several top cells, that box is the union over all of them, so
+every top cell is in frame. For example, an
 18 × 21 µm die on a 220 × 150 canvas with `--margin-um 2` renders
 `(−9.33, −2)‑(27.33, 23)`: 22 × 25 µm of frame, the height binding, the width
 padded to 25 × 220/150 µm and centred on the die.
@@ -378,7 +395,7 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`; always `0` with `--overview-only`. |
 | `requested_layers` | array\<[int,int]\> \| null | The `--layers` selection as `[layer, datatype]` pairs, or `null` when `--layers` was omitted. |
 | `requested_bbox`  | object \| null  | The `--bbox` window as given (micrometres, `{left, bottom, right, top}`), or `null` when `--bbox` was omitted. |
-| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given; in either case grown by `margin_um` on all four sides before that padding. |
+| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given; in either case grown by `margin_um` on all four sides before that padding. With several top cells and no `--top`, that viewport covers all of them. |
 | `labels`          | boolean         | Whether text labels were drawn (`--labels`/`--no-labels`; default `true`). Additive (#8729). |
 | `fit`             | string          | The `--fit` mode, `layout` or `geometry` (default `layout`); `actual_extent` reports its result. Additive (#8729). |
 | `oversampling`    | integer         | The `--oversampling` factor, `1`–`4` (default `1`); the image size is unchanged by it. Additive (#9382). |

@@ -85,13 +85,21 @@ def _read_fleet_config(provision_script: str) -> dict[str, str]:
     return values
 
 
-def _resolve_image_profile(batch_spec: dict[str, Any]) -> str:
-    """An omitted selector preserves the fleet's default PDK-based image selection."""
-    value = batch_spec.get("image_profile", "sim")
-    if not isinstance(value, str) or value not in SIM_IMAGE_PROFILES:
+def _resolve_image_profile(
+    batch_spec: dict[str, Any], profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES
+) -> str | None:
+    """An omitted selector takes ``profiles[0]`` -- for ``klt sim`` the
+    fleet's default PDK-based image selection. ``profiles`` is the calling
+    verb's vocabulary (issue #9421); anything outside it, ``sim``/``simlong``
+    included, is refused before any S3 write. ``None`` is a verb whose
+    ``job.json`` names no profile: nothing to resolve."""
+    if not profiles:
+        return None
+    value = batch_spec.get("image_profile", profiles[0])
+    if not isinstance(value, str) or value not in profiles:
         raise SimError(
             "request.batch.image_profile must be one of "
-            f"{', '.join(SIM_IMAGE_PROFILES)} (got {value!r})",
+            f"{', '.join(profiles)} (got {value!r})",
             code=BATCH_IMAGE_PROFILE_CODE,
         )
     return value

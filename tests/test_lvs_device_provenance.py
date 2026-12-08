@@ -202,11 +202,11 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
     """Every curated gf180mcu resistor entry but the eFuse (see
     `test_lvs_gf180mcu_efuse.py`) cites the real `res_extraction.lvs` device-class
     name its `sheet_rho_ohm_sq` came from (issues #904, #1640, #8351, #8354,
-    #8355: the Dualgate and DNWELL high-sheet poly siblings)."""
+    #8355, #9403: the Dualgate/DNWELL poly siblings and the other unsalicided)."""
     by_name = {r.name: r for r in GF180MCU_DECK.resistors if r.name != "efuse"}
     rm = [f"rm{level}" for level in range(1, 5)]
     poly = [f"ppolyf_u_1k{v}{w}" for v in ("", "_6p0") for w in ("", "_dw")]
-    assert set(by_name) == {"ppolyf_u", *poly, *rm, "tm9k"}
+    assert set(by_name) == {"ppolyf_u", *_UNSALICIDED, *poly, *rm, "tm9k"}
 
     for resistor in by_name.values():
         assert resistor.provenance is not None
@@ -220,7 +220,7 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
         )
 
     assert by_name["ppolyf_u"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u"
-    for name in poly + rm:
+    for name in poly + rm + _UNSALICIDED:
         assert by_name[name].provenance.rule_id == f"gf180mcu_fd_pr__{name}"
     assert by_name["tm9k"].provenance.rule_id == "gf180mcu_fd_pr__tm9k"
 
@@ -1310,6 +1310,9 @@ def _provenanced_device_rule_ids(deck) -> set[str]:
     return ids
 
 
+#: The three other unsalicided gf180mcu classes (#9403), golden-tested in
+#: `tests/test_extract_gf180mcu_unsalicided_resistors.py`.
+_UNSALICIDED = ["npolyf_u", "nplus_u", "pplus_u"]
 #: Upstream `rule_id`s exercised by a golden layout->netlist pair test in
 #: this module, as of issue #867 -- hand-maintained (there is no single
 #: generic fixture generator for device-recognition geometry the way
@@ -1352,6 +1355,7 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__ppolyf_u_1k",
             "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # golden: test_gf180mcu_ppolyf_6p0.py
             *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # #8355
+            *(f"gf180mcu_fd_pr__{n}" for n in _UNSALICIDED),  # #9403
             *(f"gf180mcu_fd_pr__rm{level}" for level in range(1, 5)),
             "gf180mcu_fd_pr__tm9k",
             "gf180mcu_fd_pr__efuse",  # golden pair: test_lvs_gf180mcu_efuse.py
@@ -1369,19 +1373,14 @@ _DECKS_BY_NAME = {"sky130": EXTRACTION_DECK, "gf180mcu": GF180MCU_DECK}
 
 @pytest.mark.parametrize("deck_name", sorted(_DECKS_BY_NAME))
 def test_golden_pairs_cover_every_provenanced_device_rule(deck_name: str) -> None:
-    """Issue #867's own acceptance criterion: 'every compiled device rule
-    ships a golden pair (layout in, expected SPICE device out) the deck
-    correctly extracts' -- issue #904 (Epic #711 Phase 3a) extends this to
-    gf180mcu. Each deck's provenance-cited device rules (sky130, issue #868
-    Phase 2a: MOS, all three resistors, both capacitors, the one bipolar --
-    8 entries; gf180mcu, issue #904: MOS, both resistors, the one
-    capacitor, the one bipolar, both diodes -- 8 entries) are all backfilled
-    and, as of this module's golden-pair tests above, all individually
-    validated -- this coverage test is what keeps that true: a new
-    provenance-backfilled device rule added without a matching golden-pair
-    test (or a stale `_GOLDEN_PAIR_TESTED_RULE_IDS` entry for a rule_id the
-    deck no longer declares) fails this assertion, exactly like
-    `test_golden_deck.py`'s `test_golden_manifest_covers_every_width_
-    space_rule` does for the DRC side."""
+    """Issue #867's acceptance criterion: every compiled device rule ships a
+    golden pair (layout in, expected SPICE device out) the deck correctly
+    extracts -- issue #904 (Epic #711 Phase 3a) extends this to gf180mcu.
+    Each deck's provenance-cited rules are validated by a golden-pair test,
+    here or in the sibling module `_GOLDEN_PAIR_TESTED_RULE_IDS` names beside
+    a class. This test keeps that true: a provenanced rule with no
+    golden-pair test, or a stale entry for a rule_id the deck no longer
+    declares, fails this assertion, as `test_golden_deck.py`'s
+    `test_golden_manifest_covers_every_width_space_rule` does for the DRC side."""
     deck = _DECKS_BY_NAME[deck_name]
     assert _provenanced_device_rule_ids(deck) == _GOLDEN_PAIR_TESTED_RULE_IDS[deck_name]
