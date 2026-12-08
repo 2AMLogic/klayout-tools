@@ -23,33 +23,42 @@ def reference_conversion_echo(
     ref_spec: dict[str, Any],
     passthrough: Passthrough,
     source_cards: Mapping[str, str] | None = None,
+    deck_file: str | None = None,
 ) -> dict[str, Any]:
     """The report's ``reference_conversion`` echo. For ``subckt-call`` it adds
     ``passthrough_callees`` / ``passthrough_cards`` (issue #5796; empty/zero
     when nothing passed through), because the request echo alone cannot say
-    whether the deck's ``DEVICE_LIST`` hid any card from the conversion.
+    whether the deck's ``DEVICE_LIST`` hid any card from the conversion, and
+    ``native_cards`` (issue #9437): whether ``deck_file`` is one of IHP's
+    native runsets, whose reader converts no ``X`` card and so took the
+    native-card conversion -- without it the block looked the same whether
+    or not that path ran.
     ``source_cards`` (issue #9316) is the resolved ``reference.source_cards``
     policy, which the shared echo records as the block's ``source_cards`` so
     ``--check --rerun`` re-applies it."""
+    from .lvs_runset_reference import is_sg13g2_runset
+
     form = ref_spec.get("form", "plain-element")
     echo = _reference_conversion_echo(form, ref_spec, source_cards=source_cards)
     if form == "subckt-call":
         echo["reference_conversion"].update(
             passthrough_callees=passthrough.callees,
             passthrough_cards=passthrough.cards,
+            native_cards=bool(deck_file and is_sg13g2_runset(deck_file)),
         )
     return echo
 
 
 def passthrough_rerun_excludes(committed: dict[str, Any]) -> set[tuple[str, ...]]:
     """``--rerun`` drift paths to ignore: a ``subckt-call`` report committed
-    before issue #5796 has no ``passthrough_*`` keys, and the richer echo of
-    the current build is not drift."""
+    before issue #5796 has no ``passthrough_*`` keys and one committed before
+    #9437 no ``native_cards``; the richer echo of the current build is not
+    drift."""
     echoed = committed.get("reference_conversion")
     echoed = echoed if isinstance(echoed, dict) else {}
     return {
         ("reference_conversion", key)
-        for key in ("passthrough_callees", "passthrough_cards")
+        for key in ("passthrough_callees", "passthrough_cards", "native_cards")
         if key not in echoed
     }
 
