@@ -278,6 +278,188 @@ def test_a_row_whose_names_already_agree_renames_nothing():
     assert out["renamed_count"] == 0 and out["renamed_sample"] == []
 
 
+# --------------------------------------------------------------------------- #
+# Same-named sibling nets, resolved by the row's layout_structural_id (#9342)
+# --------------------------------------------------------------------------- #
+
+#: The device class every sibling fixture wires with: a four-terminal FET.
+_FET = "FET"
+
+
+def _sibling_netlist(
+    outputs: list[list[str]], names: list[str] | None = None
+) -> kdb.Netlist:
+    """``TOP`` with one net per ``outputs`` entry (every one named ``y``, the
+    sibling-collision shape of #1540), each attached to the drain of its own
+    device ``D<i>`` (or ``names[i]``), and one net per non-``y`` entry of that
+    attachment list wired to the device's gate."""
+    netlist = kdb.Netlist()
+    fet = kdb.DeviceClassMOS4Transistor()
+    fet.name = _FET
+    netlist.add(fet)
+    circuit = kdb.Circuit()
+    circuit.name = "TOP"
+    netlist.add(circuit)
+    circuit = netlist.circuit_by_name("TOP")
+    for index, gates in enumerate(outputs):
+        device = circuit.create_device(fet)
+        device.name = (names or [f"D{i}" for i in range(len(outputs))])[index]
+        device.connect_terminal(2, circuit.create_net("y"))
+        for gate in gates:
+            device.connect_terminal(1, circuit.create_net(gate))
+    return netlist
+
+
+def _drain_names_by_gate(netlist) -> dict[str, str]:
+    """``{gate net name: drain net name}`` over every device of ``TOP``."""
+    return {
+        d.net_for_terminal("G").name: d.net_for_terminal("D").name
+        for d in netlist.circuit_by_name("TOP").each_device()
+    }
+
+
+def test_same_named_siblings_are_resolved_by_their_structural_id():
+    """The #9342 case: three nets all named ``y``, each the drain of its own
+    device. Their rows share one display name, so the pass reads each row's
+    ``layout_structural_id`` and renames the one sibling wired that way."""
+    netlist = _sibling_netlist([["A"], ["B"], ["C"]])
+    rows = [
+        {"layout": "y", "reference": f"OUT{i}", "layout_structural_id": f"D{i}.d"}
+        for i in reversed(range(3))  # row order must not matter
+    ]
+    out = _apply(netlist, rows)
+    assert _names(netlist) == ["A", "B", "C", "OUT0", "OUT1", "OUT2"]
+    # Each OUT<i> is the drain of the device gated by the i-th input, not
+    # merely "some net renamed OUT<i>": the pairing is the exact one.
+    assert _drain_names_by_gate(netlist) == {"A": "OUT0", "B": "OUT1", "C": "OUT2"}
+    assert out["renamed_count"] == 3
+    assert [(r["from"], r["to"]) for r in out["renamed_sample"]] == [
+        ("y", "OUT0"),
+        ("y", "OUT1"),
+        ("y", "OUT2"),
+    ]
+
+
+def test_a_unique_name_still_resolves_by_name_and_an_absent_sibling_row_is_fine():
+    """A unique name resolves by name whether or not the row's identity
+    matches (an LVS run with ``options.combine_devices`` renames devices, so
+    a mismatch there is not evidence of a different layout), and a shared
+    name resolves by identity even when a sibling's own row is absent."""
+    netlist = _sibling_netlist([["A"], ["B"]])
+    rows = [
+        {"layout": "y", "reference": "OUT1", "layout_structural_id": "D1.d"},
+        {"layout": "A", "reference": "IN", "layout_structural_id": "STALE.g"},
+    ]
+    _apply(netlist, rows)
+    assert _names(netlist) == ["B", "IN", "OUT1", "y"]
+
+
+#: ``...`` in the identity column: the row carries no ``layout_structural_id``
+#: key at all, the shape of a report written before issue #9342.
+_OLDER_REPORT = ...
+
+
+@pytest.mark.parametrize(
+    ("wired", "identity", "message"),
+    [
+        (True, _OLDER_REPORT, "no structural identity"),
+        (True, None, "no structural identity"),
+        (True, "D9.d", "none of them has"),
+        (False, "D0.d", "none of them has"),
+        (False, _OLDER_REPORT, "no structural identity"),
+    ],
+    ids=[
+        "older-report",
+        "explicit-null-identity",
+        "identity-matches-none",
+        "terminal-less-nets",
+        "terminal-less-older-report",
+    ],
+)
+def test_an_unresolvable_shared_name_is_still_refused_untouched(
+    wired, identity, message
+):
+    """The fail-closed contract survives the new identity: a report carrying
+    no identity for a shared name, and one whose identity matches no sibling
+    (including nets with no device terminal at all) are all
+    ``lvs_report_net_ambiguous`` -- never a guess."""
+    netlist = _sibling_netlist([["A"], ["B"]]) if wired else _netlist(["y", "y"])
+    row = {"layout": "y", "reference": "OUT0"}
+    if identity is not _OLDER_REPORT:
+        row["layout_structural_id"] = identity
+    with pytest.raises(ExtractError) as exc:
+        _apply(netlist, [row])
+    assert exc.value.code == "lvs_report_net_ambiguous"
+    assert "2 nets of 'TOP' are named 'y'" in str(exc.value)
+    assert message in str(exc.value)
+    assert "no net was renamed" in str(exc.value)
+    assert _names(netlist).count("y") == 2
+
+
+def test_siblings_with_one_identity_are_refused():
+    """Two same-named nets whose attachment lists are identical too (devices
+    may share a name) leave nothing to resolve by: still refused."""
+    netlist = _sibling_netlist([["A"], ["B"]], names=["D0", "D0"])
+    with pytest.raises(ExtractError) as exc:
+        _apply(
+            netlist,
+            [{"layout": "y", "reference": "OUT0", "layout_structural_id": "D0.d"}],
+        )
+    assert exc.value.code == "lvs_report_net_ambiguous"
+    assert "2 nets of 'TOP' are named 'y'" in str(exc.value)
+    assert (
+        "2 of them share structural identity 'D0.d' -- the nets are wired alike"
+        in str(exc.value)
+    )
+    assert _names(netlist) == ["A", "B", "y", "y"]
+
+
+def test_sibling_renames_still_pass_the_conflict_checks():
+    """Resolving siblings by identity changes who a rename targets, not
+    which renames are legal: one reference name for two siblings, and a
+    reference name another net that keeps its name already has, are refused
+    exactly as before -- and the message tells the two ``y`` nets apart."""
+    netlist = _sibling_netlist([["A"], ["B"]])
+    with pytest.raises(ExtractError) as exc:
+        _apply(
+            netlist,
+            [
+                {"layout": "y", "reference": "OUT", "layout_structural_id": "D0.d"},
+                {"layout": "y", "reference": "OUT", "layout_structural_id": "D1.d"},
+            ],
+        )
+    assert exc.value.code == "lvs_report_net_conflict"
+    assert "paired with two layout nets of 'TOP', 'y' and 'y'" in str(exc.value)
+    assert "'D0.d' and 'D1.d'" in str(exc.value)
+    assert _names(netlist) == ["A", "B", "y", "y"]
+
+    netlist = _sibling_netlist([["A"], ["B"]])
+    with pytest.raises(ExtractError) as exc:
+        _apply(
+            netlist, [{"layout": "y", "reference": "A", "layout_structural_id": "D0.d"}]
+        )
+    assert exc.value.code == "lvs_report_net_conflict"
+    assert "already the name of another net" in str(exc.value)
+    assert _names(netlist) == ["A", "B", "y", "y"]
+
+
+def test_one_sibling_paired_with_two_reference_names_is_refused():
+    """Two rows naming the *same* sibling differently are still ambiguous --
+    two rows naming two *siblings* differently (above) are not."""
+    netlist = _sibling_netlist([["A"], ["B"]])
+    with pytest.raises(ExtractError) as exc:
+        _apply(
+            netlist,
+            [
+                {"layout": "y", "reference": "OUT0", "layout_structural_id": "D0.d"},
+                {"layout": "y", "reference": "X", "layout_structural_id": "D0.d"},
+            ],
+        )
+    assert exc.value.code == "lvs_report_net_ambiguous"
+    assert "with both 'OUT0' and 'X'" in str(exc.value)
+    assert _names(netlist).count("y") == 2
+
+
 def test_no_source_leaves_the_netlist_and_the_block_alone():
     netlist = _netlist(["$1"])
     out: dict = {}

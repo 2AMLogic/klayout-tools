@@ -24,11 +24,13 @@ non-match verdict -- is an :class:`ExtractError` with a documented ``code``,
 never a partial or guessed rename: the silent mis-wiring this issue exists
 to end was caused by exactly such a stale input applying without complaint.
 
-One limitation is structural. ``net_correspondence[]`` identifies a layout
-net by display name only, and several distinct nets can share one (every
-sibling copy of an instanced sub-circuit's ``y`` pin, for instance), so the
-rows cannot say which of them a reference name belongs to. Such a name is
-refused (:data:`LVS_NET_AMBIGUOUS`) rather than guessed; distinct labels, or
+Several nets can share one display name -- every sibling copy of an
+instanced sub-circuit's ``y`` pin (issue #1540). A row names one of them by
+its ``layout_structural_id``, the attachment list ``klt lvs`` read off the
+net itself (issue #9342), and the pass renames the sibling wired that way.
+Where that leaves the pairing open -- no identity in the report, siblings
+wired identically, a net with no device terminal -- the name is refused
+(:data:`LVS_NET_AMBIGUOUS`) rather than guessed; distinct labels, or
 ``--def-net-names``, give the layout side unique names first.
 """
 
@@ -41,7 +43,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._digest import sha256_file
-from .extract_base import SPICE_HIERARCHY_SEPARATOR, ExtractError, spice_safe_net_name
+from .extract_base import (
+    SPICE_HIERARCHY_SEPARATOR,
+    ExtractError,
+    net_attachment_id,
+    spice_safe_net_name,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -189,8 +196,10 @@ def apply_lvs_net_names(
     and the written netlist -- then sees one spelling.
 
     **Which nets are renamed.** Only nets of the top circuit, and only those
-    whose ``layout`` name is borne by exactly one of its nets. ``klt
-    extract`` is flat, so the top circuit is where the design's nets are;
+    whose ``layout`` name is borne by exactly one of its nets -- or, when
+    several bear it, the one whose attachment list is the row's
+    ``layout_structural_id`` (issue #9342; see :func:`_same_named_net`).
+    ``klt extract`` is flat, so the top circuit is where the design's nets are;
     the pin-only stub circuits ``--abstract-cells`` leaves behind keep their
     own (physical) pin names, and a row naming only such a net is counted
     under ``unapplied.other_circuit``. A row with no reference name (a
@@ -201,19 +210,20 @@ def apply_lvs_net_names(
 
     **Refused, never guessed.** A ``layout`` name that matches no net of any
     circuit (:data:`LVS_NET_UNKNOWN`), one borne by several top-circuit nets
-    or paired with two different reference names
-    (:data:`LVS_NET_AMBIGUOUS`), and a rename that would put two nets under
-    one name -- one reference name for two layout nets, a reference name a
-    net that keeps its name already has, or one carrying ngspice's hierarchy
-    separator (issue #2145) (:data:`LVS_NET_CONFLICT`) -- all raise before
-    any net is touched. Names are resolved before any is written, so a
-    swap-shaped correspondence (``OUT -> Y`` beside ``$2 -> OUT``) applies
-    cleanly rather than colliding with a name that is about to move.
+    that the row's identity does not single out, or one *net* paired with two
+    different reference names (:data:`LVS_NET_AMBIGUOUS`), and a rename that
+    would put two nets under one name -- one reference name for two layout
+    nets, a reference name a net that keeps its name already has, or one
+    carrying ngspice's hierarchy separator (issue #2145)
+    (:data:`LVS_NET_CONFLICT`) -- all raise before any net is touched. Names
+    are resolved before any is written, so a swap-shaped correspondence
+    (``OUT -> Y`` beside ``$2 -> OUT``) applies cleanly rather than colliding
+    with a name that is about to move.
 
     ``out`` receives ``{"renamed_count", "renamed_sample", "unapplied",
     "report_sha256"}``: the count, up to :data:`LVS_NET_NAMES_SAMPLE`
-    ``{"from", "to"}`` entries sorted by ``from``, the per-reason tally of
-    rows that named no top-circuit net, and the report's digest.
+    ``{"from", "to"}`` entries sorted by ``from`` then ``to``, the per-reason
+    tally of rows that named no top-circuit net, and the report's digest.
     """
     if source is None:
         return
@@ -225,8 +235,8 @@ def apply_lvs_net_names(
     renames = _checked_renames(top_bearers, targets, top_name)
     renamed: list[dict[str, str]] = []
     renamed_names: set[str] = set()
-    for layout, reference in sorted(renames.items()):
-        top_bearers[layout][0].name = reference
+    for net, (layout, reference) in sorted(renames.items(), key=lambda item: item[1]):
+        net.name = reference
         renamed.append({"from": layout, "to": reference})
         renamed_names.add(reference)
     _rename_pins(netlist.circuit_by_name(top_name), renamed_names)
@@ -247,7 +257,11 @@ def _index_net_names(
     """``({report spelling: the top circuit's nets so named}, {every report
     spelling borne by a net of any other circuit})`` -- the index the rows
     are resolved against, in the same ``spice_safe_net_name`` spelling ``klt
-    lvs`` writes them in."""
+    lvs`` writes them in. ``kdb`` returns a fresh ``Net`` wrapper per
+    enumeration, so this is the pass's **only** walk of the circuit's nets:
+    every net it renames, and every key its targets are keyed on, is one of
+    the wrappers stored here.
+    """
     top_bearers: dict[str, list[kdb.Net]] = {}
     other_circuit_names: set[str] = set()
     for circuit in netlist.each_circuit():
@@ -286,11 +300,13 @@ def _resolve_targets(
     rows: Sequence[Mapping[str, Any]],
     top_name: str,
     unapplied: dict[str, int],
-) -> dict[str, str]:
-    """``{layout name: reference name}`` for every top-circuit net the rows
-    cover (a row whose two names are equal included -- it renames nothing,
-    but still pins its net to that name for the conflict check)."""
-    targets: dict[str, str] = {}
+) -> dict[kdb.Net, str]:
+    """``{net: reference name}`` for every top-circuit net the rows cover (a
+    row whose two names are equal included -- it renames nothing, but still
+    pins its net to that name for the conflict check). A row finds its net by
+    its ``layout`` name while one net bears it, and by the row's
+    ``layout_structural_id`` once several do (issue #9342)."""
+    targets: dict[kdb.Net, str] = {}
     for row in rows:
         layout, reference = row["layout"], row["reference"]
         if layout is None or reference is None:
@@ -312,17 +328,10 @@ def _resolve_targets(
                 "--label-layer); no net was renamed",
                 code=LVS_NET_UNKNOWN,
             )
-        if len(bearers) > 1:
-            raise ExtractError(
-                f"--net-names-from-lvs: {len(bearers)} nets of {top_name!r} are "
-                f"named {layout!r}, so net_correspondence cannot say which one "
-                f"is reference net {reference!r} (its rows carry no per-net "
-                "identity for same-named nets) -- give those nets distinct "
-                "labels, or rerun both commands with --def-net-names; no net "
-                "was renamed",
-                code=LVS_NET_AMBIGUOUS,
-            )
-        previous = targets.setdefault(layout, reference)
+        net = (
+            bearers[0] if len(bearers) == 1 else _same_named_net(bearers, row, top_name)
+        )
+        previous = targets.setdefault(net, reference)
         if previous != reference:
             raise ExtractError(
                 f"--net-names-from-lvs: net_correspondence pairs layout net "
@@ -333,23 +342,65 @@ def _resolve_targets(
     return targets
 
 
+def _same_named_net(
+    bearers: Sequence[kdb.Net], row: Mapping[str, Any], top_name: str
+) -> kdb.Net:
+    """The one net among the same-named ``bearers`` that ``row`` names: the
+    one whose attachment list (:func:`net_attachment_id`) is the row's
+    ``layout_structural_id``. Refused (:data:`LVS_NET_AMBIGUOUS`) when that
+    identity is missing -- a report older than issue #9342 -- matches none
+    of them, or is shared by all of them: nothing then tells them apart."""
+    identity = row.get("layout_structural_id")
+    if identity is None:
+        why = (
+            "the row carries no structural identity to tell them apart -- rerun "
+            "klt lvs for a report that carries layout_structural_id, give those "
+            "nets distinct labels, or rerun both commands with --def-net-names"
+        )
+    else:
+        matches = [net for net in bearers if net_attachment_id(net) == identity]
+        if len(matches) == 1:
+            return matches[0]
+        why = (
+            f"{len(matches)} of them share structural identity {identity!r} -- "
+            "the nets are wired alike; give them distinct labels, or rerun both "
+            "commands with --def-net-names"
+            if matches
+            else f"none of them has structural identity {identity!r} -- the LVS "
+            "report describes a different layout or was produced with different "
+            "net-naming options"
+        )
+    raise ExtractError(
+        f"--net-names-from-lvs: {len(bearers)} nets of {top_name!r} are named "
+        f"{row['layout']!r}, so net_correspondence cannot say which one is "
+        f"reference net {row['reference']!r} ({why}); no net was renamed",
+        code=LVS_NET_AMBIGUOUS,
+    )
+
+
 def _checked_renames(
     top_bearers: Mapping[str, Sequence[kdb.Net]],
-    targets: Mapping[str, str],
+    targets: Mapping[kdb.Net, str],
     top_name: str,
-) -> dict[str, str]:
-    """``targets`` minus the renames that change nothing, after refusing
-    every rename that would leave two nets of the top circuit sharing a name."""
-    renames = {
-        layout: reference
-        for layout, reference in targets.items()
-        if layout != reference
-    }
+) -> dict[kdb.Net, tuple[str, str]]:
+    """``{net: (layout name, reference name)}`` for ``targets`` minus the
+    renames that change nothing, after refusing every rename that would
+    leave two nets of the top circuit sharing a name."""
+    renames: dict[kdb.Net, tuple[str, str]] = {}
+    for net, reference in targets.items():
+        layout = spice_safe_net_name(net.expanded_name())
+        if layout != reference:
+            renames[net] = (layout, reference)
     # A name being vacated is free for another net to take, so only the
     # names of nets that are *not* renamed stay occupied.
-    occupied = set(top_bearers) - set(renames)
-    claimed: dict[str, str] = {}
-    for layout, reference in sorted(renames.items()):
+    occupied = {
+        spice_safe_net_name(net.expanded_name())
+        for bearers in top_bearers.values()
+        for net in bearers
+        if net not in renames
+    }
+    claimed: dict[str, kdb.Net] = {}
+    for net, (layout, reference) in sorted(renames.items(), key=lambda item: item[1]):
         if SPICE_HIERARCHY_SEPARATOR in reference:
             raise ExtractError(
                 f"--net-names-from-lvs: reference net {reference!r} contains "
@@ -358,12 +409,19 @@ def _checked_renames(
                 "was renamed",
                 code=LVS_NET_CONFLICT,
             )
-        first = claimed.setdefault(reference, layout)
-        if first != layout:
+        first = claimed.setdefault(reference, net)
+        if first is not net:
+            # Same display name on both sides of the arrow: add the identity.
+            twins = (
+                f" ({net_attachment_id(first)!r} and {net_attachment_id(net)!r})"
+                if renames[first][0] == layout
+                else ""
+            )
             raise ExtractError(
                 f"--net-names-from-lvs: reference net {reference!r} is paired "
-                f"with two layout nets of {top_name!r}, {first!r} and "
-                f"{layout!r} -- two nets cannot take one name; no net was renamed",
+                f"with two layout nets of {top_name!r}, {renames[first][0]!r} and "
+                f"{layout!r}{twins} -- two nets cannot take one name; no net "
+                "was renamed",
                 code=LVS_NET_CONFLICT,
             )
         if reference in occupied:

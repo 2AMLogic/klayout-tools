@@ -7804,8 +7804,9 @@ net-naming options (`--def-net-names`, `--pins`, `--def-pins`,
 `--top-cell-pins`, `--label-layer`, …). `klt lvs` read its layout names off
 the end of those passes, and the rename looks nets up by exactly those
 spellings — the `nets[].name` spelling, so an anonymous net appears as
-`\$4`. A report from another layout, or from a run with different options,
-fails closed (below).
+`\$4` — and, for a name several nets share, by the attachment list, which
+is read off the same extraction's own devices. A report from another
+layout, or from a run with different options, fails closed (below).
 
 **One spelling everywhere.** The rename runs after every other net-rename
 pass and before anything reads a net name — the same place as the
@@ -7829,22 +7830,31 @@ and before the netlist is written, with a documented `error.code`:
 | `lvs_report_unreadable` | The path does not exist, is a directory, is not JSON, is not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row that is not an object with `layout` and `reference` keys), or is a `netgen`-engine report, which records no correspondence (`net_correspondence: []`) — a rename would silently do nothing. |
 | `lvs_report_not_matched` | The report's `status` is not `"match"`. Reference names are only valid for a layout LVS has verified. |
 | `lvs_report_net_unknown` | A row's `layout` name is borne by no net of this extraction — the stale-report case: a different layout, or different net-naming options. |
-| `lvs_report_net_ambiguous` | A `layout` name that two nets of the top circuit share (so the row cannot say which one it means), or one name paired with two different reference names. |
+| `lvs_report_net_ambiguous` | A `layout` name that several nets of the top circuit share and the row's `layout_structural_id` does not single out — an older report without the field, an identity none of them has, or one they all share (so the row cannot say which one it means) — or one net paired with two different reference names. |
 | `lvs_report_net_conflict` | A rename that would put two nets under one name: one reference name for two layout nets, a reference name another net that keeps its name already has, or a reference name containing `.` (ngspice's hierarchy separator, issue #2145). |
 
 A swap-shaped correspondence (`OUT` paired with `Y` while `$2` is paired
 with `OUT`) is not a conflict: every name is resolved before any is
 written.
 
-**Same-named nets are refused, not guessed.** `net_correspondence[]`
-identifies a layout net by display name only, and several distinct nets can
-share one — every sibling copy of an instanced sub-circuit's `y` pin, for
-instance, which the SPICE writer disambiguates as `q|y`, `q|y$1`, `q|y$2`…
-at write time. The rows carry no per-net identity for such nets, so the flag
-cannot say which copy a reference name belongs to, and it refuses the whole
-report (`lvs_report_net_ambiguous`) rather than guess. Give those nets
-distinct labels, or run both commands with `--def-net-names` so the layout
-side has unique names first.
+**Same-named nets are resolved by identity, or refused.** Several distinct
+nets can share one display name — every sibling copy of an instanced
+sub-circuit's `y` pin, for instance, which the SPICE writer disambiguates as
+`q|y`, `q|y$1`, `q|y$2`… only at write time. Since issue #9342 each
+`net_correspondence[]` row carries `layout_structural_id`: the layout net's
+own sorted `<device>.<terminal>` attachment list
+([`klt lvs`, "net_correspondence[] entries"](lvs.md#net_correspondence-entries)),
+which `klt lvs` reads off the very extraction this flag replays onto. A
+`layout` name borne by exactly one top-circuit net renames that net, as
+before; a name several bear is resolved to the one whose attachment list is
+the row's identity, so six sibling `q|y` nets each take the reference name
+LVS proved for *that* sibling. Nothing is guessed: a report without the
+field (written before #9342), an identity none of the same-named nets has
+(a report for another layout or other net-naming options), siblings wired
+identically and so sharing one identity, and nets with no device terminal
+all refuse the whole report (`lvs_report_net_ambiguous`), naming the case.
+Give such nets distinct labels, or run both commands with `--def-net-names`
+so the layout side has unique names first.
 
 **Rows that rename nothing.** A row with `reference: null` (a layout-only
 supply pin of a `gate-level-verilog` reference), one the comparer flagged
