@@ -6238,9 +6238,9 @@ def _extract_netlist(
     # Junction-diode near misses (issue #2365) -- folded into `warnings`
     # further below, alongside `unmodelled_device_warnings`. A no-op list for
     # a deck declaring no `diodes`, and for every entry that did recognise a
-    # junction.
+    # junction; `resistors` excuses a diffusion resistor's heads (#9427).
     diode_near_miss_warnings = _collect_diode_near_miss_warnings(
-        layout, top_cell, deck, diode_terminals, poly, tap, dummy
+        layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
     )
 
     # MiM capacitor device recognition (issue #225): each of the deck's

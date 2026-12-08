@@ -10,6 +10,7 @@ model or a rule threshold. `extract.py` re-exports ``_diode_required_terms``.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from ._layout import region as _region
@@ -17,10 +18,12 @@ from ._layout import region_expr as _region_expr
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
+    ResistorDevice,
     UnknownExtractionDeckError,
     UnmodelledDeviceFamily,
     get_extraction_deck,
 )
+from .extract_split_terminal import diffusion_terminals
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -125,14 +128,17 @@ def _diode_near_miss(
 
     ``claimed`` is geometry another recognised structure already explains --
     :func:`_collect_diode_near_miss_warnings` passes the MOS active islands
-    (every component of the deck's ``active`` layer a gate crosses) plus the
-    deck's resolved well/substrate-tap geometry. Candidates touching it are
+    (every component of the deck's ``active`` layer a gate crosses), the
+    deck's resolved well/substrate-tap geometry and the heads of every
+    recognised diffusion resistor (issue #9427). Candidates touching it are
     dropped, which is
     what keeps this quiet on ordinary layouts: a 6V PMOS's p+-in-Nwell
     source/drain satisfies every ``diode_pd2nw_06v0`` predicate but the
-    marker, and an n+ substrate tie satisfies every ``diode_nd2ps_06v0``
-    predicate but the marker, so without this filter every such device would
-    be reported as a missing-marker near miss on every layout.
+    marker, an n+ substrate tie satisfies every ``diode_nd2ps_06v0``
+    predicate but the marker, and an ``nplus_u`` resistor's head is the same
+    n+-with-a-contact shape -- there the terminal of an extracted device, not
+    "no device at all". Without this filter every such structure would be
+    reported as a missing-marker near miss on every layout.
 
     Returns ``(missing, candidates, region)`` -- the missing predicates as
     ``(role, (layer, datatype))`` pairs in declaration order, how many
@@ -274,6 +280,14 @@ def _collect_diode_near_miss_warnings(
     poly: kdb.Region,
     tap: kdb.Region,
     dummy: kdb.Region,
+    resistors: Iterable[
+        tuple[
+            ResistorDevice,
+            kdb.Region,
+            kdb.Region,
+            tuple[kdb.Region, kdb.Region] | None,
+        ]
+    ],
 ) -> list[str]:
     """One ``warnings[]`` line per :class:`DiodeDevice` entry that recognised
     **no** junction on this layout while geometry that satisfies every
@@ -286,13 +300,15 @@ def _collect_diode_near_miss_warnings(
     is never examined.
 
     ``poly``/``tap``/``dummy`` are the deck's already-resolved gate,
-    well/substrate-tap and dummy-marker regions. The first two build the
-    "already explained by another recognised structure" filter
-    :func:`_diode_near_miss` applies: an `active` island a gate crosses is a
-    real MOS device's diffusion (the p+-in-Nwell source/drain that satisfies
-    every ``diode_pd2nw_06v0`` predicate except the marker), and tap geometry
-    is a well/substrate tie (which does the same for ``diode_nd2ps_06v0``).
-    Without it, every such structure on every layout would be reported.
+    well/substrate-tap and dummy-marker regions; ``resistors`` is what
+    ``_resolve_resistors`` recognised. They build the "already explained by
+    another recognised structure" filter :func:`_diode_near_miss` applies:
+    an `active` island a gate crosses is a real MOS device's diffusion (the
+    p+-in-Nwell source/drain that satisfies every ``diode_pd2nw_06v0``
+    predicate except the marker), tap geometry is a well/substrate tie (which
+    does the same for ``diode_nd2ps_06v0``), and a plain diffusion resistor's
+    heads are that resistor's `C` terminals (issue #9427). Without it, every
+    such structure on every layout would be reported.
 
     Returns ``[]`` for a deck with no ``diodes`` entries, for a layout whose
     every entry recognised a device, and for a layout that simply draws
@@ -309,7 +325,8 @@ def _collect_diode_near_miss_warnings(
     if not unrecognised:
         return []
 
-    claimed = (_region(layout, top_cell, deck.active).merged().interacting(poly)) + tap
+    mos_islands = _region(layout, top_cell, deck.active).merged().interacting(poly)
+    claimed = mos_islands + tap + diffusion_terminals(resistors, deck.active)
 
     warnings: list[str] = []
     for diode, _anode, _cathode in unrecognised:
