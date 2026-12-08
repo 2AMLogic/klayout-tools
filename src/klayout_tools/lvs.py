@@ -151,6 +151,7 @@ from .extract import (
     apply_resistor_fixed_offset_corrections,
     extract_netlist_from_layout,
 )
+from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
 from .lvs_abstract_cells import (
@@ -309,7 +310,10 @@ from .lvs_net_identity import (
     _subcircuit_parent_name,  # noqa: F401
     _subcircuit_ref_name,  # noqa: F401
 )
-from .lvs_net_merge_split import _annotate_case_collision_merges
+from .lvs_net_merge_split import (
+    _annotate_case_collision_merges,
+    layout_locations_rerun_excludes,
+)
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
@@ -1371,6 +1375,7 @@ def run_lvs(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        layout_net_locations,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1433,6 +1438,7 @@ def run_lvs(
             reference_deck_name=reference_spec.get("deck"),
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
+            layout_net_locations=layout_net_locations,
         )
     else:
         (
@@ -2141,7 +2147,10 @@ def rerun_lvs_report(
     ):
         if not isinstance(committed_options, dict) or option not in committed_options:
             exclude.add(("options", option))
-    exclude.update(_combine_lineage_rerun_excludes(committed, fresh))
+    exclude.update(
+        _combine_lineage_rerun_excludes(committed, fresh),
+        layout_locations_rerun_excludes(committed, fresh),
+    )
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
@@ -2360,6 +2369,7 @@ def _resolve_layout(
     coverage: dict[str, Any] | None = None,
     *,
     join_same_named_nets: bool = False,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2599,6 +2609,7 @@ def _resolve_layout(
                 def_net_names=def_net_names,
                 def_pins=def_pins,
                 detect_dead_metal=False,
+                net_locations=net_locations,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc

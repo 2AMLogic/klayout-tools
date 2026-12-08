@@ -802,7 +802,37 @@
         },
         "circuit": {"$ref": "#/$defs/name_pair"},
         "instance": {"$ref": "#/$defs/name_pair"},
-        "subcircuit": {"$ref": "#/$defs/name_pair"}
+        "subcircuit": {"$ref": "#/$defs/name_pair"},
+        "layout_locations": {
+          "type": "array",
+          "minItems": 1,
+          "description": "net.merged / net.split only (issue #9502, klayout engine, layout.file inline extraction): one item per located layout net the entry's compare events tie it to -- for net.merged the layout net that absorbed the leftover reference net(s); for net.split the entry's own leftover layout net first, then the fragment(s) still paired with the reference net. Each item's bbox_um is the net's first drawn conductor shape in top-cell coordinates (micrometres). Absent -- never null -- when nothing was located, on every other category, and for a pre-extracted layout.netlist compare or the netgen / klayout-runset engines.",
+          "items": {
+            "type": "object",
+            "required": ["net", "cell", "layer", "datatype", "bbox_um"],
+            "properties": {
+              "net": {
+                "type": "string",
+                "description": "The located layout net under the report's own net-name spelling (the same as net.layout elsewhere in this report); an unnamed layout net appears as its escaped $<cluster id> name."
+              },
+              "cell": {"type": "string"},
+              "layer": {"type": "integer"},
+              "datatype": {"type": "integer"},
+              "bbox_um": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "number"},
+                  "bottom": {"type": "number"},
+                  "right": {"type": "number"},
+                  "top": {"type": "number"}
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          }
+        }
       },
       "additionalProperties": true
     },

@@ -465,6 +465,8 @@ from .substrate_resistance import (
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+    from .extract_net_locations import LayoutNetLocations
+
 SPICE_GLOBAL_GROUND_NODE = _SPICE_GLOBAL_GROUND_NODE
 
 # `run_extract()`'s own field name -> its declared METRICS2.1-style name in
@@ -3207,6 +3209,7 @@ def extract_netlist_from_layout(
     detect_dead_metal: bool = True,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3626,6 +3629,7 @@ def extract_netlist_from_layout(
         detect_dead_metal=detect_dead_metal,
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
+        net_locations=net_locations,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -5113,6 +5117,7 @@ def _extract_netlist(
     label_scope: str | None = None,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -7396,6 +7401,12 @@ def _extract_netlist(
         if final_circuit_for_labels is not None
         else {}
     )
+
+    # Issue #9502: hand `l2n` to the caller's handle before the release
+    # described below, so `klt lvs` can read net shapes back after its
+    # compare (see `LayoutNetLocations`).
+    if net_locations is not None:
+        net_locations.bind(l2n, deck)
 
     # `l2n` (and the Region/Texts objects it owns) would otherwise be
     # garbage-collected once this function returns, which invalidates the

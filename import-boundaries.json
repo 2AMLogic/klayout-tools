@@ -373,6 +373,7 @@
         "klayout_tools.extract_runset_flags",
         "klayout_tools.extract_runset_labels",
         "klayout_tools.extract_runset_spice",
+        "klayout_tools.extract_net_locations",
         "klayout_tools.extract_netlist_target",
         "klayout_tools.extract_pdk_resolve",
         "klayout_tools.extract_pin_clusters",
