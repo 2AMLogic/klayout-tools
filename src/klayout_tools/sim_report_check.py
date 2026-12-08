@@ -162,26 +162,51 @@ def _worker_blocks(remote: dict[str, Any]) -> list[tuple[str, Any]]:
     ]
 
 
-def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
-    """The PDK revision the report records (issue #9462): the workers' own
-    stamps when every capture is ``ok`` -- the host-resolved include came
-    from the executing host's tree -- else the submitter's ``provenance.pdk``.
-    ``None`` when neither carries one."""
+def _worker_stamps(report: dict[str, Any]) -> list[dict[str, str] | None]:
+    """Per worker capture, the PDK stamp it observed: ``None`` for a capture
+    that is not ``ok`` or carries no stamp."""
     remote = get_path(report, ("environment", "remote"))
     remote = remote if isinstance(remote, dict) else {}
-    stamps = [
+    return [
         _stamp(f"{where}.pdk", worker.get("pdk"))
         if isinstance(worker, dict) and worker.get("capture") == "ok"
         else None
         for where, worker in _worker_blocks(remote)
     ]
+
+
+def _stamp_disagreement(report: dict[str, Any]) -> list[dict[str, str]]:
+    """The workers' stamps when they do not all carry one value (issue #9474),
+    else ``[]``. A worker with no stamp takes no part: the others still
+    disagree among themselves."""
+    stamps = [stamp for stamp in _worker_stamps(report) if stamp]
+    return stamps if len({stamp["value"] for stamp in stamps}) > 1 else []
+
+
+def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
+    """The PDK revision the report records (issue #9462): the workers' own
+    stamps when every capture is ``ok`` -- the host-resolved include came
+    from the executing host's tree -- else the submitter's ``provenance.pdk``.
+    ``None`` when neither carries one.
+
+    A fleet is one revision only when every member's stamp is equal (issue
+    #9474): shards that ran against different PDK trees leave no revision to
+    accept an include on, so this returns ``None`` there rather than one
+    member's stamp, and never falls back to ``provenance.pdk`` -- the
+    submitter's record would mask the disagreement."""
+    if _stamp_disagreement(report):
+        return None
+    stamps = _worker_stamps(report)
     if stamps and all(stamps):
         return stamps[0]
     return _stamp("provenance.pdk", get_path(report, ("provenance", "pdk")))
 
 
 def _unhashed_row(
-    entry: Any, field: str, stamp: dict[str, str] | None
+    entry: Any,
+    field: str,
+    stamp: dict[str, str] | None,
+    disagreement: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The ``skipped[]`` row for a closure entry with no recorded hash.
 
@@ -190,7 +215,9 @@ def _unhashed_row(
     (issue #9462), and says so: nothing was hashed. Every other unhashed
     entry is left unjudged. An ``env_var`` target names whichever host
     expands it, and a ``pdk_root`` one with no stamp has nothing to stand
-    on; both keep the diagnosis ``indeterminate``."""
+    on; both keep the diagnosis ``indeterminate``. When the fleet's workers
+    recorded different stamps (``disagreement``, issue #9474) the reason
+    names that, not a missing stamp."""
     named = entry if isinstance(entry, dict) else {}
     reason = (
         f"include {named.get('target')!r} is resolved by the executing host "
@@ -199,6 +226,14 @@ def _unhashed_row(
     if named.get("unhashed_reason") != "pdk_root":
         return {"field": field, "reason": reason}
     if stamp is None:
+        if disagreement:
+            seen = "; ".join(f"{s['field']}={s['value']}" for s in disagreement)
+            return {
+                "field": field,
+                "reason": reason
+                + "; the fleet's workers disagree on the PDK revision stamp "
+                f"({seen}), so none is accepted",
+            }
         return {
             "field": field,
             "reason": reason
@@ -335,6 +370,7 @@ def check_sim_report(
         }
 
     stamp = _pdk_stamp(report)
+    disagreement = _stamp_disagreement(report)
     resolved: list[str] = []
     raw_ok = True
     readable = True  # every re-hashed closure file was found
@@ -342,7 +378,7 @@ def check_sim_report(
     for index, entry in enumerate(closure):
         field = f"environment.netlist_closure[{index}].sha256"
         if not isinstance(entry, dict) or entry.get("sha256") is None:
-            row = _unhashed_row(entry, field, stamp)
+            row = _unhashed_row(entry, field, stamp, disagreement)
             skipped.append(row)
             unjudged = unjudged or row.get("accepted_by") != PDK_STAMP
             continue

@@ -3578,10 +3578,16 @@ changes:
   and says nothing was hashed. The stamp is the first of
   `environment.remote.worker_environment.pdk.stamp_sha256` (under sharding,
   every `environment.remote.fleet[].worker_environment.pdk` must carry one,
-  each with `capture: "ok"`), else `provenance.pdk.version`, `commit`,
-  `install.sha256`, `install.version`. A variant name alone is not a stamp.
-  An `env_var` row, or a `pdk_root` row with no stamp, gains nothing and
-  still prevents `status: "match"`.
+  each with `capture: "ok"`, **and all of them must be equal**, issue #9474),
+  else `provenance.pdk.version`, `commit`, `install.sha256`,
+  `install.version`. A variant name alone is not a stamp. An `env_var` row, or
+  a `pdk_root` row with no stamp, gains nothing and still prevents `status:
+  "match"`. Fleet members that recorded different stamps leave no stamp at
+  all -- `provenance.pdk` does not stand in for them -- so that row gains
+  nothing either, and its `reason` says the workers disagree and lists each
+  recorded stamp with its dotted field (`reason` text only; no new field).
+  A member with no stamp does not make the others agree: if the stamps that
+  were recorded differ, the same holds.
 - `pdk_stamp` — `{"field", "value"}` (dotted field name as in `skipped[]`
   reasons, the recorded string verbatim) for the stamp that accepted those
   rows. Present only when at least one row carries `accepted_by:
