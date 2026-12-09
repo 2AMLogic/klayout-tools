@@ -432,6 +432,11 @@ def run_extract_batch(
         # sent without a digest is accepted on existence alone, so this is
         # `null` with `spef_path` set; the key must still be present.
         report.setdefault("spef_sha256", None)
+        # `spef_content_hash` (`sha256:<hex> | null`, `schema_version` 5, issue
+        # #9586) is the same class: set only by the runner's `extract_assemble`,
+        # so a runner that predates it (relaxed `runner_version_check`) omits it.
+        # `null` exactly when `spef_path` is; the key must still be present.
+        report.setdefault("spef_content_hash", None)
         # Documented ``string | null`` (docs/json-contract.md): a runner that
         # omits the digest (relaxed ``runner_version_check`` skew) still yields
         # the key. Set after ``write_collected`` so its digest verification
