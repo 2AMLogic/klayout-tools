@@ -1778,6 +1778,9 @@ def run_pex(
     declared_pins: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
     tie_declared_pins: bool = False,
+    top_cell_pins_only: bool = False,
+    def_pins: frozenset[str] | None = None,
+    pin_source_cells: frozenset[str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
     tie_nets: Sequence[tuple[str, str]] | None = None,
     device_models: Mapping[str, str] | None = None,
@@ -1812,11 +1815,9 @@ def run_pex(
 ) -> dict[str, Any]:
     """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
     against extracted, and return a per-corner, per-spec-row delta report as
-    a JSON-serializable dict.
-
-    The full contract -- every option and report field -- is
-    ``docs/cli/pex.md``; where this docstring and that guide disagree, the
-    guide (and the code) win.
+    a JSON-serializable dict. The full contract -- every option and report
+    field -- is ``docs/cli/pex.md``; where this docstring and that guide
+    disagree, the guide (and the code) win.
 
     **Exactly one of three input modes** (``measurement.mode`` names the one
     that ran):
@@ -1830,16 +1831,15 @@ def run_pex(
       DUTs. The one shared DUT is reported as ``reference_netlist``, so
       passing it here is refused, as is ``measure_timeout_s``.
     * **Measurement-command mode**: ``measure_command`` (an argv, never a
-      shell string) replaces the testbench set, so ``testbench_paths``
-      must be empty and ``reference_netlist`` is required. The command
-      runs once per side with that side's netlist path as its final
-      argument and prints a measurement document on stdout; extraction and
-      the ``delta[]`` rows are still computed here. ``measure_timeout_s``
-      caps one invocation (:data:`MEASURE_COMMAND_TIMEOUT_S` by default).
-      ``device_only_leg`` is accepted: the command then runs a third time,
-      on the parasitic-free netlist, with ``$KLT_PEX_SIDE=device-only``
-      (issue #4293). Contract: ``docs/cli/pex.md``, "Measuring with a
-      caller-supplied command".
+      shell string) replaces the testbench set: ``testbench_paths`` must be
+      empty and ``reference_netlist`` is required. The command runs once per
+      side, with that side's netlist path as its final argument, and prints
+      a measurement document on stdout; extraction and ``delta[]`` are still
+      computed here. ``measure_timeout_s`` caps one invocation
+      (:data:`MEASURE_COMMAND_TIMEOUT_S` by default). ``device_only_leg`` is
+      accepted, and the command then runs a third time on the parasitic-free
+      netlist with ``$KLT_PEX_SIDE=device-only`` (issue #4293). Contract:
+      ``docs/cli/pex.md``, "Measuring with a caller-supplied command".
     * **Extraction-only mode**: ``extract_only`` extracts and reports
       without measuring: ``testbenches`` and ``delta`` are empty and
       ``status`` is ``"not_checked"``. Testbenches, ``measure_command``,
@@ -1856,35 +1856,30 @@ def run_pex(
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
     multi-top mode (:mod:`klayout_tools.pex_multi_top`).
-    ``device_equivalence`` (``{model: expression}``, the CLI's repeatable
-    ``--device-equivalence``) is compiled up front, so a malformed or
-    non-arithmetic expression raises :class:`PexError` before any I/O.
-    ``tie_nets`` is applied to the extracted netlists after extraction,
-    before any leg runs. ``backend``, ``timeout_s`` and the batch sharding
-    flags reach every :func:`~klayout_tools.sim.run_sim` call.
-    ``submit_only``/``attach`` handle every leg asynchronously
-    (:mod:`klayout_tools.pex_async`), the ``device_only_leg`` third leg
-    included, and are refused with ``measure_command`` and ``extract_only``;
-    ``submit_only`` returns a ``"submitted"`` payload, not a report.
-    ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``)
-    receives the generated testbench copies and the simulations' artifacts.
+    ``device_equivalence`` is compiled up front, so a malformed expression
+    raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
+    extracted netlists after extraction, before any leg runs. ``backend``,
+    ``timeout_s`` and the batch sharding flags reach every
+    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run
+    every leg asynchronously (:mod:`klayout_tools.pex_async`, whose refusals
+    and ``"submitted"`` payload the guide details). ``artifacts_dir``
+    (default ``.klt/pex/`` beside ``layout_path``) receives the generated
+    testbench copies and the simulations' artifacts.
 
     **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
-    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds
-    one row per ``(corner_id, measurement name)``, and ``coverage`` says
-    how much of the requested comparison actually ran
-    (``docs/coverage-contract.md``). ``extraction``, ``body_bias`` and
-    ``provenance`` describe the extraction. ``device_only_leg`` adds a
-    parasitic-free third leg and ``flatten_schematic`` runs the schematic
-    leg on a flattened DUT; the guide documents the fields each adds. The
-    remaining fields are diagnostics, reported rather than raised:
-    ``pin_count_mismatch``, ``flat_dut_mismatch`` and
-    ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
-    measurement-command and extraction-only mode, since all three
-    diagnose the testbench ``X...``-line reuse contract neither mode uses;
-    ``model_mismatch``, ``instance_params_not_carried`` and ``device_delta``
-    never change ``status``; ``backend_failure`` and ``unfinished`` record an
-    extracted leg that failed or lost shards.
+    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one
+    row per ``(corner_id, measurement name)``; ``coverage`` says how much of
+    the requested comparison ran (``docs/coverage-contract.md``).
+    ``extraction``, ``body_bias`` and ``provenance`` describe the extraction;
+    ``device_only_leg`` adds a parasitic-free third leg and
+    ``flatten_schematic`` runs the schematic leg on a flattened DUT, the guide
+    documenting the fields each adds. The remaining fields are diagnostics,
+    reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch``
+    and ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
+    measurement-command and extraction-only mode (neither reuses the testbench
+    ``X...`` line); ``model_mismatch``, ``instance_params_not_carried`` and
+    ``device_delta`` never change ``status``; ``backend_failure`` and
+    ``unfinished`` record an extracted leg that failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
     whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
@@ -1963,7 +1958,7 @@ def run_pex(
         testbench_paths, timeout_s
     )
 
-    # Issue #7818: the 24 extraction options every helper downstream of this
+    # Issue #7818: the 27 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
     # the public contract and stays unchanged.
     options = pex_runset.PexExtractOptions(
@@ -1974,6 +1969,9 @@ def run_pex(
         declared_pins=declared_pins,
         rename_declared_pins=rename_declared_pins,
         tie_declared_pins=tie_declared_pins,
+        top_cell_pins_only=top_cell_pins_only,
+        def_pins=def_pins,
+        pin_source_cells=pin_source_cells,
         label_layers=label_layers,
         device_models=device_models,
         critical_nets=critical_nets,
@@ -2513,6 +2511,7 @@ def run_pex(
             resistance_graph=resistance_graph,
             resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
             resistance_graph_caps=resistance_graph_caps,
+            pin_controls=pex_runset.pin_control_fields(options),
         ),
         # Additive field (issue #5494): `None` on a zero/one-`--top` run;
         # otherwise one block per `--top`, where per-top attribution lives.
@@ -2525,6 +2524,7 @@ def run_pex(
             resistance_graph=resistance_graph,
             resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
             resistance_graph_caps=resistance_graph_caps,
+            pin_controls=pex_runset.pin_control_fields(options),
             repo_root=outputs_root,
         ),
         # Additive field (issue #1983): whether the extracted netlist this
