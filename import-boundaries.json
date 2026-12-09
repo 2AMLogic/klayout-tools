@@ -950,7 +950,6 @@
       "modules": [
         "klayout_tools.cli.place_and_route_cmd",
         "klayout_tools.netlist_construct_scan",
-        "klayout_tools._c_stdout",
         "klayout_tools.place_and_route",
         "klayout_tools.place_and_route_cell_libraries",
         "klayout_tools.place_and_route_clock",
@@ -1105,6 +1104,7 @@
         "klayout_tools._batch_common",
         "klayout_tools._batch_tree",
         "klayout_tools._check_result",
+        "klayout_tools._c_stdout",
         "klayout_tools._deck_hash",
         "klayout_tools._devices",
         "klayout_tools._digest",
@@ -1959,11 +1959,6 @@
       "consumer": "inspect",
       "exporter": "cli-infra",
       "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
-    },
-    {
-      "consumer": "inspect",
-      "exporter": "place_and_route",
-      "reason": "Issue #9529: the read is wrapped in _c_stdout.native_stdout_to_stderr so KLayout reader warnings cannot land ahead of the --format json envelope; same reuse as klt lvs (issue #9083)."
     },
     {
       "consumer": "interface_check",

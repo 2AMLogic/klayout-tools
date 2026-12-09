@@ -57,6 +57,8 @@ _MAX_ARRAY_SIDE = 16
 
 _LayerPair = tuple[int, int]
 
+_LAYER_PAIR_KEYS = {"layer", "datatype"}
+
 
 def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
     if (
@@ -67,6 +69,10 @@ def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
         raise GenComposeError(
             f"{where} must be a JSON object with integer 'layer'/'datatype' "
             "fields (the same shape `klt layers` reports)"
+        )
+    if unknown := set(raw) - _LAYER_PAIR_KEYS:
+        raise GenComposeError(
+            f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
         )
     return (raw["layer"], raw["datatype"])
 
@@ -132,6 +138,9 @@ def _parse_access(raw: Any, where: str) -> dict[str, Any]:
     }
 
 
+_NAME_ENTRY_KEYS = {"name", "access"}
+
+
 def _parse_label_names(
     raw_names: list[Any], shared_access: dict[str, Any] | None, where: str
 ) -> list[dict[str, Any]]:
@@ -144,6 +153,10 @@ def _parse_label_names(
         if isinstance(entry, str):
             name = entry
         elif isinstance(entry, dict):
+            if unknown := set(entry) - _NAME_ENTRY_KEYS:
+                raise GenComposeError(
+                    f"{at} has unknown field(s): {', '.join(sorted(unknown))}"
+                )
             name = entry.get("name")
             if entry.get("access") is not None:
                 access = _parse_access(entry["access"], f"{at}.access")
