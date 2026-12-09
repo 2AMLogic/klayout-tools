@@ -441,6 +441,37 @@
           "description": "Issue #8424. Present instead of layout_netlist_closure when the layout.netlist include closure could not be resolved (for example, past the shared include resolver's file or byte limit): why, and that layout_sha256 then pins only the top-level file. Never changes the compare."
         },
         "reference_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "reference_netlist_closure": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Issue #9551. Present for every SPICE reference.netlist (plain-element or subckt-call, either engine) whose .include/.inc closure resolved (otherwise reference_netlist_closure_error; neither for a gate-level-verilog reference). The resolved closure in resolution order, entry 0 the top-level file (whose sha256 equals reference_sha256), each include after it; the same entry shape as layout_netlist_closure. Hashes are of the files on disk, never of a converted scratch copy. klt lvs --check re-hashes entries 1..n.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["path", "scope", "sha256"],
+                "properties": {
+                  "path": {"type": ["string", "null"]},
+                  "scope": {"enum": ["repo", "external", "absent"]},
+                  "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                }
+              },
+              {
+                "type": "object",
+                "required": ["target", "sha256", "unhashed_reason"],
+                "properties": {
+                  "target": {"type": "string"},
+                  "sha256": {"type": "null"},
+                  "unhashed_reason": {"enum": ["env_var", "pdk_root"]}
+                }
+              }
+            ]
+          }
+        },
+        "reference_netlist_closure_error": {
+          "type": "string",
+          "description": "Issue #9551. Present instead of reference_netlist_closure when the reference.netlist include closure could not be resolved (for example, past the shared include resolver's file or byte limit): why, and that reference_sha256 then pins only the top-level file. Never changes the compare."
+        },
         "extracted_netlist": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}]},
         "reference_module_names": {
           "type": "object",
