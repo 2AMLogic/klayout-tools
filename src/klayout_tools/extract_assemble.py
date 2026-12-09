@@ -93,7 +93,9 @@ def assemble_extract_report(
     # below covers -- is normalised against the repo root resolved from the
     # layout's own location, the same "walk up from the input" anchor
     # `klt pex` picks for its own `layout`. `netlist_path` below is an
-    # *output* path and stays a plain string (see `SCHEMA_VERSION`).
+    # *output* path and stays the real path here: `klt pex` opens it. It is
+    # scoped to `{path, scope}` where the report is emitted (issue #9595; see
+    # `extract_output_paths.scope_output_paths` and `SCHEMA_VERSION`).
     repo_root = env_provenance_repo.checkout_root_for(path)
 
     result: dict[str, Any] = {

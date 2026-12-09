@@ -54,7 +54,8 @@ def test_runner_report_without_a_digest_still_reports_netlist_sha256_null(
     report = json.loads(capsys.readouterr().out)
     assert "netlist_sha256" in report
     assert report["netlist_sha256"] is None
-    assert report["netlist_path"] == str(out)
+    # `{path, scope}` since schema 6 (issue #9595); `out` is outside `repo`.
+    assert report["netlist_path"] == {"path": None, "scope": "external"}
 
 
 def test_runner_supplied_netlist_digest_passes_through_unchanged(

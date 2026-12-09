@@ -68,6 +68,7 @@ from .extract_batch_files import (
     write_collected,
 )
 from .extract_netlist_target import default_output_path
+from .extract_output_paths import scope_output_paths
 from .extract_spef import ExtractError
 
 #: ``--backend`` > ``$KLT_EXTRACT_BACKEND`` > ``local``. A dedicated variable,
@@ -423,6 +424,12 @@ def run_extract_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
+        # Issue #9595: scope it, and any LEF an abstracted cell names, to the
+        # `{path, scope}` a local run emits -- on this host, against the
+        # checkout containing the input layout, so the shape and the
+        # no-absolute-path guarantee do not depend on the runner's version
+        # (an envelope the runner already built passes through unchanged).
+        report = scope_output_paths(report, _abs(request["file"], base_dir))
         # The report documents `netlist_sha256: string | null`; a runner report
         # that omits the digest must still carry the key. `setdefault`, so a
         # digest the runner did supply is never overwritten.

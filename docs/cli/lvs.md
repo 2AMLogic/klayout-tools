@@ -4849,8 +4849,10 @@ devices and passes the stub calls through as ordinary subcircuit instances.
 - **What was abstracted is recorded.** The response echoes
   `abstract_cells`/`abstract_cell_lef` as given and adds `abstracted_cells`,
   which is `klt extract`'s per-cell-type report (`cell`, `instance_count`,
-  `pin_count`, `resolution_source`, `lef_path`). An empty list means the
-  globs matched no instantiated cell. `--check --rerun` replays both
+  `pin_count`, `resolution_source`, `lef_path`); here `lef_path` stays the
+  plain string it names, whereas `klt extract` has emitted it as a `{path,
+  scope}` envelope since its `schema_version` 6 (issue #9595). An empty list
+  means the globs matched no instantiated cell. `--check --rerun` replays both
   request fields.
 - **A cell published without its pin texts can be declared** (issue #9145).
   A macro may instantiate a cell whose own pin labels were stripped, so
@@ -5026,7 +5028,7 @@ section this engine buckets rather than fully structures:
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `abstract_cell_lef` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cell_lef` (alone, on the pre-extracted netlist shape, no `abstracted_cells` accompanies it): the LEF paths, as given (unresolved). `--check --rerun` replays it. |
 | `abstract_cell_pins` | object | Issue #9145. Present **only** when the request gave a non-empty `layout.abstract_cell_pins`, and omitted otherwise, so every other report is unchanged: `{"<cell>": {"<pin>": [[layer, datatype, x, y], ...]}}`, cells and pins sorted and each pin's access points in the order given (cell-local database units). `--check --rerun` replays it. |
-| `abstracted_cells` | array\<object\> | Issue #2853. Present **only** alongside `abstract_cells`. Inline extraction's per-matched-cell-type report, the same entries `klt extract` emits under this name (`{"cell", "instance_count", "pin_count", "resolution_source", "lef_path"}`). `[]` when the globs matched no instantiated cell. |
+| `abstracted_cells` | array\<object\> | Issue #2853. Present **only** alongside `abstract_cells`. Inline extraction's per-matched-cell-type report, the same entries `klt extract` emits under this name (`{"cell", "instance_count", "pin_count", "resolution_source", "lef_path"}`), except that `lef_path` stays a plain string here (`klt extract` scopes it to `{path, scope}` since its `schema_version` 6, issue #9595). `[]` when the globs matched no instantiated cell. |
 | `abstract_cell_verification` | object | `klayout-runset` engine only, present when `layout.abstract_cells` abstracted at least one instance (issues #8427, #8560). Discloses what the boundary-only compare did **not** check: `interiors_verified` and `equivalent_parent_net_swaps_detected` are always `false`. Under `options.abstract_cell_name_binding` ("klayout-runset" above) it adds `labelled_parent_net_swaps_detected` -- `true` when the overlay bound at least one labelled parent net, as `provenance.runset.abstract_cell_name_binding.bound_parent_nets` lists -- and `unlabelled_equivalent_net_swaps_detected`, always `false`. Two unlabelled equivalent parent nets can still swap undetected. |
 | `top_cell_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.top_cell_pins: true` (the resolved boolean); omitted otherwise, so every other report — and every report committed before the field existed — is unchanged. Replayed by `--check --rerun`. |
 | `declared_pins` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.declared_pins`: the declared net names, sorted (the report does not depend on request order). Omitted otherwise. Replayed by `--check --rerun`. |

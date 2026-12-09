@@ -52,9 +52,10 @@ if TYPE_CHECKING:
 #: unchanged without `--spef`) and `spef_content_hash` was added, as #9226
 #: did for `klt sim`'s `outdir` (#9187 ruling) -- a committed report carried
 #: its checkout's absolute path, and the caller chose `--spef`, so it knows
-#: where the file is. Schema-4 reports keep the string (#2073);
-#: `netlist_path`/`abstracted_cells[].lef_path` stay plain strings.
-SCHEMA_VERSION = 5
+#: where the file is. Schema-4 reports keep the string (#2073).
+#: 6 (issue #9595): `netlist_path`/`abstracted_cells[].lef_path` followed it,
+#: scoped on emission (`extract_output_paths`); schema 5 keeps the strings.
+SCHEMA_VERSION = 6
 
 
 _METRIC_NAME_BY_FIELD = {

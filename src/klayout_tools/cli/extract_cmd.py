@@ -67,7 +67,7 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text
+from .extract_text import _print_text, emit_scoped_report
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -506,7 +506,7 @@ def run(args: argparse.Namespace) -> int:
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
         return rc
 
-    emit_success(report, args.format, _print_text)
+    emit_scoped_report(report, args.file, args.format)  # issue #9595
     return EXIT_OK
 
 

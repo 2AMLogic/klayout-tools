@@ -5,7 +5,8 @@ path, so a committed `--spef` report carried its producing checkout. It is now
 the same envelope `file` is (`env_provenance.repo_relative_path`, against the
 repo root of the input layout), with a `spef_content_hash` beside it binding
 the report to the SPEF's bytes instead of its location. `netlist_path` and
-`abstracted_cells[].lef_path` stay plain strings (out of scope here).
+`abstracted_cells[].lef_path` followed it at `schema_version` 6 (issue #9595;
+`tests/test_extract_netlist_path_envelope.py`).
 
 The `tmp_path` seeding in `tests/test_extract.py` is module-local, so every
 test below builds its own `.git`-marked repo explicitly and the repo / external
@@ -68,8 +69,8 @@ def _sha256(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_schema_version_is_5():
-    assert SCHEMA_VERSION == 5
+def test_schema_version_is_6():
+    assert SCHEMA_VERSION == 6
 
 
 def test_spef_inside_the_repo_is_a_repo_scoped_envelope(tmp_path):
@@ -78,7 +79,7 @@ def test_spef_inside_the_repo_is_a_repo_scoped_envelope(tmp_path):
 
     report = _extract(root, spef)
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["spef_path"] == {
         "path": "layout/digital/block.spef",
         "scope": "repo",
@@ -252,10 +253,10 @@ def test_request_form_relative_spef_reports_a_repo_relative_envelope(
 def test_report_passes_lint_envelope_for_the_spef_field(tmp_path, capsys, monkeypatch):
     """`klt env-provenance lint-envelope` no longer flags `spef_path`.
 
-    With `--no-netlist` the whole report is clean. Without it, the one
-    remaining finding is the sibling `netlist_path` -- a plain output string
-    this issue deliberately leaves alone -- so the default run is pinned to
-    flag *only* that field: a regression on `spef_path` would add a second.
+    Both the `--no-netlist` run and the default run are clean. Until issue
+    #9595 the default run still flagged its sibling `netlist_path` (a plain
+    output string), so this was pinned to `{"netlist_path"}`; now any finding
+    at all -- `spef_path` or `netlist_path` -- fails it.
     """
     root = _repo(tmp_path / "worktree")
     _layout(root)
@@ -270,14 +271,9 @@ def test_report_passes_lint_envelope_for_the_spef_field(tmp_path, capsys, monkey
         path.write_text(capsys.readouterr().out)
         reports[label] = lint_envelope_files([str(path)])
 
-    assert reports["no_netlist"]["status"] == "clean"
-    assert reports["no_netlist"]["finding_count"] == 0
-    flagged = {
-        finding["field"]
-        for entry in reports["default"]["files"]
-        for finding in entry["findings"]
-    }
-    assert flagged == {"netlist_path"}
+    for label in ("no_netlist", "default"):
+        assert reports[label]["status"] == "clean", label
+        assert reports[label]["finding_count"] == 0, label
 
 
 def test_text_format_renders_the_envelope_without_the_absolute_path(
