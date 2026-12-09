@@ -2320,28 +2320,15 @@ def _attach_port_request(
     """Parse ``entry["request"]`` (#3971) onto ``pin_entry`` when present.
 
     A request that would move or re-layer a port ``connectivity[]`` already
-    routes (``x_um`` / ``y_um`` / ``layer_role``) is rejected: the router owns
-    that port's position and stub layer, so a coordinate or layer request
-    cannot move it. A request stating only ``direction_deg`` (#9629) moves
-    nothing -- it only says which side the promoted port faces for the level
-    above -- so it is accepted on a routed port and checked like any other.
+    routes is rejected (the router owns it); a ``direction_deg``-only request
+    moves nothing and is accepted on a routed port (#9629).
     """
     if "request" not in entry:
         return
     where = f"request.pins[{index}] (net '{entry['net']}')"
-    raw = entry["request"]
-    if (
-        pin_entry.get("router_labelled")
-        and isinstance(raw, dict)
-        and _pr.ROUTER_OWNED_REQUEST_KEYS & raw.keys()
-    ):
-        raise GenComposeError(
-            f"{where} names port '{entry['port']}' on block '{entry['block']}', "
-            "which is wired by connectivity[]; a coordinate or layer request "
-            "cannot move a routed port (only direction_deg can be stated)",
-            code=_pr.CODE_ON_CONNECTIVITY_PORT,
-        )
-    pin_entry["request"] = _pr.parse_port_request(raw, where)
+    if pin_entry.get("router_labelled"):
+        _pr.reject_router_owned_request(entry, where)
+    pin_entry["request"] = _pr.parse_port_request(entry["request"], where)
 
 
 def _check_pin_vs_connectivity(

@@ -67,6 +67,19 @@ def _error(message: str, code: str, **details: Any) -> Exception:
     return GenComposeError(message, code=code, details=details or None)
 
 
+def reject_router_owned_request(entry: dict[str, Any], where: str) -> None:
+    """Refuse a request on a ``connectivity[]``-routed port that would move or
+    re-layer it (#9629); a ``direction_deg``-only request passes through."""
+    raw = entry["request"]
+    if isinstance(raw, dict) and ROUTER_OWNED_REQUEST_KEYS & raw.keys():
+        raise _error(
+            f"{where} names port '{entry['port']}' on block '{entry['block']}', "
+            "which is wired by connectivity[]; a coordinate or layer request "
+            "cannot move a routed port (only direction_deg can be stated)",
+            CODE_ON_CONNECTIVITY_PORT,
+        )
+
+
 def parse_port_request(raw: Any, where: str) -> dict[str, Any]:
     """Validate one ``pins[].request`` object; returns ``{x_um?, y_um?,
     layer_role?, direction_deg?}`` holding only the keys the caller
