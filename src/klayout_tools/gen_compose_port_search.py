@@ -12,7 +12,9 @@ themselves. The ladder and every pad/cut size are exactly what the
 router draws at a pin (the via-drop ladder of
 :func:`~.gen_compose_routing._resolve_via_drop_layer` and its
 #1501/#2072/#2074/#2585 sizing), so a caller drawing what the search
-certified reproduces the checked geometry.
+certified reproduces the checked geometry. Each landing carries its
+``distance_from_label_um``; ``gen_compose_landing_warning`` flags one more
+than a ladder footprint from its label (#9528).
 
 Dependency direction mirrors ``gen_compose_port_access.py``:
 ``gen_compose`` and ``gen_compose_port_access`` names are imported only
@@ -432,6 +434,9 @@ def _search_landing(
             return {
                 "x_um": x * dbu,
                 "y_um": y * dbu,
+                "distance_from_label_um": math.hypot(
+                    x * dbu - label_xy[0] * dbu, y * dbu - label_xy[1] * dbu
+                ),
                 "layer": {"layer": net_layer[0], "datatype": net_layer[1]},
                 "up_to": access["up_to"],
                 "via_count": len(ladder) * array[0] * array[1],
