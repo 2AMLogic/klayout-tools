@@ -83,6 +83,7 @@ from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
 from .parsers.env_provenance import add_emit_parser
 from .parsers.extract import add_extract_parser
+from .parsers.inspect import add_inspect_parser
 from .parsers.liberty import add_liberty_parser
 from .parsers.mcp import add_mcp_parser
 from .parsers.pdk import add_pdk_parser
@@ -215,6 +216,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_cells_parser(subparsers)
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     _add_clip_parser(subparsers)
+    add_inspect_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
@@ -2752,8 +2754,7 @@ def _add_layout_metrics_parser(subparsers: argparse._SubParsersAction) -> None:
             "Aggregate klt layers/cells/drc output for a block directory into "
             "a single normalized layout.json, the gallery site's data "
             "contract (epic #13). Never recomputes metrics ad hoc -- it "
-            "calls the same library functions that back klt layers/klt "
-            "cells/klt drc."
+            "calls the same library functions that back klt layers/klt cells/klt drc."
         ),
     )
     layout_metrics_parser.add_argument(
@@ -2805,8 +2806,7 @@ def _add_precheck_parser(subparsers: argparse._SubParsersAction) -> None:
             "on drawn geometry) against a GDSII or OASIS layout file, and "
             "report each check's own pass/fail/skipped result -- distinct "
             "from `klt drc`'s width/space/enclosure design-rule deck. Runs "
-            "fully headless via KLayout's native batch database API -- no "
-            "GUI, no Qt."
+            "fully headless via KLayout's native batch database API -- no GUI, no Qt."
         ),
     )
     precheck_parser.add_argument("file", help="path to a GDSII or OASIS layout file")
