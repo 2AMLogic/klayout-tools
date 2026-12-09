@@ -6,8 +6,8 @@ other net's route, so it composed ``routed: true`` with an empty ``warnings[]``
 while ``klt extract`` read two net labels on one node. These tests drive the
 new pass two ways: through ``compose()`` with the issue's real nested blocks
 (checked against ``klt extract``, the oracle for "is it a short"), and directly
-on :func:`net_contact_warnings` with a hand-built block, one decision rule per
-test.
+on :func:`interior_contact_warnings` with a hand-built block, one decision rule
+per test.
 """
 
 from __future__ import annotations
@@ -18,11 +18,15 @@ import klayout.db as kdb
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from klayout_tools import gen_compose_net_contact as net_contact
+from klayout_tools import gen_compose_block_interiors as block_interiors
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_base import _apply_orientation_um
-from klayout_tools.gen_compose_net_contact import BlockInteriors, net_contact_warnings
+from klayout_tools.gen_compose_block_interiors import (
+    BlockInteriors,
+    interior_contact_warnings,
+)
+from klayout_tools.gen_compose_net_contact import net_contact_warnings
 from test_gen_compose import _gen_block
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_net_contact import DBU, SKY_M1, _pins, _regions_for, _route
@@ -208,7 +212,7 @@ def test_compose_warns_for_a_mirrored_block_in_the_composed_frame(tmp_path, pdk_
     assert _merged_labels(tmp_path) == ["GND|VDD"]
 
 
-# --- net_contact_warnings(): one decision rule per test ------------------- #
+# --- interior_contact_warnings(): one decision rule per test ------------------- #
 
 SKY_VARIANT = "sky130A"
 
@@ -226,11 +230,17 @@ def _write_strap_block(path):
 
 
 def _strap_interiors(
-    tmp_path, orientation="none", offset=(100.0, 0.0), variant=SKY_VARIANT
+    tmp_path,
+    orientation="none",
+    offset=(100.0, 0.0),
+    variant=SKY_VARIANT,
+    port_nets=None,
 ):
     """``(BlockInteriors, {port: composed (x, y)})`` for ``blk`` placed with
     ``orientation`` at ``offset``. ``ports`` are stored oriented and not yet
-    offset, exactly as ``compose()``'s parsed blocks hold them."""
+    offset, exactly as ``compose()``'s parsed blocks hold them. ``port_nets``
+    maps a port to the ``net`` label it reports (default: none, so the port's
+    name stands for it)."""
     gds = tmp_path / "blk.gds"
     _write_strap_block(gds)
     ports, composed = {}, {}
@@ -238,6 +248,8 @@ def _strap_interiors(
         ox, oy = _apply_orientation_um(x, y, orientation)
         layer = {"layer": LI1[0], "datatype": LI1[1]}
         ports[name] = {"name": name, "x_um": ox, "y_um": oy, "layer": layer}
+        if name in (port_nets or {}):
+            ports[name]["net"] = port_nets[name]
         composed[name] = (offset[0] + ox, offset[1] + oy)
     block = {
         "gds_path": str(gds),
@@ -256,9 +268,7 @@ def _through(net, at, layer=LI1):
 
 
 def _warn_inside(routes, net_pins, interiors):
-    return net_contact_warnings(
-        routes, net_pins, _regions_for, DBU, interiors=interiors
-    )
+    return interior_contact_warnings(routes, net_pins, _regions_for, DBU, interiors)
 
 
 BLK_PINS = {"VDD": _pins(("blk", "VDD")), "GND": _pins(("blk", "GND"))}
@@ -316,6 +326,17 @@ def test_a_net_sharing_a_literal_pin_with_the_blocks_net_stays_exempt(tmp_path):
     assert len(_warn_inside(route, disjoint, interiors)) == 1
 
 
+def test_a_block_net_labelled_like_a_pin_the_leg_serves_is_one_node(tmp_path):
+    # `klt extract` reads labels: the GND strap reports `VDD`, as the VDD pin
+    # does, so a VDD leg across it joins two `VDD` labels -- no short.
+    labelled, at = _strap_interiors(tmp_path, port_nets={"VDD": "VDD", "GND": "VDD"})
+    plain, _ = _strap_interiors(tmp_path, port_nets={"VDD": "VDD", "GND": "GND"})
+    route = [_through("VDD", at["GND"])]
+
+    assert _warn_inside(route, BLK_PINS, labelled) == []
+    assert len(_warn_inside(route, BLK_PINS, plain)) == 1
+
+
 def test_a_net_with_no_pin_on_the_block_is_still_checked_against_it(tmp_path):
     interiors, at = _strap_interiors(tmp_path)
 
@@ -334,9 +355,11 @@ def test_without_interiors_only_route_metal_is_compared(tmp_path):
 
 def test_a_block_the_routes_never_near_is_never_extracted(tmp_path, monkeypatch):
     built = []
-    real = net_contact.MacroNets
+    real = block_interiors.MacroNets
     monkeypatch.setattr(
-        net_contact, "MacroNets", lambda *a, **k: built.append(a) or real(*a, **k)
+        block_interiors,
+        "MacroNets",
+        lambda *a, **k: built.append(a) or real(*a, **k),
     )
     interiors, at = _strap_interiors(tmp_path)
 

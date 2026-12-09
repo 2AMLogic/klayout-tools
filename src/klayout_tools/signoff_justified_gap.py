@@ -45,12 +45,14 @@ ratchet, following the same precedent as :mod:`.signoff_derived_rows` and
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ._digest import sha256_file
 from .signoff_grid_axes import grid_axes_problem
 from .signoff_na import _na_spec_format
 from .signoff_row_extent import label_list
+from .signoff_unmatched_evidence import unmatched_evidence_findings
 
 #: T1 items whose manifest entry may be a **list** of citations with optional
 #: ``spec_rows`` coverage (issue #2959). Item 5, and item 6 (issue #2908: a
@@ -454,6 +456,27 @@ def justified_gap_report_fields(
                         "row": gap["id"],
                     }
                 )
+    return count, findings
+
+
+def report_findings(
+    items: list[dict[str, Any]],
+    evidence: Mapping[str, Any],
+    doc: Mapping[str, Any],
+    partitions: Iterable[str],
+) -> tuple[int, list[dict[str, Any]]]:
+    """``(justified_gap_count, findings)`` for a built tier report: the
+    justified-gap findings of :func:`justified_gap_report_fields`, then (issue
+    #9617) one ``unmatched_evidence_key`` finding per manifest ``evidence`` key
+    no graded row reads (:mod:`.signoff_unmatched_evidence`).
+
+    ``doc`` is the parsed tiers doc, whose ``t1_items`` are the item ids the
+    report grades; ``partitions`` the partitions graded for each. Both kinds of
+    finding are reported, never refused, so this runs after every row's verdict
+    is final and cannot change one."""
+    count, findings = justified_gap_report_fields(items)
+    item_ids = [t1_item["id"] for t1_item in doc["t1_items"]]
+    findings += unmatched_evidence_findings(evidence, item_ids, partitions)
     return count, findings
 
 

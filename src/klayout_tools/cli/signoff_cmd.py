@@ -173,8 +173,8 @@ from .signoff_tier_text import (
     _not_applicable_suffix,
     _print_composed_from,
     _print_justified_gaps,
+    _print_manifest_notes,
     _print_not_applicable,
-    _print_partition_boundary,
     _print_structural_rows,
     input_verified_statement,
     print_drc_disclosures,
@@ -633,7 +633,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
     block = result["block"] or "(unnamed block)"
     print(f"block: {block}  kind: {result['kind']}")
     print_upstream_source(result, "upstream source")
-    _print_partition_boundary(result)
+    _print_manifest_notes(result)
     print(f"tier: {result['tier'] or 'none'}")
     print(
         f"T1: {result['t1_met_count']}/{result['t1_item_count']} items met"

@@ -181,7 +181,6 @@ from functools import cache, partial
 from typing import Any
 
 from . import gen_compose_layer_suggest as _layer_suggest
-from . import gen_compose_net_contact as _nc
 from . import gen_compose_pin_labels as _pin_labels
 from . import gen_compose_port_request as _pr
 from . import gen_compose_well_tap as _well_tap
@@ -227,6 +226,7 @@ from .gen_compose_base import (
 from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
+from .gen_compose_block_interiors import contact_warnings
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
 from .gen_compose_compact import compute_compact_placement
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
@@ -252,7 +252,7 @@ from .gen_compose_landing_pads import (
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
-from .gen_compose_net_contact import leg_regions, net_contact_warnings, net_pin_sets
+from .gen_compose_net_contact import leg_regions, net_pin_sets
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
@@ -3844,17 +3844,17 @@ def compose(
             unrouted_nets.append(net_label)
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
-    # Backstop (#9605, #9621): the route-vs-route check above sees only what each
-    # routing path registers into `accepted_route_regions`; compare the final
-    # drawn geometry per net instead -- with other nets' and with each block's.
-    warnings += net_contact_warnings(
+    warnings += contact_warnings(  # #9605/#9620/#9621: final geometry vs nets, blocks
         routed_geometry,
         net_pin_sets(connectivity),
         _leg_regions,
         sources.dbu,
         route_layer,
         width_um,
-        _nc.BlockInteriors(blocks, offsets_um, sources.dbu, pdk_info["variant"]),
+        blocks,
+        offsets_um,
+        _own_block_layer_geometry,
+        pdk_info["variant"],
     )
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --

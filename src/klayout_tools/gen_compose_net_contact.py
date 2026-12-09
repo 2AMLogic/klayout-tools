@@ -25,43 +25,38 @@ reports every pair of distinct nets whose metal touches or overlaps.
 * the answer is a ``warnings[]`` entry, never a refusal: the route-vs-route
   check stays the gate, this only reports what got past it.
 
-A second pass (#9621) compares the same drawn route metal with the metal *inside*
-each placed block: a leg that runs over a block's own strap of another net is no
-other net's route, so the route-vs-route pass cannot see it. A block's nets are
-extracted once (:class:`BlockInteriors`, the ``LayoutToNetlist`` machinery
-``ports_from_labels`` already uses) and named through the block's declared
-``ports[]``: a port's net is the extracted net under it. Interior metal is
-flagged only when it belongs to such a *declared* net that the route's net does
-not name as a pin; metal no port reaches is not a declared net and stays quiet.
+:func:`net_contact_warnings` covers drawn route geometry only (backbones,
+via-ladder landing pads, stub-widen boxes); a label-only merge is ``klt
+extract``'s job. Metal *inside* a block is its complement's (issue #9620):
 
-Scope: drawn route geometry against block ports' nets. Interior-vs-interior
-shorts and a label-only merge are ``klt extract``'s job.
+:func:`block_metal_contact_warnings`. A leg landing on a nested composition's
+interior pin crosses whatever the block drew between its edge and the pin, and
+no check asks *whose* metal that is: #1527 is scoped to ``blocks[].cell``
+blocks and #1904's spacing check skips every shape a route overlaps inside a
+``generator_report`` block (unreported dummy metal is not a short). The net is
+knowable from what the block *reports* -- each port names its layer, position
+and net -- so a touched block polygon takes the net of the port lying on it;
+metal no port lies on stays anonymous and raises nothing.
 
 Lives in its own module because ``gen_compose.py`` sits at its per-file
-size-ratchet ceiling and only calls in. It also hosts :func:`leg_regions`, the
-footprint builder ``compose()`` used to define inline: hoisting it is what lets
-the per-leg check, the registration and this backstop share one function.
+size-ratchet ceiling and only calls in (:func:`contact_warnings` is its one
+entry point). It also hosts :func:`leg_regions`, the footprint builder
+``compose()`` used to define inline: hoisting it is what lets the per-leg
+check, the registration and this backstop share one function.
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-from ._jsonnum import is_finite_number
-from .gen_compose_base import _ORIENTATION_KDB_ARGS, GenComposeError
+from .gen_compose_base import _port_has_geometry
 from .gen_compose_landing_pads import _drawn_leg_intermediate_pad_regions
-from .gen_compose_port_access import MacroNets
 from .gen_compose_routing import drawn_leg_footprint_region
 from .gen_compose_same_net import leg_part_regions
 
 _Layer = tuple[int, int]
 _PinSet = frozenset[tuple[str, str]]
-
-#: KLayout coordinates are 32-bit: a finite but absurd port position is no
-#: geometry either.
-_MAX_COORD = 2**31 - 1
 
 
 def leg_regions(
@@ -186,205 +181,6 @@ def _layer_contacts(
                 yield net_a, net_b, site
 
 
-def _port_dbu_xy(port: Mapping[str, Any], dbu: float) -> tuple[int, int] | None:
-    """A declared port's position on the dbu grid, or ``None`` when it has no
-    usable one: missing, NaN/infinite, a 400-digit integer, or beyond KLayout's
-    32-bit range. The same "no geometry" answer ``_port_has_geometry`` gives
-    (#6539), so a poisoned bystander port can never fail a warning-only pass."""
-    x, y = port.get("x_um"), port.get("y_um")
-    if not (is_finite_number(x) and is_finite_number(y)):
-        return None
-    px, py = x / dbu, y / dbu
-    if not all(math.isfinite(v) and abs(v) <= _MAX_COORD for v in (px, py)):
-        return None
-    return round(px), round(py)
-
-
-class _PlacedBlock:
-    """One placed block's nets, extracted lazily and held in the composed frame.
-
-    The cell is read and put on the composed dbu the way
-    ``read_block_layer_geometry`` does, so the metal compared here is the metal
-    the writer places. Each declared port (``blocks[].ports``, already oriented
-    but not yet offset) is probed in the block's own frame; ports that land on
-    one extracted net share a cluster. Only the first call that needs a net
-    pays for the extraction.
-
-    ``compose()`` reads a tiled (``array``) block at its first tile only, as
-    every other block-geometry reader here does.
-    """
-
-    def __init__(
-        self,
-        block_id: str,
-        block: Mapping[str, Any],
-        offset_um: Mapping[str, float],
-        dbu: float,
-        variant: str,
-    ) -> None:
-        import klayout.db as kdb
-
-        from .gen_compose import _load_block_cell, _rescale_block_layout
-
-        layout, cell = _load_block_cell(block_id, dict(block))
-        _rescale_block_layout(layout, cell, dbu, block_id, block["gds_path"])
-        rot, mirrx = _ORIENTATION_KDB_ARGS[block.get("orientation", "none")]
-        self._layout, self._cell = layout, cell
-        self._ports: Mapping[str, Mapping[str, Any]] = block["ports"]
-        self._variant, self._dbu = variant, dbu
-        self._orient = kdb.Trans(rot, mirrx, 0, 0)
-        self._place = kdb.Trans(
-            rot, mirrx, round(offset_um["x"] / dbu), round(offset_um["y"] / dbu)
-        )
-        self.bbox = cell.bbox().transformed(self._place)
-        self._clusters: list[tuple[Any, str, frozenset[str]]] | None = None
-        self._nets: MacroNets | None = None
-        self._shapes: dict[tuple[int, _Layer], Any] = {}
-
-    def _extract(self) -> None:
-        """Probe every declared port; group the ports by the net under them."""
-        import klayout.db as kdb
-
-        self._clusters = []
-        try:
-            nets = MacroNets(self._layout, self._cell, self._variant)
-        except GenComposeError:
-            return  # no extraction deck for this PDK: nothing to attribute
-        self._nets = nets
-        back = self._orient.inverted()
-        by_net: dict[int, tuple[Any, list[tuple[str, str]]]] = {}
-        for name in sorted(self._ports):
-            port = self._ports[name]
-            xy = _port_dbu_xy(port, nets.dbu)
-            if xy is None:
-                continue  # a port with no usable position names no net
-            at = back.trans(kdb.Point(*xy))
-            layer = port.get("layer")
-            metals = (
-                nets.metal_for_label((layer["layer"], layer["datatype"]))
-                if layer
-                else list(nets.deck.metals)
-            )
-            net = next(
-                (n for m in metals if (n := nets.probe(m, at.x, at.y)) is not None),
-                None,
-            )
-            if net is not None:
-                _, ports = by_net.setdefault(net.cluster_id, (net, []))
-                ports.append((port.get("net") or name, name))
-        for net, ports in by_net.values():
-            label = min(ports)[0]
-            self._clusters.append((net, label, frozenset(name for _, name in ports)))
-
-    def foreign(
-        self, layer: _Layer, own_ports: Collection[str]
-    ) -> Iterator[tuple[str, Any]]:
-        """``(net label, merged region)`` of each declared net on ``layer`` that
-        holds none of ``own_ports``, in the composed frame."""
-        if self._clusters is None:
-            self._extract()
-        nets = self._nets
-        if nets is None:
-            return
-        for net, label, ports in self._clusters or ():
-            if ports.isdisjoint(own_ports):
-                key = (net.cluster_id, layer)
-                if key not in self._shapes:
-                    shapes = nets.net_shapes(net, layer)
-                    self._shapes[key] = shapes.transformed(self._place)
-                if not self._shapes[key].is_empty():
-                    yield label, self._shapes[key]
-
-
-class BlockInteriors:
-    """The declared nets inside each placed block, for :func:`net_contact_warnings`.
-
-    ``blocks`` / ``offsets_um`` are ``compose()``'s own, ``dbu`` its output grid
-    and ``variant`` the PDK (the extraction deck). Nothing is read until a
-    route's drawn metal comes within a block's bounding box.
-    """
-
-    def __init__(
-        self,
-        blocks: Mapping[str, Mapping[str, Any]],
-        offsets_um: Mapping[str, Mapping[str, float]],
-        dbu: float,
-        variant: str,
-    ) -> None:
-        self._blocks, self._offsets = blocks, offsets_um
-        self._dbu, self._variant = dbu, variant
-        self.block_ids = list(offsets_um)
-        self._placed: dict[str, _PlacedBlock] = {}
-
-    def foreign_metal(
-        self, block_id: str, layer: _Layer, own_ports: Collection[str], near: Any
-    ) -> Iterator[tuple[str, Any]]:
-        """Metal of ``block_id`` on ``layer`` belonging to a declared net other
-        than the ones ``own_ports`` sit on, as ``(net label, region)``. ``near``
-        (a ``kdb.Box``) is where the caller's metal is: a block whose bounding
-        box misses it yields nothing."""
-        if block_id not in self._placed:
-            self._placed[block_id] = _PlacedBlock(
-                block_id,
-                self._blocks[block_id],
-                self._offsets[block_id],
-                self._dbu,
-                self._variant,
-            )
-        placed = self._placed[block_id]
-        if placed.bbox.touches(near):
-            yield from placed.foreign(layer, own_ports)
-
-
-def _own_pins(net: str, net_pins: Mapping[str, _PinSet]) -> _PinSet:
-    """``net``'s pins plus those of every net that shares a literal pin with it:
-    one node by construction, so a block net they reach is not foreign."""
-    mine = net_pins.get(net, frozenset())
-    own = set(mine)
-    for other, pins in net_pins.items():
-        if other != net and not pins.isdisjoint(mine):
-            own |= pins
-    return frozenset(own)
-
-
-def _interior_contacts(
-    by_layer: Mapping[_Layer, Mapping[str, Any]],
-    first_seen: Mapping[str, int],
-    net_pins: Mapping[str, _PinSet],
-    interiors: BlockInteriors,
-    dbu: float,
-) -> list[str]:
-    """One entry per (net, block, block net, layer) where drawn route metal meets
-    metal inside a block that belongs to another declared net."""
-    found: list[tuple[tuple[Any, ...], str]] = []
-    for layer, nets in by_layer.items():
-        for net, region in nets.items():
-            own = _own_pins(net, net_pins)
-            box = region.bbox()
-            for order, block_id in enumerate(interiors.block_ids):
-                own_ports = frozenset(p for b, p in own if b == block_id)
-                for label, inside in interiors.foreign_metal(
-                    block_id, layer, own_ports, box
-                ):
-                    site = _contact_site_um(region, inside, dbu)
-                    if site is None:
-                        continue
-                    found.append(
-                        (
-                            (layer, first_seen[net], order, label),
-                            f"net '{net}' has drawn route metal that touches or "
-                            f"overlaps metal inside block '{block_id}' on layer "
-                            f"{layer[0]}/{layer[1]} near ({site[0]:.3f}, "
-                            f"{site[1]:.3f}) um -- the block's own net '{label}', "
-                            f"which '{net}' does not name as a pin -- `klt "
-                            "extract` will read both net labels on one node (a "
-                            "short), although the net reported `routed: true` "
-                            "and the route-vs-route check raised nothing",
-                        )
-                    )
-    return [text for _, text in sorted(found)]
-
-
 def net_contact_warnings(
     routed_geometry: list[dict[str, Any]],
     net_pins: Mapping[str, _PinSet],
@@ -392,7 +188,6 @@ def net_contact_warnings(
     dbu: float,
     fallback_layer: _Layer | None = None,
     fallback_width_um: float = 0.0,
-    interiors: BlockInteriors | None = None,
 ) -> list[str]:
     """One ``warnings[]`` entry per (net pair, layer) whose drawn route metal meets.
 
@@ -403,10 +198,6 @@ def net_contact_warnings(
     request-level plane and width for an entry that names neither. Entries are
     ordered by layer, then by each net's first appearance in
     ``routed_geometry``, with the earlier net named first.
-
-    With ``interiors`` (#9621), each net's drawn metal is also compared with the
-    declared nets inside the placed blocks, and those entries follow, ordered by
-    layer, then net, then block. Without it only route metal is compared.
     """
     first_seen: dict[str, int] = {}
     for route in routed_geometry:
@@ -432,7 +223,277 @@ def net_contact_warnings(
                     "route-vs-route check raised nothing",
                 )
             )
-    warnings = [text for *_, text in sorted(found)]
-    if interiors is not None:
-        warnings += _interior_contacts(by_layer, first_seen, net_pins, interiors, dbu)
-    return warnings
+    return [text for *_, text in sorted(found)]
+
+
+def _port_probes(
+    block: Mapping[str, Any], offset_um: Mapping[str, float], layer: _Layer, dbu: float
+) -> list[tuple[str, dict[str, Any], Any]]:
+    """``(name, port, probe)`` for each port of ``block`` drawn on ``layer``.
+
+    In port-name order, the position in the composed frame (the oriented
+    ``ports[]`` plus the placement offset, rounded the way
+    ``read_block_layer_geometry`` places the shapes). The probe is a box one dbu
+    either side of it, so a port on its metal's edge -- or a rounding step off
+    it -- still meets it.
+    """
+    import klayout.db as kdb
+
+    ox, oy = round(offset_um["x"] / dbu), round(offset_um["y"] / dbu)
+    probes = []
+    for name, port in sorted(block["ports"].items()):
+        if not _port_has_geometry(port):
+            continue
+        if (port["layer"]["layer"], port["layer"]["datatype"]) != layer:
+            continue
+        x, y = round(port["x_um"] / dbu) + ox, round(port["y_um"] / dbu) + oy
+        probes.append((name, port, kdb.Region(kdb.Box(x - 1, y - 1, x + 1, y + 1))))
+    return probes
+
+
+def _port_label(port: Mapping[str, Any]) -> str | None:
+    """The net a block's port reports it sits on, when it names one (a string)."""
+    label = port.get("net")
+    return label if isinstance(label, str) and label else None
+
+
+def _foreign_port(
+    polygon_ports: list[tuple[str, dict[str, Any]]],
+    own_ports: frozenset[str],
+    own_labels: frozenset[str],
+    block_id: str,
+    net: str,
+    net_pins: Mapping[str, _PinSet],
+    pin_nets: Mapping[tuple[str, str], list[str]],
+) -> tuple[str, str] | None:
+    """``(port, net)`` of the first port whose metal is another net's, else ``None``.
+
+    ``polygon_ports`` are the ports lying on one block polygon the leg touches.
+    ``None`` -- raise nothing -- when the polygon is the leg's own (it carries
+    one of the net's own pins on the block, or a port labelled with the same
+    net inside the block as one of them: one node by construction), when the
+    connectivity ties it to the net (it carries a pin of a net sharing a pin
+    with this one -- the exemption the route-vs-route backstop gives), or when
+    no port on it names a net (anonymous metal: unreported dummy geometry).
+    """
+    found: tuple[str, str] | None = None
+    for name, port in polygon_ports:
+        label = _port_label(port)
+        if name in own_ports or (label and label in own_labels):
+            return None
+        declared = [n for n in pin_nets.get((block_id, name), ()) if n != net]
+        if any(net_pins[n] & net_pins.get(net, frozenset()) for n in declared):
+            return None
+        other = declared[0] if declared else label
+        if found is None and other:
+            found = (name, other)
+    return found
+
+
+def _polygon_contacts(
+    route_region: Any,
+    block_region: Any,
+    probes: list[tuple[str, dict[str, Any], Any]],
+    own: tuple[str, frozenset[str], frozenset[str], str],
+    net_pins: Mapping[str, _PinSet],
+    pin_nets: Mapping[tuple[str, str], list[str]],
+    dbu: float,
+) -> Iterator[tuple[str, str, tuple[float, float]]]:
+    """``(other net, port, site um)`` per block polygon the route meets that is foreign.
+
+    Each polygon of ``block_region`` (the block's merged metal on the route's
+    layer) the route touches is attributed through the ports lying on it
+    (:func:`_foreign_port`). ``own`` is ``(block id, the net's own ports on it,
+    their internal net labels, the net)``.
+    """
+    import klayout.db as kdb
+
+    block_id, own_ports, own_labels, net = own
+    for polygon in block_region.interacting(route_region).each():
+        region = kdb.Region(polygon)
+        on_polygon = [
+            (name, port)
+            for name, port, probe in probes
+            if not region.interacting(probe).is_empty()
+        ]
+        foreign = _foreign_port(
+            on_polygon, own_ports, own_labels, block_id, net, net_pins, pin_nets
+        )
+        site = _contact_site_um(route_region, region, dbu)
+        if foreign is not None and site is not None:
+            yield foreign[1], foreign[0], site
+
+
+def _net_block_contacts(
+    net: str,
+    layer: _Layer,
+    route_region: Any,
+    blocks: Mapping[str, Mapping[str, Any]],
+    offsets_um: Mapping[str, Mapping[str, float]],
+    block_geometry: Callable[[str, _Layer, float], dict[str, Any] | None],
+    net_pins: Mapping[str, _PinSet],
+    pin_nets: Mapping[tuple[str, str], list[str]],
+    dbu: float,
+) -> Iterator[tuple[str, str, str, tuple[float, float]]]:
+    """``(block, other net, port, site um)`` for one net's metal on one layer.
+
+    Only ``generator_report`` blocks the net has a pin on are read: a
+    ``blocks[].cell`` endpoint is #1527's.
+    """
+    pins = net_pins.get(net, frozenset())
+    for block_id in sorted({block for block, _ in pins}):
+        block = blocks.get(block_id)
+        if block is None or block.get("source") != "generator_report":
+            continue
+        geometry = block_geometry(block_id, layer, dbu)
+        if geometry is None:
+            continue
+        own_ports = frozenset(port for blk, port in pins if blk == block_id)
+        own_labels = frozenset(
+            label
+            for name in own_ports
+            if (label := _port_label(block["ports"].get(name, {})))
+        )
+        probes = _port_probes(block, offsets_um[block_id], layer, dbu)
+        for other, port, site in _polygon_contacts(
+            route_region,
+            geometry["region"],
+            probes,
+            (block_id, own_ports, own_labels, net),
+            net_pins,
+            pin_nets,
+            dbu,
+        ):
+            yield block_id, other, port, site
+
+
+def _block_metal_message(
+    net: str,
+    own_ports: list[str],
+    block_id: str,
+    layer: _Layer,
+    other: str,
+    port: str,
+    site: tuple[float, float],
+) -> str:
+    served = ", ".join(f"'{name}'" for name in own_ports)
+    return (
+        f"net '{net}' has drawn route metal that touches or overlaps metal "
+        f"inside block '{block_id}' on layer {layer[0]}/{layer[1]} near "
+        f"({site[0]:.3f}, {site[1]:.3f}) um that carries net '{other}' (the "
+        f"block's port '{port}'), not the pin {served} this net serves on "
+        "that block -- `klt extract` will read both net labels on one node "
+        "(a short), although the net reported `routed: true` and neither "
+        "the route-vs-route checks nor the net-contact backstop look at "
+        "metal inside a block"
+    )
+
+
+def block_metal_contact_warnings(
+    routed_geometry: list[dict[str, Any]],
+    net_pins: Mapping[str, _PinSet],
+    blocks: Mapping[str, Mapping[str, Any]],
+    offsets_um: Mapping[str, Mapping[str, float]],
+    regions_for: Callable[..., dict[_Layer | None, Any]],
+    block_geometry: Callable[[str, _Layer, float], dict[str, Any] | None],
+    dbu: float,
+    fallback_layer: _Layer | None = None,
+    fallback_width_um: float = 0.0,
+) -> list[str]:
+    """One ``warnings[]`` entry per (net, block, layer, other net) whose drawn route
+    metal meets block-owned metal of a different net (issue #9620).
+
+    For every net, each ``generator_report`` block it has a pin on (a
+    ``blocks[].cell`` endpoint is #1527's) is read on every layer the net's
+    drawn metal sits on (``block_geometry(block_id, layer, dbu)`` is
+    ``compose()``'s ``_own_block_layer_geometry``). A block polygon the net's
+    metal touches or overlaps is attributed through the block's reported
+    ``ports[]`` -- see :func:`_foreign_port` for when that is another net's
+    metal and when it is not worth a warning. ``net_pins`` is
+    :func:`net_pin_sets`, ``regions_for`` / ``fallback_*`` as for
+    :func:`net_contact_warnings`. A warning, never a refusal: one entry per
+    (net, block, layer, other net) however many polygons or ports it spans,
+    placed at its lowest site, ordered by layer, the net's first appearance in
+    ``routed_geometry``, then block and other net.
+    """
+    first_seen: dict[str, int] = {}
+    for route in routed_geometry:
+        first_seen.setdefault(route["net"], len(first_seen))
+    pin_nets: dict[tuple[str, str], list[str]] = {}
+    for net_name, pins in net_pins.items():
+        for pin in pins:
+            pin_nets.setdefault(pin, []).append(net_name)
+
+    # (layer, net's first appearance, block, other net) -> (net, port, site um)
+    found: dict[tuple[_Layer, int, str, str], tuple[str, str, tuple[float, float]]] = {}
+    by_layer = _net_layer_regions(
+        routed_geometry, regions_for, fallback_layer, fallback_width_um
+    )
+    for layer, nets in by_layer.items():
+        for net, route_region in nets.items():
+            for block_id, other, port, site in _net_block_contacts(
+                net,
+                layer,
+                route_region,
+                blocks,
+                offsets_um,
+                block_geometry,
+                net_pins,
+                pin_nets,
+                dbu,
+            ):
+                key = (layer, first_seen[net], block_id, other)
+                known = found.get(key)
+                if known is None or (site[1], site[0]) < (known[2][1], known[2][0]):
+                    found[key] = (net, port, site)
+
+    return [
+        _block_metal_message(
+            net,
+            sorted(p for b, p in net_pins.get(net, frozenset()) if b == block_id),
+            block_id,
+            layer,
+            other,
+            port,
+            site,
+        )
+        for (layer, _seen, block_id, other), (net, port, site) in sorted(found.items())
+    ]
+
+
+def contact_warnings(
+    routed_geometry: list[dict[str, Any]],
+    net_pins: Mapping[str, _PinSet],
+    regions_for: Callable[..., dict[_Layer | None, Any]],
+    dbu: float,
+    fallback_layer: _Layer | None,
+    fallback_width_um: float,
+    blocks: Mapping[str, Mapping[str, Any]],
+    offsets_um: Mapping[str, Mapping[str, float]],
+    block_geometry: Callable[[str, _Layer, float], dict[str, Any] | None],
+) -> list[str]:
+    """Both backstops in ``compose()``'s reporting order: route metal against
+    route metal (:func:`net_contact_warnings`, #9605), then against the metal
+    inside each net's endpoint blocks (:func:`block_metal_contact_warnings`, #9620).
+    """
+    return [
+        *net_contact_warnings(
+            routed_geometry,
+            net_pins,
+            regions_for,
+            dbu,
+            fallback_layer,
+            fallback_width_um,
+        ),
+        *block_metal_contact_warnings(
+            routed_geometry,
+            net_pins,
+            blocks,
+            offsets_um,
+            regions_for,
+            block_geometry,
+            dbu,
+            fallback_layer,
+            fallback_width_um,
+        ),
+    ]

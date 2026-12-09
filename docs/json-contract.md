@@ -1298,6 +1298,19 @@ no divergence it cannot prove. A new key on an unchanged shape: no
 `schema_version` bump on either mode. See
 [`docs/cli/signoff.md`](cli/signoff.md)'s "A doc the build has outrun".
 
+Issue #9617 adds one more value to the `--manifest` report's existing
+top-level `findings[]` (and, carried verbatim, to a `--fleet` `blocks[]` row's
+`findings`): `{"finding": "unmatched_evidence_key", "key": "<the key as
+written>"}`, one per manifest `evidence` key that no graded row reads — a
+typo, an item id the tiers doc does not list, the other kind's partition
+qualifier, or a combined-stream key such as `"3.top"` that no row exists for.
+Such a key used to be dropped silently. It is report-only: no row, `tier`,
+count or exit code changes, and a manifest whose keys are all read yields a
+report byte-identical to before (`findings` stays omitted when empty). A new
+value in an existing member on an unchanged shape: no `schema_version` bump
+on either mode. See [`docs/cli/signoff.md`](cli/signoff.md)'s manifest
+`evidence` field.
+
 Issue #2718 lets T1 items 1, 2, 9 and 10 accept an artifact-anchored
 `generic` envelope. The additions are: an optional `t1_item` key on the
 generic envelope; a conditional `citation.artifact_binding` object, present
@@ -2628,7 +2641,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `netlist_path` | written SPICE netlist (explicit `--output`, else derived from `file`); `null` only under `--no-netlist` (issue #2850), where `netlist_sha256` is `null` too |
 | `extract` | `netlist_normalized_sha256` | additive (issue #3407): SHA-256 hex of the flat `devices[]`/`nets[]` connectivity with anonymous-net (`$N`) numbering normalized away, so it is stable across `klayout` builds where `netlist_sha256` (written-bytes hash) is not; `null` exactly when `netlist_sha256` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `netlist_sha256` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `spef_path` | written SPEF (`--spef`), else `null` |
-| `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written; `null` exactly when `spef_path` is; no `schema_version` bump |
+| `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written; `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `subcircuit.path` | written sub-circuit netlist (`--subcircuit`) |
 | `extract` | `abstracted_cells.*.lef_path` | LEF file an abstracted cell's pins came from |
 | `extract` | `pdk.root` | `{path, scope}` of the PDK install (never absolute, but host-dependent) |

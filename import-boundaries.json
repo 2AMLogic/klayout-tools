@@ -553,6 +553,7 @@
         "klayout_tools.cli.gen_compose_cmd",
         "klayout_tools.gen_compose",
         "klayout_tools.gen_compose_base",
+        "klayout_tools.gen_compose_block_interiors",
         "klayout_tools.gen_compose_boundary",
         "klayout_tools.gen_compose_compact",
         "klayout_tools.gen_compose_dbu",
@@ -1290,6 +1291,7 @@
         "klayout_tools.signoff_sta_geometry",
         "klayout_tools.signoff_store_pin",
         "klayout_tools.signoff_timing_margin",
+        "klayout_tools.signoff_unmatched_evidence",
         "klayout_tools.signoff_unmet_reasons",
         "klayout_tools.signoff_upstream_source",
         "klayout_tools.signoff_yield_disclosure"
