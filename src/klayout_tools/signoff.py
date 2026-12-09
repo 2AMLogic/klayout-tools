@@ -140,11 +140,12 @@ from .signoff_coverage_disclosure import (
     drc_coverage_disclosure as _drc_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
-    item3_coverage_verdict as _item3_coverage_verdict,
-)
-from .signoff_coverage_disclosure import (
+    drc_waiver_disclosure,
     item3_key_invalid,
     read_require_coverage_disclosure,
+)
+from .signoff_coverage_disclosure import (
+    item3_coverage_verdict as _item3_coverage_verdict,
 )
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
@@ -161,6 +162,7 @@ from .signoff_derived_rows import (
 )
 from .signoff_details import (
     _DETAIL_BUILDERS,
+    _citation_pointer,
     _drc_rule_selection_detail,
     synthesis_disclosure,
 )
@@ -1919,6 +1921,10 @@ def _check_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
       manifest opts into ``require_coverage_disclosure`` (issue #5789; applied
       later in ``_build_tier_item``) -- see :func:`_drc_coverage_disclosure`
       and ``docs/cli/signoff.md`` ("DRC coverage is reported, not graded").
+      Neither are a `--waivers` run's waiver fields consulted (issue #9549):
+      a "clean" reached by waiving every marker passes exactly the same way,
+      and the citation says what it rests on -- see
+      :func:`drc_waiver_disclosure`.
     - ``lvs`` passes on ``status == "match"`` *and* (issue #1965, closing the
       gap left by #1952/#1964's additive ``power_connectivity`` block) its
       ``power_connectivity.status`` is not ``"mismatch"``. ``"unchecked"``
@@ -2357,6 +2363,7 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
         coverage = _drc_coverage_disclosure(kind, envelope)
         if coverage is not None:
             detail["coverage"] = coverage
+        detail.update(drc_waiver_disclosure(kind, envelope))
         # Issue #2768: a `--rules` subset says so in the check itself, quoted
         # verbatim; absent for a full-deck run, so old detail is unchanged.
         detail.update(_drc_rule_selection_detail(envelope))
@@ -5075,15 +5082,6 @@ def _resolve_evidence(
     return with_sim_closure(resolution, local_file, repo_root), None  # issue #7860
 
 
-def _citation_pointer(spec: Mapping[str, Any]) -> dict[str, Any]:
-    """The RFC 6901 ``pointer`` the evidence entry carried, as a citation
-    fragment (issue #5815) -- ``{}`` (a no-op update) when it named none, so
-    a citation of *part* of a composite document is distinguishable in the
-    JSON from a whole-envelope citation of the same file."""
-    pointer = spec.get("pointer")
-    return {"pointer": pointer} if pointer is not None else {}
-
-
 def _citation(
     resolution: dict[str, Any], *, runset_rehash_unverifiable: bool = False
 ) -> dict[str, Any]:
@@ -5133,6 +5131,7 @@ def _citation(
     coverage = _drc_coverage_disclosure(resolution["kind"], resolution["envelope"])
     if coverage is not None:
         citation["coverage"] = coverage
+    citation.update(drc_waiver_disclosure(resolution["kind"], resolution["envelope"]))
     # Issue #5815: a cross-check (`--engine both`) citation discloses what
     # was actually graded -- each engine's own status, the comparison
     # state, each side's coverage fields. Disclosure only, like every other
