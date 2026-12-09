@@ -13158,10 +13158,10 @@ def test_parasitics_summary_block_shape(tmp_path):
         for term in entry["terminals"]:
             assert set(term) == {"device", "terminal", "leg_net", "resistance_ohm"}
             assert term["resistance_ohm"] >= 0.0
-            assert term["leg_net"].startswith(f"{entry['net']}__t")
-        # A net with >= 1 real device terminal uses the net itself as the
-        # star's hub (issue #592); the fallback `<net>__par` node only
-        # appears for a net with zero terminals (none in this fixture).
+            assert term["leg_net"].startswith(f"{entry['spice_name']}__t")
+        # A leg descends from the deck's node for its net (issue #9557). A net
+        # with a real device terminal uses the net itself as the star's hub
+        # (issue #592); `<net>__par` is the fallback with zero (none here).
         if entry["terminals"]:
             assert entry["hub_net"] == entry["spice_name"]  # issue #9314
         else:

@@ -321,11 +321,16 @@ def test_parasitics_legs_hubs_and_instances_follow_their_nets(tmp_path):
     )
     assert "RA_B_t0 A_B__t0 A_B 163.05" in text.splitlines()
     assert "CY_dup1 Y_1 vsubs 9.028e-17" in text.splitlines()
+    # The second ``Y`` island's leg is named after the deck's ``Y$1`` (issue
+    # #9557), so it follows that net's rename too.
+    resistors = [line.split()[1:3] for line in text.splitlines() if line[:1] == "R"]
+    assert resistors.count(["Y_1__t0", "Y_1"]) == 1
     assert report["safe_spice_names"]["nets"] == {
         "A|B": "A_B",
         "A|B__t0": "A_B__t0",
         "A|B__t1": "A_B__t1",
         "Y$1": "Y_1",
+        "Y$1__t0": "Y_1__t0",
     }
 
 

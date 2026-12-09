@@ -2453,6 +2453,7 @@ def run_extract(
         resistance_path_max_nodes=resistance_path_max_nodes,
         resistance_path_max_resistors=resistance_path_max_resistors,
         resistance_paths=resistance_paths,
+        safe_spice_names=safe_spice_names,
         subcircuit_cell=subcircuit_cell,
         substrate_spreading=substrate_spreading,
         substrate_tie_requested=substrate_tie_requested,
@@ -2486,12 +2487,11 @@ def run_extract(
         substrate_global_nets = [
             entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
         ]
-    # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live
-    # netlist now -- after every flat-view field above (devices[], nets[],
-    # counts) was computed and before the writer runs -- so the ordinary
-    # writer, model bindings and digest path stay authoritative. Every
-    # validation (placement identity, conservation) raises here, before any
-    # output file exists.
+    # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
+    # after every flat-view field above (devices[], nets[], counts) was computed and
+    # before the writer runs -- so the ordinary writer, model bindings and digest path
+    # stay authoritative. Every validation (placement identity, conservation) raises
+    # here, before any output file exists.
     hierarchy_report = _apply_hierarchical_cells(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
