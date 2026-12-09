@@ -366,5 +366,7 @@ def test_compose_exempts_distinct_nets_that_share_a_pin_even_when_blinded(
     # the assertion above is the exemption working, not two nets that never met.
     monkeypatch.setattr(gen_compose, "net_pin_sets", lambda connectivity: {})
     request["options"] = {"cell_name": "unshared", "output": str(tmp_path / "u.gds")}
-    (warning,) = compose(request)["warnings"]
-    assert "'NET_H'" in warning and "'NET_V'" in warning
+    # Blinding the pin sets also drops every net's own pins, which the
+    # route-vs-block pass (#9621) reads, so pick out the route-vs-route entry.
+    (warning,) = [w for w in compose(request)["warnings"] if "'NET_H' and 'NET_V'" in w]
+    assert "67/20" in warning

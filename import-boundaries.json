@@ -554,6 +554,7 @@
         "klayout_tools.gen_compose",
         "klayout_tools.gen_compose_base",
         "klayout_tools.gen_compose_block_attribution",
+        "klayout_tools.gen_compose_block_interiors",
         "klayout_tools.gen_compose_boundary",
         "klayout_tools.gen_compose_compact",
         "klayout_tools.gen_compose_dbu",
