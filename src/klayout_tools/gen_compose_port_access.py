@@ -54,6 +54,8 @@ _MAX_ARRAY_SIDE = 16
 
 _LayerPair = tuple[int, int]
 
+_LAYER_PAIR_KEYS = {"layer", "datatype"}
+
 
 def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
     if (
@@ -64,6 +66,10 @@ def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
         raise GenComposeError(
             f"{where} must be a JSON object with integer 'layer'/'datatype' "
             "fields (the same shape `klt layers` reports)"
+        )
+    if unknown := set(raw) - _LAYER_PAIR_KEYS:
+        raise GenComposeError(
+            f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
         )
     return (raw["layer"], raw["datatype"])
 
