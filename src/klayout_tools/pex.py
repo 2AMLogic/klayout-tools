@@ -26,6 +26,7 @@ from . import (
     output_lock,
     pex_async,
     pex_binding,
+    pex_net_map,
     pex_runset,
     pex_sim_evidence,
 )
@@ -51,6 +52,11 @@ from .pex_body_bias import (  # noqa: F401 -- re-exported, see pex_body_bias
     BODY_BIAS_UNBIASED,
     TIE_SOURCE_DECLARED,
     _body_bias_report,
+)
+from .pex_delta_rows import (
+    _comparison_rows,
+    _measurement_names,
+    _unextracted_delta_rows,
 )
 from .pex_device_delta import _device_delta, require_device_equivalence
 from .pex_errors import PexError as PexError
@@ -819,6 +825,7 @@ _ERROR_STAGE_BY_CODE = {
     "pin_count_mismatch": "execute",
     "pin_order_mismatch": "execute",
     "flat_dut_mismatch": "execute",
+    "extracted_net_missing": "execute",
     "lost_shard": "collect",
     "orphaned": "collect",
 }
@@ -999,58 +1006,6 @@ def _static_extracted_failure(
         if mismatch and mismatch.get("detail"):
             return str(mismatch["detail"]), code
     return None
-
-
-def _unextracted_delta_rows(
-    *,
-    testbench: str | None = None,
-    spec_row_prefix: str | None,
-    schematic_report: dict[str, Any],
-    failure_message: str | None = None,
-    failure_code: str | None = None,
-    device_only_leg: bool = False,
-    schematic_probes: tuple[str, ...] = (),
-) -> list[dict[str, Any]]:
-    """Delta rows for a testbench whose *extracted* side never produced a
-    response at all (issue #1030's pin-count mismatch, surfaced as a
-    :class:`~klayout_tools.sim.SimError`): one row per schematic-side
-    ``(corner, measurement)`` with a ``null`` extracted value and ``status:
-    "error"``.
-
-    Same row shape as :func:`_build_delta_rows` -- a caller still gets a
-    per-corner JSON report naming exactly which rows have no trustworthy
-    extracted value, instead of the whole run aborting with only a stderr
-    message.
-    """
-    rows: list[dict[str, Any]] = []
-    for corner in schematic_report["corners"]:
-        for measurement in corner["measurements"]:
-            name = measurement["name"]
-            if name in schematic_probes:
-                continue
-            row = {
-                **pex_sim_evidence.delta_labels(testbench, spec_row_prefix, name),
-                "corner_id": corner["corner_id"],
-                "schematic_value": measurement["value"],
-                "extracted_value": None,
-                "delta_pct": None,
-                "status": "error",
-                "schematic_status": _side_status(measurement),
-                "extracted_status": "error",
-                # Issue #3062: the extracted side has no report, so the
-                # cause is the failure the caller recorded, if any.
-                "error": _side_error(
-                    "extracted",
-                    None,
-                    corner["corner_id"],
-                    message=failure_message,
-                    code=failure_code,
-                ),
-            }
-            if device_only_leg:
-                row.update(_device_only_fields(measurement["value"], None, None))
-            rows.append(row)
-    return rows
 
 
 def _build_coverage(
@@ -1387,6 +1342,7 @@ def _prepare_extracted_request(
     work_dir: str,
     label: str,
     bound_body: str | None = None,
+    net_map: pex_net_map.NetMaps = pex_net_map.NONE,
 ) -> str:
     """The extracted-side DUT-swapped request copy -- see
     :func:`_prepare_dut_swapped_request`."""
@@ -1397,6 +1353,7 @@ def _prepare_extracted_request(
         label=label,
         side="extracted",
         bound_body=bound_body,
+        net_map=net_map,
     )
 
 
@@ -1428,6 +1385,7 @@ def _prepare_dut_swapped_request(
     label: str,
     bound_body: str | None = None,
     side: str,
+    net_map: pex_net_map.NetMaps = pex_net_map.NONE,
 ) -> str:
     """Build (and write, under ``work_dir``) a ``side``-side copy of the
     testbench request at ``testbench_path``: identical in every field except
@@ -1435,7 +1393,8 @@ def _prepare_dut_swapped_request(
     ``dut_netlist_path``, see :func:`_rewrite_dut_include`) and, for
     ``side == "extracted"`` only, ``netlist_source`` (forced to
     ``"extracted"``). Returns the written request file's path, suitable for
-    :func:`~klayout_tools.sim.run_sim`.
+    :func:`~klayout_tools.sim.run_sim`. On the extracted and device-only
+    sides ``net_map`` (issue #9560) also rewrites or drops measurements.
 
     Resolve request-relative OSDI preloads and literal ``models.lib`` paths
     against the original testbench directory. Keep literal PDK-root preloads
@@ -1486,6 +1445,7 @@ def _prepare_dut_swapped_request(
     if side in ("extracted", "device-only"):
         swapped_request["netlist_source"] = "extracted"
         pex_sim_evidence.schematic_probes(swapped_request, omit=True)
+        net_map.apply(swapped_request, side)
 
     swapped_request_path = os.path.join(work_dir, f"{label}.{side}-request.json")
     with open(swapped_request_path, "w", encoding="utf-8") as handle:
@@ -1689,6 +1649,7 @@ def _run_device_only_sim(
     bound_body: str | None = None,
     backend: Any,
     batch_shard: Mapping[str, int | float | bool | None] | None = None,
+    net_map: pex_net_map.NetMaps = pex_net_map.NONE,
 ) -> dict[str, Any] | None:
     """One testbench re-run against the parasitic-free netlist (issue #3298),
     or ``None`` without the leg. It rides ``legs`` like the two measured legs
@@ -1714,6 +1675,7 @@ def _run_device_only_sim(
                 label=label,
                 side=pex_async.DEVICE_ONLY_SIDE,
                 bound_body=bound_body,
+                net_map=net_map,
             ),
             testbench=label,
             side=pex_async.DEVICE_ONLY_SIDE,
@@ -1747,8 +1709,9 @@ def _device_only_result_fields(
 def _load_testbench_requests(
     testbench_paths: Sequence[str],
     timeout_s: float | None,
-) -> tuple[list[dict[str, Any]], list[tuple[str, ...]]]:
-    """Load every request before validating any per-side probe selectors."""
+) -> tuple[list[dict[str, Any]], list[tuple[str, ...]], list[pex_net_map.NetMaps]]:
+    """Load every request before validating any per-side probe selector or
+    ``extracted_nets`` map."""
     requests = []
     for path in testbench_paths:
         try:
@@ -1759,7 +1722,12 @@ def _load_testbench_requests(
         except SimError as exc:
             raise PexError(f"testbench '{path}': {exc}", code=exc.code) from exc
         requests.append(request)
-    return requests, [pex_sim_evidence.schematic_probes(req) for req in requests]
+    probes: list[tuple[str, ...]] = []
+    net_maps: list[pex_net_map.NetMaps] = []
+    for path, request in zip(testbench_paths, requests, strict=True):
+        probes.append(pex_sim_evidence.schematic_probes(request))
+        net_maps.append(pex_net_map.load(path, request))
+    return requests, probes, net_maps
 
 
 def _resolve_testbench_body(
@@ -1985,8 +1953,10 @@ def run_pex(
     repo_root = env_provenance_repo.checkout_root_for(layout_path)
     outputs_root = env_provenance_repo.output_root(repo_root)
 
-    # Validate side selectors on every testbench before running extraction.
-    requests, probe_names = _load_testbench_requests(testbench_paths, timeout_s)
+    # Validate side selectors and net maps on every testbench before extraction.
+    requests, probe_names, net_maps = _load_testbench_requests(
+        testbench_paths, timeout_s
+    )
 
     # Issue #7818: the 27 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
@@ -2061,6 +2031,7 @@ def run_pex(
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
     )
+    net_maps = pex_net_map.plan_legs(net_maps, leg_extracted, leg_device_only)
     # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
     legs = pex_async.AsyncLegs(
         submit_only=submit_only,
@@ -2337,6 +2308,7 @@ def run_pex(
                     bound_body=bound_bodies[index],
                     work_dir=work_dir,
                     label=label,
+                    net_map=net_maps[index],
                 )
                 extracted_report = legs.run(
                     run_sim,
@@ -2383,6 +2355,7 @@ def run_pex(
             bound_body=bound_bodies[index],
             backend=backend,
             batch_shard=batch_shard,
+            net_map=net_maps[index],
         )
 
         if legs.submitting:
@@ -2422,6 +2395,7 @@ def run_pex(
                     failure_code=extracted_failure[1] if extracted_failure else None,
                     schematic_probes=probes,
                     device_only_leg=device_only_leg,
+                    net_map=net_maps[index],
                 )
             )
             testbenches_summary.append(
@@ -2458,15 +2432,17 @@ def run_pex(
                 extracted_netlist=extracted_netlist_path,
             )
 
-        rows = _build_delta_rows(
-            testbench=stem,
-            spec_row_prefix=spec_row_prefix,
-            schematic_report=schematic_report,
-            extracted_report=extracted_report,
-            device_only_report=device_only_report,
-            device_only_leg=device_only_leg,
+        delta.extend(
+            _comparison_rows(
+                testbench=stem,
+                spec_row_prefix=spec_row_prefix,
+                schematic_report=schematic_report,
+                extracted_report=extracted_report,
+                device_only_report=device_only_report,
+                device_only_leg=device_only_leg,
+                net_map=net_maps[index],
+            )
         )
-        delta.extend(rows)
         testbenches_summary.append(
             {
                 **_testbench_inputs(
@@ -2476,12 +2452,12 @@ def run_pex(
                     repo_root=repo_root,
                 ),
                 "corner_count": extracted_report["corner_count"],
-                "measurement_names": [
-                    m["name"]
-                    for m in (schematic_report if probes else extracted_report)[
-                        "measurements"
-                    ]
-                ],
+                "measurement_names": _measurement_names(
+                    schematic_report,
+                    extracted_report,
+                    probes=probes,
+                    net_map=net_maps[index],
+                ),
                 **pex_sim_evidence.project_testbench_sides(
                     schematic_report, extracted_report
                 ),

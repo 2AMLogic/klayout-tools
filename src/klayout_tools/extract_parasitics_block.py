@@ -73,6 +73,7 @@ def build_parasitics_report(
     resistance_path_max_nodes: Any,
     resistance_path_max_resistors: Any,
     resistance_paths: Any,
+    safe_spice_names: Any,
     subcircuit_cell: Any,
     substrate_spreading: Any,
     substrate_tie_requested: Any,
@@ -223,6 +224,7 @@ def build_parasitics_report(
                 variants=variants,
                 emit_selected_resistance=emit_selected_resistance,
                 emit_resistance_network=emit_resistance_network,
+                safe_spice_names=bool(safe_spice_names),
             )
             attach_star_leg_spread(parasitics_report, warnings, circuit)
         else:
@@ -247,10 +249,9 @@ def build_parasitics_report(
                     "mode": substrate_tie_mode(substrate_tie_requested),
                     "nets": [],
                 },
-                # Additive field (issue #2764): no nets injected, so the
-                # integrity summary reports an all-zero check -- same shape
-                # as the checked branch's summary, per the schema-stability
-                # convention above.
+                # Additive field (issue #2764): no nets injected, so the integrity
+                # summary reports an all-zero check -- same shape as the checked
+                # branch's summary, per the schema-stability convention above.
                 "integrity": empty_integrity_summary(),
             }
         # `parasitics_deck` is only non-None when `--parasitics` was given

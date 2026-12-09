@@ -20,7 +20,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   [`sim.md`](sim.md)), each already converged against the schematic-level
   design (e.g. an S5 sizing testbench). Re-run **completely unmodified** for
   the schematic-side leg of each delta row; re-pointed at the extracted
-  netlist (see "The DUT `.include` swap" below) for the extracted-side leg.
+  netlist (see "The DUT `.include` swap" below) for the extracted-side leg,
+  with any `extracted_nets` mapping applied (see "Comparing a DUT-internal
+  net under its extracted name" below).
   Every testbench body must carry **exactly one** `.include`/`.inc` directive
   (none and more than one are both hard errors), and every testbench must
   include the *same* schematic DUT file — `klt pex` reports one
@@ -1959,9 +1961,13 @@ fields for that testbench; `status` and `delta_pct` are unchanged.
 The top level adds `device_only_netlist` (`{path, scope}`),
 `device_only_netlist_sha256`, `device_card_count` and `device_cards_match` —
 whether the device cards (everything but `R`/`C`) equal the parasitic
-extraction's once its star nodes are mapped back to their nets. `false` means
-the leg is not purely device-only; treat the split as unreliable and inspect
-both netlists. Without the flag none of these fields exist.
+extraction's once its star nodes are mapped back to their nets. A net whose
+label is drawn on several disconnected nets takes part like any other: its
+star nodes are named after the deck's own node for that net (`NAME$1__t0` on
+the second of two nets labelled `NAME`, issue #9557), which maps back to
+`NAME$1`. `false` means the leg is not purely device-only; treat the split as
+unreliable and inspect both netlists. Without the flag none of these fields
+exist.
 
 **Asynchronous runs** (issue #9558). `--submit-only --device-only-leg`
 submits the third leg like the other two and records it in `pex-submit.json`
@@ -2771,7 +2777,7 @@ checkout.
 | `device_only_netlist` | object            | Issue #3298 (additive, `--device-only-leg` only — absent otherwise). `{path, scope}` of the parasitic-free extraction the third leg ran. |
 | `device_only_netlist_sha256` | string \| null | Issue #3298 (additive, `--device-only-leg` only). `sha256:<hex>` of its exact bytes. |
 | `device_card_count`  | integer           | Issue #3298 (additive, `--device-only-leg` only). Device cards (non-`R`/`C`) in the device-only netlist. |
-| `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets; `false` means the leg is not purely device-only. |
+| `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets — a label drawn on several nets included, since each star node is named after its own net's deck node (issue #9557); `false` means the leg is not purely device-only. |
 | `warnings`           | array\<string\>   | Issue #5203 (additive; **present only when non-empty**, so non-asap7 reports are unchanged). `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. |
 | `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. Under the runset engine the block also carries `runset`, and `deck` is the **runset's** block; a merged leg (`--deck`) adds `curated_deck`, the curated deck's `{name, content_hash, released}` pin (issue #9391) — see ["Runset engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset). |
 
@@ -2795,11 +2801,12 @@ their total. Flat curated extractions and non-FinFET decks omit these census fie
 | `status`          | string          | `"pass"`, `"fail"`, `"error"`, or `"skipped"` for a schematic-only observation — mirrors the **extracted-side** measurement's own `klt sim` status (the side item 7 actually grades) against its declared `measurements[].limits`, except `"error"` also covers a missing/errored schematic-side value (no trustworthy delta to report). Issue #3620: an optional measurement that is `"absent"` on exactly one side (a figure lost — or newly appearing — after parasitics) is also `"error"` (`delta_pct: null`, `error` blames the absent side); `"absent"` on both sides is `"pass"`. Never a delta-magnitude threshold of its own — the same measurement `limits` a caller already declared, not a second, undocumented tolerance. |
 | `schematic_status` | string         | Issue #2989 (additive). The schematic-side measurement's own `klt sim` limit status: `"pass"`, `"fail"`, `"error"` (also when the schematic measurement is missing), or `"absent"` (issue #3620: an optional measurement with no value). Does not affect `status`. |
 | `extracted_status` | string         | Issue #2989 (additive). The extracted-side measurement's own `klt sim` limit status (may be `"absent"`, see `schematic_status`); `"skipped"` for a schematic-only observation, or `"error"` when an expected extracted response is missing. |
-| `error`           | object          | Issue #3062 (additive). Present **only** on `status: "error"` rows (absent on `pass`/`fail`), naming why the row has no trustworthy value: `side` (`"schematic"` or `"extracted"`), `stage` (`"submit"`, `"execute"`, `"collect"`, `"parse"` or `"unknown"` — `"unknown"` when the source code maps to no stage, never guessed), `message`, and `code` when the source has one (e.g. `batch_job_failed`, `batch_no_capacity`). When a static diagnostic skips the extracted leg, `stage` is `"execute"`, `code` is `pin_count_mismatch`, `flat_dut_mismatch`, or `pin_order_mismatch`, and `message` carries that diagnostic's `detail`. PEX reads that side's corner `diagnostics[]` and normally uses the first error. When all error-severity entries have code `measurement`, `singular_matrix`, or `nonconvergence`, an optional measurement absent on just one side uses its own `measurement_absent` diagnostic if available. In the same circumstance, an ngspice-confirmed window miss (`ngspice reported: out of interval`) selects the row's own `measurement` entry if available, otherwise the window-miss entry. A genuine solver abort, such as `analysis_aborted`, retains the first error (issue #7904). When the side never returned a report, PEX uses the recorded failure. `remote` is a reference to the side's remote job(s), present only when that side's `environment.remote` names at least one usable job id (issue #9142): `{"job_id": "<id>"}` for a single job, or `{"job_ids": [...]}` for a sharded leg — one slot per `fleet[]` shard in fleet order, `null` where a shard was lost or reports no usable job id. The row never repeats the job record: the side's full `environment.remote` (instance, `worker_environment`, …) appears once per leg at `testbenches[].sides.<side>.environment.remote`. In `--measure-command` mode, when the blamed side has no diagnostics, `message` is that side's measurement-document `message` and `stage` is `"execute"` (issue #4555). The side's full evidence stays under `testbenches[].sides.<side>.corners[]` for the same `corner_id`. |
+| `error`           | object          | Issue #3062 (additive). Present **only** on `status: "error"` rows (absent on `pass`/`fail`), naming why the row has no trustworthy value: `side` (`"schematic"` or `"extracted"`), `stage` (`"submit"`, `"execute"`, `"collect"`, `"parse"` or `"unknown"` — `"unknown"` when the source code maps to no stage, never guessed), `message`, and `code` when the source has one (e.g. `batch_job_failed`, `batch_no_capacity`). When a static diagnostic skips the extracted leg, `stage` is `"execute"`, `code` is `pin_count_mismatch`, `flat_dut_mismatch`, or `pin_order_mismatch`, and `message` carries that diagnostic's `detail`. PEX reads that side's corner `diagnostics[]` and normally uses the first error. When all error-severity entries have code `measurement`, `singular_matrix`, or `nonconvergence`, an optional measurement absent on just one side uses its own `measurement_absent` diagnostic if available. In the same circumstance, an ngspice-confirmed window miss (`ngspice reported: out of interval`) selects the row's own `measurement` entry if available, otherwise the window-miss entry. A genuine solver abort, such as `analysis_aborted`, retains the first error (issue #7904). When the side never returned a report, PEX uses the recorded failure. `remote` is a reference to the side's remote job(s), present only when that side's `environment.remote` names at least one usable job id (issue #9142): `{"job_id": "<id>"}` for a single job, or `{"job_ids": [...]}` for a sharded leg — one slot per `fleet[]` shard in fleet order, `null` where a shard was lost or reports no usable job id. The row never repeats the job record: the side's full `environment.remote` (instance, `worker_environment`, …) appears once per leg at `testbenches[].sides.<side>.environment.remote`. In `--measure-command` mode, when the blamed side has no diagnostics, `message` is that side's measurement-document `message` and `stage` is `"execute"` (issue #4555). The side's full evidence stays under `testbenches[].sides.<side>.corners[]` for the same `corner_id`. When a measurement's `extracted_nets` target is not a net of the extracted netlist, the row it is given instead has `side: "extracted"`, `stage: "execute"`, code `extracted_net_missing` and a message naming the net (issue #9560). |
 | `device_only_value` | number \| null | Issue #3298 (additive, `--device-only-leg` only). The measurement on the parasitic-free third leg; `null` when that leg produced nothing for this row. |
 | `representation_delta_pct` | number \| null | Issue #3298 (additive, `--device-only-leg` only). `delta_pct`'s rule applied to `schematic_value` → `device_only_value`: the device-representation/geometry part of `delta_pct`. |
 | `parasitic_delta_pct` | number \| null | Issue #3298 (additive, `--device-only-leg` only). `delta_pct`'s rule applied to `device_only_value` → `extracted_value`: the parasitic part of `delta_pct`. |
 | `device_only_status` | string | Issue #3298 (additive, `--device-only-leg` only). `"skipped"` for a schematic-only observation. Otherwise the device-only measurement's own `klt sim` status, or `"error"` when an expected result is missing. |
+| `extracted_nets` | object | Issue #9560 (additive). Present only on a row whose measurement declares `extracted_nets` (see "Comparing a DUT-internal net under its extracted name" below): `nets` (the declared `{<schematic net>: <extracted net name>}`), `schematic` (the measurement's `spice` card or `expr` as written, which the schematic leg ran) and `extracted` (the same text with every `<DUT instance>.<schematic net>` token rewritten, which the extracted and device-only legs ran). It says which node each side was measured on. |
 
 When the exit code is `4` because rows errored and at least one row carries an
 `error`, one line is also printed to **stderr** (both `--format json` and
@@ -2819,6 +2826,30 @@ An internal schematic node can disappear during extraction. Add `"sides": "schem
 Step-scoped probes retain their usual `<step>.<name>` identity. PEX runs this probe on the schematic. It omits the probe from the extracted and optional device-only requests. Each delta row preserves the schematic value and limit status. The extracted value and percentage delta are null. The extracted status is `"skipped"`, as is `device_only_status` with `--device-only-leg`. A successful observation has row status `"skipped"`. A schematic error names its side and gives the row status `"error"`. A schematic limit failure still contributes to `schematic_failed`.
 
 The intentionally unrequested comparison appears in `coverage.inapplicable` with reason `schematic_only_measurement`. A passing portable comparison alongside these probes yields `pass` and exit 0. A run containing only successful schematic probes yields `not_checked` and exit 4. Omitting `sides` compares the measurement on both legs. A standalone `klt sim` run still measures the probe.
+
+### Comparing a DUT-internal net under its extracted name: `extracted_nets`
+
+`sides: "schematic"` keeps the observation and drops the comparison. To compare an internal net on both legs, map its schematic name to the name extraction gave it. Extraction names a net by its labels, joined with `|` when several cells label one net, and `$N` when none does, so the extracted name usually differs from the schematic one.
+
+```json
+{"name": "vmid", "spice": ".meas tran vmid FIND v(xres.mid) AT=1u", "extracted_nets": {"mid": "INB|OUTA"}}
+```
+
+On the extracted and optional device-only legs, each `xres.mid` token of that measurement's `spice` card or `expr` becomes `xres.INB|OUTA`. The schematic leg runs the expression as written. The DUT instance is a testbench `X` card calling a circuit of the `.include`d DUT file, so the same node name inside any other instance is left alone. A key may reach below the DUT instance: `"xsub.out1"` rewrites `xres.xsub.out1`.
+
+Each delta row of a mapped measurement carries an additive `extracted_nets` object: `nets` (the map), `schematic` (the text as written) and `extracted` (the rewritten text the extracted leg ran). A standalone `klt sim` run ignores the field and measures the expression as written.
+
+A mapped name that is not a net of the extracted netlist yields one row per corner with `status: "error"`, `error.side: "extracted"`, `error.stage: "execute"` and `error.code: "extracted_net_missing"`, naming the net. The measurement is left off that leg and these rows are built from that check, so the error names the net itself rather than reporting whatever the engine says about an unknown node. The device-only leg applies the same rule to its own netlist, which costs only that row's device-only fields.
+
+The following are refused before extraction (exit `1`):
+
+- A `$N` or `\$N` target. Extraction synthesizes anonymous names per run, so they do not survive to the next extraction. Use `"sides": "schematic"`, or give the net a pin label and declare that label in `--pins`.
+- `extracted_nets` together with `sides`. Nothing runs on the extracted leg to map.
+- `extracted_nets` on an `intermediate` expression. An intermediate is never reported, so a mapped net missing from the extracted netlist would have no row to error. Reference the node in a reported measurement instead.
+- A measurement with neither `spice` nor `expr`. The structured measurement forms name their signals in fields a net map does not rewrite.
+- A key the text does not reference as `<DUT instance>.<key>`. The message names the DUT instances the testbench does declare, which tells a misspelled net from a map declared on the wrong measurement.
+
+A `|`-joined name is addressable from a `spice` card only: ngspice's expression language cannot name `v(A|B)`, so keep such a measurement on a `.meas` card.
 
 ### `coverage`: an empty `delta[]` is not a pass
 

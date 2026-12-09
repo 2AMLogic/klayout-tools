@@ -156,7 +156,7 @@ def _grade_corner_box_rows(
         summary,
         {
             **extra,
-            "row_coverage": row_info,
+            "row_coverage": {**row_info, **extra.get("row_coverage", {})},
             "citations": box_extra["citations"],
         },
     )
