@@ -1298,6 +1298,19 @@ no divergence it cannot prove. A new key on an unchanged shape: no
 `schema_version` bump on either mode. See
 [`docs/cli/signoff.md`](cli/signoff.md)'s "A doc the build has outrun".
 
+Issue #9617 adds one more value to the `--manifest` report's existing
+top-level `findings[]` (and, carried verbatim, to a `--fleet` `blocks[]` row's
+`findings`): `{"finding": "unmatched_evidence_key", "key": "<the key as
+written>"}`, one per manifest `evidence` key that no graded row reads — a
+typo, an item id the tiers doc does not list, the other kind's partition
+qualifier, or a combined-stream key such as `"3.top"` that no row exists for.
+Such a key used to be dropped silently. It is report-only: no row, `tier`,
+count or exit code changes, and a manifest whose keys are all read yields a
+report byte-identical to before (`findings` stays omitted when empty). A new
+value in an existing member on an unchanged shape: no `schema_version` bump
+on either mode. See [`docs/cli/signoff.md`](cli/signoff.md)'s manifest
+`evidence` field.
+
 Issue #2718 lets T1 items 1, 2, 9 and 10 accept an artifact-anchored
 `generic` envelope. The additions are: an optional `t1_item` key on the
 generic envelope; a conditional `citation.artifact_binding` object, present
