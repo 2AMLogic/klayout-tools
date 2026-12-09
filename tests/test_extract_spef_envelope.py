@@ -6,7 +6,8 @@ the same envelope `file` is (`env_provenance.repo_relative_path`, against the
 repo root of the input layout), with a `spef_content_hash` beside it binding
 the report to the SPEF's bytes instead of its location. `netlist_path` and
 `abstracted_cells[].lef_path` followed it at `schema_version` 6 (issue #9595;
-`tests/test_extract_netlist_path_envelope.py`).
+`tests/test_extract_netlist_path_envelope.py` and
+`tests/test_extract_lef_path_envelope.py`).
 
 The `tmp_path` seeding in `tests/test_extract.py` is module-local, so every
 test below builds its own `.git`-marked repo explicitly and the repo / external
