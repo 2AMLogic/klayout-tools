@@ -57,7 +57,8 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     (already-rescaled) content, never to ``main_layout``'s existing geometry.
     """
     scratch = kdb.Layout()
-    scratch.read(gds_path)
+    with native_stdout_to_stderr():
+        scratch.read(gds_path)
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
@@ -67,7 +68,8 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         scratch_path = os.path.join(tmp, "scratch.gds")
         write_layout(scratch, scratch_path, PlaceAndRouteError)
-        main_layout.read(scratch_path, kdb.LoadLayoutOptions())
+        with native_stdout_to_stderr():
+            main_layout.read(scratch_path, kdb.LoadLayoutOptions())
 
 
 def _merge_library_views(
