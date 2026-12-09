@@ -11,6 +11,7 @@ sub-blocks that supply their evidence.
 from __future__ import annotations
 
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
+from ..signoff_coverage_disclosure import format_coverage
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
@@ -221,3 +222,35 @@ def print_unverified_graded_citations(item: dict) -> None:
                 f"        input CHANGED (member {position} of {len(graded)}): "
                 f"{entry.get('citation')} -- recorded hash no longer matches"
             )
+
+
+def print_drc_disclosures(citation: dict) -> None:
+    """What a ``drc`` citation reports beside its verdict.
+
+    ``coverage:`` (issue #2002) is the cited run's own coverage statement,
+    shown beside the "clean" it qualifies -- item 3's doc requires the claim
+    to disclose these and ``klt signoff`` does not grade them, so a reviewer
+    needs them in the artifact they read; absent for evidence committed
+    before ``klt drc`` reported coverage.
+
+    ``deck_drift:`` (issue #9550) prints only when the cited report ran
+    against a deck this klt does not ship -- the case ``klt signoff
+    --manifest`` still grades ``met`` while ``klt drc --check`` on the same
+    file exits ``3``. It prints above ``coverage:`` because it is the
+    exception and coverage is routine. A ``current`` deck prints nothing, and
+    an ``unverifiable`` one (no recorded deck hash, or no deck this host can
+    place) prints nothing either: absence of evidence is not an alarm. The
+    JSON carries the state either way, and no grade reads it.
+    """
+    drift = citation.get("deck_drift") or {}
+    if drift.get("state") == "stale":
+        print(
+            "        deck_drift: stale -- the cited report ran against a deck "
+            "this klt does not ship "
+            f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
+            f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
+            f"cited_klt_version={drift.get('cited_klt_version')})"
+        )
+    coverage = citation.get("coverage")
+    if coverage:
+        print(f"        coverage: {format_coverage(coverage)}")

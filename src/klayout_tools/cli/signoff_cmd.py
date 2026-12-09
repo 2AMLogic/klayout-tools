@@ -177,6 +177,7 @@ from .signoff_tier_text import (
     _print_partition_boundary,
     _print_structural_rows,
     input_verified_statement,
+    print_drc_disclosures,
     print_unverified_graded_citations,
     print_upstream_source,
 )
@@ -689,14 +690,10 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_input_verified(citation)
             # Issue #2718: items 1/2/9/10 -- bound artifact, or "not bound".
             _print_artifact_binding(item, citation)
-            # Issue #2002: a `drc` citation's own coverage statement, shown
-            # beside the "clean" it qualifies -- item 3's doc requires the
-            # claim to disclose these and `klt signoff` does not grade them,
-            # so a reviewer needs them in the artifact they read; absent for
-            # evidence committed before `klt drc` reported coverage.
-            coverage = citation.get("coverage")
-            if coverage:
-                print(f"        coverage: {_format_coverage(coverage)}")
+            # Issue #2002: a `drc` citation's own coverage statement, and
+            # (issue #9550) a `deck_drift: stale` line when the deck it ran
+            # against is not the one this klt ships -- reported, not graded.
+            print_drc_disclosures(citation)
             # Issue #4530: item 3 graded `met` through disclosed foundry-cell
             # exceptions -- every one is listed beside the verdict it qualifies.
             _print_foundry_cell_exceptions(citation)
