@@ -265,9 +265,9 @@ def tmp_path(tmp_path: Path) -> Path:
     The external branch is not thereby left uncovered: the tests that pin it
     deliberately work outside `tmp_path`, via `tmp_path_factory` -- mirroring
     how `tests/test_synthesize.py`'s own `tmp_path` override (issue #1844)
-    keeps its "no repo at all" case honest. `netlist_path`/`spef_path`/
-    `abstracted_cells[].lef_path` are unaffected either way: they stay plain
-    strings (see `extract.SCHEMA_VERSION`).
+    keeps its "no repo at all" case honest. `netlist_path`/
+    `abstracted_cells[].lef_path` stay plain strings (see `extract.SCHEMA_VERSION`);
+    `spef_path` is `file`'s `{path, scope}` envelope too since schema 5 (#9586).
     """
     (tmp_path / ".git").mkdir()
     return tmp_path
@@ -623,7 +623,7 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
 
     report = run_extract(path, "sky130", output=str(tmp_path / "inv.spice"))
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     # The tmp_path fixture seeds a .git marker for repo-relative paths (#2659).
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
     assert report["deck"] == "sky130"
@@ -9013,7 +9013,7 @@ def test_sky130_corpus_extraction_produces_well_formed_report(layout_path, tmp_p
         str(layout_path), "sky130", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -9032,7 +9032,7 @@ def test_gf180mcu_corpus_extraction_produces_well_formed_report(layout_path, tmp
         str(layout_path), "gf180mcu", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -19302,7 +19302,7 @@ def test_spef_writes_file_and_reports_path(tmp_path):
         output=str(tmp_path / "inv1.spice"),
         spef_output=str(spef_path),
     )
-    assert report["spef_path"] == str(spef_path)
+    assert report["spef_path"] == {"path": None, "scope": "external"}  # #9586
     assert spef_path.is_file()
 
 
@@ -20238,7 +20238,7 @@ def test_spef_anonymous_net_is_not_double_escaped(tmp_path):
     internal_name = internal_nets[0]["name"]
     assert internal_name == "\\$2"  # sanity: repro present
 
-    spef_text = Path(report["spef_path"]).read_text()
+    spef_text = (tmp_path / "series.spef").read_text()
     assert f"*D_NET {internal_name} " in spef_text
     # Exactly one backslash before the `$`, on every line -- never zero
     # (unescaped, illegal in SPEF) and never two-or-more (double-escaped).
@@ -20271,7 +20271,7 @@ def test_spef_cli_json_and_text(tmp_path, capsys):
     )
     assert exit_code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["spef_path"] == str(spef_path)
+    assert out["spef_path"] == {"path": None, "scope": "external"}  # #9586
     assert spef_path.is_file()
 
     exit_code = main(
@@ -20289,7 +20289,7 @@ def test_spef_cli_json_and_text(tmp_path, capsys):
     )
     assert exit_code == 0
     text_out = capsys.readouterr().out
-    assert f"spef_path: {tmp_path / 'cli2.spef'}" in text_out
+    assert "spef_path: <outside repo>" in text_out  # issue #9586
 
 
 # --------------------------------------------------------------------------- #
@@ -23508,11 +23508,11 @@ def test_rerun_of_a_report_predating_the_field_replays_no_override(tmp_path):
 # manifest. `klt sim`/`klt pex` fixed the same defect for their own
 # input-path fields in issue #1261.
 #
-# `netlist_path`/`spef_path`/`abstracted_cells[].lef_path` are deliberately
-# *not* part of this: they are output artifacts, stay plain strings, and are
-# not what `provenance.input` covers -- see `extract.SCHEMA_VERSION`'s own
-# note and `docs/json-contract.md`'s "Path fields: envelope vs. plain
-# string".
+# `netlist_path`/`abstracted_cells[].lef_path` are deliberately *not* part of
+# this: output artifacts stay plain strings and are not what `provenance.input`
+# covers -- see `extract.SCHEMA_VERSION`'s note and `docs/json-contract.md`'s
+# "Path fields: envelope vs. plain string". `spef_path` joined the envelope at
+# schema 5 (#9586); its tests live in tests/test_extract_spef_envelope.py.
 # --------------------------------------------------------------------------- #
 
 
@@ -23537,7 +23537,7 @@ def test_run_extract_file_is_repo_relative_inside_a_repo(tmp_path):
 
     report = run_extract(path, "sky130", output=str(root / "inv.spice"))
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     assert report["file"] == {"path": "blocks/inv.gds", "scope": "repo"}
 
 

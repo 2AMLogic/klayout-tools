@@ -2384,7 +2384,7 @@ from the start rather than being added to the plain-string table.
 **The exemption stops at inputs, deliberately.** It does not extend to an
 *output* path in the same response — `extract`'s `netlist_path`, `spef_path`
 and `abstracted_cells[].lef_path` all stayed plain strings through #2659's
-bump. The envelope carries no repo root of its own, so a `scope: "repo"`
+bump (`spef_path` has since moved; see the next paragraph and issue #9586). The envelope carries no repo root of its own, so a `scope: "repo"`
 entry is resolvable only against *one* root per envelope, and for a cited
 envelope that root is the input artifact's repo (the one the evidence is
 committed in). An output written outside it would degrade to `path: null`
@@ -2407,6 +2407,25 @@ outside that checkout reports `{"path": null, "scope": "external"}`. The
 retype is a `schema_version` bump (`3` -> `4`); reports committed before
 it keep the absolute string. See [`docs/cli/sim.md`](cli/sim.md),
 "Resolving a list report's `outdir`".
+
+**A second output path followed it: `extract`'s `spef_path` (issue
+#9586).** `klt extract --spef` reported the SPEF it wrote as a plain absolute
+host path, so a committed `--spef` report carried its producing checkout —
+the leak the envelope exists to avoid, and the same reasoning #9226 applied
+under the #9187 ruling to the one extract output that is committed as
+evidence. The #2659 loss argument is bounded the same way: the caller chose
+`--spef`, so it already knows where the file is. `spef_path` is now
+`env_provenance.repo_relative_path(...)` against the same repo root as
+`file` (the checkout containing the input layout): `{"path": "<repo-relative>",
+"scope": "repo"}` inside it, `{"path": null, "scope": "external"}` outside
+(or in a git-ignored directory, #9460), and `null` — not `{..."absent"}` —
+when `--spef` was omitted. A new top-level `spef_content_hash` (`sha256:<hex>`
+of the written SPEF, `null` without `--spef`; the form `klt sta` already
+reports) binds the report to the SPEF's bytes in place of a location; the
+SPEF is reproducible (fixed `*DATE`, #1627), so the hash is stable across
+checkouts at one klt version. The retype is a `schema_version` bump (`4` ->
+`5`); reports committed at 4 keep the absolute string. `netlist_path` and
+`abstracted_cells[].lef_path` are unchanged and remain plain strings.
 
 **Which checkout is "the checkout containing the request file" (issues
 #9454, #9460).** The nearest `.git` ancestor of the request is the root, and
@@ -2509,6 +2528,7 @@ its handle in an ordinary checkout.
 | `characterize` | `cell.netlist`, `cells[].cell.netlist` | 1 | #2502 (`cells[]` #2503) |
 | `drc` | `file` (the hashed input layout; both engines) | 3 | #2659 |
 | `extract` | `file` (the hashed input layout; both response builders) | 4 | #2659 |
+| `extract` | `spef_path` (the SPEF `--spef` wrote; `null` without it, `{path: null, scope: "external"}` outside the checkout containing the input layout), with additive `spef_content_hash` (`sha256:<hex>`, `null` without `--spef`) | 5 | #9586 (an output path moved to the envelope, as #9226 did for `sim` `outdir`; schema-4 evidence carries absolute strings) |
 | `lvs` | `layout` (the hashed layout side, `schema_version` 2, #2659); `reference` (the resolved reference netlist, `schema_version` 3, #4984; the `klayout-runset` engine keeps both as plain strings) | 3 | #2659, #4984 |
 | `erc` | `file` (the hashed input layout; `spec` stays a plain string) | 2 | #2703 |
 | `lef-abstract` | `file` (the hashed input layout; `socket` and `output` stay plain strings; `{path: null, scope: "absent"}` under `--no-layout`, #5714) | 2 | #2703 |
@@ -2524,7 +2544,7 @@ its handle in an ordinary checkout.
 |---|---|---|
 | `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
 | `place-and-route` (nested `spef_sta` block) | `spef_path`, `sdf_path` | (parent's `SCHEMA_VERSION` = 1) |
-| `extract` | `netlist_path`, `spef_path`, `abstracted_cells[].lef_path` | 4 |
+| `extract` | `netlist_path`, `abstracted_cells[].lef_path` | 5 |
 | `equiv` | `artifacts.{script_path,netlist_path,log_path}`, `artifacts.stage2_{script_path,log_path}` | 1 |
 | `gen` | `gds_path` | 1 |
 | `gen-compose` | `gds_path` (top-level and per-block) | 1 |
@@ -2640,7 +2660,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `file` | input layout, as provided by the caller |
 | `extract` | `netlist_path` | written SPICE netlist (explicit `--output`, else derived from `file`); `null` only under `--no-netlist` (issue #2850), where `netlist_sha256` is `null` too |
 | `extract` | `netlist_normalized_sha256` | additive (issue #3407): SHA-256 hex of the flat `devices[]`/`nets[]` connectivity with anonymous-net (`$N`) numbering normalized away, so it is stable across `klayout` builds where `netlist_sha256` (written-bytes hash) is not; `null` exactly when `netlist_sha256` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `netlist_sha256` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
-| `extract` | `spef_path` | written SPEF (`--spef`), else `null` |
+| `extract` | `spef_path` | `{path, scope}` of the written SPEF (`--spef`; a plain string in `schema_version` 4 reports), else `null`. Its sibling `spef_content_hash` is **not** path-only: it is a result, so a `--check --rerun` diff compares it like any other field |
 | `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written; `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `subcircuit.path` | written sub-circuit netlist (`--subcircuit`) |
 | `extract` | `abstracted_cells.*.lef_path` | LEF file an abstracted cell's pins came from |

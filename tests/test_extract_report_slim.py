@@ -13,6 +13,7 @@ the scalars) and adds one global `coupling_by_layer_pair` histogram so the
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -159,7 +160,13 @@ def test_full_and_omitted_reports_are_identical_except_timing(tmp_path):
 
 def test_slim_spef_and_spice_are_byte_identical_to_full(tmp_path):
     full, slim = _run_pair(tmp_path)
-    assert Path(full["spef_path"]).read_bytes() == Path(slim["spef_path"]).read_bytes()
+    full_spef, slim_spef = tmp_path / "full.spef", tmp_path / "slim.spef"
+    assert full_spef.read_bytes() == slim_spef.read_bytes()
+    # ...so the content hash `spef_path` is bound to agrees too (issue #9586).
+    assert full["spef_content_hash"] == slim["spef_content_hash"]
+    assert slim["spef_content_hash"] == (
+        "sha256:" + hashlib.sha256(slim_spef.read_bytes()).hexdigest()
+    )
     assert (
         Path(full["netlist_path"]).read_bytes()
         == Path(slim["netlist_path"]).read_bytes()
@@ -185,7 +192,9 @@ def test_slim_keeps_summary_scalars_integrity_and_metrics(tmp_path):
     # Top-level verdict fields and the metrics re-keying are untouched too.
     assert slim["metrics"] == full["metrics"]
     assert slim["status"] == full["status"] == "extracted"
-    assert slim["spef_path"] == str(tmp_path / "slim.spef")
+    # Plain (non-repo) tmp dir: the SPEF resolves `external`, never the
+    # absolute path (schema 5, issue #9586).
+    assert slim["spef_path"] == {"path": None, "scope": "external"}
 
 
 # --------------------------------------------------------------------------- #

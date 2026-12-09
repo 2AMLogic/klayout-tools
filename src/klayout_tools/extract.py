@@ -1135,8 +1135,8 @@ def run_extract(
 
     ``spef_output`` (issue #948) writes the per-net R/C model as SPEF and
     requires ``parasitics=True``. See :func:`_write_spef` and "SPEF export"
-    in ``docs/cli/extract.md`` for details. The report's ``spef_path`` holds
-    the resolved path or ``null`` when omitted.
+    in ``docs/cli/extract.md`` for details. The report's ``spef_path`` (a
+    ``{path, scope}`` envelope) and ``spef_content_hash`` are ``null`` if omitted.
     ``report_parasitics="slim"`` (issue #5816) requires ``spef_output`` and
     reduces the JSON report after SPEF export and metrics calculation.
 
@@ -1417,7 +1417,7 @@ def run_extract(
     section 2a)::
 
         {
-            "schema_version": 4,
+            "schema_version": 5,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
             "top": <top cell name>,
@@ -1612,7 +1612,9 @@ def run_extract(
                 "version": str | None,
             } | None,
             "parasitics": {...} | None,
-            "spef_path": <str | None>, "spef_sha256": <str | None>,  # iff spef_output
+            "spef_path": {"path", "scope"} | None,  # only when `spef_output` given
+            "spef_content_hash": <"sha256:<hex>" | None>,  # likewise (issue #9586)
+            "spef_sha256": <bare hex | None>,  # likewise (issue #9587)
             "provenance": {  # shared reproducibility block, see _provenance.py
                 "klt_version": <str | None>,
                 "klayout_version": <str | None>,
@@ -1643,11 +1645,9 @@ def run_extract(
     is cited verbatim in committed `klt signoff` evidence, and an absolute
     path there is re-verifiable only on the machine that wrote it. Same
     shape `klt sim`'s ``netlist`` and `klt pex`'s ``layout`` carry (issue
-    #1261). The *output*-artifact paths -- ``netlist_path``, ``spef_path``,
-    ``abstracted_cells[].lef_path`` -- deliberately stay plain strings (see
-    ``SCHEMA_VERSION`` and ``docs/json-contract.md``'s "Path fields:
-    envelope vs. plain string"), so a caller chaining on the written netlist
-    reads ``netlist_path`` exactly as it always did.
+    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586); the other
+    *output* paths -- ``netlist_path``, ``abstracted_cells[].lef_path`` -- stay plain
+    strings (see ``SCHEMA_VERSION``), so a caller chaining on the netlist is unchanged.
 
     ``devices``/``nets`` are sorted by name for deterministic, diff-clean
     output (same discipline as ``drc.py``'s ``violations`` sort).

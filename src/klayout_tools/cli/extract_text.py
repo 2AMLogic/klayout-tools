@@ -252,10 +252,13 @@ def _print_text(report: dict) -> None:
                 f"l_nh={mom_rlc_override['inductance_nh']}"
             )
 
-    # Additive (issue #948): only printed when --spef was given.
+    # Additive (issue #948): only printed when --spef was given. Since
+    # `schema_version` 5 (issue #9586) it is a `{path, scope}` envelope;
+    # `render_path_field` also accepts the plain string a schema-4 report
+    # carries, so this prints either without a traceback.
     spef_path = report.get("spef_path")
     if spef_path is not None:
-        print(f"spef_path: {spef_path}")
+        print(f"spef_path: {render_path_field(spef_path)}")
 
     device_counts = report["device_counts"]
     if device_counts:

@@ -64,6 +64,7 @@ from .extract_batch_files import (
     BATCH_NETLIST_FILENAME,
     BATCH_SPEF_FILENAME,
     checked_spef,
+    spef_envelope,
     write_collected,
 )
 from .extract_netlist_target import default_output_path
@@ -426,7 +427,7 @@ def run_extract_batch(
         # that omits the digest must still carry the key. `setdefault`, so a
         # digest the runner did supply is never overwritten.
         report.setdefault("netlist_sha256", None)
-        report["spef_path"] = spef
+        report["spef_path"] = spef_envelope(spef, _abs(request["file"], base_dir))
         # Same documented shape as `netlist_sha256` above. A SPEF the runner
         # sent without a digest is accepted on existence alone, so this is
         # `null` with `spef_path` set; the key must still be present.

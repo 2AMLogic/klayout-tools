@@ -407,8 +407,8 @@ def test_spef_is_collected_written_and_reported(
     assert spef.read_text(encoding="utf-8") == SPEF
     assert (tmp_path / "o.spice").read_text(encoding="utf-8") == NETLIST
     report = json.loads(capsys.readouterr().out)
-    # The caller's own path, not the runner's scratch path.
-    assert report["spef_path"] == str(spef)
+    # The `{path, scope}` envelope (issue #9586), not the runner's scratch path.
+    assert report["spef_path"] == {"path": None, "scope": "external"}
     assert report["spef_sha256"] == hashlib.sha256(SPEF.encode()).hexdigest()
     # The runner writes a fixed name; the caller's path is never sent.
     request = json.loads(_tar_members(fake)["request.json"])
@@ -450,7 +450,7 @@ def test_no_netlist_run_still_collects_the_spef(repo, fake, tmp_path, capsys):
     assert f"cp {eb.BATCH_NETLIST_FILENAME}" not in cmd
     result = json.loads(capsys.readouterr().out)
     assert result["netlist_path"] is None
-    assert result["spef_path"] == str(tmp_path / "out" / "o.spef")
+    assert result["spef_path"] == {"path": None, "scope": "external"}
 
 
 @pytest.mark.parametrize("content", ["tampered\n", None], ids=["mismatched", "missing"])

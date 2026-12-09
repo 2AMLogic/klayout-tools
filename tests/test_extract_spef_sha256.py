@@ -28,12 +28,18 @@ def _run(tmp_path: Path, **extra):
 def test_spef_sha256_is_the_digest_of_the_written_spef(tmp_path):
     spef = tmp_path / "inv.spef"
     report = _run(tmp_path, spef_output=str(spef))
-    assert report["spef_path"] == str(spef)
-    assert report["spef_sha256"] == hashlib.sha256(spef.read_bytes()).hexdigest()
+    # `schema_version` 5 (issue #9586): the `{path, scope}` envelope, never the
+    # absolute path -- `tmp_path` is outside the checkout holding the layout.
+    assert report["spef_path"] == {"path": None, "scope": "external"}
+    digest = hashlib.sha256(spef.read_bytes()).hexdigest()
+    assert report["spef_sha256"] == digest
+    # The `sha256:`-prefixed form `klt sta` records is the same bytes' digest.
+    assert report["spef_content_hash"] == f"sha256:{digest}"
 
 
 def test_spef_sha256_is_null_without_spef(tmp_path):
     report = _run(tmp_path)
     assert report["spef_path"] is None
     assert report["spef_sha256"] is None
+    assert report["spef_content_hash"] is None
     assert not (tmp_path / "inv.spef").exists()

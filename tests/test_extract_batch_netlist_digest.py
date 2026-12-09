@@ -93,7 +93,8 @@ def test_runner_report_without_a_spef_digest_still_reports_spef_sha256_null(
     assert _run_doc(_request_doc(repo, tmp_path)) == 0
     assert spef.read_text(encoding="utf-8") == SPEF
     report = json.loads(capsys.readouterr().out)
-    assert report["spef_path"] == str(spef)
+    # The `{path, scope}` envelope (issue #9586): the SPEF is outside the repo.
+    assert report["spef_path"] == {"path": None, "scope": "external"}
     assert "spef_sha256" in report
     assert report["spef_sha256"] is None
 

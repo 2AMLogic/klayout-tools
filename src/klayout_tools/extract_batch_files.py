@@ -16,13 +16,29 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _batch_common
+from . import _batch_common, env_provenance, env_provenance_repo
 from ._paths import resolve_relative
 from .extract_spef import ExtractError
 
 #: Runner-side output names (relative to the extracted tree).
 BATCH_NETLIST_FILENAME = "netlist.spice"
 BATCH_SPEF_FILENAME = "extract.spef"
+
+
+def spef_envelope(spef: str | None, layout: str) -> dict[str, Any] | None:
+    """The report's ``spef_path`` for the SPEF written to ``spef`` (issue #9586).
+
+    Built here, not taken from the runner: the runner's value names its own
+    scratch tree, and ``schema_version`` 5 reports ``spef_path`` as the
+    ``{path, scope}`` envelope a local run gives, against the checkout
+    containing the input ``layout`` -- so the shape and the no-absolute-path
+    guarantee do not depend on the backend. ``None`` when no SPEF was asked for.
+    """
+    if spef is None:
+        return None
+    return env_provenance.repo_relative_path(
+        spef, repo_root=env_provenance_repo.checkout_root_for(layout)
+    )
 
 
 def checked_spef(request: dict[str, Any], base_dir: str) -> str | None:
