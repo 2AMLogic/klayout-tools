@@ -2320,19 +2320,15 @@ def _attach_port_request(
 ) -> None:
     """Parse ``entry["request"]`` (#3971) onto ``pin_entry`` when present.
 
-    A request on a port ``connectivity[]`` already routes is rejected: the
-    router owns that port's position, so a coordinate request cannot move it.
+    A request that would move or re-layer a port ``connectivity[]`` already
+    routes is rejected (the router owns it); a ``direction_deg``-only request
+    moves nothing and is accepted on a routed port (#9629).
     """
     if "request" not in entry:
         return
     where = f"request.pins[{index}] (net '{entry['net']}')"
     if pin_entry.get("router_labelled"):
-        raise GenComposeError(
-            f"{where} names port '{entry['port']}' on block '{entry['block']}', "
-            "which is wired by connectivity[]; a coordinate request cannot move "
-            "a routed port",
-            code=_pr.CODE_ON_CONNECTIVITY_PORT,
-        )
+        _pr.reject_router_owned_request(entry, where)
     pin_entry["request"] = _pr.parse_port_request(entry["request"], where)
 
 

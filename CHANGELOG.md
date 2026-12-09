@@ -15,6 +15,19 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt gen-compose` accepts a `direction_deg`-only `pins[].request` on a port
+  that `connectivity[]` routes** (#9629, 2026-12-09): it was refused with
+  `port_request_on_connectivity_port`, so a block whose terminals are wired
+  inside it could not state which side each faces for its parent (#9523).
+  A direction moves nothing, so the request now composes: the promoted port
+  reports the stated `direction_deg`, the router's own label stays the only
+  one, and the stream matches the same composition without `request`. The
+  nearer-half guard (`port_request_direction_inward`) still applies. A
+  request naming `x_um`, `y_um` or `layer_role` on a routed port is still
+  refused with the same code; the message now says "coordinate or layer
+  request". A request on a routed port that names none of those keys is now
+  validated like any other request (`port_request_invalid` for a malformed
+  one) instead of being refused as `port_request_on_connectivity_port`.
 - **`klt sta` `constraints.power_activity_pins` no longer enumerates every pin
   of the design per corner** (#9601, 2026-12-09): the in-session existence
   check listed all pins (`get_pins -hierarchical *`) to validate the few names
