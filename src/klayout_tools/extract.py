@@ -1612,7 +1612,7 @@ def run_extract(
                 "version": str | None,
             } | None,
             "parasitics": {...} | None,
-            "spef_path": <str | None>,  # populated only when `spef_output` was given
+            "spef_path": <str | None>, "spef_sha256": <str | None>,  # iff spef_output
             "provenance": {  # shared reproducibility block, see _provenance.py
                 "klt_version": <str | None>,
                 "klayout_version": <str | None>,
