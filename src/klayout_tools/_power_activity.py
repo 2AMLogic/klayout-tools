@@ -203,13 +203,28 @@ def _pin_override_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     OpenSTA's ``-pins`` ignores a name it cannot resolve with only a
     ``STA-0363`` *warning* (and rejects a top-level port outright), which
     would leave ``estimated_power_mw`` computed without an override
-    ``power_basis`` still claims. So every requested pin is first looked up
-    in a dict of the design's instance pins keyed by exact full name (one
-    ``get_pins -hierarchical *`` enumeration, never a re-parsed pattern: a
-    glob or a port name simply is not a key), and the session stops with a
-    bracketed ``[ERROR ...]`` line -- which the engine-failure message
-    surfaces -- before any override is applied. The resolved pin objects,
-    not the names, then go to ``-pins``.
+    ``power_basis`` still claims. So every requested pin is first resolved by
+    exact full name, and the session stops with a bracketed ``[ERROR ...]``
+    line -- which the engine-failure message surfaces -- before any override
+    is applied. The resolved pin objects, not the names, then go to ``-pins``.
+
+    The resolution is bounded to the requested names (issue #9601): one
+    ``get_pins -quiet <name>`` each, accepted only when it returns exactly one
+    pin *whose full name is the requested string*, so a glob or a port name is
+    never accepted (a port matches no pin; a glob returns several, or one
+    whose full name differs). That is O(requested names) where enumerating
+    every pin of the design was O(pins) per corner session (measured 3.6 s at
+    750k pins). A name that lookup does not accept is decided against a dict
+    of the design's pins keyed by exact full name, built by one
+    ``get_pins -hierarchical *`` the first time it is needed -- never for a
+    request whose names all resolve. The fallback is what keeps the exact-name
+    semantics: ``get_pins`` reads a name starting with ``-`` as an option (a
+    raw ``STA-0562`` engine error) and a ``*``/``?`` in a real instance name as
+    a wildcard that can match its siblings too, so the lookup alone would
+    crash on, or wrongly reject, a pin the exact lookup accepts. Such a name
+    is never handed to ``get_pins`` (the engine prints its ``[ERROR STA-0562]``
+    even when the call is ``catch``-ed, and that line would replace
+    ``KLT-POWER-PINS`` in the failure message); it goes straight to the dict.
     """
     if not entries:
         return []
@@ -222,12 +237,27 @@ def _pin_override_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     )
     lines = [
         "set klt_power_pins [dict create]",
-        "foreach klt_power_pin [get_pins -hierarchical *] {",
-        "    dict set klt_power_pins [get_full_name $klt_power_pin] $klt_power_pin",
-        "}",
         "set klt_power_missing {}",
         f"foreach klt_power_name [list {names}] {{",
-        "    if {![dict exists $klt_power_pins $klt_power_name]} {",
+        '    if {[string index $klt_power_name 0] ne "-"',
+        "            && ![catch {get_pins -quiet $klt_power_name} klt_power_hits]",
+        "            && [llength $klt_power_hits] == 1",
+        "            && [get_full_name [lindex $klt_power_hits 0]]"
+        " eq $klt_power_name} {",
+        "        dict set klt_power_pins $klt_power_name [lindex $klt_power_hits 0]",
+        "        continue",
+        "    }",
+        "    if {![info exists klt_power_all]} {",
+        "        set klt_power_all [dict create]",
+        "        foreach klt_power_pin [get_pins -hierarchical *] {",
+        "            dict set klt_power_all [get_full_name $klt_power_pin]"
+        " $klt_power_pin",
+        "        }",
+        "    }",
+        "    if {[dict exists $klt_power_all $klt_power_name]} {",
+        "        dict set klt_power_pins $klt_power_name"
+        " [dict get $klt_power_all $klt_power_name]",
+        "    } else {",
         "        lappend klt_power_missing $klt_power_name",
         "    }",
         "}",
