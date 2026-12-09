@@ -50,6 +50,12 @@ CODE_ON_CONNECTIVITY_PORT = "port_request_on_connectivity_port"
 CODE_DIRECTION_INWARD = "port_request_direction_inward"
 
 _ALLOWED_REQUEST_KEYS = {"x_um", "y_um", "layer_role", "direction_deg"}
+#: The request keys that would move or re-layer a port. A port that
+#: ``connectivity[]`` routes is positioned (and its stub layer chosen) by the
+#: router, so a request naming any of these is ``CODE_ON_CONNECTIVITY_PORT``;
+#: ``direction_deg`` moves nothing and is the one key a routed port accepts
+#: (#9629).
+ROUTER_OWNED_REQUEST_KEYS = frozenset({"x_um", "y_um", "layer_role"})
 #: The axis-facing directions every consumer of a composed ``ports[]`` entry
 #: assumes -- the same set ``blocks[].cell.ports[]`` validates.
 _ORTHOGONAL_DIRECTIONS = (0.0, 90.0, 180.0, 270.0)
@@ -59,6 +65,19 @@ _EPS = 1e-9
 def _error(message: str, code: str, **details: Any) -> Exception:
 
     return GenComposeError(message, code=code, details=details or None)
+
+
+def reject_router_owned_request(entry: dict[str, Any], where: str) -> None:
+    """Refuse a request on a ``connectivity[]``-routed port that would move or
+    re-layer it (#9629); a ``direction_deg``-only request passes through."""
+    raw = entry["request"]
+    if isinstance(raw, dict) and ROUTER_OWNED_REQUEST_KEYS & raw.keys():
+        raise _error(
+            f"{where} names port '{entry['port']}' on block '{entry['block']}', "
+            "which is wired by connectivity[]; a coordinate or layer request "
+            "cannot move a routed port (only direction_deg can be stated)",
+            CODE_ON_CONNECTIVITY_PORT,
+        )
 
 
 def parse_port_request(raw: Any, where: str) -> dict[str, Any]:

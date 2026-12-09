@@ -484,9 +484,11 @@ coordinate, and reports the coordinate in the composed `ports[]`.
 - **Not a router.** No search, no detour, no vias. A request that the straight
   stub cannot satisfy fails; pick a different coordinate (or place the block
   differently) rather than expecting the tool to route around.
-- **Not on `connectivity[]` ports.** A `request` on a port that a
-  `connectivity[]` net routes is rejected (`port_request_on_connectivity_port`):
-  the router owns that port's position.
+- **Not on `connectivity[]` ports — except `direction_deg`.** A `request`
+  naming `x_um`, `y_um` or `layer_role` on a port that a `connectivity[]` net
+  routes is rejected (`port_request_on_connectivity_port`): the router owns that
+  port's position and stub layer. A request whose only key is `direction_deg`
+  (below) moves nothing, so it is accepted there (#9629).
 
 ### Stating the side a promoted port faces (`request.direction_deg`, #9522)
 
@@ -505,6 +507,14 @@ states the side the composed cell's port actually faces:
   with no `request` at all. It may also accompany `x_um`/`y_um`, in which
   case the stub is drawn as usual and the direction describes the port at the
   coordinate it ends up at.
+- **Allowed on a routed port (#9629).** Because it draws nothing, a
+  `direction_deg`-only request is accepted on a `(block, port)` that
+  `connectivity[]` routes — a block whose terminals are wired inside it can
+  still state which side each faces for its parent. The router's own label
+  stays the only one (no second label or geometry is written), the net routes
+  as without the request, and the nearer-half rule below still applies.
+  Adding `x_um`, `y_um` or `layer_role` to it is refused
+  (`port_request_on_connectivity_port`) as for any request on a routed port.
 - **Value.** One of `0` (east), `90` (north), `180` (west), `270` (south) —
   the axis-facing set every consumer of a `ports[]` entry assumes; anything
   else is `port_request_invalid`.
@@ -543,7 +553,7 @@ Failures use the shared error envelope (exit `1`) with a distinct
 | `port_request_off_grid` | A coordinate is off the manufacturing grid (`error.grid_um`) or not representable on the dbu (`error.dbu_um`). |
 | `port_request_out_of_bounds` | The coordinate lies outside the composed placement bounding box (`error.bbox_um`). |
 | `port_request_conflict` | The stub overlaps or is closer than the minimum spacing to other metal; `error.conflicts_with` names the `block`, `net` or `pin`. |
-| `port_request_on_connectivity_port` | `request` on a `(block, port)` that `connectivity[]` routes. |
+| `port_request_on_connectivity_port` | `request` naming `x_um`, `y_um` or `layer_role` on a `(block, port)` that `connectivity[]` routes. A `direction_deg`-only request is not refused. |
 | `port_request_direction_inward` | `direction_deg` points into the interior of the port's own sub-block or of the composed cell — the port is nearer the opposite edge. `error.direction_deg`, `error.block` and `error.bbox_um` are set. |
 
 Only sky130 fixtures cover this today; the stub is checked against the same
