@@ -35,6 +35,7 @@ from .extract_abstract import _sanitize_instance_name
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
 from .extract_parasitic_body import body_adjusted_star_weights
 from .extract_terminal_topology import (
+    _deck_net_names,
     _tag_slice_origin,
     _terminal_star_positions_um,
     _unique_net_name,
@@ -46,9 +47,13 @@ from .extract_terminal_topology import (
 class EmitContext:
     """State shared by every emitter for one ``_inject_parasitics`` call.
 
-    ``existing_names`` is the unescaped collision-avoidance namespace that
-    fresh leg/hub nodes are minted into. It is mutated as nodes are created.
-    ``integ`` is the run's
+    ``identity_name`` gives a net's unescaped identity spelling (it is
+    ``_net_identity_name``, which lives one import level up). Both minting
+    namespaces are derived from it once, over the circuit's nets in order,
+    before anything is minted: ``existing_names``, the collision-avoidance
+    namespace that fresh leg/hub nodes are minted into (mutated as nodes are
+    created), and ``deck_names``, each net's name in the written deck (issue
+    #9557). ``integ`` is the run's
     :class:`klayout_tools.parasitic_integrity.IntegrityRecordBuilder`.
     """
 
@@ -59,9 +64,26 @@ class EmitContext:
     ground: Any
     ground_uid: int
     integ: Any
-    existing_names: set[str]
+    identity_name: Callable[[Any], str]
     record_slice_topology: bool
     read_capacitance_ff: Callable[[Any], float]
+    existing_names: set[str] = field(init=False)
+    deck_names: dict[int, str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        named = [
+            (net.cluster_id, self.identity_name(net)) for net in self.circuit.each_net()
+        ]
+        self.existing_names = {name for _, name in named}
+        self.deck_names = _deck_net_names(named)
+
+    def leg_base(self, net_id: int, label: str) -> str:
+        """What a leg net of the net ``net_id`` is named after: ``label``, its
+        bare layout spelling, unless the written deck spells the net
+        otherwise -- ``NAME$1`` on the second of two nets labelled ``NAME``
+        (issue #9557). Its legs are then ``NAME$1__t<i>`` instead of
+        colliding with the first net's ``NAME__t<i>``."""
+        return self.deck_names.get(net_id, label)
 
     def mint_node(
         self, base: str, origin_id: int, suffix: str = "__par"
@@ -163,6 +185,9 @@ def emit_distributed_ladder(
     docstring.
     """
     entry, net, origin_id = site.entry, site.net, site.origin_id
+    # The legs descend from the node the deck gives this net, not from the
+    # bare label two same-named nets share (issue #9557).
+    leg_base = ctx.leg_base(origin_id, entry["net"])
     mid_index = len(order) // 2
     legs: list[Any] = [net] * len(order)
     leg_names: list[str] = [entry["net"]] * len(order)
@@ -185,7 +210,7 @@ def emit_distributed_ladder(
         if position != mid_index:
             # The middle position is already connected to `net`.
             leg_names[position], legs[position], leg_uids[position] = ctx.mint_node(
-                entry["net"], origin_id, suffix=f"__t{terminal_index}"
+                leg_base, origin_id, suffix=f"__t{terminal_index}"
             )
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[position])
@@ -262,6 +287,7 @@ def emit_reduced_branch(
             site.origin_id,
             ctx.record_slice_topology,
             read_capacitance_ff=ctx.read_capacitance_ff,
+            leg_base=ctx.leg_base(site.origin_id, site.entry["net"]),
         )
     )
     return NetEmission(
@@ -307,7 +333,7 @@ def emit_star_topology(
             )
             continue
         leg_name, leg, leg_uid = ctx.mint_node(
-            entry["net"], origin_id, suffix=f"__t{i}"
+            ctx.leg_base(origin_id, entry["net"]), origin_id, suffix=f"__t{i}"
         )
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()

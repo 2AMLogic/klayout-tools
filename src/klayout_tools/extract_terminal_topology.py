@@ -28,7 +28,7 @@ extract_parasitic_body -> extract_parasitics_emit -> extract_parasitics``.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
@@ -115,6 +115,42 @@ def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> st
     while f"{base}{suffix}{counter}" in existing:
         counter += 1
     return f"{base}{suffix}{counter}"
+
+
+def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:
+    """``{net_id: the node name the written deck gives that net}`` for
+    ``named`` -- each net's id and identity name, in circuit order (issue
+    #9557).
+
+    ``NetlistSpiceWriter`` hands every net ``tl::unique_name`` of its name
+    over the names it has already given out, so a label drawn on several
+    disconnected nets is written ``NAME``, ``NAME$1``, ``NAME$2``, ... The
+    suffix exists only in the deck: in the circuit every one of those nets is
+    still ``NAME``, so a leg minted from the bare label could not be told
+    apart. This is the writer's own rule, its bitwise search for the next
+    free ``$<n>`` included (a drawn ``NAME$1`` label takes part in the
+    numbering); ``tests/test_pex_device_only_split_label.py`` keeps the two
+    in step by comparing against a live writer run. A net the deck instead
+    renames through a write-time port alias is not modelled: its legs keep
+    the name this rule gives it.
+    """
+    taken: set[str] = set()
+    deck_names: dict[int, str] = {}
+    for net_id, name in named:
+        deck_name = name
+        if deck_name in taken:
+            # The writer's search: keep every high bit whose candidate is
+            # already taken and drop the rest -- `t` for a run of taken
+            # suffixes ``1..t``, so the next free one is ``t + 1``.
+            index = 0
+            for bit in range(30, -1, -1):
+                index |= 1 << bit
+                if f"{name}${index}" not in taken:
+                    index &= ~(1 << bit)
+            deck_name = f"{name}${index + 1}"
+        taken.add(deck_name)
+        deck_names[net_id] = deck_name
+    return deck_names
 
 
 def _terminal_star_positions_um(terminal_refs: list[Any]) -> list[tuple[float, float]]:
@@ -296,6 +332,7 @@ def emit_reduced_network(
     record_slice_topology: bool,
     *,
     read_capacitance_ff: Callable[[Any], float],
+    leg_base: str,
 ) -> tuple[Any, str, list[int], list[dict[str, Any]], int, float]:
     """Emit one net's Kron-reduced terminal network (issue #6899; the Stage
     3 netlist step of ``docs/design/extract-fidelity-roadmap.md`` 3.D3):
@@ -312,7 +349,9 @@ def emit_reduced_network(
     itself is the roadmap's open question). Returns ``(hub, hub_name,
     leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
     ``read_capacitance_ff`` reads each node capacitor's value back for the
-    integrity record (see :func:`_emitted_capacitance_ff`).
+    integrity record (see :func:`_emitted_capacitance_ff`). Each fresh leg
+    is named after ``leg_base``, the node the written deck gives the net
+    (issue #9557).
     """
     terminal_count = len(terminal_refs)
     mid_index = terminal_count // 2
@@ -328,7 +367,7 @@ def emit_reduced_network(
         terminal_def = term_ref.terminal_def()
         leg_of_graph[mapping.graph_indices[i]] = i
         if i != mid_index:
-            leg_name = _unique_net_name(entry["net"], existing_names, suffix=f"__t{i}")
+            leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
             existing_names.add(leg_name)
             legs[i] = circuit.create_net(leg_name)
             leg_names[i] = leg_name

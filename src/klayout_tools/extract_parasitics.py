@@ -1590,21 +1590,21 @@ def _inject_parasitics(
     ``NetlistSpiceWriter`` emits bare ``R``/``C`` cards with no trailing model
     token (simulator-safe).
 
-    Resolved by ``net_id`` (``Net.cluster_id``), not by name (issue #765):
-    two genuinely distinct nets can carry the identical layout label (e.g.
-    separate un-strapped ``VGND`` islands nothing straps together), and
-    ``net.expanded_name()`` collides across them while ``cluster_id`` does
-    not -- see :func:`_compute_parasitics`'s docstring. Resolving by name
-    used a last-write-wins dict, so every same-named entry silently
-    resolved to whichever net object happened to be inserted last: the
-    first such entry moved that net's terminals onto legs, and every
-    other same-named entry found no terminals left, fell through to the
-    Gamma-shunt fallback, and emitted a device instance name derived from
-    the same (colliding) net string -- duplicate SPICE instance names, and
-    R/C computed for one island silently attached to a different island's
-    terminals. A per-entry ``instance_name`` counter below keeps device
-    instance names unique even now that every entry resolves to its own,
-    correct net object.
+    Resolved by ``net_id`` (``Net.cluster_id``), not by name (issue #765): two genuinely
+    distinct nets can carry the identical layout label (e.g. separate un-strapped
+    ``VGND`` islands nothing straps together), and ``net.expanded_name()`` collides
+    across them while ``cluster_id`` does not -- see :func:`_compute_parasitics`'s
+    docstring. Resolving by name used a last-write-wins dict, so every same-named entry
+    silently resolved to whichever net object happened to be inserted last: the first
+    entry moved that net's terminals onto legs, and every other same-named entry found
+    terminals left, fell through to the Gamma-shunt fallback, and emitted a device
+    instance name derived from the same (colliding) net string -- duplicate SPICE
+    instance names, and R/C computed for one island silently attached to a different
+    island's terminals. A per-entry ``instance_name`` counter below keeps device
+    instance names unique even now that every entry resolves to its own, correct net
+    object. A leg is named after the node the written deck gives its own net (issue
+    #9557: ``VGND$1__t0`` on the second of two ``VGND`` islands), so same-named nets'
+    legs stay distinct.
 
     ``record_slice_topology`` (issue #2245) additionally tags every node this
     function creates -- and every original net it splits -- with
@@ -1637,11 +1637,10 @@ def _inject_parasitics(
     # spelling (`spice_safe_net_name`, issue #1162) so integrity details
     # name nodes exactly as the rest of the report does.
     integ = IntegrityRecordBuilder()
-    # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique
-    # per net *object*, while two distinct nets can share a layout label.
-    # `existing_names` is the unescaped collision-avoidance namespace fresh
-    # leg/hub nets are minted into (issues #696/#1162, see
-    # `_net_identity_name`'s docstring).
+    # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique per net
+    # *object*, while two distinct nets can share a layout label. `EmitContext` derives
+    # the minting namespaces from the circuit's nets: the unescaped collision-avoidance
+    # set (issues #696/#1162) and each net's name in the written deck (issue #9557).
     ctx = EmitContext(
         circuit,
         res_class,
@@ -1650,7 +1649,7 @@ def _inject_parasitics(
         ground,
         integ.add_node(spice_safe_net_name(ground.name), GROUND_OWNER),
         integ,
-        {_net_identity_name(net) for net in circuit.each_net()},
+        _net_identity_name,
         record_slice_topology,
         # Looked up here, at call time, so the corrupted-capacitor canary's
         # monkeypatch of this module's `_emitted_capacitance_ff` reaches
