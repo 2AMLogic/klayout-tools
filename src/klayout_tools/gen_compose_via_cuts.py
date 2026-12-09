@@ -10,6 +10,10 @@ from typing import Any
 
 from .gen import GenError, cut_fixed_size_um, fixed_cut_side_um
 from .gen_compose_base import _VIA_DROP_SIZE_UM, _drop_array_extra_um
+from .gen_compose_ladder_floors import (
+    _intermediate_landing_pad_floor_um,
+    _port_landing_pad_floor_um,
+)
 from .gen_compose_layer_rules import (
     _landing_pad_side_um_for_pair,
     min_width_um_for_layer,
@@ -43,17 +47,55 @@ def _stack_sizes(
     variant: str,
     ladder: tuple[tuple[_LayerPair, _LayerPair, _LayerPair], ...],
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
+    terminals: tuple[_LayerPair, _LayerPair] | None = None,
 ) -> tuple[dict[tuple[_LayerPair, _LayerPair], float], dict[_LayerPair, float]]:
     """``(pad side per (metal, via) hop, cut side per via)`` in um, sized exactly
-    as ``compose()`` sizes the drawn via-drop ladder (#1501/#2072/#2074/#2585)."""
+    as ``compose()`` sizes the drawn via-drop ladder (#1501/#2072/#2074/#2585).
+
+    ``minimal_ladder`` with ``terminals`` -- ``(port_layer, route_layer)``,
+    the two planes the ladder ends on -- sizes the stack as a
+    ``routing.minimal_ladder`` compose draws it: the pad on the port's own
+    layer at the port-layer deck floor (#9526), every plane between the two
+    terminals at the intermediate floor (#6058), and the route-side terminal
+    pad at today's size. Without them -- the default, and ``klt route`` --
+    every pad keeps today's terminal sizing, whatever the request asks.
+    """
     cuts = {via: via_drop_cut_side_um(variant, via) for via, _, _ in ladder}
     pads: dict[tuple[_LayerPair, _LayerPair], float] = {}
     for via, lower, upper in ladder:
         for metal in (lower, upper):
-            pads[metal, via] = _landing_pad_side_um_for_pair(
-                variant, metal, via, cuts[via], pad_override_um
+            pads[metal, via] = _stack_pad_side_um(
+                variant,
+                metal,
+                via,
+                cuts[via],
+                pad_override_um,
+                minimal_ladder,
+                terminals,
             )
     return pads, cuts
+
+
+def _stack_pad_side_um(
+    variant: str,
+    metal: _LayerPair,
+    via: _LayerPair,
+    cut_um: float,
+    pad_override_um: float | None,
+    minimal_ladder: bool,
+    terminals: tuple[_LayerPair, _LayerPair] | None,
+) -> float:
+    """One ``(metal, via)`` pad of a landing-search stack, by the plane's
+    role in the ladder (:func:`_stack_sizes`). The same two floor lookups the
+    router's own resolver answers from, so the footprint the search tests
+    is the footprint compose emits."""
+    if minimal_ladder and terminals is not None:
+        if metal == terminals[0]:
+            return _port_landing_pad_floor_um(variant, metal, via, cut_um)[0]
+        if metal != terminals[1]:
+            return _intermediate_landing_pad_floor_um(variant, metal, via, cut_um)[0]
+    return _landing_pad_side_um_for_pair(variant, metal, via, cut_um, pad_override_um)
 
 
 def _insert_via_cuts(
