@@ -553,47 +553,48 @@ def _erc_supply_findings(
     """Every ``erc_findings[]`` entry that contradicts T1 item 11's own
     supply-continuity rule -- ``[]`` when the run reports none. Exactly five
     of `klt erc`'s seven rules are graded here (``docs/cli/erc.md`` → "ERC
-    finding checks"), and only for the *declared supply* nets -- for the
-    undrawn-tie rule, for their whole ``nets[].same_net_as`` tie groups:
+    finding checks"): two outright, and the three name-graded rules for the
+    declared supplies' whole ``nets[].same_net_as`` tie groups (below):
 
-    - ``erc.unconnected_net`` naming a declared supply -- that supply matched
-      zero islands (nothing carries its label) or more than one (the rail is
-      split into pieces that never touch). Either way it is not the "exactly
-      one island per declared supply" the item requires.
-    - ``erc.unlabelled_conductor`` naming a declared supply (issue #2524) --
-      the case ``erc.unconnected_net`` structurally cannot see. That rule
-      counts islands *carrying the declared label*, so a single-label supply
-      rail severed into a labelled piece and an unlabelled orphan grades
-      clean (``docs/cli/erc.md`` → "`erc.unconnected_net` counts labelled
-      islands, not conductor islands"): before this rule existed, item 11
-      could not cite a severed-rail negative for such a block at all. A
-      supply whose declared owned roles (``nets[].roles``) carry conductor
-      reachable from no label is not delivered to everything the spec says
-      it owns, which is this item's own question. Graded under the same
-      declared-name filter ``erc.unconnected_net`` uses, and reachable only
-      for a spec that opted into ``nets[].roles`` -- a spec that declares
-      none never acquires this blocker.
+    - ``erc.unconnected_net`` -- the named net matched zero islands (nothing
+      carries its label) or a count other than its own ``nets[].islands``
+      (default 1: the rail is split into pieces that never touch), not the
+      "exactly one island per declared supply" the item requires.
+    - ``erc.unlabelled_conductor`` (issue #2524) -- the case
+      ``erc.unconnected_net`` structurally cannot see: that rule counts
+      islands *carrying the declared label*, so a single-label supply rail
+      severed into a labelled piece and an unlabelled orphan grades clean
+      (``docs/cli/erc.md`` → "`erc.unconnected_net` counts labelled
+      islands, not conductor islands"). Conductor on a named net's declared
+      owned roles (``nets[].roles``) reachable from no label is a supply
+      not delivered to everything the spec says it owns. Reachable only for
+      a spec that opted into ``nets[].roles``.
     - ``erc.supply_short`` -- two declared supplies resolved to the *same*
       island, which is likewise not one island per supply.
     - ``erc.expected_short_missing`` (issues #2463, #9576) -- a declared
       ``nets[].same_net_as`` tie the layout does not draw, so that supply is
-      delivered to only part of what the spec says it feeds. Graded by tie
-      group because the LVS half proves the supply through it; a group with
-      no declared supply is not graded: the rule can also name two *signal*
-      nets, which item 11 says nothing about.
+      delivered to only part of what the spec says it feeds.
     - ``erc.missing_tie`` -- a well/tub with no tap drawn inside it, or a tap
       wired to the wrong net.
 
+    **The three name-graded rules read the tie group, whatever the ``kind``
+    of its other names** (issue #9582): the LVS half proves a supply through
+    any paired name of its group (#9563), so a spec declaring the supply's
+    alias ``"kind": "signal"`` must not grade ``met`` over the split or
+    severed alias the ``"kind": "supply"`` spec grades. A group reaching no
+    declared supply is still not graded (these rules also name *signal*
+    nets), and the finding still gates: `klt erc` reports
+    ``erc.unconnected_net`` against a name's *own* ``nets[].islands``, so an
+    alias resolving to its declared island count is not newly blocked.
+
     The other two rules (``erc.floating_gate`` and the signal-side
     ``erc.multiply_driven_net``) and every antenna verdict are deliberately
-    **not** graded: they are real defects, but they are not power delivery,
-    and item 11 must not be blocked by an unrelated signal-net finding (nor
-    by the tie-cell antenna false positives issue #1994 tracks). This is why
-    item 11 does not simply require the ERC envelope's own
-    ``status == "clean"``.
+    **not** graded: real defects, but not power delivery -- item 11 must not
+    be blocked by an unrelated signal-net finding or a tie-cell antenna false
+    positive (issue #1994), so it never requires ``status == "clean"``.
     """
     declared = {name.upper() for name in supply_spec["supply_nets"]}
-    tie_group = _closed_over_tie_groups(declared, supply_spec["same_net_as"])
+    graded = _closed_over_tie_groups(declared, supply_spec["same_net_as"])
     offending: list[dict[str, Any]] = []
     for finding in envelope.get("erc_findings") or []:
         if not isinstance(finding, dict):
@@ -608,7 +609,6 @@ def _erc_supply_findings(
             "erc.unlabelled_conductor",
         ):
             continue
-        graded = tie_group if rule == "erc.expected_short_missing" else declared
         for field in ("net", "other_net"):
             value = finding.get(field)
             if isinstance(value, str) and value.upper() in graded:
