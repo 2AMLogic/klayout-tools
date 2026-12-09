@@ -1614,6 +1614,7 @@ def run_extract(
             "parasitics": {...} | None,
             "spef_path": {"path", "scope"} | None,  # only when `spef_output` given
             "spef_content_hash": <"sha256:<hex>" | None>,  # likewise (issue #9586)
+            "spef_sha256": <bare hex | None>,  # likewise (issue #9587)
             "provenance": {  # shared reproducibility block, see _provenance.py
                 "klt_version": <str | None>,
                 "klayout_version": <str | None>,
@@ -1644,10 +1645,9 @@ def run_extract(
     is cited verbatim in committed `klt signoff` evidence, and an absolute
     path there is re-verifiable only on the machine that wrote it. Same
     shape `klt sim`'s ``netlist`` and `klt pex`'s ``layout`` carry (issue
-    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586), beside
-    ``spef_content_hash``. The other *output* paths -- ``netlist_path``,
-    ``abstracted_cells[].lef_path`` -- stay plain strings (see ``SCHEMA_VERSION``
-    and ``docs/json-contract.md``), so a caller chaining on the netlist is unchanged.
+    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586); the other
+    *output* paths -- ``netlist_path``, ``abstracted_cells[].lef_path`` -- stay plain
+    strings (see ``SCHEMA_VERSION``), so a caller chaining on the netlist is unchanged.
 
     ``devices``/``nets`` are sorted by name for deterministic, diff-clean
     output (same discipline as ``drc.py``'s ``violations`` sort).

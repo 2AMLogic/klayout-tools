@@ -14,7 +14,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._digest import content_hash
-from ._provenance import build_provenance
+from ._provenance import build_provenance, sha256_file
 from .decks import FinFETExtractionDeck, deck_source_path
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
@@ -339,6 +339,12 @@ def assemble_extract_report(
         else env_provenance.repo_relative_path(spef_path, repo_root=repo_root)
     )
     result["spef_content_hash"] = None if spef_path is None else content_hash(spef_path)
+    # Additive field (issue #9587): the same SPEF bytes as bare SHA-256 hex,
+    # `null` exactly when `spef_path` is. `--backend batch` verifies the SPEF it
+    # collects from the runner against it (the `netlist_sha256` counterpart);
+    # `spef_content_hash` above is the `sha256:`-prefixed form `klt sta` records.
+    # The `*DATE` header is a fixed placeholder, so repeated runs on one build agree.
+    result["spef_sha256"] = None if spef_path is None else sha256_file(spef_path)
 
     # Additive, independently-optional field (issue #2245): `null` unless
     # `--subcircuit` was given, the sliced sub-circuit's own report otherwise
