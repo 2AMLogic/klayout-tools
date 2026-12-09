@@ -337,6 +337,35 @@ def test_a_block_net_labelled_like_a_pin_the_leg_serves_is_one_node(tmp_path):
     assert len(_warn_inside(route, BLK_PINS, plain)) == 1
 
 
+def test_a_block_net_labelled_like_the_routes_own_net_is_one_label(tmp_path):
+    # The route's pins are on another block, so no port of `blk` is one the leg
+    # serves -- yet the GND strap reports the route's own net name. Two `VDD`
+    # labels on one node are no merge (`merged_net_labels` lists *distinct*
+    # labels), so this is not a short; a differently labelled strap still is.
+    labelled, at = _strap_interiors(tmp_path, port_nets={"GND": "VDD", "VDD": "VDD"})
+    plain, _ = _strap_interiors(tmp_path, port_nets={"GND": "GND", "VDD": "VDD"})
+    elsewhere = {"VDD": _pins(("other", "P"))}
+    route = [_through("VDD", at["GND"])]
+
+    assert _warn_inside(route, elsewhere, labelled) == []
+    assert len(_warn_inside(route, elsewhere, plain)) == 1
+
+
+def test_a_block_net_labelled_like_a_net_sharing_a_pin_with_the_leg_is_one_node(
+    tmp_path,
+):
+    # X and VDD share the literal pin a.p, so they are one node by construction
+    # (the same reason `_own_pins` widens the pin set): a strap labelled `VDD`
+    # that X's leg crosses adds no label the node did not already carry.
+    interiors, at = _strap_interiors(tmp_path, port_nets={"GND": "VDD"})
+    route = [_through("X", at["GND"])]
+    shared = {"X": _pins(("a", "p")), "VDD": _pins(("a", "p"))}
+    disjoint = {"X": _pins(("a", "p")), "VDD": _pins(("b", "q"))}
+
+    assert _warn_inside(route, shared, interiors) == []
+    assert len(_warn_inside(route, disjoint, interiors)) == 1
+
+
 def test_a_net_with_no_pin_on_the_block_is_still_checked_against_it(tmp_path):
     interiors, at = _strap_interiors(tmp_path)
 

@@ -12,8 +12,10 @@ placed block. A block's nets are extracted once (:class:`BlockInteriors`, the
 ``LayoutToNetlist`` machinery ``ports_from_labels`` already uses) and named
 through the block's declared ``ports[]``: a port's net is the extracted net
 under it. Interior metal is flagged only when it belongs to such a *declared*
-net that the route's net does not name as a pin; metal no port reaches is not a
-declared net and stays quiet.
+net that the route's net does not name as a pin and that is not labelled like
+the route's own node (the net itself, a net sharing a literal pin with it, or a
+pin it serves): equal labels on one node are no merge. Metal no port reaches is
+not a declared net and stays quiet.
 
 Scope: drawn route geometry against block ports' nets. Interior-vs-interior
 shorts and a label-only merge are ``klt extract``'s job.
@@ -139,22 +141,28 @@ class _PlacedBlock:
             self._clusters.append((net, label, frozenset(name for _, name in ports)))
 
     def foreign(
-        self, layer: _Layer, own_ports: Collection[str]
+        self,
+        layer: _Layer,
+        own_ports: Collection[str],
+        own_nets: Collection[str],
     ) -> Iterator[tuple[str, Any]]:
         """``(net label, merged region)`` of each declared net on ``layer`` that
-        holds none of ``own_ports`` and is not labelled as one of them, in the
-        composed frame. A net the block labels like a pin the leg serves is one
-        node to ``klt extract`` by construction, however it was drawn."""
+        holds none of ``own_ports`` and is not labelled as one of them or as one
+        of ``own_nets``, in the composed frame. A net the block labels like a pin
+        the leg serves, or like a net of the leg's own node, is one node to
+        ``klt extract`` by construction, however it was drawn: it adds no label
+        the node did not already carry."""
         if self._clusters is None:
             self._extract()
         nets = self._nets
         if nets is None:
             return
-        own_labels = {
+        own_labels = set(own_nets)
+        own_labels.update(
             label
             for name in own_ports
             if isinstance(label := self._ports.get(name, {}).get("net"), str)
-        }
+        )
         for net, label, ports in self._clusters or ():
             if ports.isdisjoint(own_ports) and label not in own_labels:
                 key = (net.cluster_id, layer)
@@ -186,12 +194,18 @@ class BlockInteriors:
         self._placed: dict[str, _PlacedBlock] = {}
 
     def foreign_metal(
-        self, block_id: str, layer: _Layer, own_ports: Collection[str], near: Any
+        self,
+        block_id: str,
+        layer: _Layer,
+        own_ports: Collection[str],
+        own_nets: Collection[str],
+        near: Any,
     ) -> Iterator[tuple[str, Any]]:
         """Metal of ``block_id`` on ``layer`` belonging to a declared net other
-        than the ones ``own_ports`` sit on, as ``(net label, region)``. ``near``
-        (a ``kdb.Box``) is where the caller's metal is: a block whose bounding
-        box misses it yields nothing."""
+        than the ones ``own_ports`` sit on and none labelled as ``own_nets``
+        (the names of the nets the caller's metal is one node with), as
+        ``(net label, region)``. ``near`` (a ``kdb.Box``) is where the caller's
+        metal is: a block whose bounding box misses it yields nothing."""
         if block_id not in self._placed:
             self._placed[block_id] = _PlacedBlock(
                 block_id,
@@ -202,18 +216,22 @@ class BlockInteriors:
             )
         placed = self._placed[block_id]
         if placed.bbox.touches(near):
-            yield from placed.foreign(layer, own_ports)
+            yield from placed.foreign(layer, own_ports, own_nets)
 
 
-def _own_pins(net: str, net_pins: Mapping[str, _PinSet]) -> _PinSet:
-    """``net``'s pins plus those of every net that shares a literal pin with it:
-    one node by construction, so a block net they reach is not foreign."""
+def _one_node(
+    net: str, net_pins: Mapping[str, _PinSet]
+) -> tuple[frozenset[str], _PinSet]:
+    """``net`` plus every net that shares a literal pin with it -- one node by
+    construction -- as ``(their names, their pins)``. A block net those pins
+    reach, or that is labelled with one of those names, is not foreign."""
     mine = net_pins.get(net, frozenset())
-    own = set(mine)
-    for other, pins in net_pins.items():
-        if other != net and not pins.isdisjoint(mine):
-            own |= pins
-    return frozenset(own)
+    names, pins = {net}, set(mine)
+    for other, theirs in net_pins.items():
+        if other != net and not theirs.isdisjoint(mine):
+            names.add(other)
+            pins |= theirs
+    return frozenset(names), frozenset(pins)
 
 
 def _interior_contacts(
@@ -228,12 +246,12 @@ def _interior_contacts(
     found: list[tuple[tuple[Any, ...], str]] = []
     for layer, nets in by_layer.items():
         for net, region in nets.items():
-            own = _own_pins(net, net_pins)
+            own_nets, own = _one_node(net, net_pins)
             box = region.bbox()
             for order, block_id in enumerate(interiors.block_ids):
                 own_ports = frozenset(p for b, p in own if b == block_id)
                 for label, inside in interiors.foreign_metal(
-                    block_id, layer, own_ports, box
+                    block_id, layer, own_ports, own_nets, box
                 ):
                     site = _contact_site_um(region, inside, dbu)
                     if site is None:

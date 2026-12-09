@@ -1283,8 +1283,10 @@ into the circuit.)
   short is `klt extract`'s job). A block net holding any pin the route's net
   names is its own, and a net sharing a literal pin with the route's net stays
   exempt as above, so landing on your own pin never warns; nor does a block net
-  the block labels like a pin the route's net serves (its ports' `net` is the
-  label `klt extract` reads, so both are one node). A net and block the check
+  the block labels with the route's own net name, with the name of a net that
+  shares a literal pin with it, or like a pin the route's net serves (its ports'
+  `net` is the label `klt extract` reads, and two equal labels on one node are no
+  merge, so each is one node). A net and block the check
   above already reported on that layer are not repeated here: one short, one
   entry. Like the route-vs-route entries it is a **warning, not a refusal** — the
   leg stays drawn and `routed: true`, and `warnings[]` gains additive strings

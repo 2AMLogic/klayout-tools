@@ -7,7 +7,8 @@
   and appends one `warnings[]` entry per route net, block, block net and layer where the route metal
   touches or overlaps a block net the route's net does not name as a pin, naming both nets, the layer
   and a location in µm. Only declared block nets are flagged (interior metal no port reaches stays
-  quiet), nets sharing a literal pin stay exempt, and so does a block net the block labels like a pin
-  the leg serves. It complements #9620's port-position attribution: a net, block and layer that check
+  quiet), nets sharing a literal pin stay exempt, and so does a block net the block labels with the
+  route's own net name, with that of a net sharing a literal pin with it, or like a pin the leg
+  serves (equal labels on one node are no merge). It complements #9620's port-position attribution: a net, block and layer that check
   already reported is not repeated. It is a warning, never a refusal; the only JSON change is an
   additive string in `warnings[]`.
