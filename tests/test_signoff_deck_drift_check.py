@@ -37,6 +37,7 @@ from test_signoff_deck_drift import (
     _deck_rows,
     _drc,
     _entry,
+    _graded_list,
     _klayout_deck,
     _manifest,
     _provenance,
@@ -258,19 +259,62 @@ def _without_deck_drift(report) -> dict:
     committed = json.loads(json.dumps(report))
     for item in committed["items"]:
         detail = item.get("detail") or {}
-        for citation in (item.get("citation"), detail.get("cited_evidence")):
+        for citation in (
+            item.get("citation"),
+            detail.get("cited_evidence"),
+            *(item.get("citations") or []),
+        ):
             if citation:
                 citation.pop("deck_drift", None)
     return committed
 
 
-def test_check_exclusion_names_exactly_the_two_citation_sites():
-    assert DECK_DRIFT_REPORT_PATHS == frozenset(
-        {
-            ("items", LIST_ITEM, "citation", "deck_drift"),
-            ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
-        }
-    )
+def _deck_drift_paths(value, path=()) -> set[tuple[str, ...]]:
+    """Every path a ``deck_drift`` key sits at in ``value``, in the
+    ``LIST_ITEM`` spelling the exclusion constants use."""
+    found = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "deck_drift":
+                found.add((*path, key))
+            found |= _deck_drift_paths(item, (*path, key))
+    elif isinstance(value, list):
+        for item in value:
+            found |= _deck_drift_paths(item, (*path, LIST_ITEM))
+    return found
+
+
+def test_check_exclusion_covers_every_deck_drift_in_a_built_report(tmp_path):
+    """The sites are read off reports the grader actually builds, one per
+    shape a ``drc`` citation is embedded in -- not restated from the constant,
+    which is how a third site (``citations[]``, item 3 as a list) was missed
+    while a test asserting the constant equalled itself stayed green."""
+    stale = _drc(_provenance(deck_hash=OTHER))
+    shapes = {
+        "met, one report": [stale],
+        "unmet, one report": [_violating()],
+        "met, a list": [_drc(), stale, _drc()],
+        "unmet, a list": [_drc(), _violating()],
+    }
+    sites = set()
+    for name, envelopes in shapes.items():
+        directory = tmp_path / name.replace(" ", "-").replace(",", "")
+        directory.mkdir()
+        report = (
+            build_tier_report(_manifest(_write(directory, "d.json", envelopes[0])))
+            if len(envelopes) == 1
+            else _graded_list(directory, *envelopes)[0]
+        )
+        sites |= _deck_drift_paths(report)
+
+    # The shapes reach all three sites, or this test would pass vacuously.
+    assert sites == {
+        ("items", LIST_ITEM, "citation", "deck_drift"),
+        ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
+    }
+    # And `--check` compares none of them.
+    assert sites <= DECK_DRIFT_REPORT_PATHS
 
 
 def test_check_matches_a_record_committed_before_the_field_existed(tmp_path):
@@ -339,3 +383,81 @@ def test_check_exclusion_is_path_keyed_not_name_keyed(tmp_path):
 
     assert result["status"] == "drifted"
     assert [entry["field"] for entry in result["drift"]] == ["deck_drift"]
+
+
+# --------------------------------------------------------------------------- #
+# --check on a list of per-cell reports (item 3, issue #5031)
+# --------------------------------------------------------------------------- #
+
+
+def test_check_matches_a_list_record_committed_before_the_field_existed(tmp_path):
+    """The hard requirement, for the list form: each member is a full citation
+    under ``items[].citations[]``, and the added key alone never reads
+    ``drifted`` there either -- the single-report control matched while this
+    shape reported one ``drifted`` row per member."""
+    fresh, paths = _graded_list(tmp_path, _drc(), _drc(_provenance(deck_hash=OTHER)))
+    manifest = {
+        "block": "demo-block",
+        "kind": "analog",
+        "evidence": {"3": paths},
+    }
+    assert [c["deck_drift"]["state"] for c in fresh["items"][2]["citations"]] == [
+        "current",
+        "stale",
+    ]
+
+    result = check_tier_report(
+        _write(tmp_path, "committed.json", _without_deck_drift(fresh)), manifest
+    )
+
+    assert result["status"] == "match"
+    assert result["drift"] == []
+    assert result["doc_drift"] is False
+    assert result["doc_drift_fields"] == []
+    # Excluded from the comparison, never from the response.
+    assert result["fresh"]["items"][2]["citations"][1]["deck_drift"] == _entry(
+        "stale", cited=OTHER
+    )
+
+
+def test_check_does_not_grade_a_list_member_whose_deck_moved_since_commit(tmp_path):
+    """A record committed while every member's deck matched, verified under a
+    klt whose deck moved for one of them, must not read ``drifted`` -- that is
+    grading the deck through the back door, which ``--check`` does not do."""
+    fresh, paths = _graded_list(tmp_path, _drc(), _drc(_provenance(deck_hash=OTHER)))
+    manifest = {
+        "block": "demo-block",
+        "kind": "analog",
+        "evidence": {"3": paths},
+    }
+    committed = json.loads(json.dumps(fresh))
+    for member in committed["items"][2]["citations"]:
+        member["deck_drift"] = _entry("current")
+
+    result = check_tier_report(_write(tmp_path, "committed.json", committed), manifest)
+
+    assert result["status"] == "match"
+    assert result["drift"] == []
+    assert result["fresh"]["items"][2]["citations"][1]["deck_drift"]["state"] == (
+        "stale"
+    )
+
+
+def test_check_still_compares_the_rest_of_a_list_member(tmp_path):
+    """Only ``deck_drift`` is excluded under ``citations[]``: a member's graded
+    content moving is still ``drifted``, and the row names that member."""
+    fresh, paths = _graded_list(tmp_path, _drc(), _drc())
+    manifest = {
+        "block": "demo-block",
+        "kind": "analog",
+        "evidence": {"3": paths},
+    }
+    committed = json.loads(json.dumps(fresh))
+    committed["items"][2]["citations"][1]["content_hash"] = "sha256:other"
+
+    result = check_tier_report(_write(tmp_path, "committed.json", committed), manifest)
+
+    assert result["status"] == "drifted"
+    assert [entry["field"] for entry in result["drift"]] == [
+        "items.2.citations.1.content_hash"
+    ]

@@ -435,3 +435,108 @@ def test_text_prints_nothing_extra_for_a_current_or_unverifiable_deck(
 
     assert not any(line.startswith("        deck_drift: ") for line in lines)
     assert any(line.startswith("        coverage: ") for line in lines)
+
+
+# --------------------------------------------------------------------------- #
+# A list of per-cell reports (item 3, issue #5031): one citation per member
+# --------------------------------------------------------------------------- #
+
+
+def _list_manifest(*paths) -> dict:
+    """Item 3 cited as a list -- one ``klt drc`` report per cell."""
+    return {"block": "demo-block", "kind": "analog", "evidence": {"3": list(paths)}}
+
+
+def _graded_list(tmp_path, *envelopes) -> tuple[dict, list[str]]:
+    """The tier report and the written paths for ``envelopes`` cited as item 3's
+    list members, in order."""
+    paths = [
+        _write(tmp_path, f"cell{number}.json", envelope)
+        for number, envelope in enumerate(envelopes, start=1)
+    ]
+    return build_tier_report(_list_manifest(*paths)), paths
+
+
+def _list_text(tmp_path, capsys, *envelopes) -> tuple[list[str], list[str]]:
+    _, paths = _graded_list(tmp_path, *envelopes)
+    manifest = _write(tmp_path, "manifest.json", _list_manifest(*paths))
+    assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
+    return capsys.readouterr().out.splitlines(), paths
+
+
+def _deck_drift_lines(lines) -> list[str]:
+    return [line for line in lines if line.startswith("        deck_drift: ")]
+
+
+def test_every_list_member_carries_its_own_deck_drift(tmp_path):
+    """Each member is its own citation, so each reports its own deck -- a
+    ``current`` first member says nothing about the second."""
+    report, _ = _graded_list(
+        tmp_path, _drc(), _drc(_provenance(deck_hash=OTHER)), _drc()
+    )
+
+    item = report["items"][2]
+    assert item["status"] == "met"
+    assert [member["deck_drift"] for member in item["citations"]] == [
+        _entry("current"),
+        _entry("stale", cited=OTHER),
+        _entry("current"),
+    ]
+    # `citation` is the first member, and the stale one moves nothing.
+    assert item["citation"]["deck_drift"] == _entry("current")
+    assert report["t1_met_count"] == 1
+
+
+def test_text_names_a_stale_member_that_is_not_the_first(tmp_path, capsys):
+    """The headline failure for the list form: ``klt drc --check`` on the
+    second cell's report exits ``3`` and the text report said nothing, because
+    only the first member's citation was rendered."""
+    lines, paths = _list_text(
+        tmp_path, capsys, _drc(), _drc(_provenance(deck_hash=OTHER)), _drc()
+    )
+
+    assert _deck_drift_lines(lines) == [
+        f"        deck_drift: stale (member 2 of 3: {paths[1]}) -- the cited "
+        "report ran against a deck this klt does not ship "
+        f"(cited_deck_content_hash={OTHER}, "
+        f"running_deck_content_hash={RUNNING}, cited_klt_version=0.8.0)"
+    ]
+    assert any(line.startswith("        coverage: ") for line in lines)
+
+
+def test_text_names_every_stale_member_the_first_included(tmp_path, capsys):
+    """One line per stale member, each once -- the first is not printed a
+    second time from the item's own ``citation``."""
+    lines, paths = _list_text(
+        tmp_path,
+        capsys,
+        _drc(_provenance(deck_hash=OTHER)),
+        _drc(),
+        _drc(_provenance(deck_hash=OTHER)),
+    )
+
+    labels = [line.split(" -- ")[0] for line in _deck_drift_lines(lines)]
+    assert labels == [
+        f"        deck_drift: stale (member 1 of 3: {paths[0]})",
+        f"        deck_drift: stale (member 3 of 3: {paths[2]})",
+    ]
+
+
+def test_text_prints_nothing_for_a_list_of_current_or_unverifiable_members(
+    tmp_path, capsys
+):
+    lines, _ = _list_text(
+        tmp_path, capsys, _drc(), _drc(_provenance(deck_hash=None)), _drc()
+    )
+
+    assert _deck_drift_lines(lines) == []
+    assert any(line.startswith("        coverage: ") for line in lines)
+
+
+def test_text_of_a_single_member_list_keeps_the_unlabeled_line(tmp_path, capsys):
+    """A one-element list is not a multi-member item: its line reads exactly
+    as a bare citation's does."""
+    lines, _ = _list_text(tmp_path, capsys, _drc(_provenance(deck_hash=OTHER)))
+
+    (line,) = _deck_drift_lines(lines)
+    assert line.startswith("        deck_drift: stale -- the cited report ran")

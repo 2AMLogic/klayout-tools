@@ -195,9 +195,13 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: The tier-report paths ``--check`` drops from **both** the verdict diff and
 #: the ``doc_drift`` diff because they are a comparison against the *running
 #: install*, not a fact about the evidence (issue #9550): a ``drc`` citation's
-#: report-only ``deck_drift`` -- on ``citation`` for a ``met`` item and on
-#: ``detail.cited_evidence`` for an ``unmet`` one, the two places a citation
-#: is embedded in a tier report.
+#: report-only ``deck_drift`` -- on ``citation`` for a ``met`` item, on
+#: ``detail.cited_evidence`` for an ``unmet`` one, and on every member of
+#: ``citations[]`` for a ``met`` item 3 graded from a list of per-cell reports
+#: (issue #5031) -- the three places a full citation is embedded in a tier
+#: report. A site missed here reads ``drifted`` on the added key alone, so
+#: ``test_check_exclusion_covers_every_deck_drift_in_a_built_report`` derives
+#: the sites from built reports instead of restating this list.
 #:
 #: ``deck_drift.state`` and ``running_deck_content_hash`` are functions of
 #: the deck the verifying klt ships, so they move on a klt upgrade that
@@ -217,6 +221,7 @@ DECK_DRIFT_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("items", LIST_ITEM, "citation", "deck_drift"),
         ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
     }
 )
 

@@ -224,7 +224,22 @@ def print_unverified_graded_citations(item: dict) -> None:
             )
 
 
-def print_drc_disclosures(citation: dict) -> None:
+def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
+    """The ``deck_drift: stale`` line for one citation's ``deck_drift`` entry
+    (issue #9550); nothing for any other state. ``member`` qualifies the line
+    for a list member (``" (member 2 of 3: b.json)"``)."""
+    if drift.get("state") != "stale":
+        return
+    print(
+        f"        deck_drift: stale{member} -- the cited report ran against a deck "
+        "this klt does not ship "
+        f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
+        f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
+        f"cited_klt_version={drift.get('cited_klt_version')})"
+    )
+
+
+def print_drc_disclosures(citation: dict, item: dict | None = None) -> None:
     """What a ``drc`` citation reports beside its verdict.
 
     ``coverage:`` (issue #2002) is the cited run's own coverage statement,
@@ -241,16 +256,28 @@ def print_drc_disclosures(citation: dict) -> None:
     an ``unverifiable`` one (no recorded deck hash, or no deck this host can
     place) prints nothing either: absence of evidence is not an alarm. The
     JSON carries the state either way, and no grade reads it.
+
+    ``citation`` is the item's primary citation, which is all a
+    single-citation item has: it prints the one unlabeled line, as before. A
+    list-form item 3 (one ``klt drc`` report per cell, issue #5031) grades
+    every member and keeps each in ``item["citations"]`` -- ``citation`` is
+    only the first -- so with ``item`` and two or more members the line
+    prints once per stale member, labeled ``(member N of M: <evidence>)``,
+    and a stale deck on the second cell never reads as a clean report.
     """
-    drift = citation.get("deck_drift") or {}
-    if drift.get("state") == "stale":
-        print(
-            "        deck_drift: stale -- the cited report ran against a deck "
-            "this klt does not ship "
-            f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
-            f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
-            f"cited_klt_version={drift.get('cited_klt_version')})"
-        )
+    members = (item or {}).get("citations") or []
+    if len(members) < 2:
+        _print_stale_deck_drift(citation.get("deck_drift") or {})
+    else:
+        graded = (item or {}).get("citations_graded") or []
+        aligned = len(graded) == len(members)
+        for position, member in enumerate(members, start=1):
+            where = f"member {position} of {len(members)}"
+            label = graded[position - 1].get("citation") if aligned else None
+            _print_stale_deck_drift(
+                member.get("deck_drift") or {},
+                f" ({where}: {label})" if label else f" ({where})",
+            )
     coverage = citation.get("coverage")
     if coverage:
         print(f"        coverage: {format_coverage(coverage)}")

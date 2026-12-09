@@ -3660,11 +3660,13 @@ against what the running klt records for the deck it names. A cross-check
 (`--engine both`) citation adds `engines`, one such entry per embedded side.
 `state` is `"current"`, `"stale"` (both hashes known and different — the
 `klt drc --check` `provenance.deck.content_hash` row, `DRIFTED`) or
-`"unverifiable"` (a side missing; never `"stale"`). This is an **additive**
+`"unverifiable"` (a side missing; never `"stale"`). Item 3 cited as a list of
+per-cell reports carries the key on every member of `items[].citations[]`
+(and on `items[].citation`, the first member). This is an **additive**
 change to the signoff output, so no `schema_version` changes; the key is
 absent on every other kind. It is report-only: a stale deck never changes an
 item's `status` or `reason`, and `--check` leaves the key out of its record
-comparison. No `klt drc` report field is added or re-typed, and
+comparison at each of those places. No `klt drc` report field is added or re-typed, and
 `provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
 it. See [`cli/signoff.md`](cli/signoff.md).
 

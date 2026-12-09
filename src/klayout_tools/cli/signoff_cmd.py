@@ -692,8 +692,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_artifact_binding(item, citation)
             # Issue #2002: a `drc` citation's own coverage statement, and
             # (issue #9550) a `deck_drift: stale` line when the deck it ran
-            # against is not the one this klt ships -- reported, not graded.
-            print_drc_disclosures(citation)
+            # against is not the one this klt ships -- reported, not graded,
+            # and for every member of a list-form item 3, not just the first.
+            print_drc_disclosures(citation, item)
             # Issue #4530: item 3 graded `met` through disclosed foundry-cell
             # exceptions -- every one is listed beside the verdict it qualifies.
             _print_foundry_cell_exceptions(citation)
