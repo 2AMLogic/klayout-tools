@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import native_stdout_to_stderr
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -46,16 +48,14 @@ def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
 
-    # Imported lazily so that `klt --version` and argument parsing do not pay
-    # the cost of loading the KLayout database module.
-    import klayout.db as kdb
+    import klayout.db as kdb  # lazy, so `klt --version`/argument parsing do not load it
 
     layout = kdb.Layout()
     try:
-        layout.read(path)
+        with native_stdout_to_stderr():
+            layout.read(path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         raise error_cls(f"could not read layout '{path}': {exc}") from exc
-
     return layout
 
 

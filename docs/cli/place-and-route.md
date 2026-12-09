@@ -1208,6 +1208,17 @@ with the merge's own wall-clock time — running the same request twice in a
 row produces a byte-identical `gds_path`, not just a byte-identical
 `def_path`.
 
+**Reader diagnostics (issue #9539).** KLayout's stream reader writes its
+`Warning: ...` lines to file descriptor 1, outside Python's `sys.stdout`, so
+the merge forwards them to **stderr** for the duration of every read: the
+DEF read (issue #7202) and each standard-cell or macro GDS view read,
+including the scratch round trip that keeps the merged DBU (issue #1090).
+Under `--format json` stdout stays one JSON document, and the diagnostic is
+not dropped; under `--format text` the same lines are on stderr (they are
+diagnostics, not report content). A stream the reader reads silently prints
+nothing on either stream. See
+[`docs/json-contract.md`](../json-contract.md)'s "Error shape".
+
 **Downstream `klt extract`/`klt lvs` pin promotion (issues #1385, #1390).**
 The merge flattens the whole design into the top cell, so a subsequent `klt
 extract --top-cell-pins` cannot tell a genuine DEF `PINS`-section top-level
