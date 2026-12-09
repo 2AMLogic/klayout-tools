@@ -3675,10 +3675,10 @@ def route_two_pin(
     "channel_track": int, "reason": str | None}`` (a rejected leg omits
     ``width_um``/``channel_track``, nothing having been drawn for it).
     ``via_drops`` is a list of ``{"x_um", "y_um", "via_layer",
-    "landing_layers", "terminal_landing_layers", "block_id"}`` entries
-    (empty unless a drop was resolved; one entry per via *hop* since
-    #1567; ``terminal_landing_layers`` since #6058 -- the subset of that
-    hop's ``landing_layers`` that are terminal planes for this endpoint),
+    "landing_layers", "terminal_landing_layers", "port_layer", "block_id"}``
+    entries (empty unless a drop was resolved; one per via *hop*, #1567;
+    ``terminal_landing_layers`` since #6058: the hop's ``landing_layers`` that
+    are terminal planes; ``port_layer`` (#9526): the endpoint's own port layer),
     consumed by :func:`_write_composed_gds`. ``stub_widen`` (#496, see
     :func:`_endpoint_stub_widen_um`) is a list of ``{"x_um", "y_um",
     "direction_deg", "length_um", "width_um"}`` entries -- one per endpoint
