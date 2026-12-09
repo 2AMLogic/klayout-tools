@@ -1,0 +1,748 @@
+{
+ "box_failing_member": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "box_fail.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": "check_failed",
+     "status": "unmet"
+    },
+    {
+     "citation": "box_full.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    }
+   ],
+   "detail": {
+    "cited_evidence": {
+     "check_status": "fail",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "box_fail.json",
+     "input_verified": null,
+     "kind": "pex"
+    },
+    "failed_citations": [
+     "box_fail.json"
+    ]
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "check_failed",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "box_malformed": [
+  {
+   "citation": null,
+   "detail": {
+    "problem": "corner_box.7 needs a list of unique non-empty IDs"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "invalid_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "box_nothing_cited": [
+  {
+   "citation": null,
+   "detail": {
+    "corner_box": {
+     "covered": 0,
+     "declared": 2,
+     "missing": [
+      {
+       "corner_id": "tt/1.800V/27C",
+       "keys": []
+      },
+      {
+       "corner_id": "ss/1.620V/125C",
+       "keys": []
+      }
+     ]
+    }
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "no_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "box_partial": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "box_one.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    }
+   ],
+   "detail": {
+    "corner_box": {
+     "covered": 1,
+     "declared": 2,
+     "missing": [
+      {
+       "corner_id": "ss/1.620V/125C",
+       "keys": [
+        {
+         "measurement": "gain",
+         "testbench": "amp"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "partial_coverage",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "box_satisfied": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "box_full.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "citations": [
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "box_full.json",
+     "input_verified": null,
+     "kind": "pex"
+    }
+   ],
+   "citations_graded": [
+    {
+     "citation": "box_full.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    }
+   ],
+   "detail": {
+    "corner_box": {
+     "covered": 2,
+     "declared": 2,
+     "missing": []
+    }
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "digital_fv_annotated": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": null,
+    "exit_status": 0,
+    "file": "fv_sdf.json",
+    "input_verified": null,
+    "kind": "functional-verification"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "digital_fv_unannotated": [
+  {
+   "citation": null,
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "not_post_layout",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "digital_mixed_list": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "fv.json",
+     "content_hash": null,
+     "input_verified": null,
+     "reason": "not_post_layout",
+     "status": "unmet"
+    }
+   ],
+   "detail": {
+    "failed_citations": [
+     "fv.json"
+    ]
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "not_post_layout",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "list_empty": [
+  {
+   "citation": null,
+   "detail": {
+    "problem": "evidence list is empty"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "invalid_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "list_failing_member": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "pex_fail.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": "check_failed",
+     "status": "unmet"
+    }
+   ],
+   "detail": {
+    "cited_evidence": {
+     "check_status": "fail",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex_fail.json",
+     "input_verified": null,
+     "kind": "pex"
+    },
+    "failed_citations": [
+     "pex_fail.json"
+    ]
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "check_failed",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "list_malformed_member": [
+  {
+   "citation": null,
+   "detail": {
+    "problem": "member 2 is not a string or an object with 'file'/'command'"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "invalid_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "list_pass": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "citations": [
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex.json",
+     "input_verified": null,
+     "kind": "pex"
+    },
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex2.json",
+     "input_verified": null,
+     "kind": "pex"
+    }
+   ],
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "pex2.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    }
+   ],
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "list_rows_ignored": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "citations": [
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex.json",
+     "input_verified": null,
+     "kind": "pex"
+    }
+   ],
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "rows": [
+      "gain_db"
+     ],
+     "status": "met"
+    }
+   ],
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "list_stale_member": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "pex2.json",
+     "content_hash": null,
+     "input_verified": null,
+     "reason": "stale_evidence",
+     "status": "unmet"
+    }
+   ],
+   "detail": {
+    "content_hash_pin": "stale",
+    "failed_citations": [
+     "pex2.json"
+    ],
+    "hash_check": {
+     "actual": "sha256:extractedpex",
+     "expected": "0000000000000000000000000000000000000000000000000000000000000000",
+     "field": "provenance.input.content_hash",
+     "match": false
+    },
+    "hint": "content_hash must be the envelope's provenance.input.content_hash (the recorded input hash), not the hash of the evidence envelope file"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "stale_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "list_wrong_kind_member": [
+  {
+   "citation": null,
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "sim.json",
+     "content_hash": null,
+     "input_verified": null,
+     "reason": "wrong_kind",
+     "status": "unmet"
+    }
+   ],
+   "detail": {
+    "failed_citations": [
+     "sim.json"
+    ]
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "wrong_kind",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "mixed_signal": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "citations": [
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex.json",
+     "input_verified": null,
+     "kind": "pex"
+    },
+    {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex2.json",
+     "input_verified": null,
+     "kind": "pex"
+    }
+   ],
+   "citations_graded": [
+    {
+     "citation": "pex.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    },
+    {
+     "citation": "pex2.json",
+     "content_hash": "sha256:extractedpex",
+     "input_verified": null,
+     "reason": null,
+     "status": "met"
+    }
+   ],
+   "graded_by_build": true,
+   "id": 7,
+   "partition": "analog",
+   "partition_boundary": "bandgap core and the LDO pass device: nets vref/vbg/vout, cells bg_core, ota_2stage, pass_dev",
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  },
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": null,
+    "exit_status": 0,
+    "file": "fv_sdf.json",
+    "input_verified": null,
+    "kind": "functional-verification"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": "digital",
+   "partition_boundary": "trim/telemetry SPI: nets sclk/sdi/sdo/csb, cells trim_ctl, spi_slave",
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "other_item_bad_suffix": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "other_items_rows": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "rows_not_an_object": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "single_bare": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "single_check_failed": [
+  {
+   "citation": null,
+   "detail": {
+    "cited_evidence": {
+     "check_status": "fail",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex_fail.json",
+     "input_verified": null,
+     "kind": "pex"
+    }
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "check_failed",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "single_covers_ignored": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "single_malformed": [
+  {
+   "citation": null,
+   "detail": {
+    "problem": "object has neither a string 'file' nor a non-empty 'command' list"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "invalid_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "single_nothing_checked": [
+  {
+   "citation": null,
+   "detail": {
+    "cited_evidence": {
+     "check_status": "pass",
+     "command": null,
+     "content_hash": "sha256:extractedpex",
+     "exit_status": 0,
+     "file": "pex_nothing.json",
+     "input_verified": null,
+     "kind": "pex"
+    },
+    "nothing_checked_reasons": [
+     "no_delta_rows"
+    ]
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "nothing_checked",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "single_pinned": [
+  {
+   "citation": {
+    "check_status": "pass",
+    "command": null,
+    "content_hash": "sha256:extractedpex",
+    "exit_status": 0,
+    "file": "pex.json",
+    "input_verified": null,
+    "kind": "pex"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": null,
+   "status": "met",
+   "tier": "T1"
+  }
+ ],
+ "single_stale": [
+  {
+   "citation": null,
+   "detail": {
+    "content_hash_pin": "stale",
+    "hash_check": {
+     "actual": "sha256:extractedpex",
+     "expected": "0000000000000000000000000000000000000000000000000000000000000000",
+     "field": "provenance.input.content_hash",
+     "match": false
+    },
+    "hint": "content_hash must be the envelope's provenance.input.content_hash (the recorded input hash), not the hash of the evidence envelope file"
+   },
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "stale_evidence",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ],
+ "single_wrong_kind": [
+  {
+   "citation": null,
+   "graded_by_build": true,
+   "id": 7,
+   "partition": null,
+   "reason": "wrong_kind",
+   "status": "unmet",
+   "tier": "T1"
+  }
+ ]
+}

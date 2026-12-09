@@ -675,6 +675,23 @@ fixture run other than `negative_control_failed` keep their `error.code` and
 gain a `negative control '<path>': ` message prefix. `status` and the exit
 code are unchanged. See `docs/cli/drc.md`'s "Negative control".
 
+Issue #9548 adds no field to `klt drc` and bumps no `schema_version`, but it
+changes the *value* of the existing `violations[].source_cell`/`source_path`
+pair on the curated engine, so identical inputs can report differently after
+an upgrade. A marker is now attributed only to a placed instance that drew a
+shape the rule measures at it, and one whose source shapes all lie under a
+single placed instance is attributed there even when its polygon left that
+instance's bounding box. A marker formerly filed under an instance that drew
+none of it moves to the owning instance or to `null`, and
+`source_cell_rollup` follows. Because a `--waivers` entry matches
+`source_cell`, a waiver keyed on such an instance no longer waives those
+markers: `waived`, `waived_count` and `waived_rule_counts` can shrink and
+`status` can go from `clean` to `violations` for a report whose inputs did
+not change — the waiver was hiding markers under a cell that did not draw
+them. `bbox`, `polygon`, `violation_count` and `rule_counts` are unchanged,
+and `--engine klayout` keeps the former containment-only attribution. See
+`docs/cli/drc.md`, "Per-instance attribution".
+
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
 `pin.declared_short` it **forces** `status: "mismatch"`, so a request whose
@@ -3656,6 +3673,25 @@ records no `environment.netlist_closure`), the re-hash of the report's recorded
 report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
+
+### `klt signoff` `citation.deck_drift` (issue #9550)
+
+A `drc` citation in the tier-verdict report (`--manifest`) gains
+`deck_drift`: `{state, cited_deck_content_hash, running_deck_content_hash,
+cited_klt_version}`, the cited report's own `provenance.deck.content_hash`
+against what the running klt records for the deck it names. A cross-check
+(`--engine both`) citation adds `engines`, one such entry per embedded side.
+`state` is `"current"`, `"stale"` (both hashes known and different — the
+`klt drc --check` `provenance.deck.content_hash` row, `DRIFTED`) or
+`"unverifiable"` (a side missing; never `"stale"`). Item 3 cited as a list of
+per-cell reports carries the key on every member of `items[].citations[]`
+(and on `items[].citation`, the first member). This is an **additive**
+change to the signoff output, so no `schema_version` changes; the key is
+absent on every other kind. It is report-only: a stale deck never changes an
+item's `status` or `reason`, and `--check` leaves the key out of its record
+comparison at each of those places. No `klt drc` report field is added or re-typed, and
+`provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
+it. See [`cli/signoff.md`](cli/signoff.md).
 
 ### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
 
