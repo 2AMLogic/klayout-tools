@@ -24,6 +24,14 @@ shorts and a label-only merge are ``klt extract``'s job.
 backstop. Where #9620's port-position attribution already reported a (net,
 block, layer), this pass does not repeat it: both would describe one short.
 
+That key is the entry's text up to `` near (``: the route net, the block and the
+layer, **not** the block net. If #9620 reported one other net on a (net, block,
+layer) and this pass independently finds a different declared net on the same
+one, the second entry is dropped. A known limit, kept: it costs message
+completeness only (``warnings[]`` is non-empty either way, so a gate on it
+still fires, and once the reported net is cleared a re-run names the other),
+and widening the key would add code and test surface for that gap alone.
+
 Lives in its own module because :mod:`gen_compose_net_contact` sits at its
 per-file size-ratchet ceiling and ``gen_compose.py`` at its own.
 """
@@ -177,8 +185,11 @@ class BlockInteriors:
     """The declared nets inside each placed block, for the interior pass.
 
     ``blocks`` / ``offsets_um`` are ``compose()``'s own, ``dbu`` its output grid
-    and ``variant`` the PDK (the extraction deck). Nothing is read until a
-    route's drawn metal comes within a block's bounding box.
+    and ``variant`` the PDK (the extraction deck). A block's stream is read, for
+    its real bounding box, the first time any drawn route is compared with it,
+    wherever that route runs; only the net extraction is lazy, and runs once a
+    route's drawn metal comes within that bounding box. A composition whose
+    routes stay clear of every block pays no extraction.
     """
 
     def __init__(

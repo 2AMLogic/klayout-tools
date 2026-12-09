@@ -1309,9 +1309,15 @@ into the circuit.)
   `net` is the label `klt extract` reads, and two equal labels on one node are no
   merge, so each is one node). A net and block the check
   above already reported on that layer are not repeated here: one short, one
-  entry. Like the route-vs-route entries it is a **warning, not a refusal** — the
-  leg stays drawn and `routed: true`, and `warnings[]` gains additive strings
-  only (listed after the entries above). A port with no usable `x_um`/`y_um`
+  entry. That match is on the route net, block and layer only, **not** the block
+  net: if the check above reported one block net there and this one finds a
+  *different* declared block net on the same route net, block and layer, the
+  second entry is not added. `warnings[]` is non-empty either way, so a gate on
+  it still fires; only the message can name fewer nets than are shorted, and
+  once the reported one is cleared a re-run names the other. Like the
+  route-vs-route entries it is a **warning, not a refusal** — the leg stays
+  drawn and `routed: true`, and `warnings[]` gains additive strings only
+  (listed after the entries above). A port with no usable `x_um`/`y_um`
   names no net, a tiled (`array`) block is read at its first tile only (as
   every other block-geometry read here is), and a PDK without an extraction deck
   is skipped. A block's stream is read for its real bounding box, but the net
