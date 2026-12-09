@@ -46,7 +46,7 @@ from collections.abc import Callable, Iterable, Mapping
 from types import EllipsisType
 from typing import Any
 
-from . import build_identity
+from . import _c_stdout, build_identity
 from ._digest import (
     content_hash as content_hash,
 )
@@ -286,7 +286,7 @@ def cell_geometry_digest(path: str | None, cell_name: str) -> str | None:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(path)
+        _c_stdout.read_layout(layout, path)
         top = layout.cell(cell_name)
         if top is None:
             return None
@@ -340,7 +340,7 @@ def layout_geometry_digest(path: str | None) -> str | None:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(path)
+        _c_stdout.read_layout(layout, path)
         return _hash_layout_cells(
             layout, layout.each_cell(), _LAYOUT_GEOMETRY_DIGEST_VERSION
         )
