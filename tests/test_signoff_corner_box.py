@@ -404,3 +404,35 @@ def test_a_declared_gap_keeps_a_satisfied_box_unmet(tmp_path):
     assert covered["detail"] == {
         "corner_box": {"declared": 2, "covered": 2, "missing": []}
     }
+
+
+@pytest.mark.parametrize(
+    ("covers", "verdict"),
+    [(["a", "b"], ("met", None)), (["a"], ("unmet", "partial_coverage"))],
+)
+def test_a_satisfied_box_discloses_row_slices_as_without_one(tmp_path, covers, verdict):
+    """Issue #9575: the ``row_slices`` disclosure a declared row set earns is
+    the same beside a ``corner_box`` as without one, whether the
+    configuration slices are fully covered or not."""
+    full = report(tmp_path, "full.json", [row(c) for c in CORNERS])
+    extent = ["a", "b"]
+    citation = {"file": full, "rows": ["gain"], "covers": {"gain": covers}}
+
+    def item7(**box):
+        manifest = _manifest(
+            evidence={"7": citation},
+            spec_rows={"7": [{"id": "gain", "extent": extent}]},
+            **box,
+        )
+        return next(i for i in build_tier_report(manifest)["items"] if i["id"] == 7)
+
+    plain, boxed = item7(), item7(corner_box={"7": CORNERS})
+    for result in (plain, boxed):
+        assert (result["status"], result["reason"]) == verdict
+    slices = {"covered": covers, "missing": [s for s in extent if s not in covers]}
+    assert boxed["row_coverage"] == plain["row_coverage"]
+    assert boxed["row_coverage"]["row_slices"] == {"gain": slices}
+    if slices["missing"]:
+        partial = [{"id": "gain", "extent": extent, **slices}]
+        assert boxed["detail"]["partial_rows"] == partial
+        assert plain["detail"]["partial_rows"] == partial
