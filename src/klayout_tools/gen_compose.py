@@ -217,6 +217,7 @@ from .gen_compose_base import (
 from .gen_compose_base import (
     _nearest_grid_point_within,
     _port_probe_position_um,
+    parse_direction_deg,
     report_ports,
 )
 from .gen_compose_base import (
@@ -1070,19 +1071,11 @@ def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
                 )
             port["width_um"] = float(width_um)
 
-        direction_deg = raw_port.get("direction_deg")
+        direction_deg = parse_direction_deg(
+            raw_port.get("direction_deg"), f"{at} (name '{name}')"
+        )
         if direction_deg is not None:
-            if not is_finite_number(direction_deg) or float(direction_deg) not in (
-                0.0,
-                90.0,
-                180.0,
-                270.0,
-            ):
-                raise GenComposeError(
-                    f"{at} (name '{name}').direction_deg must be one of 0, 90, "
-                    "180, 270 (a port faces an axis, never a diagonal)"
-                )
-            port["direction_deg"] = int(direction_deg)
+            port["direction_deg"] = direction_deg
 
         layer = raw_port.get("layer")
         if layer is not None:

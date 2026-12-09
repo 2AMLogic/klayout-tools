@@ -3692,7 +3692,8 @@ finds a legal via-stack landing for each one):
     "cell_name": "adc_core",
     "ports_from_labels": {
       "layers": [{"layer": 68, "datatype": 5}],
-      "names": ["VIN", {"name": "VREF", "access": {"up_to": "metal4"}}],
+      "names": ["VIN", {"name": "VREF", "access": {"up_to": "metal4"}, "direction_deg": 180}],
+      "direction_deg": 0,
       "access": {
         "up_to": "metal3",
         "keepout_layers": [{"layer": 89, "datatype": 44}]
@@ -3704,11 +3705,30 @@ finds a legal via-stack landing for each one):
 
 - `layers[]` -- the label layers (pin- or drawing-purpose) whose text shapes
   are searched. A name found only on an unlisted layer is an error.
-- `names[]` -- label strings, or `{name, access}` objects whose `access`
-  overrides the shared top-level `access`.
+- `names[]` -- label strings, or `{name, access, direction_deg}` objects whose
+  `access` and `direction_deg` override the shared top-level `access` and
+  `direction_deg`.
+- `direction_deg` -- optional shared default for the side each derived port
+  faces (see "Facing side" below).
 - A name that is also declared in `ports[]` is rejected as ambiguous; derived
   and hand-declared ports otherwise mix freely. Omitting the option changes
   nothing.
+
+**Facing side (`direction_deg`, #9525).** The router reads a port with no
+`direction_deg` as facing east, and #1895's far-side approach check then
+declines a leg that reaches the pin from any other side as "reaching the pin
+from behind". A `direction_deg` of 0, 90, 180 or 270 on a `names[]` object
+sets the side that port faces; `ports_from_labels.direction_deg` is the shared
+default every name without its own takes. Both are validated exactly like
+`ports[].direction_deg` (anything but 0/90/180/270 is an application error
+naming the field) and both are in the **cell's own** frame, so
+`blocks[].orientation` remaps a derived direction exactly as it does a
+declared one. Nothing is inferred from the label's position: which side a
+route leaves a cell by is a placement decision, not a property of the label.
+For a row of pre-labelled cells, `0` on one cell's pin and `180` on the next
+cell's lets the leg between them leave the first pin eastward and enter the
+second from the west side it faces. Omit both and the derived port carries no
+`direction_deg`, as before.
 
 **Label to net.** The macro is extracted with `LayoutToNetlist` over the
 resolved PDK extraction deck's `metals`/`vias` stack (the connectivity model
@@ -3807,14 +3827,18 @@ total number of cuts: hops x rows x cols; `via_array` is `[rows, cols]`;
 `"layer/datatype"` like `ports[].via_array.pitch_um`, so a caller drawing the
 ladder itself draws exactly the footprint that was checked;
 `distance_from_label_um` is the Euclidean distance from `label_um` to the
-landing, #9528).
+landing, #9528). A name given a
+`direction_deg` also carries it on its entry (`direction_deg`, the requested
+side) together with `direction_composed_deg`, the side the router used after
+the block's `orientation` -- the value the promoted `ports[]` entry reports.
 `schema_version` is unchanged.
 
-**Frames (#5609).** `label_um` and `landing.x_um`/`y_um` are in the **source
-cell's own** frame — un-oriented, un-translated, matching the
+**Frames (#5609).** `label_um`, `direction_deg` and `landing.x_um`/`y_um` are
+in the **source cell's own** frame — un-oriented, un-translated, matching the
 `generator_report` the block was built from. Every entry additionally
 carries composed-frame mirrors — `label_composed_um: {x, y}`, and when
-`landing` is non-null `landing.x_composed_um`/`y_composed_um` — oriented by
+`landing` is non-null `landing.x_composed_um`/`y_composed_um` (when
+`direction_deg` is present, `direction_composed_deg`) — oriented by
 the block's `orientation` and translated by its `offset_um`, the same
 transform as `bbox_um` and the composed `ports[]`. Drive downstream
 geometry (routers, via-drops) from the composed fields.
