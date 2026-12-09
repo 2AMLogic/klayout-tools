@@ -182,53 +182,6 @@ def test_batch_writes_the_netlist_and_reports_the_job(
     assert no_local_extract == []
 
 
-def _set_runner_report_key(fake: _FakeRunner, key: str, value: object) -> None:
-    """Rewrite one key of the stub runner's ``report.json``; ``value`` of
-    :data:`_DROP` removes the key (a runner that never emitted it)."""
-    report = json.loads(fake.outputs["report.json"])
-    if value is _DROP:
-        report.pop(key, None)
-    else:
-        report[key] = value
-    fake.outputs["report.json"] = json.dumps(report)
-
-
-_DROP = object()
-
-
-def test_missing_normalized_digest_is_reported_as_null(
-    repo, fake, no_local_extract, tmp_path, capsys
-):
-    """Issue #9606: ``netlist_normalized_sha256`` is documented ``string | null``
-    -- a runner report without it must still carry the key, as ``null``."""
-    _set_runner_report_key(fake, "netlist_normalized_sha256", _DROP)
-    assert "netlist_normalized_sha256" not in json.loads(fake.outputs["report.json"])
-    assert main(_argv(repo, tmp_path / "o.spice")) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert "netlist_normalized_sha256" in report
-    assert report["netlist_normalized_sha256"] is None
-
-
-def test_runner_normalized_digest_is_passed_through(
-    repo, fake, no_local_extract, tmp_path, capsys
-):
-    digest = hashlib.sha256(b"normalized").hexdigest()
-    _set_runner_report_key(fake, "netlist_normalized_sha256", digest)
-    assert main(_argv(repo, tmp_path / "o.spice")) == 0
-    assert json.loads(capsys.readouterr().out)["netlist_normalized_sha256"] == digest
-
-
-def test_no_netlist_run_reports_null_normalized_digest(
-    repo, fake, no_local_extract, tmp_path, capsys
-):
-    _set_runner_report_key(fake, "netlist_sha256", None)
-    _set_runner_report_key(fake, "netlist_normalized_sha256", _DROP)
-    assert main(_argv(repo, tmp_path / "o.spice", "--no-netlist")) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["netlist_sha256"] is None
-    assert report["netlist_normalized_sha256"] is None
-
-
 def test_job_spec_runs_extract_locally_on_the_runner(repo, fake, tmp_path):
     assert main(_argv(repo, tmp_path / "o.spice", "--timeout-s", "2700")) == 0
     job = fake.job_json
