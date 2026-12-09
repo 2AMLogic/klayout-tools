@@ -65,6 +65,14 @@ def test_ports_from_labels_validation(tmp_path, spec, match):
         ([42], "must be a label string or an object with 'name'"),
         ([""], "needs a non-empty label name"),
         (["A", "A"], "duplicate name 'A'"),
+        (
+            [{"name": "A", "acess": {"up_to": "metal3"}}],
+            r"names\[0\] has unknown field\(s\): acess",
+        ),
+        (
+            [{"name": "A", "zzz": 1, "aaa": 2}],
+            r"names\[0\] has unknown field\(s\): aaa, zzz",
+        ),
     ],
 )
 def test_names_entry_validation(tmp_path, names, match):
