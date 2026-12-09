@@ -21,8 +21,8 @@ those sizes feed on the *check* side of the router:
 The *message* cluster that turned a pad conflict into the named
 pad-vs-pitch rejection (``_leg_conflict_message``,
 ``_landing_pad_conflict_reason``, ``_terminal_pitch_um``,
-``_pad_conflict_escape_note``,
-``_pad_is_intermediate``) moved to
+``_pad_conflict_escape_note``, ``_pad_is_intermediate``,
+``_pad_is_port_terminal``) moved to
 :mod:`.gen_compose_pad_conflicts` when #6058 grew it past this file's own
 size-ratchet ceiling; the still-referenced names are re-imported at module
 scope below so pre-existing ``gen_compose_landing_pads.<name>`` import paths
@@ -45,6 +45,7 @@ from .gen_compose_pad_conflicts import (  # noqa: F401 -- re-export (see above)
     _landing_pad_conflict_reason,
     _leg_conflict_message,
     _pad_is_intermediate,
+    _pad_is_port_terminal,
     _pad_other_block_contact_reason,
 )
 
@@ -80,6 +81,48 @@ def _parse_landing_pad_override(raw: Any, where: str) -> float | None:
     return float(raw)
 
 
+def _parse_pad_policy(
+    routing: dict[str, Any], routed: bool
+) -> tuple[float | None, bool]:
+    """``(landing_pad_size_um, minimal_ladder)`` -- the request's pad-sizing
+    policy (issues #5803/#6058), lifted out of ``compose()`` (issue #9526
+    needed the room): both errors fire in the same order as before, and the
+    exclusion names the pad the mode sizes since #9526. ``(None, False)`` for
+    a request that routes nothing.
+
+    The two fields are competing policies for the same pads -- the override
+    replaces the fixed baseline for *every* pad, the mode drops it from the
+    *intermediate* pads and from each port-layer terminal pad (issue #9526)
+    -- so honouring both would silently pick one per hop: name both fields
+    and let the caller choose. Resolved before any label-derived landing is
+    searched, since that search sizes its pads by the same policy (#7600).
+    """
+    if not routed or not routing:
+        return None, False
+    override_um = _parse_landing_pad_override(
+        routing.get("landing_pad_size_um"), "request.routing.landing_pad_size_um"
+    )
+    raw_minimal_ladder = routing.get("minimal_ladder")
+    if raw_minimal_ladder is None:
+        return override_um, False
+    if not isinstance(raw_minimal_ladder, bool):
+        raise GenComposeError(
+            "request.routing.minimal_ladder must be a boolean when given"
+        )
+    if raw_minimal_ladder and override_um is not None:
+        raise GenComposeError(
+            "request.routing.minimal_ladder and "
+            "request.routing.landing_pad_size_um select two different "
+            "pad-sizing policies and cannot be combined -- "
+            "minimal_ladder sizes a ladder's intermediate hop pads and the "
+            "port-layer terminal pads at their own per-pair deck floors "
+            "while keeping the route-layer terminal pads, "
+            "landing_pad_size_um replaces the fixed baseline for every pad; "
+            "set one or the other"
+        )
+    return override_um, raw_minimal_ladder
+
+
 class _LandingPadSideResolver:
     """Memoized ``((pad_layer, via_layer[, drop])) -> side_um`` resolver --
     what :func:`_make_landing_pad_side_um` returns.
@@ -106,11 +149,16 @@ class _LandingPadSideResolver:
     *intermediate* answers that hop's per-pair enclosure/area floor
     (:func:`.gen_compose_ladder_floors._intermediate_landing_pad_floor_um`)
     -- the drawn side without the contact-derived baseline -- instead of
-    the baseline. A two-argument call (every pre-#6058 caller, and any drop
-    without the marking) never sees the difference, so the mode-off
-    footprints are byte-for-byte unchanged. The mode itself rides along as
-    the ``minimal_ladder`` attribute so message paths can name the escape
-    hatch that matches the pad's own policy.
+    the baseline. Since issue #9526 the mode sizes one terminal landing the
+    same way: the pad on the endpoint's own port layer, named by the drop's
+    ``port_layer`` marking, answers
+    :func:`.gen_compose_ladder_floors._port_landing_pad_floor_um`. The
+    route-side terminal pad, a two-argument call (every pre-#6058 caller,
+    and any drop without the marking), and the whole mode-off resolver still
+    answer the baseline, so the mode-off footprints are byte-for-byte
+    unchanged. The mode itself rides along as the ``minimal_ladder``
+    attribute so message paths can name the escape hatch that matches the
+    pad's own policy.
 
     Via sides come from the same ``via_drop_cut_side_um`` deck lookup
     ``compose()`` resolves its ``via_drop_size_um`` dict from -- never a
@@ -129,7 +177,7 @@ class _LandingPadSideResolver:
         self._variant = variant
         self._override_um = override_um
         self._pair_cache: dict[
-            tuple[tuple[int, int], tuple[int, int], bool], float
+            tuple[tuple[int, int], tuple[int, int], str | None], float
         ] = {}
         self._via_cache: dict[tuple[int, int], float] = {}
         self._via_side_lookup = via_drop_cut_side_um
@@ -147,10 +195,26 @@ class _LandingPadSideResolver:
     ) -> float:
 
         if self._override_um is None and not (
-            self.minimal_ladder and _pad_is_intermediate(drop, pad_layer)
+            self.minimal_ladder and self._deck_floor_role(drop, pad_layer)
         ):
             return _VIA_LANDING_SIZE_UM
         return self.drawn_side(pad_layer, via_layer, drop)
+
+    def _deck_floor_role(
+        self, drop: dict[str, Any] | None, pad_layer: tuple[int, int]
+    ) -> str | None:
+        """The landing's minimal-ladder role: ``"port"`` for the terminal
+        pad on the endpoint's own port layer (#9526), ``"intermediate"``
+        for a hop pad the ladder merely passes through (#6058), ``None``
+        for every other landing -- the route-side terminal, a drop without
+        the marking -- and for all of them whenever the mode is off."""
+        if not self.minimal_ladder:
+            return None
+        if _pad_is_port_terminal(drop, pad_layer):
+            return "port"
+        if _pad_is_intermediate(drop, pad_layer):
+            return "intermediate"
+        return None
 
     def drawn_side(
         self,
@@ -159,10 +223,16 @@ class _LandingPadSideResolver:
         drop: dict[str, Any] | None = None,
     ) -> float:
         """Landing size used by drawing and the own-block self-notch check."""
-        intermediate = self.minimal_ladder and _pad_is_intermediate(drop, pad_layer)
-        key = (pad_layer, via_layer, intermediate)
+        role = self._deck_floor_role(drop, pad_layer)
+        key = (pad_layer, via_layer, role)
         if key not in self._pair_cache:
-            if intermediate:
+            if role == "port":
+                from .gen_compose_ladder_floors import _port_landing_pad_floor_um
+
+                self._pair_cache[key] = _port_landing_pad_floor_um(
+                    self._variant, pad_layer, via_layer, self.via_side_um(via_layer)
+                )[0]
+            elif role == "intermediate":
                 from .gen_compose_ladder_floors import (
                     _intermediate_landing_pad_floor_um,
                 )
@@ -207,6 +277,7 @@ def _marked_via_drop_entry(
     hop: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
     drop_array: dict[str, Any] | None,
     block_id: str,
+    port_layer: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """One hop's via_drops entry (``hop`` is :data:`._ViaDropHop`), with the
     #6058 terminal-landing marking.
@@ -222,7 +293,16 @@ def _marked_via_drop_entry(
     same way. ``routing.minimal_ladder`` is the only consumer that
     shrinks a pad below today's size, and it reads exactly this marking --
     absent (a caller-built drop), the pad keeps today's terminal sizing,
-    unchanged. Everything else is the pre-#6058 entry
+    unchanged.
+
+    ``port_layer`` (issue #9526) says which of the two terminal planes is
+    the endpoint's own port layer, recorded as ``port_layer`` so the mode
+    can size that terminal pad at the port-layer deck floor too. ``None``
+    when the caller does not say, and for a well tap -- its diffusion tie
+    is the ladder's first terminal landing and keeps the full pad -- in
+    which case no landing of the entry is a port-layer one.
+
+    Everything else is the pre-#6058 entry
     (:func:`.gen_compose_routing._resolve_via_drops`) verbatim, including
     the #1520 ``block_id``: which endpoint's own block this drop's landing
     pad lands on -- lets a caller-side conflict check (compose()'s own
@@ -239,6 +319,7 @@ def _marked_via_drop_entry(
         "terminal_landing_layers": tuple(
             layer for layer in (metal_a, metal_b) if layer in terminal
         ),
+        "port_layer": port_layer,
         **({"array": drop_array} if drop_array else {}),
         "block_id": block_id,
     }
@@ -324,14 +405,18 @@ def _pad_spacing_allows_climb(
     could climb if the nominal pads all cleared the neighbour (a backbone
     miss), or if any nominal pad overlapped it. Only the gap between those
     cases kept the leg on its plane. Use the original nearest-grid boxes for
-    that decision, including its default floor on non-minimal landings.
+    that decision, including its default floor on non-minimal landings --
+    every landing ``routing.minimal_ladder`` leaves at today's size; the
+    ones it sizes at a deck floor, intermediate (#6058) and port-layer
+    (#9526) alike, are nominal at that floor.
     """
     import klayout.db as kdb
 
     def nominal_side(pad_layer, via, drop):
         side = sizes.drawn_side(pad_layer, via, drop)
-        if getattr(sizes, "minimal_ladder", False) and _pad_is_intermediate(
-            drop, pad_layer
+        if getattr(sizes, "minimal_ladder", False) and (
+            _pad_is_intermediate(drop, pad_layer)
+            or _pad_is_port_terminal(drop, pad_layer)
         ):
             return side
         return max(_VIA_LANDING_SIZE_UM, side)

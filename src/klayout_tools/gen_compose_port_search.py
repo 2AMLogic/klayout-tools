@@ -352,9 +352,16 @@ def _search_landing(
     label_xy: tuple[int, int],
     access: dict[str, Any],
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> dict[str, Any]:
     """Find the nearest legal via-stack landing on ``net``; raises a
-    ``GenComposeError`` listing per-category rejections when none exists."""
+    ``GenComposeError`` listing per-category rejections when none exists.
+
+    ``minimal_ladder`` (``routing.minimal_ladder``, issues #6058/#9526) sizes
+    the pads the way the router then draws them: the one on the label's own
+    metal at the port-layer deck floor and the planes between it and
+    ``access.up_to`` at their intermediate floors, so a pin those pads fit
+    is not refused for the baseline's sake."""
     up_to_layer = resolve_route_layer(variant, access["up_to"])
     ladder, ladder_error = _resolve_via_drop_layer(nets.deck, up_to_layer, net_layer)
     if ladder_error == _BACKBONE_OFF_METALS_REASON:
@@ -371,7 +378,9 @@ def _search_landing(
     dbu = nets.dbu
     ladder = ladder or ()
     try:
-        hop_pads_um, cuts_um = _stack_sizes(variant, ladder, pad_override_um)
+        hop_pads_um, cuts_um = _stack_sizes(
+            variant, ladder, pad_override_um, minimal_ladder, (net_layer, up_to_layer)
+        )
     except LayerRuleError as exc:
         # The block fixes its label-access ladder independently of every route.
         raise GenComposeError(str(exc)) from exc
