@@ -41,11 +41,8 @@ from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError
 from .gen_compose_dbu import dbu_matches
-from .gen_compose_port_search import (
-    _far_landing_warning,
-    _foreign_metal,
-    _search_landing,
-)
+from .gen_compose_landing_warning import _far_landing_warning
+from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     pdk_family,
 )

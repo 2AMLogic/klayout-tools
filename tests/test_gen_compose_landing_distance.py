@@ -18,7 +18,7 @@ from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_compose import compose
-from klayout_tools.gen_compose_port_search import _far_landing_warning
+from klayout_tools.gen_compose_landing_warning import _far_landing_warning
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_port_derivation import (
     ACCESS,

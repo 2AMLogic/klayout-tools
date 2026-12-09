@@ -12,8 +12,9 @@ themselves. The ladder and every pad/cut size are exactly what the
 router draws at a pin (the via-drop ladder of
 :func:`~.gen_compose_routing._resolve_via_drop_layer` and its
 #1501/#2072/#2074/#2585 sizing), so a caller drawing what the search
-certified reproduces the checked geometry. :func:`_far_landing_warning`
-flags a landing more than one ladder footprint from its label (#9528).
+certified reproduces the checked geometry. Each landing carries its
+``distance_from_label_um``; ``gen_compose_landing_warning`` flags one more
+than a ladder footprint from its label (#9528).
 
 Dependency direction mirrors ``gen_compose_port_access.py``:
 ``gen_compose`` and ``gen_compose_port_access`` names are imported only
@@ -48,10 +49,6 @@ _MAX_ENUMERATED_POINTS = 4_000_000
 
 #: Sample rejected candidates kept per category in a no-legal-point error.
 _REJECTION_SAMPLES = 3
-
-#: A landing this much beyond one ladder footprint still counts as at it: the
-#: distance is a ``hypot`` of two DBU multiples, exact to far better than this.
-_FOOTPRINT_TOL_UM = 1e-9
 
 
 def _min_spacing_um(variant: str, layer: _LayerPair) -> float:
@@ -474,33 +471,4 @@ def _search_landing(
         f"{len(candidates)} candidate(s) rejected ({summary})"
         + (" [candidate cap reached]" if truncated else "")
         + (f". e.g. {detail_lines}" if detail_lines else "")
-    )
-
-
-def _far_landing_warning(
-    block_id: str, name: str, landing: dict[str, Any]
-) -> str | None:
-    """The ``warnings[]`` entry for a landing more than one ladder footprint
-    (the largest ``pad_sides_um`` entry) from its label: ``None`` at or within
-    it, and with no ladder (#9528).
-
-    The port net is extracted over the deck's ``metals``/``vias`` only, with
-    no devices, so it can include a conductor ``klt extract`` keeps separate
-    and the nearest legal point can stand on that other conductor, reported
-    as a success. This only makes it visible; which point is chosen is
-    :func:`_search_landing`'s alone. With no ladder (``up_to`` the label's own
-    metal) every candidate is legal and the landing is the label's nearest
-    grid point: there is no footprint to be off.
-    """
-    distance_um = landing["distance_from_label_um"]
-    footprint_um = max(landing["pad_sides_um"].values(), default=0.0)
-    if footprint_um <= 0.0 or distance_um <= footprint_um + _FOOTPRINT_TOL_UM:
-        return None
-    return (
-        f"block '{block_id}' port '{name}': landing is {distance_um:.3g} um from "
-        f"its label (more than one ladder footprint, {footprint_um:.3g} um) -- a "
-        "derived landing is expected on the label's own pad, but the "
-        "metals/vias-only net has no devices, so where a device (a capacitor, "
-        "say) joins it the conductor it landed on may be a different net in "
-        "`klt extract`; prove the landing's net with `klt extract --probe`"
     )
