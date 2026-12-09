@@ -7,6 +7,9 @@ gen`` ``resistor_strip`` blocks, placed as a block by a real parent
 ``compose()``, so the attribution rests on the ``ports[]`` a real response
 reports (``promote_composed_ports``) and not on a fixture written to agree with
 the check. ``klt extract`` confirms the short on the written stream.
+
+The last tests cover what no port reports (#9628): an internal net the child
+drew but never promoted, named only by the text label ``klt extract`` reads.
 """
 
 from __future__ import annotations
@@ -148,3 +151,78 @@ def test_a_real_nested_composition_routed_to_a_clear_pin_raises_nothing(
     assert [net["routed"] for net in report["nets"]] == [True]
     assert report["warnings"] == []
     assert all("W" not in m["labels"] for m in extracted["merged_net_labels"])
+
+
+#: ``ra | rb | rc`` with ``MID`` joining ``rb`` to ``rc``, never promoted.
+MID = {
+    "net": "MID",
+    "pins": [{"block": "rb", "port": "P2"}, {"block": "rc", "port": "P1"}],
+}
+
+
+def _label_only_child(tmp_path, pdk_root, connectivity):
+    """A real ``klt gen-compose`` response whose only pin is ``IN``, facing east.
+
+    ``IN`` is ``ra``'s east pad, so a leg arriving from the east crosses ``rb``
+    and ``rc`` on the way: whatever those two draw is between the pin and the
+    edge it faces, and none of it is a promoted port.
+    """
+    blocks = {
+        name: _gen_block(tmp_path, pdk_root, "resistor_strip", name)
+        for name in ("ra", "rb", "rc")
+    }
+    return compose(
+        {
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "blocks": [{"id": n, "generator_report": r} for n, r in blocks.items()],
+            "placement": {"strategy": "row", "order": list(blocks), "spacing_um": 2.0},
+            "connectivity": connectivity,
+            "routing": {"layer_role": "metal", "width_um": 0.17},
+            "pins": [{"net": "IN", "block": "ra", "port": "P2"}],
+            "options": {"cell_name": "child", "output": str(tmp_path / "child.gds")},
+        }
+    )
+
+
+def _route_into_label_only_child(tmp_path, pdk_root, connectivity):
+    child = _label_only_child(tmp_path, pdk_root, connectivity)
+    assert [port["name"] for port in child["ports"]] == ["IN"]
+    report, extracted = _compose_parent(
+        tmp_path,
+        pdk_root,
+        child,
+        ["sub", "s"],
+        [{"block": "sub", "port": "IN"}, {"block": "s", "port": "P1"}],
+    )
+    assert [net["routed"] for net in report["nets"]] == [True]
+    assert report["unrouted_nets"] == []
+    return report, extracted
+
+
+def test_a_leg_across_a_nested_compositions_unpromoted_net_warns_by_its_label(
+    tmp_path, pdk_root
+):
+    report, extracted = _route_into_label_only_child(tmp_path, pdk_root, [MID])
+
+    # The short is real: the leg, the pin and the child's internal `MID` share
+    # one node, and `MID` is in no `ports[]` of the block.
+    (merged,) = extracted["merged_net_labels"]
+    assert {"CHAIN", "IN", "MID"} <= set(merged["labels"])
+
+    (warning,) = report["warnings"]
+    assert "net 'CHAIN'" in warning and "carries net 'MID'" in warning
+    assert "block 'sub'" in warning and "67/20" in warning
+    assert "text label" in warning and "port 'MID'" not in warning
+    assert "pin 'IN'" in warning
+
+
+def test_a_leg_across_a_nested_compositions_unlabelled_metal_raises_nothing(
+    tmp_path, pdk_root
+):
+    # Negative control, same child and same leg with no internal net drawn:
+    # `rb` and `rc` are still between `IN` and the east edge, but their pads
+    # carry no label, so there is no net to attribute them to.
+    report, extracted = _route_into_label_only_child(tmp_path, pdk_root, [])
+
+    assert report["warnings"] == []
+    assert all("MID" not in m["labels"] for m in extracted["merged_net_labels"])
