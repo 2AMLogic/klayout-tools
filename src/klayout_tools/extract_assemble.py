@@ -343,6 +343,9 @@ def assemble_extract_report(
     # `null` exactly when `spef_path` is. `--backend batch` verifies the SPEF it
     # collects from the runner against it (the `netlist_sha256` counterpart);
     # `spef_content_hash` above is the `sha256:`-prefixed form `klt sta` records.
+    # The two are one digest in two encodings, kept on purpose for different
+    # consumers (issue #9611): see the `spef_content_hash` / `spef_sha256` rows
+    # of `docs/cli/extract.md`'s report-field table.
     # The `*DATE` header is a fixed placeholder, so repeated runs on one build agree.
     result["spef_sha256"] = None if spef_path is None else sha256_file(spef_path)
 
