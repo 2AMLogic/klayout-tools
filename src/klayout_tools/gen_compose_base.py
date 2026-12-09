@@ -137,6 +137,26 @@ class LayerWidthError(LayerRuleError):
 _ORIENTATIONS = ORIENTATIONS
 
 
+def parse_direction_deg(raw: Any, where: str) -> int | None:
+    """Validate an optional ``direction_deg`` at ``where``: ``None`` when
+    ``raw`` is ``None`` (the field is omitted), else the direction as an
+    ``int``.
+
+    Every consumer of a port's ``direction_deg`` assumes an axis-facing port
+    (:data:`_DIRECTION_VECTORS`, :data:`_ORIENTATION_DIRECTION_MAP`), so a
+    hand-declared ``ports[]`` entry and a ``ports_from_labels`` name share
+    this one check and its wording.
+    """
+    if raw is None:
+        return None
+    if not is_finite_number(raw) or float(raw) not in (0.0, 90.0, 180.0, 270.0):
+        raise GenComposeError(
+            f"{where}.direction_deg must be one of 0, 90, 180, 270 "
+            "(a port faces an axis, never a diagonal)"
+        )
+    return int(raw)
+
+
 def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
     """One ``ports[]`` entry, transformed by a block's own ``orientation``
     (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors

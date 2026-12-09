@@ -37,7 +37,7 @@ from typing import Any
 from ._jsonnum import is_finite_number, is_int
 from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
-from .gen_compose_base import GenComposeError
+from .gen_compose_base import GenComposeError, parse_direction_deg
 from .gen_compose_dbu import dbu_matches
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
@@ -130,18 +130,23 @@ def _parse_access(raw: Any, where: str) -> dict[str, Any]:
 
 
 def _parse_label_names(
-    raw_names: list[Any], shared_access: dict[str, Any] | None, where: str
+    raw_names: list[Any],
+    shared_access: dict[str, Any] | None,
+    where: str,
+    shared_direction: int | None = None,
 ) -> list[dict[str, Any]]:
     names: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, entry in enumerate(raw_names):
         at = f"{where}.names[{index}]"
         access = shared_access
+        direction, raw_direction = shared_direction, None
         name: Any
         if isinstance(entry, str):
             name = entry
         elif isinstance(entry, dict):
             name = entry.get("name")
+            raw_direction = entry.get("direction_deg")
             if entry.get("access") is not None:
                 access = _parse_access(entry["access"], f"{at}.access")
         else:
@@ -153,25 +158,30 @@ def _parse_label_names(
         if name in seen:
             raise GenComposeError(f"{where}.names contains duplicate name '{name}'")
         seen.add(name)
-        names.append({"name": name, "access": access})
+        if raw_direction is not None:
+            direction = parse_direction_deg(raw_direction, f"{at} (name '{name}')")
+        names.append({"name": name, "access": access, "direction_deg": direction})
     return names
 
 
 def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
     """Validate ``blocks[].cell.ports_from_labels``.
 
-    ``{"layers": [{layer, datatype}...], "names": [...], "access": {...}}``.
-    ``names`` entries are label strings or ``{"name": ..., "access": {...}}``
-    objects; a per-name ``access`` overrides the shared top-level one. A name
-    with no access resolves to a port at its label position (no landing
-    search). Returns ``None`` when ``raw`` is ``None`` (option omitted).
+    ``{"layers": [{layer, datatype}...], "names": [...], "access": {...},
+    "direction_deg": 0/90/180/270}``. ``names`` entries are label strings or
+    ``{"name": ..., "access": {...}, "direction_deg": ...}`` objects; a
+    per-name ``access``/``direction_deg`` overrides the shared top-level one.
+    A name with no access resolves to a port at its label position (no landing
+    search); one with no ``direction_deg`` derives a port without the key, so
+    the router reads its own default. Returns ``None`` when ``raw`` is ``None``
+    (option omitted).
     """
     if raw is None:
         return None
     where = f"{where}.ports_from_labels"
     if not isinstance(raw, dict):
         raise GenComposeError(f"{where} must be a JSON object")
-    unknown = set(raw) - {"layers", "names", "access"}
+    unknown = set(raw) - {"layers", "names", "access", "direction_deg"}
     if unknown:
         raise GenComposeError(
             f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
@@ -182,8 +192,9 @@ def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
         raise GenComposeError(f"{where}.names must be a non-empty array")
     shared = raw.get("access")
     shared_access = None if shared is None else _parse_access(shared, f"{where}.access")
+    shared_direction = parse_direction_deg(raw.get("direction_deg"), where)
 
-    names = _parse_label_names(raw_names, shared_access, where)
+    names = _parse_label_names(raw_names, shared_access, where, shared_direction)
     return {"layers": layers, "names": names}
 
 
@@ -406,7 +417,8 @@ def derive_label_ports(
     cell in ``gds_path``. Returns ``(ports, reports, warnings, label_nets)``
     in ``names`` order, in the block's own (un-oriented, un-translated)
     frame; ``label_nets`` is the extraction the ports were resolved through,
-    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later."""
+    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later. A name
+    given a ``direction_deg`` puts it on both its port and its report."""
     from .gen_compose import _load_block_cell
 
     src_layout, src_cell = _load_block_cell(
@@ -421,6 +433,8 @@ def derive_label_ports(
         name = entry["name"]
         net, metal, x, y = label_nets.ports[name]
         dbu = nets.dbu
+        direction = entry["direction_deg"]
+        facing = {} if direction is None else {"direction_deg": direction}
         landing = None
         if entry["access"] is not None:
             landing = _search_landing(
@@ -444,6 +458,7 @@ def derive_label_ports(
             "x_um": landing["x_um"] if landing else x * dbu,
             "y_um": landing["y_um"] if landing else y * dbu,
             "layer": {"layer": metal[0], "datatype": metal[1]},
+            **facing,
         }
         if landing and landing["pad_side_um"] > 0:
             port["width_um"] = landing["pad_side_um"]
@@ -459,6 +474,7 @@ def derive_label_ports(
                 "name": name,
                 "label_um": {"x": x * dbu, "y": y * dbu},
                 "layer": port["layer"],
+                **facing,
                 "landing": None
                 if landing is None
                 else {
