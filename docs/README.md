@@ -35,6 +35,7 @@ docs/
     characterize.md
     clip.md
     components.md
+    cut.md
     deck.md
     design-centering.md
     draw.md

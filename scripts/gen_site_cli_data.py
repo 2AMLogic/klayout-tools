@@ -57,6 +57,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "diff",
             "inspect",
             "clip",
+            "cut",
             "components",
             "render",
             "economy",
