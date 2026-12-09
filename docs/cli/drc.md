@@ -5244,26 +5244,34 @@ and it is a chain of definition names too (issue #9572). On a composed
 stream that leaves two things a waiver cannot say:
 
 - **Only this placement.** Placements of one definition are waived together:
-  where several blocks instantiate the same `diff_pair`, a waiver on it
-  accepts the matching markers under every placement.
-- **Every block generated under this name.** One entry does not reach the
-  same-named cells of several blocks, either. `klt gen-compose` copies each
-  block's tree as its own copy, so a name carried by several blocks — a
-  generic name such as `mos_array`, or a macro's own sub-cell such as
-  `route__ROUTE` — is kept by the first block carrying it in
+  where one `diff_pair` definition is placed more than once in the stream, a
+  waiver on it accepts the matching markers under every placement.
+- **Every block carrying this name.** One entry does not reach the
+  same-named cells of several blocks, either: blocks never share a definition
+  on a `klt gen-compose` stream, which copies each block's tree as its own
+  copy. A cell *below* a block's top cell — a macro's own sub-cell such as
+  `route__ROUTE`, or a generator's `<cell_name>__core` when two blocks share
+  a `cell_name` — is kept by the first block carrying it in
   `placement.order` and written with KLayout's native `$n` suffix in each
-  later one (`route__ROUTE$1`, `route__ROUTE$2`, …); the response's
-  `warnings[]` does not report that rename. A bare name therefore reaches
-  only the block that kept it, and which block that is changes with the
-  order.
+  later one (`route__ROUTE$1`, `route__ROUTE$2`, …). The response's
+  `warnings[]` reports a colliding requested `blocks[].placed_cell_name`, but
+  not this rename. A bare name therefore reaches only the block that kept it,
+  and which block that is changes with the order.
+
+A block's own top cell is never in that class. It is placed as
+`<block_id>__<cell_name>`, or under a requested `blocks[].placed_cell_name`;
+the name actually written is echoed as `blocks[].placed_cell_name` in the
+compose response, and that is the name to waive. A waiver keyed on the
+top-cell name `klt gen` wrote (`mos_array_0` by default) matches nothing and
+is listed in `unused_waivers`.
 
 A waiver file is thus pinned to one composition of its input. After
 recomposing, re-check every waiver that names a composed-stream cell, taking
 the name from `violations[].source_cell` of a run made without `--waivers`.
 `unused_waivers` lists a waiver that matched no marker, which is how a waiver
 naming a definition the new composition no longer writes becomes visible. It
-does not catch a bare name that has passed to a different block carrying
-markers on the rule: the waiver accepts *those* and is not listed.
+does not catch a bare sub-cell name that has passed to a different block
+carrying markers on the rule: the waiver accepts *those* and is not listed.
 
 **Are library cells expected to be DRC-clean under the curated deck?** Not
 necessarily. The curated deck is a transcription of the open rule manual, not
