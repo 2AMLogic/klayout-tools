@@ -21,7 +21,11 @@ from .artifact_verify import (
     target_for_entry,
     uri_key,
 )
-from .signoff_store_pin import _resolve_relative_to_checkout, _resolve_relative_to_spec
+from .signoff_store_pin import (
+    _graded_checkout_root,
+    _resolve_relative_to_checkout,
+    _resolve_relative_to_spec,
+)
 from .signoff_unmet_reasons import _REASON_UNVERIFIABLE_PROVENANCE
 
 #: Per kind, the top-level envelope field(s) naming the **input artifact**
@@ -327,14 +331,17 @@ def resolve_input_artifact_value(
     **The grading basis is the git index, not the working tree** (issue
     #5857): a candidate inside a functioning checkout whose index does
     not track it is dropped here -- :mod:`klayout_tools._git_tracked`
-    holds the contract and the fallbacks.
+    holds the contract and the fallbacks. Only the graded checkout's index
+    speaks (issue #9327, :func:`~.signoff_store_pin._graded_checkout_root`):
+    a candidate outside it is kept on every host.
     """
+    root = _graded_checkout_root(spec, repo_root)
     return [
         candidate
         for candidate in _input_artifact_candidates_unfiltered(
             value, spec, evidence_dir, repo_root
         )
-        if not is_untracked_working_tree_file(candidate)
+        if not is_untracked_working_tree_file(candidate, checkout_root=root)
     ]
 
 
@@ -436,7 +443,10 @@ def unverifiable_input_reason(
     )
     if not candidates:
         return _UNRESOLVABLE_SCOPE
-    dropped = [c for c in candidates if is_untracked_working_tree_file(c)]
+    root = _graded_checkout_root(spec, repo_root)  # the filter's root (#9327)
+    dropped = [
+        c for c in candidates if is_untracked_working_tree_file(c, checkout_root=root)
+    ]
     if any(os.path.isfile(c) for c in dropped):
         return _UNTRACKED
     if any(os.path.exists(c) for c in candidates):
