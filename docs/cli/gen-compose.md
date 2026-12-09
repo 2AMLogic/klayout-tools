@@ -1170,6 +1170,48 @@ into the circuit.)
   spacing rule against each other, so they are no longer compared at all.
   Like #1057, this remains an advisory heuristic, not a substitute for
   `klt drc` — see "Geometry is advisory" above.
+- **Two distinct nets whose drawn route metal meets are reported even when no
+  per-leg check saw it (#9605).** The route-vs-route check above is per-leg
+  and at accept time: it compares a candidate against the footprints earlier
+  legs *registered*, so metal a routing path draws without registering — or
+  registers smaller than it draws — is invisible to every later net, and each
+  such hole was closed one path at a time (#1197, #7024, #7325). `compose()`
+  now also runs one **path-independent backstop** after every leg is drawn: it
+  rebuilds each drawn entry's footprint with the helper the collision check
+  already measures (the backbone, via-ladder landing pads on every layer they
+  land on, stub-widen boxes), unions it per declared net and per layer, and
+  for every pair of distinct nets whose metal touches or overlaps on one layer
+  appends one `warnings[]` entry naming both nets, the layer
+  (`<layer>/<datatype>`) and a representative location in µm:
+
+  ```json
+  {
+    "warnings": [
+      "nets 'NET_H' and 'NET_V' have drawn route metal that touches or overlaps on layer 67/20 near (16.000, 15.210) um but share no pin -- `klt extract` will read both net labels on one node (a short), although each net reported `routed: true` and the per-leg route-vs-route check raised nothing"
+    ]
+  }
+  ```
+
+  *Touches* is the per-leg contact test's own definition — a shared edge or
+  corner counts, a positive gap does not (that is `klt drc`'s spacing rule).
+  Nets sharing a literal `{block, port}` pin are exempt exactly as above, and
+  every `connectivity[]` entry carrying one `net` name is one net, so two
+  entries of one net never warn against each other. It is a **warning, not a
+  refusal**: both nets stay `routed: true`, nothing is un-drawn, and
+  `warnings[]` is the only field that changes (additive; no schema change). A
+  net the per-leg check already refused is never drawn, so it never reaches
+  this check; a quiet `warnings[]` is therefore the expected outcome of every
+  composition whose legs were all accepted on their own merits.
+
+  **Limit — drawn route geometry only.** The backstop compares what
+  `routed_geometry` says each leg drew (backbones, landing pads, stub-widen
+  boxes), through the same footprint helper the per-leg check uses; a producer
+  whose written metal differs from what `routed_geometry` records is outside
+  it, as is metal *inside* a block, a label-only merge (two labels on one
+  conductor), and a `pins[].request` stub (which the port-request planner
+  already refuses against the accepted routes). `klt extract` on the written
+  stream remains the check for all of those — a clean `warnings[]` is still not
+  proof of the intended connectivity, see "Geometry is advisory" above.
 - **A via drop that crowds the target block's own via cuts is now rejected
   (#5398, fixed).** The own-block checks above compared only *metal*. A via
   drop landing on a pin inside a PDK-authored cell with its own cut array
@@ -2837,7 +2879,7 @@ exit codes).
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
-| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
+| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short. |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `drc_hints` fields
