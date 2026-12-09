@@ -3922,6 +3922,36 @@ together with `--lyp` are refusals at exit `1` through the usual error
 envelope; an unknown preset or deck name is argparse's exit `2`. See
 [`cli/render.md`](cli/render.md), "Built-in palettes".
 
+### `klt inspect` (issue #9529)
+
+`klt inspect` is a new read-only verb that lists a stream's individual
+records — `shapes[]`, `labels[]` and `instances[]` — for one cell, in the
+shared envelope at `schema_version: 1`. Its contract is additive-only and
+follows the rules above:
+
+- The three `<kind>_count`/`<kind>s` pairs are present only for the kinds the
+  caller selected with `--shapes`/`--labels`/`--instances`; with none given,
+  all three are present. A pair is absent, not `null`, when not selected.
+- `shape_count`/`label_count`/`instance_count` are always the full number of
+  matching records, even when `--max-items` cut the array beside them;
+  `truncated` is `true` exactly when a returned array is shorter than its
+  count, and `max_items` echoes the cap in effect.
+- `--flattened` changes what the arrays hold — the cell's subtree in the
+  described cell's frame, every array expanded — and the always-present
+  `flattened` boolean says which; no field changes type.
+- Instance transforms are reported in GDSII's terms (`origin_um`,
+  `magnification`, `angle`, `reflect_x`, plus the derived `mirror_y`). An
+  array record in an un-flattened report additionally carries
+  `columns`/`column_pitch_um`/`rows`/`row_pitch_um`, which are absent from a
+  plain reference and from every flattened entry.
+
+A consumer must treat the arrays as sorted, the grid fields as optional and
+every key it does not know as ignorable. No existing command's
+`schema_version` moves. The verb also forwards the KLayout reader's own
+`Warning:` lines for the stream to stderr, as `klt lvs` does for a netlist, so
+its stdout is one JSON document whatever the stream. See
+[`cli/inspect.md`](cli/inspect.md).
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,

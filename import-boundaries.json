@@ -581,6 +581,15 @@
         "klayout_tools.route_request"
       ]
     },
+    "inspect": {
+      "kind": "verb",
+      "description": "`klt inspect` implementation: core module plus CLI adapter. The core module is `stream_inspect`, not `inspect`, so no package module can shadow the standard library's.",
+      "modules": [
+        "klayout_tools.cli.inspect_cmd",
+        "klayout_tools.cli.parsers.inspect",
+        "klayout_tools.stream_inspect"
+      ]
+    },
     "interface_check": {
       "kind": "verb",
       "description": "`klt interface_check` implementation: core modules plus CLI adapter.",
@@ -1944,6 +1953,16 @@
       "consumer": "gen_compose",
       "exporter": "gen",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "inspect",
+      "exporter": "cli-infra",
+      "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
+    },
+    {
+      "consumer": "inspect",
+      "exporter": "place_and_route",
+      "reason": "Issue #9529: the read is wrapped in _c_stdout.native_stdout_to_stderr so KLayout reader warnings cannot land ahead of the --format json envelope; same reuse as klt lvs (issue #9083)."
     },
     {
       "consumer": "interface_check",

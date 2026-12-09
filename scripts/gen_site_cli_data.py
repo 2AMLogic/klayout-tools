@@ -55,6 +55,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "cells",
             "stats",
             "diff",
+            "inspect",
             "clip",
             "components",
             "render",
