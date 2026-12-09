@@ -129,6 +129,9 @@ def _parse_access(raw: Any, where: str) -> dict[str, Any]:
     }
 
 
+_NAME_ENTRY_KEYS = {"name", "access"}
+
+
 def _parse_label_names(
     raw_names: list[Any], shared_access: dict[str, Any] | None, where: str
 ) -> list[dict[str, Any]]:
@@ -141,6 +144,10 @@ def _parse_label_names(
         if isinstance(entry, str):
             name = entry
         elif isinstance(entry, dict):
+            if unknown := set(entry) - _NAME_ENTRY_KEYS:
+                raise GenComposeError(
+                    f"{at} has unknown field(s): {', '.join(sorted(unknown))}"
+                )
             name = entry.get("name")
             if entry.get("access") is not None:
                 access = _parse_access(entry["access"], f"{at}.access")
