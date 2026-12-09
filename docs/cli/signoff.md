@@ -650,6 +650,11 @@ A report capped by `--max-violations` (`violations_truncated: true`;
 serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
+A `bare_cell_report` that cannot be read as that report — not valid JSON,
+not a `violations` report, or one whose `provenance` block is malformed (a
+non-object `provenance` or `provenance.input`, or a non-string
+`input.content_hash`; issue #9569) — lapses as `bare_cell_report_unreadable`
+instead of being graded.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
