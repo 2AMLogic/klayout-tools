@@ -1207,11 +1207,53 @@ into the circuit.)
   `routed_geometry` says each leg drew (backbones, landing pads, stub-widen
   boxes), through the same footprint helper the per-leg check uses; a producer
   whose written metal differs from what `routed_geometry` records is outside
-  it, as is metal *inside* a block, a label-only merge (two labels on one
-  conductor), and a `pins[].request` stub (which the port-request planner
-  already refuses against the accepted routes). `klt extract` on the written
-  stream remains the check for all of those — a clean `warnings[]` is still not
-  proof of the intended connectivity, see "Geometry is advisory" above.
+  it, as is a label-only merge (two labels on one conductor) and a
+  `pins[].request` stub (which the port-request planner already refuses against
+  the accepted routes); metal *inside* a block is the next entry's check
+  (#9620). `klt extract` on the written stream remains the check for all of
+  those — a clean `warnings[]` is still not proof of the intended connectivity,
+  see "Geometry is advisory" above.
+- **A route through another net's metal inside a `generator_report` block is
+  reported (#9620).** A leg that lands on a block's *interior* pin runs through
+  whatever that block drew between its edge and the pin, and no check asked
+  whose metal that is: the block-interior check (#1527) is scoped to
+  `blocks[].cell` blocks, the own-block spacing check (#1904) skips every shape
+  a route overlaps inside a `generator_report` block — an overlap with
+  unreported dummy metal (`mos_array`'s dummy columns) is not a short — and the
+  backstop above compares drawn route geometry only. A nested composition
+  (`klt gen-compose`'s own response used as a block) could therefore compose
+  `routed: true` with an empty `warnings[]` while `klt extract` read both net
+  labels on one node. `compose()` now also attributes the block metal a leg
+  touches or overlaps through the block's **reported `ports[]`**: a block
+  polygon on a layer the leg drew on takes the net of a port lying on it (its
+  `layer`, `x_um`/`y_um` and `net`, the label the block drew), and when that net
+  is not the one the leg serves it appends one `warnings[]` entry naming both
+  nets, the block and its port, the layer and a location in µm:
+
+  ```json
+  {
+    "warnings": [
+      "net 'A' has drawn route metal that touches or overlaps metal inside block 'tgt' on layer 69/20 near (21.300, 2.000) um that carries net 'B' (the block's port 'PB'), not the pin 'PA' this net serves on that block -- `klt extract` will read both net labels on one node (a short), although the net reported `routed: true` and neither the route-vs-route checks nor the net-contact backstop look at metal inside a block"
+    ]
+  }
+  ```
+
+  The other net is named by the `connectivity[]` net that declares the port as
+  a pin when there is one, else by the port's own `net`. Nothing is raised when
+  the polygon carries a pin of the leg's own net, or a port whose `net` equals
+  the one reported by a pin the leg serves on that block (one node by
+  construction), or a pin of a net that shares a pin with the leg's net (the
+  exemption above); nor for **anonymous** metal — a polygon no port lies on, or
+  one whose ports name no net and are declared in no `connectivity[]` entry —
+  which is the dummy-metal case #1904 is right to skip. One entry per (net,
+  block, layer, other net) however many polygons or ports it spans, reported at
+  its lowest site; only blocks the net has a pin on are read, and `blocks[].cell`
+  blocks stay with #1527 (unchanged). A **warning, not a refusal**: nothing is
+  un-drawn, and `warnings[]` is the only field that changes (additive). The
+  attribution is only as good as the block's ports: metal whose net a block
+  never reports, or reports on another layer, stays unattributed, so a quiet
+  `warnings[]` is still not proof of the intended connectivity — `klt extract`
+  on the written stream remains the check.
 - **A via drop that crowds the target block's own via cuts is now rejected
   (#5398, fixed).** The own-block checks above compared only *metal*. A via
   drop landing on a pin inside a PDK-authored cell with its own cut array
@@ -2879,7 +2921,7 @@ exit codes).
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
-| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short. |
+| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short; a leg whose drawn metal meets another net's metal inside a `generator_report` block (attributed through that block's reported `ports[]`) reports one entry per net, block, layer and other net (#9620; see "A route through another net's metal inside a `generator_report` block is reported…" above). |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `drc_hints` fields
