@@ -1207,11 +1207,48 @@ into the circuit.)
   `routed_geometry` says each leg drew (backbones, landing pads, stub-widen
   boxes), through the same footprint helper the per-leg check uses; a producer
   whose written metal differs from what `routed_geometry` records is outside
-  it, as is metal *inside* a block, a label-only merge (two labels on one
+  it, as is metal inside a block that no declared port reaches (the next
+  bullet covers the metal that one does), a label-only merge (two labels on one
   conductor), and a `pins[].request` stub (which the port-request planner
   already refuses against the accepted routes). `klt extract` on the written
   stream remains the check for all of those — a clean `warnings[]` is still not
   proof of the intended connectivity, see "Geometry is advisory" above.
+- **A leg drawn over a block's own metal of another net is reported too
+  (#9621).** The backstop above compares route metal with route metal, so a leg
+  that crosses a placed block's *interior* strap of a different net — a
+  top-level `VDD` leg drawn over a nested block's own `GND` strap on the same
+  layer — composed `routed: true` with an empty `warnings[]` while `klt extract`
+  read `GND|VDD` as one node. `compose()` now also extracts each placed block
+  (the same `LayoutToNetlist` connectivity `ports_from_labels` uses) the first
+  time a drawn route comes within its bounding box, and names the block's nets
+  through its declared `ports[]`: a port's net is the extracted net under it,
+  ports on one net form one block net, and that net is labelled by the port's
+  `net` (else its `name`). For each block net that the route's net does not
+  name as a pin, one `warnings[]` entry is appended per route net, block, block
+  net and layer where the route metal touches or overlaps it, in the composed
+  frame (`blocks[].orientation` and the placed offset applied):
+
+  ```json
+  {
+    "warnings": [
+      "net 'VDD' has drawn route metal that touches or overlaps metal inside block 'm2' on layer 69/20 near (60.825, 1.000) um -- the block's own net 'GND', which 'VDD' does not name as a pin -- `klt extract` will read both net labels on one node (a short), although the net reported `routed: true` and the route-vs-route check raised nothing"
+    ]
+  }
+  ```
+
+  Only a **declared** block net can be flagged: interior metal no port reaches
+  is not a net the composition names, so it stays quiet (an interior-vs-interior
+  short is `klt extract`'s job). A block net holding any pin the route's net
+  names is its own, and a net sharing a literal pin with the route's net stays
+  exempt as above, so landing on your own pin never warns. Like the
+  route-vs-route entries it is a **warning, not a refusal** — the leg stays
+  drawn and `routed: true`, and `warnings[]` gains additive strings only
+  (listed after the route-vs-route entries). A port with no usable `x_um`/`y_um`
+  names no net, a tiled (`array`) block is read at its first tile only (as
+  every other block-geometry read here is), and a PDK without an extraction deck
+  is skipped. A block's stream is read for its real bounding box, but the net
+  extraction runs only once a drawn route reaches that box, so a composition
+  whose routes stay clear of every block pays no extraction.
 - **A via drop that crowds the target block's own via cuts is now rejected
   (#5398, fixed).** The own-block checks above compared only *metal*. A via
   drop landing on a pin inside a PDK-authored cell with its own cut array
@@ -2879,7 +2916,7 @@ exit codes).
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
-| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short. |
+| `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short. A drawn route that touches or overlaps a placed block's own metal of another declared net reports one entry per route net, block, block net and layer too (#9621; see "A leg drawn over a block's own metal of another net…" above). |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
 
 #### `drc_hints` fields

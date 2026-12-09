@@ -181,6 +181,7 @@ from functools import cache, partial
 from typing import Any
 
 from . import gen_compose_layer_suggest as _layer_suggest
+from . import gen_compose_net_contact as _nc
 from . import gen_compose_pin_labels as _pin_labels
 from . import gen_compose_port_request as _pr
 from . import gen_compose_well_tap as _well_tap
@@ -3843,18 +3844,17 @@ def compose(
             unrouted_nets.append(net_label)
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
-    # Backstop (#9605): the route-vs-route check above sees only what each
+    # Backstop (#9605, #9621): the route-vs-route check above sees only what each
     # routing path registers into `accepted_route_regions`; compare the final
-    # drawn geometry per net instead, whichever path drew it.
-    warnings.extend(
-        net_contact_warnings(
-            routed_geometry,
-            net_pin_sets(connectivity),
-            _leg_regions,
-            sources.dbu,
-            route_layer,
-            width_um,
-        )
+    # drawn geometry per net instead -- with other nets' and with each block's.
+    warnings += net_contact_warnings(
+        routed_geometry,
+        net_pin_sets(connectivity),
+        _leg_regions,
+        sources.dbu,
+        route_layer,
+        width_um,
+        _nc.BlockInteriors(blocks, offsets_um, sources.dbu, pdk_info["variant"]),
     )
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
