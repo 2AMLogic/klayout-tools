@@ -50,6 +50,12 @@ CODE_ON_CONNECTIVITY_PORT = "port_request_on_connectivity_port"
 CODE_DIRECTION_INWARD = "port_request_direction_inward"
 
 _ALLOWED_REQUEST_KEYS = {"x_um", "y_um", "layer_role", "direction_deg"}
+#: The request keys that would move or re-layer a port. A port that
+#: ``connectivity[]`` routes is positioned (and its stub layer chosen) by the
+#: router, so a request naming any of these is ``CODE_ON_CONNECTIVITY_PORT``;
+#: ``direction_deg`` moves nothing and is the one key a routed port accepts
+#: (#9629).
+ROUTER_OWNED_REQUEST_KEYS = frozenset({"x_um", "y_um", "layer_role"})
 #: The axis-facing directions every consumer of a composed ``ports[]`` entry
 #: assumes -- the same set ``blocks[].cell.ports[]`` validates.
 _ORTHOGONAL_DIRECTIONS = (0.0, 90.0, 180.0, 270.0)
