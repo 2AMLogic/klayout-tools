@@ -10,6 +10,4 @@
   quiet), nets sharing a literal pin stay exempt, and so does a block net the block labels like a pin
   the leg serves. It complements #9620's port-position attribution: a net, block and layer that check
   already reported is not repeated. It is a warning, never a refusal; the only JSON change is an
-  additive string in `warnings[]`. The sky130 5T OTA golden fixture now reports two
-  entries: its `VOUT` route runs through the diff pair's `Q2` source and drain columns, tying both to
-  `VOUT` in the extracted netlist -- a real short the fixture's metrics never checked.
+  additive string in `warnings[]`.
