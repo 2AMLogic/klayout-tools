@@ -1,9 +1,11 @@
-"""``netlist_sha256`` in the ``klt extract --backend batch`` report (issue #9603).
+"""``netlist_sha256`` / ``spef_sha256`` in the ``klt extract --backend batch``
+report (issue #9603).
 
-The report documents ``netlist_sha256: string | null``
-(``docs/cli/extract.md`` report-field table). A runner report that omits the
-digest must not leave the key absent in the client report, or a consumer that
-indexes it (``cli/extract_text.py``) raises ``KeyError``.
+The report documents ``netlist_sha256: string | null`` and
+``spef_sha256: string | null`` (``docs/cli/extract.md`` report-field table). A
+runner report that omits a digest must not leave the key absent in the client
+report, or a consumer that indexes it (``cli/extract_text.py``) raises
+``KeyError``.
 
 The fake runner and its fixtures come from ``test_extract_batch`` (a top-level
 module: ``tests/`` has no ``__init__.py``), which sits at its file-size ceiling
@@ -17,7 +19,14 @@ import json
 
 from helpers.fake_s3_batch import FakeS3BatchRunner as _FakeRunner
 from klayout_tools.cli import main
-from test_extract_batch import NETLIST, _argv
+from test_extract_batch import (
+    NETLIST,
+    SPEF,
+    _argv,
+    _request_doc,
+    _run_doc,
+    _runner_outputs,
+)
 
 # Fixtures pytest must find in *this* module's namespace: requested by name
 # below.
@@ -65,3 +74,48 @@ def test_no_netlist_run_without_a_digest_reports_path_and_digest_null(
     assert report["netlist_path"] is None
     assert "netlist_sha256" in report
     assert report["netlist_sha256"] is None
+
+
+# --------------------------------------------------------------------------- #
+# spef_sha256 (the SPEF half of #9603)
+# --------------------------------------------------------------------------- #
+
+
+def test_runner_report_without_a_spef_digest_still_reports_spef_sha256_null(
+    repo, fake, tmp_path, capsys
+):
+    # `--spef` run, runner omits the digest: the SPEF is still accepted on
+    # existence alone (write_collected), so the key is `null` with `spef_path`
+    # set. That is the documented tolerance; only the missing key is the defect.
+    fake.outputs = _runner_outputs(spef=True)
+    _drop_from_runner_report(fake, "spef_sha256")
+    spef = tmp_path / "out" / "o.spef"
+    assert _run_doc(_request_doc(repo, tmp_path)) == 0
+    assert spef.read_text(encoding="utf-8") == SPEF
+    report = json.loads(capsys.readouterr().out)
+    # The `{path, scope}` envelope (issue #9586): the SPEF is outside the repo.
+    assert report["spef_path"] == {"path": None, "scope": "external"}
+    assert "spef_sha256" in report
+    assert report["spef_sha256"] is None
+
+
+def test_runner_supplied_spef_digest_passes_through_unchanged(
+    repo, fake, tmp_path, capsys
+):
+    fake.outputs = _runner_outputs(spef=True)
+    assert _run_doc(_request_doc(repo, tmp_path)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["spef_sha256"] == hashlib.sha256(SPEF.encode()).hexdigest()
+
+
+def test_run_without_spef_and_without_a_digest_reports_path_and_digest_null(
+    repo, fake, tmp_path, capsys
+):
+    # "`spef_sha256` is null exactly when `spef_path` is": both null here, and
+    # the key is present even though the runner omitted it.
+    _drop_from_runner_report(fake, "spef_sha256")
+    assert main(_argv(repo, tmp_path / "o.spice")) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["spef_path"] is None
+    assert "spef_sha256" in report
+    assert report["spef_sha256"] is None
