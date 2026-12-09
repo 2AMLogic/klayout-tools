@@ -216,6 +216,7 @@ from .gen_compose_base import (
 from .gen_compose_base import (
     _nearest_grid_point_within,
     _port_probe_position_um,
+    report_ports,
 )
 from .gen_compose_base import (
     _orient_port as _orient_port,
@@ -239,11 +240,12 @@ from .gen_compose_footprints import translate_bbox as translate_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
+from .gen_compose_ladder_floors import _resolve_minimal_ladder_pad_sizes
 from .gen_compose_landing_pads import (
     _landing_and_widen_pad_boxes,
     _make_landing_pad_side_um,
     _pad_other_block_contact_reason,
-    _parse_landing_pad_override,
+    _parse_pad_policy,
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
@@ -1015,12 +1017,12 @@ def _bbox_edges_um(bbox: Any, dbu_um: float) -> dict[str, float]:
 def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
     """Validate a ``blocks[].cell.ports[]`` array (#1189).
 
-    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and
-    is trusted as-is (:func:`_parse_blocks` only filters for a string
-    ``name``); a ``cell`` block's ports are **hand-declared** by the caller,
-    who has no tool checking them, so they are validated here against the
-    exact same shape ``klt gen`` emits (``docs/cli/gen.md``, "``ports[]``
-    entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
+    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and is trusted
+    as-is (:func:`_parse_blocks` only filters for a string ``name`` and drops a null
+    ``direction_deg``, see :func:`report_ports`); a ``cell`` block's ports are
+    **hand-declared** by the caller, who has no tool checking them, so they are
+    validated here against the exact same shape ``klt gen`` emits (``docs/cli/gen.md``,
+    "``ports[]`` entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
     (both or neither), ``width_um`` (> 0), ``direction_deg`` (an orthogonal
     0/90/180/270 -- every consumer in this module assumes an axis-facing
     port), ``layer`` (``{layer, datatype}`` integers), ``net``.
@@ -1169,6 +1171,7 @@ def _merge_label_ports(
     parsed_cell: dict[str, Any],
     pdk_variant: str | None,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], Any]:
     """``(ports, derived_port_reports, warnings, label_nets)`` for a ``cell``
     block: its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
@@ -1194,6 +1197,7 @@ def _merge_label_ports(
         spec,
         pdk_variant,
         pad_override_um,
+        minimal_ladder,
     )
     return declared + derived, reports, warnings, label_nets
 
@@ -1203,6 +1207,7 @@ def _parse_blocks(
     request_dir: str | None = None,
     pdk_variant: str | None = None,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_blocks, list) or not raw_blocks:
         raise GenComposeError("request.blocks must be a non-empty array")
@@ -1255,7 +1260,7 @@ def _parse_blocks(
             bbox_um = parsed_cell["bbox_um"]
             bbox_from_stream = raw_cell.get("bbox_um") is None
             ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
-                block_id, parsed_cell, pdk_variant, pad_override_um
+                block_id, parsed_cell, pdk_variant, pad_override_um, minimal_ladder
             )
             navigable_regions = parsed_cell["navigable_regions"]
             report: dict[str, Any] = {}
@@ -1288,15 +1293,12 @@ def _parse_blocks(
                     f"blocks[{index}] (id '{block_id}'): generator_report.gds_path "
                     "is required"
                 )
-            bbox_um = _require_bbox(
-                report.get("bbox_um"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
-            )
-            ports = report.get("ports") or []
+            where = f"blocks[{index}] (id '{block_id}').generator_report"
+            bbox_um = _require_bbox(report.get("bbox_um"), where=where)
+            ports = report_ports(report, where)
             derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
-                report.get("navigable_regions"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
+                report.get("navigable_regions"), where=where
             )
         ports_by_name: dict[str, dict[str, Any]] = {
             p["name"]: p
@@ -2832,41 +2834,17 @@ def compose(
             request, pdk_info["variant"], request_dir, interface_labels=interface_labels
         )
     routing = _layer_suggest.ordinary_routing(routing)
-    landing_pad_override_um = None
-    # Minimal ladders size intermediate pads at their per-pair floors.
-    # Reject conflicting pad policies before searching label-derived landings.
-    minimal_ladder = False
-    if request.get("connectivity") and routing:
-        landing_pad_override_um = _parse_landing_pad_override(
-            routing.get("landing_pad_size_um"), "request.routing.landing_pad_size_um"
-        )
-        raw_minimal_ladder = routing.get("minimal_ladder")
-        if raw_minimal_ladder is not None:
-            if not isinstance(raw_minimal_ladder, bool):
-                raise GenComposeError(
-                    "request.routing.minimal_ladder must be a boolean when given"
-                )
-            minimal_ladder = raw_minimal_ladder
-        if minimal_ladder and landing_pad_override_um is not None:
-            # Issue #6058: the two fields are competing pad-sizing policies
-            # -- the override replaces the fixed baseline for *every* pad,
-            # the mode drops the baseline from *intermediate* pads only --
-            # so honouring both would silently pick one per hop. Name both
-            # fields and let the caller choose.
-            raise GenComposeError(
-                "request.routing.minimal_ladder and "
-                "request.routing.landing_pad_size_um select two different "
-                "pad-sizing policies and cannot be combined -- "
-                "minimal_ladder sizes a ladder's intermediate hop pads at "
-                "their own per-pair enclosure/area floors while keeping "
-                "the terminal pads, landing_pad_size_um replaces the fixed "
-                "baseline for every pad; set one or the other"
-            )
+    # The two pad-sizing knobs, validated before any label-derived landing
+    # is searched: that search sizes its pads by the same policy.
+    landing_pad_override_um, minimal_ladder = _parse_pad_policy(
+        routing, bool(request.get("connectivity"))
+    )
     blocks = _parse_blocks(
         request.get("blocks"),
         request_dir or os.getcwd(),
         pdk_info["variant"],
         landing_pad_override_um,
+        minimal_ladder,
     )
     strategy, order, spacing_um, origins_um, target_bbox_um, array_params = (
         _parse_placement(request.get("placement"), set(blocks))
@@ -3993,19 +3971,19 @@ def compose(
         via_drop_size_um,
         override_um=landing_pad_override_um,
     )
-    # routing.minimal_ladder (issue #6058): the intermediate hop pads of the
-    # drawn ladders, sized at their own per-pair enclosure/area floors
-    # without the contact-derived baseline -- the same per-pair distinction
-    # ``side_for_pair`` already applied to the collision-check footprints
-    # above, resolved once more here for drawing so the two cannot disagree
-    # (#1197). ``None`` with the mode off: drawing reads only
-    # ``landing_pad_size_um`` and is byte-for-byte the pre-#6058 output.
-    intermediate_landing_pad_size_um = (
-        _resolve_intermediate_landing_pad_sizes(
+    # routing.minimal_ladder (issues #6058/#9526): the intermediate hop pads
+    # of the drawn ladders and the terminal pads on their ports' own layers,
+    # sized at their own per-pair deck floors without the contact-derived
+    # baseline -- the same per-pair distinction ``side_for_pair`` already
+    # applied to the collision-check footprints above, resolved once more
+    # here for drawing so the two cannot disagree (#1197). ``(None, None)``
+    # with the mode off: drawing is byte-for-byte the pre-#6058 output.
+    intermediate_landing_pad_size_um, port_landing_pad_size_um = (
+        _resolve_minimal_ladder_pad_sizes(
             routed_geometry, pdk_info["variant"], via_drop_size_um
         )
         if minimal_ladder
-        else None
+        else (None, None)
     )
     composed_dbu_um, dbu_rescale_warnings = _write_composed_gds(
         blocks,
@@ -4021,6 +3999,7 @@ def compose(
         via_drop_size_um=via_drop_size_um,
         landing_pad_size_um=landing_pad_size_um,
         intermediate_landing_pad_size_um=intermediate_landing_pad_size_um,
+        port_landing_pad_size_um=port_landing_pad_size_um,
         boundary_bbox_um=boundary_bbox_um,
         prepared_sources=sources,
     )
@@ -4240,6 +4219,7 @@ def _write_composed_gds(
     landing_pad_size_um: dict[tuple[tuple[int, int], tuple[int, int]], float]
     | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    port_landing_pad_size_um: dict[Any, float] | None = None,
     boundary_bbox_um: dict[str, float] | None = None,
     required_output_dbu_um: float | None = None,
     prepared_sources: _BlockCells | None = None,
@@ -4422,6 +4402,7 @@ def _write_composed_gds(
         via_drop_size_um,
         landing_pad_size_um,
         intermediate_landing_pad_size_um,
+        port_landing_pad_size_um,
     )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)

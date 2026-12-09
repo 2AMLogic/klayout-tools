@@ -407,12 +407,15 @@ def derive_label_ports(
     spec: dict[str, Any],
     variant: str,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], LabelNets]:
     """Resolve ``spec`` (from :func:`parse_ports_from_labels`) against the
     cell in ``gds_path``. Returns ``(ports, reports, warnings, label_nets)``
     in ``names`` order, in the block's own (un-oriented, un-translated)
     frame; ``label_nets`` is the extraction the ports were resolved through,
-    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later."""
+    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later.
+    ``pad_override_um``/``minimal_ladder`` are the request's pad-sizing
+    policy, so the landing search measures the pads the router draws."""
     from .gen_compose import _load_block_cell
 
     src_layout, src_cell = _load_block_cell(
@@ -438,6 +441,7 @@ def derive_label_ports(
                 (x, y),
                 entry["access"],
                 pad_override_um,
+                minimal_ladder,
             )
             if landing["truncated"]:
                 warnings.append(
