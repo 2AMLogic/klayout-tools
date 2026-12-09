@@ -1878,9 +1878,13 @@ fields for that testbench; `status` and `delta_pct` are unchanged.
 The top level adds `device_only_netlist` (`{path, scope}`),
 `device_only_netlist_sha256`, `device_card_count` and `device_cards_match` —
 whether the device cards (everything but `R`/`C`) equal the parasitic
-extraction's once its star nodes are mapped back to their nets. `false` means
-the leg is not purely device-only; treat the split as unreliable and inspect
-both netlists. Without the flag none of these fields exist.
+extraction's once its star nodes are mapped back to their nets. A net whose
+label is drawn on several disconnected nets takes part like any other: its
+star nodes are named after the deck's own node for that net (`NAME$1__t0` on
+the second of two nets labelled `NAME`, issue #9557), which maps back to
+`NAME$1`. `false` means the leg is not purely device-only; treat the split as
+unreliable and inspect both netlists. Without the flag none of these fields
+exist.
 
 **Asynchronous runs** (issue #9558). `--submit-only --device-only-leg`
 submits the third leg like the other two and records it in `pex-submit.json`
@@ -2683,7 +2687,7 @@ checkout.
 | `device_only_netlist` | object            | Issue #3298 (additive, `--device-only-leg` only — absent otherwise). `{path, scope}` of the parasitic-free extraction the third leg ran. |
 | `device_only_netlist_sha256` | string \| null | Issue #3298 (additive, `--device-only-leg` only). `sha256:<hex>` of its exact bytes. |
 | `device_card_count`  | integer           | Issue #3298 (additive, `--device-only-leg` only). Device cards (non-`R`/`C`) in the device-only netlist. |
-| `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets; `false` means the leg is not purely device-only. |
+| `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets — a label drawn on several nets included, since each star node is named after its own net's deck node (issue #9557); `false` means the leg is not purely device-only. |
 | `warnings`           | array\<string\>   | Issue #5203 (additive; **present only when non-empty**, so non-asap7 reports are unchanged). `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. |
 | `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. Under the runset engine the block also carries `runset`, and `deck` is the **runset's** block; a merged leg (`--deck`) adds `curated_deck`, the curated deck's `{name, content_hash, released}` pin (issue #9391) — see ["Runset engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset). |
 

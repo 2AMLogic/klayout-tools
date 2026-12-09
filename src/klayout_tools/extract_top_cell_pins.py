@@ -269,6 +269,28 @@ def spice_net_aliases(
     return aliases
 
 
+def circuit_spice_aliases(
+    circuit: kdb.Circuit, *, all_duplicates: bool = False
+) -> dict[int, str]:
+    """``{Net.cluster_id: alias}`` for the nets of ``circuit`` that
+    :func:`spice_net_aliases` renames while the deck is serialized (issue
+    #9557): the nets of this one circuit, read from the production rule, so
+    the leg nets a parasitic pass is about to mint can be named after the node
+    the deck gives their net. ``all_duplicates`` is ``--safe-spice-names``.
+    The ports ``--tie-declared-pins`` appends are not known this early, so a
+    tied port is not reserved against the alias suffixes here."""
+    ids = circuit.property(_BELOW_TOP_IDS)
+    return {
+        net.cluster_id: alias
+        for net, alias in _spice_aliases(
+            circuit,
+            set(ids or ()),
+            all_duplicates=all_duplicates,
+            reserved_ports=frozenset(),
+        )
+    }
+
+
 @contextmanager
 def spice_port_names(
     netlist: kdb.Netlist, *, aliases: list[tuple[kdb.Net, str]] | None = None
