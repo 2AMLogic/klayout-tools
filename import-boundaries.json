@@ -1231,6 +1231,7 @@
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
+        "klayout_tools.signoff_deck_drift",
         "klayout_tools.signoff_derived_bounds",
         "klayout_tools.signoff_derived_rows",
         "klayout_tools.signoff_details",
@@ -2271,6 +2272,11 @@
       "consumer": "signoff",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "drc",
+      "reason": "Issue #9550: a drc citation's report-only deck_drift places and hashes the cited report's deck with drc_report_check.resolve_report_deck -- the resolver and per-engine hashing klt drc --check's provenance.deck.content_hash row uses -- so 'stale' agrees with that row by construction instead of through a second resolver kept in step."
     },
     {
       "consumer": "signoff",

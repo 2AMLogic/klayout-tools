@@ -109,9 +109,7 @@ from .signoff_base import (
 from .signoff_base import (
     FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION,
 )
-from .signoff_base import (
-    EnvelopeVersionSkewError as EnvelopeVersionSkewError,
-)
+from .signoff_base import EnvelopeVersionSkewError as EnvelopeVersionSkewError
 from .signoff_base import (
     _read_json_source as _read_json_source,
 )
@@ -146,6 +144,7 @@ from .signoff_coverage_disclosure import (
 from .signoff_coverage_disclosure import (
     item3_coverage_verdict as _item3_coverage_verdict,
 )
+from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
     _maybe_record_failed_sim,
@@ -346,9 +345,7 @@ from .signoff_store_pin import (
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
-from .signoff_timing_margin import (
-    _grade_timing_margin,
-)
+from .signoff_timing_margin import _grade_timing_margin
 from .signoff_timing_margin import (
     _row_margin_lacking_corners as _row_margin_lacking_corners,
 )
@@ -5101,6 +5098,9 @@ def _citation(
     if coverage is not None:
         citation["coverage"] = coverage
     citation.update(drc_waiver_disclosure(resolution["kind"], resolution["envelope"]))
+    # Issue #9550: report-only, like `coverage` -- whether the deck the cited
+    # report ran against is the one this klt ships. Never changes the verdict.
+    citation.update(deck_drift_disclosure(resolution["kind"], resolution["envelope"]))
     # Issue #5815: a cross-check (`--engine both`) citation discloses what
     # was actually graded -- each engine's own status, the comparison
     # state, each side's coverage fields. Disclosure only, like every other
