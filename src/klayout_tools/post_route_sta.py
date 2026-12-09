@@ -289,7 +289,7 @@ from ._paths import (
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
 from ._power_activity import power_basis_block as _power_basis_block
-from ._power_activity import validate_power_activity
+from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
@@ -1024,7 +1024,7 @@ class _StaRunConfig:
     wire_load_mode: str | None
     macros: list[dict[str, Any]]
     propagated_clock: bool
-    power_activity: dict[str, float] | None
+    power_activity: dict[str, Any] | None
     clock_uncertainty: dict[str, float | None] | None
     clock_transition: float | None
     multicycle: list[dict[str, Any]] | None
@@ -2371,9 +2371,9 @@ def _validate_geometry_source(geometry_source: Any) -> str:
     return geometry_source
 
 
-def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, float] | None:
-    """``klt sta`` binding of :func:`validate_power_activity` (issue #3744)."""
-    return validate_power_activity(constraints, PostRouteStaError)
+def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, Any] | None:
+    """``klt sta`` binding of :func:`validate_sta_power_activity` (#3744, #9590)."""
+    return validate_sta_power_activity(constraints, PostRouteStaError)
 
 
 def _sdf_record(
@@ -2947,7 +2947,7 @@ def _build_sta_session_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     clock_extras: dict[str, Any] | None = None,
-    power_activity: dict[str, float] | None = None,
+    power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
