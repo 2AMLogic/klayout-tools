@@ -41,6 +41,7 @@ from .extract_terminal_topology import (
     _unique_net_name,
     emit_reduced_network,
 )
+from .extract_top_cell_pins import circuit_spice_aliases
 
 
 @dataclass
@@ -52,8 +53,9 @@ class EmitContext:
     namespaces are derived from it once, over the circuit's nets in order,
     before anything is minted: ``existing_names``, the collision-avoidance
     namespace that fresh leg/hub nodes are minted into (mutated as nodes are
-    created), and ``deck_names``, each net's name in the written deck (issue
-    #9557). ``integ`` is the run's
+    created), and ``deck_names``, each net's name in the written deck, write-time
+    aliases included (issue #9557; ``safe_spice_names`` is ``--safe-spice-names``,
+    which aliases every duplicate). ``integ`` is the run's
     :class:`klayout_tools.parasitic_integrity.IntegrityRecordBuilder`.
     """
 
@@ -67,6 +69,7 @@ class EmitContext:
     identity_name: Callable[[Any], str]
     record_slice_topology: bool
     read_capacitance_ff: Callable[[Any], float]
+    safe_spice_names: bool = False
     existing_names: set[str] = field(init=False)
     deck_names: dict[int, str] = field(init=False)
 
@@ -75,7 +78,12 @@ class EmitContext:
             (net.cluster_id, self.identity_name(net)) for net in self.circuit.each_net()
         ]
         self.existing_names = {name for _, name in named}
-        self.deck_names = _deck_net_names(named)
+        aliases = circuit_spice_aliases(
+            self.circuit, all_duplicates=self.safe_spice_names
+        )
+        self.deck_names = _deck_net_names(
+            [(net_id, aliases.get(net_id, name)) for net_id, name in named]
+        )
 
     def leg_base(self, net_id: int, label: str) -> str:
         """What a leg net of the net ``net_id`` is named after: ``label``, its

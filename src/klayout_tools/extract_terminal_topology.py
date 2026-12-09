@@ -119,8 +119,8 @@ def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> st
 
 def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:
     """``{net_id: the node name the written deck gives that net}`` for
-    ``named`` -- each net's id and identity name, in circuit order (issue
-    #9557).
+    ``named`` -- each net's id and the name it is written under (its identity
+    name, or its write-time alias), in circuit order (issue #9557).
 
     ``NetlistSpiceWriter`` hands every net ``tl::unique_name`` of its name
     over the names it has already given out, so a label drawn on several
@@ -130,9 +130,9 @@ def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:
     apart. This is the writer's own rule, its bitwise search for the next
     free ``$<n>`` included (a drawn ``NAME$1`` label takes part in the
     numbering); ``tests/test_pex_device_only_split_label.py`` keeps the two
-    in step by comparing against a live writer run. A net the deck instead
-    renames through a write-time port alias is not modelled: its legs keep
-    the name this rule gives it.
+    in step by comparing against a live writer run. A net the deck renames
+    through a write-time alias (``spice_net_aliases``) is passed under that
+    alias: the caller puts it in ``named`` in place of the identity name.
     """
     taken: set[str] = set()
     deck_names: dict[int, str] = {}

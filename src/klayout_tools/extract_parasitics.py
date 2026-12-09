@@ -1455,6 +1455,7 @@ def _inject_parasitics(
     substrate_tie_ohms: float | None = None,
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
+    safe_spice_names: bool = False,
 ) -> dict[str, Any]:
     """Inject a star-topology parasitic RC per net (or a distributed
     multi-segment ladder for a caller-declared subset, see below), plus one
@@ -1603,8 +1604,8 @@ def _inject_parasitics(
     island's terminals. A per-entry ``instance_name`` counter below keeps device
     instance names unique even now that every entry resolves to its own, correct net
     object. A leg is named after the node the written deck gives its own net (issue
-    #9557: ``VGND$1__t0`` on the second of two ``VGND`` islands), so same-named nets'
-    legs stay distinct.
+    #9557: ``VGND$1__t0`` on the second of two ``VGND`` islands; ``safe_spice_names``
+    is ``--safe-spice-names``, which aliases every duplicate), so legs stay distinct.
 
     ``record_slice_topology`` (issue #2245) additionally tags every node this
     function creates -- and every original net it splits -- with
@@ -1639,8 +1640,7 @@ def _inject_parasitics(
     integ = IntegrityRecordBuilder()
     # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique per net
     # *object*, while two distinct nets can share a layout label. `EmitContext` derives
-    # the minting namespaces from the circuit's nets: the unescaped collision-avoidance
-    # set (issues #696/#1162) and each net's name in the written deck (issue #9557).
+    # the minting namespaces: collision avoidance (#696/#1162), deck names (#9557).
     ctx = EmitContext(
         circuit,
         res_class,
@@ -1655,6 +1655,7 @@ def _inject_parasitics(
         # monkeypatch of this module's `_emitted_capacitance_ff` reaches
         # every capacitor emitter (issue #8384).
         _emitted_capacitance_ff,
+        safe_spice_names,
     )
     nets_by_id = {net.cluster_id: net for net in circuit.each_net()}
     options = _NetOptions(

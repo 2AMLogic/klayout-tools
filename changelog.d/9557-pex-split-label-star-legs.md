@@ -11,6 +11,11 @@
   its parasitic-free twin, and the split was flagged unreliable in exactly the
   repeated-sub-cell case. A leg is now named after the node the written deck
   gives its own net (`NAME$1__t0`), so it folds back onto `NAME$1` and the
-  parity holds. A net whose label is drawn once is unchanged, as is a terminal
-  left on the hub itself. See `docs/cli/pex.md`, "Separating device
+  parity holds. The node is the one the deck really carries: under
+  `--safe-spice-names` the second `Y` beside a drawn `y$1` is aliased `Y$2`
+  (`Y$1` would be `y$1` to a case-insensitive reader), so its leg is
+  `Y$2__t0` -- `Y_2__t0` in the deck, never a case twin of `y_1__t0` -- and a
+  below-top net that shadows a port takes its alias's legs likewise. A net
+  whose label is drawn once is unchanged, as is a terminal left on the hub
+  itself. See `docs/cli/pex.md`, "Separating device
   representation from parasitics (`--device-only-leg`)".
