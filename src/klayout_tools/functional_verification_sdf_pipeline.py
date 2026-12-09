@@ -54,6 +54,7 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_cond_twin import _reject_twinless_cond_arcs
 from .functional_verification_sdf_instance import (
     _reject_sdf_unresolvable_scopes,
     _sdf_scope_and_ports,
@@ -405,6 +406,9 @@ def prepare_sdf_annotation(
         SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
         pre_dropped_counts,
         pre_dropped_arcs,
+    )
+    _reject_twinless_cond_arcs(  # #9513: before #5296's drop discards the evidence
+        annotate_source_path, _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs)
     )
     annotate_source_path = _apply_sdf_iopath_syntax_drops(
         annotate_source_path, output_dir, pre_dropped_counts, pre_dropped_arcs

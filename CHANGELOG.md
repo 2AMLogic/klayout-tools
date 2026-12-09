@@ -15,6 +15,21 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt functional-verification` refuses an SDF whose dropped `COND`-expression
+  arc has no unconditional `IOPATH`** (#9513, 2026-12-09): the
+  `iopath_cond_expression` drop (#5296) removes `(COND ~D (IOPATH ...))`
+  entries that Icarus rejects, and the cell's bare `IOPATH` on the same
+  `from`/`to` is what then supplies the arc's delay. An arc with none ran at
+  zero delay in a run reported `annotated: true`; on one ASAP7 post-route SDF
+  the reporter counted 20 such arcs (#9512, klt 0.10.0, not re-verified). The
+  run now refuses before the build, exit 1, and
+  `error.sdf.dropped.iopath_cond_expression` names the twinless arcs
+  (`count` the twinless entries, `arcs` sorted `{celltype, from, to}`). The twin
+  is looked up per `CELL` (instance), with the edge qualifier and bit-select
+  removed; simple `COND D` and `CONDELSE` entries are not twins. A run whose
+  removed arcs all have twins is unchanged. Confirmed live on Icarus 13.0 that
+  the twin's delay annotates once its conditional siblings are removed. There is
+  no flag to waive it: add the unconditional `IOPATH` to the SDF.
 - **`klt gen-compose` accepts a `direction_deg`-only `pins[].request` on a port
   that `connectivity[]` routes** (#9629, 2026-12-09): it was refused with
   `port_request_on_connectivity_port`, so a block whose terminals are wired
