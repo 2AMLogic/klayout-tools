@@ -423,6 +423,11 @@ def run_extract_batch(
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
         report["spef_path"] = spef
+        # Documented ``string | null`` (docs/json-contract.md): a runner that
+        # omits the digest (relaxed ``runner_version_check`` skew) still yields
+        # the key. Set after ``write_collected`` so its digest verification
+        # keeps seeing the runner's own report.
+        report.setdefault("netlist_normalized_sha256", None)
         remote = {
             **sim_batch.batch_environment(config, job_id, status),
             **sim_batch.read_runner_identity(collected),
