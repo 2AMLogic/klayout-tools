@@ -1,4 +1,4 @@
-"""Forward native stdout diagnostics during a KLayout reader call."""
+"""Forward native stdout diagnostics during a KLayout stream call."""
 
 from __future__ import annotations
 
@@ -61,3 +61,19 @@ def read_layout(layout: Any, path: str) -> None:
     the duration of the read."""
     with native_stdout_to_stderr():
         layout.read(path)
+
+
+def write_stream(layout: Any, path: str, options: Any) -> None:
+    """``layout.write(path, options)`` with the stream format taken from the
+    extension of ``path`` and native stdout diagnostics sent to stderr for the
+    duration of the write.
+
+    KLayout derives the format from the file name only for the option-less
+    ``Layout.write(path)``; against explicit ``options`` it keeps their format,
+    so an ``x.oas`` path written with default options came out as GDS2 (#9578).
+    A name whose format KLayout cannot resolve leaves ``options`` unchanged.
+    """
+    with suppress(RuntimeError):
+        options.set_format_from_filename(path)
+    with native_stdout_to_stderr():
+        layout.write(path, options)
