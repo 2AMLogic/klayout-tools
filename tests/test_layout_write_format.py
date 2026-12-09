@@ -23,14 +23,18 @@ from __future__ import annotations
 import json
 import os
 import time
+from functools import partial
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools._layout import write_layout
 from klayout_tools.cli import main
 from klayout_tools.draw import DrawError
+from klayout_tools.gen import generate
 
 OASIS_MAGIC = b"%SEMI-OA"
 GDS2_HEADER = b"\x00\x06\x00\x02\x02\x58"
@@ -39,6 +43,7 @@ OASIS_GZIP_WARNING = "File compression is discouraged"
 
 _JSON = ["--format", "json"]
 _DRAW_PARAMS = {"shapes": [{"layer": [10, 0], "rect_um": [0, 0, 1, 0.5]}]}
+_make_install = partial(make_install, assets=())
 
 
 def _layout() -> kdb.Layout:
@@ -168,3 +173,30 @@ def test_json_stdout_is_one_document_when_the_oasis_writer_warns(tmp_path, capfd
     assert json.loads(captured.out)["schema_version"] == 1
     assert OASIS_GZIP_WARNING in captured.err
     assert "Warning:" not in captured.out
+
+
+@pytest.mark.usefixtures("pdk_isolation")
+def test_generated_oasis_carries_the_gds_cell_tree(tmp_path):
+    """A PCell-generated layout written as OASIS carries the same cells as its
+    GDS and no ``$$$CONTEXT_INFO$$$`` structure: ``write_context_info = False``
+    binds the OASIS writer too, so a ``.oas`` block read back in a process
+    with the library registered is not re-linked to it (issue #5499)."""
+    root = tmp_path / "pdk_install"
+    _make_install(root, "sky130A")
+    request = {
+        "generator": "resistor_strip",
+        "pdk": {"variant": "sky130A", "root": str(root)},
+        "params": {"length_um": 1.5, "width_um": 0.3, "spacing_um": 0.5, "num": 3},
+        "options": {"cell_name": "res_strip_0"},
+    }
+    trees = {}
+    for suffix in (".gds", ".oas"):
+        output = tmp_path / f"strip{suffix}"
+        generate({**request, "options": {**request["options"], "output": str(output)}})
+        layout = kdb.Layout()
+        layout.read(str(output))
+        trees[suffix] = sorted(cell.name for cell in layout.each_cell())
+
+    assert output.read_bytes().startswith(OASIS_MAGIC)
+    assert trees[".oas"] == trees[".gds"]
+    assert not any("CONTEXT_INFO" in name for name in trees[".oas"])
