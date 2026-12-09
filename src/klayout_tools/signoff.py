@@ -81,7 +81,6 @@ from .signoff_artifact import (
 
 # Item 5's spec-row coverage sources (issue #3778) and the manifest ratchet
 # requiring them machine-derived (#5462); out of file for its size ceiling.
-from .signoff_attest_binding import attestation_record
 from .signoff_attest_canonical_yaml import rehash_checks as _rehash_yaml
 
 # The shared envelope/grading vocabulary every `signoff_*` sibling needs
@@ -110,9 +109,7 @@ from .signoff_base import (
 from .signoff_base import (
     FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION,
 )
-from .signoff_base import (
-    EnvelopeVersionSkewError as EnvelopeVersionSkewError,
-)
+from .signoff_base import EnvelopeVersionSkewError as EnvelopeVersionSkewError
 from .signoff_base import (
     _read_json_source as _read_json_source,
 )
@@ -147,6 +144,7 @@ from .signoff_coverage_disclosure import (
 from .signoff_coverage_disclosure import (
     item3_coverage_verdict as _item3_coverage_verdict,
 )
+from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
     _maybe_record_failed_sim,
@@ -190,8 +188,10 @@ from .signoff_evidence_pin import (
     common_input_hash,
     content_hash_pin_state,
     declared_hash_unbound_disclosure,
+    generic_artifact_binding,
     generic_binding_check,
     pin_disclosure,
+    provenance_input_block,
     rehash_evidence_file,
     unanchored_detail,
 )
@@ -281,6 +281,15 @@ from .signoff_na import (
 from .signoff_pex_disclosure import _pex_body_bias_disclosure, _pex_engine_disclosure
 from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
+# Item 7's declared row set -- a gap beside its `pex` citations (issue
+# #9559) -- and the report-list route it leaves.
+from .signoff_post_layout_rows import (
+    _REPORT_LIST_ITEMS,
+    _declared_rows_unmet,
+    _evidence_route,
+    _grade_corner_box_rows,
+)
+
 # T1 item 11's ("Power delivery (structural)") grading subsystem lives in its
 # own module (issue #2626, split out of this one at ~7600 lines), following
 # the same precedent as `extract.py`'s splits. `_build_power_delivery_item`
@@ -345,9 +354,7 @@ from .signoff_store_pin import (
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
-from .signoff_timing_margin import (
-    _grade_timing_margin,
-)
+from .signoff_timing_margin import _grade_timing_margin
 from .signoff_timing_margin import (
     _row_margin_lacking_corners as _row_margin_lacking_corners,
 )
@@ -4396,7 +4403,7 @@ def _bind_anchored_citation(
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
-    binding = _generic_artifact_binding(resolution["envelope"], resolution)
+    binding = generic_artifact_binding(resolution["envelope"], resolution)
     if item_id in _ITEMS_ACCEPTING_REGENERATION_CLAIMS:
         regeneration, refusal = _regeneration_claim(
             resolution["envelope"],
@@ -4812,46 +4819,6 @@ def _binding_check(
     return generic_binding_check(item_id, envelope, spec, anchored, present)
 
 
-def _generic_artifact_binding(
-    envelope: Mapping[str, Any], resolution: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The ``citation.artifact_binding`` disclosure for a ``"met"``
-    artifact-anchored generic citation (issue #2718): which item the
-    attestation declared, which artifact it is bound to (``path`` exactly as
-    the envelope names it -- a string or a ``{path, scope}`` object), and the
-    hash that artifact re-hashed to. ``summary``/``source`` are echoed when
-    the envelope carries them, so a reader sees what was audited without
-    opening the envelope; they are never graded. A graded, matching
-    regeneration claim (items 1/2, issue #2887) is added by
-    :func:`_bind_anchored_citation`, not here.
-    """
-    provenance = envelope.get("provenance") or {}
-    input_block = provenance.get("input") or {}
-    binding: dict[str, Any] = {
-        "t1_item": envelope.get("t1_item"),
-        "path": input_block.get("path"),
-        "content_hash": resolution["content_hash"],
-        "input_verified": resolution.get("input_verified"),
-    }
-    if resolution.get("input_members"):
-        binding["members"] = resolution["input_members"]
-    for field in ("summary", "source"):
-        value = envelope.get(field)
-        if isinstance(value, str):
-            binding[field] = value
-    # Issue #2844: an envelope produced by `klt signoff --attest` names the
-    # producer and how many item-specific checks backed its status, so a
-    # reader (or a fleet roll-up) can tell a derived pass from a hand-written
-    # one. Disclosure only -- never graded, and absent for any envelope that
-    # carries no `attestation` block.
-    attestation = envelope.get("attestation")
-    if isinstance(attestation, Mapping) and isinstance(
-        attestation.get("producer"), str
-    ):
-        binding["attestation"] = attestation_record(attestation)
-    return binding
-
-
 def _fold_pex_schematic_inputs(
     envelope: dict[str, Any],
     spec: dict[str, Any],
@@ -4965,6 +4932,13 @@ def _resolve_evidence(
     all (an array is a legal thing to point into); without one, the
     long-standing "not an object" -> :data:`_REASON_UNRECOGNIZED_ENVELOPE`
     refusal is untouched.
+
+    **Malformed provenance** (issue #9553): an envelope whose optional
+    ``provenance`` block -- or whose ``provenance.input`` -- is present but is
+    not an object is refused exactly as :func:`_classify` refuses a malformed
+    required field, :data:`_REASON_UNRECOGNIZED_ENVELOPE`, before anything
+    dereferences it. An absent or ``null`` block still reads as ``{}``. See
+    :func:`~klayout_tools.signoff_evidence_pin.provenance_input_block`.
     """
     pointer = spec.get("pointer")
     if spec["kind"] == "command":
@@ -5027,12 +5001,13 @@ def _resolve_evidence(
     try:
         fields = sta_manifest_fields(spec, envelope) if grade_sta else frozenset()
         check_kind = _classify(envelope, source_label, sta_fields=fields)
+        provenance, input_block = provenance_input_block(
+            check_kind, envelope, source_label
+        )
     except SignoffError as exc:
         # Keep version skew distinct from an unrecognized document.
         return None, _classify_failure_reason(exc)
 
-    provenance = envelope.get("provenance") or {}
-    input_block = provenance.get("input") or {}
     actual_hash = common_input_hash(input_block.get("content_hash"))
     content_hash_unresolved: dict[str, Any] | None = None
     yield_samples_source: str | None = None
@@ -5132,6 +5107,9 @@ def _citation(
     if coverage is not None:
         citation["coverage"] = coverage
     citation.update(drc_waiver_disclosure(resolution["kind"], resolution["envelope"]))
+    # Issue #9550: report-only, like `coverage` -- whether the deck the cited
+    # report ran against is the one this klt ships. Never changes the verdict.
+    citation.update(deck_drift_disclosure(resolution["kind"], resolution["envelope"]))
     # Issue #5815: a cross-check (`--engine both`) citation discloses what
     # was actually graded -- each engine's own status, the comparison
     # state, each side's coverage fields. Disclosure only, like every other
@@ -5353,8 +5331,8 @@ def _build_tier_item(
     item5_require_derived_invalid = (
         require_derived_rows_invalid and item_id == DERIVED_ROWS_ITEM_ID
     )
-    report_list = corner_box is not None or (
-        item_id in _REPORT_LIST_ITEMS and isinstance(raw_entry, list)
+    post_layout_rows, report_list = _evidence_route(
+        item_id, raw_entry, corner_box, spec_rows, spec_rows_invalid
     )
     # Decided before the evidence is resolved at all: an item this build has no
     # rules for, and (issue #7807) a `requires` on any item but 5.
@@ -5391,12 +5369,15 @@ def _build_tier_item(
             or has_requires(raw_entry)  # issue #7807: a lone citation too
             or (raw_entry is not None and required_kind_pair is not None)
         )
+        # Issue #9559: item 7's declared row set grades the same way.
+        or post_layout_rows
     ):
         # Issue #2959: item 5 may cite several envelopes (and declare the
         # spec rows they must cover) -- graded per citation, then aggregated.
         # Issue #4354: item 4 may cite one ``klt lvs`` report per cell;
         # ``spec_rows`` has no meaning for LVS, so it is ignored there.
-        # Issue #4562: likewise item 7, one ``klt pex`` report per cell.
+        # Issue #4562: likewise item 7, one ``klt pex`` report per cell,
+        # which ignores ``spec_rows`` unless item 7 declares a row set.
         multi_rows, multi_rows_invalid = _multi_citation_rows(
             report_list, spec_rows, spec_rows_invalid
         )
@@ -5447,25 +5428,6 @@ def _build_tier_item(
         **({"detail": failure_detail} if failure_detail else {}),
     }
 
-
-#: T1 item 4 (LVS): accepts a list of ``klt lvs`` reports -- one per cell of
-#: an analog partition (issue #4354) -- but never ``spec_rows``, so it is
-#: kept out of :data:`_ITEMS_ACCEPTING_MULTI_CITATION`.
-_LVS_ITEM_ID = 4
-
-#: T1 item 3 (DRC): likewise accepts a list of ``klt drc`` reports -- one per
-#: cell of a multi-cell library (issue #5031).
-_DRC_ITEM_ID = 3
-
-#: T1 item 7 (post-layout verification): likewise accepts a list of
-#: ``klt pex`` reports -- one per cell of a hierarchical design (issue
-#: #4562) -- and never ``spec_rows``.
-_POST_LAYOUT_ITEM_ID = 7
-
-#: Per-cell report-list items (no ``spec_rows``); 2 = layout (#5044).
-_REPORT_LIST_ITEMS: frozenset[int] = frozenset(
-    {2, _DRC_ITEM_ID, _LVS_ITEM_ID, _POST_LAYOUT_ITEM_ID}
-)
 
 #: Issue #3741: the RTL-flow evidence kinds of T1 item 5, digital -- the tier
 #: doc's "multi-corner STA **plus** a bit-exact functional test suite". A
@@ -5553,6 +5515,11 @@ def _grade_multi_citation(
     lands in ``uncovered_rows`` with per-member shortfalls under
     ``detail.joint_rows``. A member no citation names, or a Monte Carlo
     member, is ``invalid_evidence`` (see ``_post_member_outcome``).
+
+    Issue #9559: item 7 reaches here with a row set of its own (a declared
+    gap beside its ``pex`` citations) and grades by the same rules; its
+    ``corner_box`` is graded after these checks by
+    :func:`~.signoff_post_layout_rows._grade_corner_box_rows`.
     """
 
     def invalid(
@@ -5608,27 +5575,20 @@ def _grade_multi_citation(
             **row_info,
         }
         return "unmet", first[1], None, detail, extra
-    if corner_box is not None:
-        return corner_box.grade(met_envelopes or {}, graded, extra)
     # Check artifact hashes and timing margins before grading partial coverage.
     post_member = _post_member_outcome(
         spec_rows, required_kind_pair, graded, met_envelopes, row_info, extra, joint
     )
     if post_member is not None:
         return post_member
+    if corner_box is not None:
+        return _grade_corner_box_rows(
+            corner_box, met_envelopes or {}, graded, extra, row_info
+        )
     # Issue #5462: under the ratchet a row credited on the manifest's word
     # alone is not coverage, so it joins the other provisional conditions.
     asserted = asserted_rows(row_info) if require_derived else []
-    if row_info and (
-        row_info["uncovered_rows"]
-        or row_info["declared_gaps"]
-        # Issues #5599 + #6985: a justified gap and a structural row are
-        # dispositions, not coverage -- each forces `partial_coverage`.
-        or row_info.get("justified_gaps")
-        or row_info.get("structural_rows")
-        or row_info["unratified_rows"]
-        or asserted
-    ):
+    if _declared_rows_unmet(row_info, asserted):
         detail = {**row_info, **({"asserted_rows": asserted} if asserted else {})}
         return "unmet", _REASON_PARTIAL_COVERAGE, None, detail, extra
     kinds_unmet = _grade_required_kinds(required_kind_pair, graded, row_info, extra)

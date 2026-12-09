@@ -138,20 +138,35 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   each leg `{testbench, side, sharded, attach, unit_count}` (`attach` is the
   leg's job id, or its `batch-shards.json` path when sharded). The manifest
   adds `extracted_netlist_sha256` and each testbench's `request_sha256`.
+  With `--device-only-leg`
+  ([#9558](https://github.com/2AMLogic/klayout-tools/issues/9558)) the
+  parasitic-free third leg is a third `klt sim` leg per testbench —
+  `side: "device-only"`, submitted after the extracted leg and counted in
+  `leg_count` (three per testbench) — so a three-leg run no longer has to
+  block for the whole fleet wait.
   `--attach MANIFEST` re-runs the *same* `klt pex` command: extraction and
   diagnostics run again, but each leg collects its recorded job(s)
   (`run_sim(attach_job_id=...)`) and the normal pex report is built by the
   same delta builder, so `delta[]` pairs schematic and extracted results by
-  corner exactly as a blocking run does. A failed extracted leg on attach is
-  reported as error rows as in a blocking run. Refusals, by name:
+  corner exactly as a blocking run does, and carries the `device_only_*`
+  fields of a run submitted with `--device-only-leg`. A failed extracted leg
+  on attach is reported as error rows as in a blocking run; a failed
+  device-only leg nulls only the device-only fields, as in a blocking run.
+  The manifest and the attach command must agree on `--device-only-leg`.
+  Refusals, by name:
   `pex_async_unsupported` for `--submit-only` with `--attach`, a non-`batch`
-  backend, `--resume`, `--measure-command`, `--extract-only` or
-  `--device-only-leg`; `pex_manifest_invalid` for an unreadable manifest;
+  backend, `--resume`, `--measure-command` or `--extract-only`;
+  `pex_manifest_invalid` for an unreadable manifest;
   `pex_attach_leg_missing` for a leg the manifest lacks;
   `pex_manifest_incomplete` for an `--attach` of a manifest whose submit was
-  interrupted (the error names the missing legs);
+  interrupted, or that was submitted without a leg this attach requests —
+  `--device-only-leg` against a two-leg manifest (in both cases the error
+  names the missing legs);
   `resume_fingerprint_mismatch` when the extracted netlist or a testbench
-  request changed since the submit. A static pre-flight diagnostic that would
+  request changed since the submit, or when the manifest records a leg this
+  command does not request — a three-leg manifest attached without
+  `--device-only-leg`, which would silently drop that leg. A static
+  pre-flight diagnostic that would
   skip the extracted leg (`flat_dut_mismatch`, `pin_count_mismatch`,
   `pin_order_mismatch`) is refused up front under `--submit-only` with that
   name as the error `code` ([#4696](https://github.com/2AMLogic/klayout-tools/issues/4696)):
@@ -190,7 +205,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   shards (`--resume` on a retained shard map then harvests completed shards and
   re-submits the unrun units). A manifest or shard map written for different inputs is
   refused (`resume_fingerprint_mismatch`; submit into a fresh `--outdir`
-  instead).
+  instead). The legs a re-run expects follow its own `--device-only-leg`
+  ([#9558](https://github.com/2AMLogic/klayout-tools/issues/9558)): a manifest
+  that already records a device-only leg is refused
+  (`resume_fingerprint_mismatch`) when the re-run drops the flag, while a
+  re-run that adds the flag — over an interrupted submit or a finished
+  two-leg manifest alike — keeps every recorded leg and submits only the
+  device-only ones.
 - `--deck-option` — repeatable `<key>=<value>`, passed through verbatim to
   `klt extract --deck-option` (issue #1558); see
   [`extract.md`](extract.md)'s "Selecting a shared-geometry resistor
@@ -293,7 +314,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   split each `delta[]` row into a device-representation part and a parasitic
   part. Off by default — byte-identical to before this flag existed. With
   `--measure-command` the command is run a third time on the parasitic-free
-  netlist (`$KLT_PEX_SIDE=device-only`, issue #4293). See "Separating
+  netlist (`$KLT_PEX_SIDE=device-only`, issue #4293). Under `--submit-only` /
+  `--attach` the third leg is submitted and collected like the other two
+  (issue #9558). See "Separating
   device representation from parasitics (`--device-only-leg`)" below.
 - `--extract-only` — extract and report, with no measurement leg (issue
   #3739). No testbench, `--measure-command` or placeholder measurement is
@@ -1939,6 +1962,19 @@ whether the device cards (everything but `R`/`C`) equal the parasitic
 extraction's once its star nodes are mapped back to their nets. `false` means
 the leg is not purely device-only; treat the split as unreliable and inspect
 both netlists. Without the flag none of these fields exist.
+
+**Asynchronous runs** (issue #9558). `--submit-only --device-only-leg`
+submits the third leg like the other two and records it in `pex-submit.json`
+as `side: "device-only"` — three legs per testbench, `leg_count` included —
+and `--attach` collects it into the same `delta[]` split a blocking run
+builds. Give `--attach` the flags the submit was given; a bare `--attach`
+takes `--device-only-leg` from the manifest's recorded `request`. A manifest
+and a command that disagree on the flag are refused rather than one leg
+being simulated on the spot or silently dropped: `--device-only-leg` against
+a two-leg manifest is `pex_manifest_incomplete`, a three-leg manifest
+attached without the flag is `resume_fingerprint_mismatch`. A device-only
+leg that fails to collect on attach nulls the same fields as a failed
+blocking simulation and no others; it does not fail the run.
 
 ## Flattening a hierarchical schematic DUT (`--flatten-schematic`)
 

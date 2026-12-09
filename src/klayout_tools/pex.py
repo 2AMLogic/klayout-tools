@@ -12,7 +12,6 @@ a JSON-serializable dictionary. The CLI formats that report. See
 
 from __future__ import annotations
 
-import collections
 import contextlib
 import copy
 import json
@@ -67,6 +66,7 @@ from .pex_multi_top_flags import resolve_tops
 from .pex_multi_top_report import _extraction_block, _tops_block
 from .pex_netlist_text import (  # noqa: F401 -- re-exported, see pex_netlist_text
     _device_model_counts,
+    _device_only_parity,
     _dut_declares_a_circuit,
     _expand_reference_includes,
     _has_include_card,
@@ -1647,49 +1647,6 @@ def _flatten_schematic_dut(
     }
 
 
-_STAR_NODE_SUFFIX = re.compile(r"__t\d+(?=\s|$)")
-
-
-def _device_only_parity(
-    parasitic_netlist: str, device_only_netlist: str
-) -> dict[str, Any]:
-    """Whether the parasitic-free extraction (issue #3298) carries the same
-    devices as the parasitic one, with the parasitic extraction's
-    per-terminal ``<net>__tN`` star nodes mapped back to ``<net>``: every
-    non-``R``/``C`` card must match as a multiset, and every ``R``/``C`` card
-    the device-only netlist has (a real resistor/capacitor device) must
-    also be in the parasitic one -- the parasitic ``R``/``C`` cards cannot be
-    told from real ones by name, so they are the only cards allowed to be
-    extra on that side. The leg is only a *device-only* leg if this holds, so
-    a divergence is reported rather than assumed away
-    (``device_cards_match: false``)."""
-
-    def cards(path: str, *, strip_star: bool) -> list[str]:
-        found = [
-            card
-            for card in _logical_cards(_read_text(path) or "")
-            if not card.startswith(".")
-        ]
-        if strip_star:
-            found = [_STAR_NODE_SUFFIX.sub("", card) for card in found]
-        return found
-
-    def active(found: list[str]) -> collections.Counter[str]:
-        return collections.Counter(c for c in found if c[0].upper() not in "RC")
-
-    parasitic_cards = cards(parasitic_netlist, strip_star=True)
-    device_only_cards = cards(device_only_netlist, strip_star=False)
-    passive_extra = collections.Counter(
-        c for c in device_only_cards if c[0].upper() in "RC"
-    ) - collections.Counter(c for c in parasitic_cards if c[0].upper() in "RC")
-    return {
-        "device_card_count": len(device_only_cards),
-        "device_cards_match": (
-            active(parasitic_cards) == active(device_only_cards) and not passive_extra
-        ),
-    }
-
-
 def _extract_device_only_leg(
     device_only_leg: bool,
     extracted_netlist_path: str,
@@ -1724,6 +1681,8 @@ def _extract_device_only_leg(
 def _run_device_only_sim(
     device_only_netlist_path: str | None,
     *,
+    legs: pex_async.AsyncLegs,
+    extracted_report: dict[str, Any] | None,
     testbench_path: str,
     work_dir: str,
     label: str,
@@ -1732,22 +1691,33 @@ def _run_device_only_sim(
     batch_shard: Mapping[str, int | float | bool | None] | None = None,
 ) -> dict[str, Any] | None:
     """One testbench re-run against the parasitic-free netlist (issue #3298),
-    or ``None`` without the leg. A failure here costs only the device-only
-    fields of this testbench's rows (``null``, ``device_only_status:
-    "error"``), never the run."""
-    if device_only_netlist_path is None:
+    or ``None`` without the leg. It rides ``legs`` like the two measured legs
+    (issue #9558): ``--submit-only`` records it and ``--attach`` collects it.
+    A blocking or attach run measures it only when the extracted leg produced
+    a report; a submit always launches it.
+
+    A simulation failure costs only the device-only fields of this
+    testbench's rows (``null``, ``device_only_status: "error"``), never the
+    run. A *submit* failure is the exception ``legs.run`` raises for every
+    leg: there is no half-report to keep."""
+    if device_only_netlist_path is None or (
+        extracted_report is None and not legs.submitting
+    ):
         return None
     try:
-        return run_sim(
+        return legs.run(
+            run_sim,
             _prepare_dut_swapped_request(
                 testbench_path=testbench_path,
                 dut_netlist_path=device_only_netlist_path,
                 work_dir=work_dir,
                 label=label,
-                side="device-only",
+                side=pex_async.DEVICE_ONLY_SIDE,
                 bound_body=bound_body,
             ),
-            artifacts_dir=os.path.join(work_dir, label, "device-only"),
+            testbench=label,
+            side=pex_async.DEVICE_ONLY_SIDE,
+            artifacts_dir=os.path.join(work_dir, label, pex_async.DEVICE_ONLY_SIDE),
             backend=backend,
             **(batch_shard or {}),
         )
@@ -1960,7 +1930,6 @@ def run_pex(
         resume=resume,
         measure_command=measure_command,
         extract_only=extract_only,
-        device_only_leg=device_only_leg,
     )
     pex_async.validate_capacity_wait(capacity_wait_s, backend)
     _own_pex_root(_ownership, artifacts_dir, layout_path)
@@ -2098,6 +2067,7 @@ def run_pex(
         attach=attach,
         work_dir=work_dir,
         request=submit_request,
+        device_only_leg=device_only_leg,
     )
 
     # Every testbench's schematic- and extracted-side `klt sim` call gets its
@@ -2401,6 +2371,20 @@ def run_pex(
                     pin_count_mismatch = pin_count_mismatch or mismatch
                 extracted_failure = (str(exc), exc.code)
 
+        # Issue #9558: routed like the legs above, so `--submit-only` records
+        # the device-only leg before the `continue` and `--attach` collects it.
+        device_only_report = _run_device_only_sim(
+            leg_device_only,
+            legs=legs,
+            extracted_report=extracted_report,
+            testbench_path=testbench_path,
+            work_dir=work_dir,
+            label=label,
+            bound_body=bound_bodies[index],
+            backend=backend,
+            batch_shard=batch_shard,
+        )
+
         if legs.submitting:
             # Issue #4619: submitted, not run -- nothing to grade yet.
             continue
@@ -2473,16 +2457,6 @@ def run_pex(
                 reference_netlist=schematic_netlist_path,
                 extracted_netlist=extracted_netlist_path,
             )
-
-        device_only_report = _run_device_only_sim(
-            leg_device_only,
-            testbench_path=testbench_path,
-            work_dir=work_dir,
-            label=label,
-            bound_body=bound_bodies[index],
-            backend=backend,
-            batch_shard=batch_shard,
-        )
 
         rows = _build_delta_rows(
             testbench=stem,

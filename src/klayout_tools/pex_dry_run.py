@@ -319,7 +319,6 @@ def run_pex_dry_run(
         resume=resume,
         measure_command=measure_command,
         extract_only=extract_only,
-        device_only_leg=device_only_leg,
     )
     pex_async.validate_capacity_wait(capacity_wait_s, backend)
     command = _validate_measure_mode(

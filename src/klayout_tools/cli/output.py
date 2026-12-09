@@ -354,8 +354,9 @@ def _hash_check_label(check: dict) -> str:
 
 
 def _print_check_file(check: dict) -> None:
-    """Issue #8424: name the recorded file a failing check covers (``klt lvs``'s
-    per-include ``layout_netlist_closure`` entries); silent without ``file``."""
+    """Issues #8424/#9551: name the recorded file a failing check covers (``klt
+    lvs``'s per-include ``layout_netlist_closure`` / ``reference_netlist_closure``
+    entries); silent without ``file``."""
     if check.get("file"):
         print(f"      file:     {check['file']}")
 

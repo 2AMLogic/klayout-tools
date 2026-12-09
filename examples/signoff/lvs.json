@@ -144,6 +144,13 @@
       }
     ],
     "reference_sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99",
+    "reference_netlist_closure": [
+      {
+        "path": "examples/signoff/schematic.spice",
+        "scope": "repo",
+        "sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99"
+      }
+    ],
     "extracted_netlist": null
   },
   "provenance": {

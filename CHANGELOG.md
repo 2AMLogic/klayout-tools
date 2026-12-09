@@ -15,6 +15,29 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt pex --submit-only` / `--attach` carry `--device-only-leg`** (#9558,
+  2026-12-09): the parasitic-free third leg was refused with
+  `pex_async_unsupported` because it called `run_sim` directly, outside the
+  submit/attach router, so a three-leg run had no collect-later form and
+  blocked for the whole fleet wait. The leg is now routed like the schematic
+  and extracted ones: `--submit-only --device-only-leg` submits a third `klt
+  sim` leg per testbench, recorded in `pex-submit.json` as `side:
+  "device-only"` and counted in `leg_count`, and `--attach` collects it into
+  the same report a blocking run builds (`representation_delta_pct`,
+  `parasitic_delta_pct`, `device_only_*`). An interrupted submit resumes as
+  before: recorded legs are replayed and only the missing device-only leg is
+  submitted. The manifest and the command must agree on the flag:
+  `--device-only-leg` against a two-leg manifest is `pex_manifest_incomplete`
+  (naming the missing legs; re-running `--submit-only --device-only-leg`
+  submits only those), and a three-leg manifest attached without the flag is
+  `resume_fingerprint_mismatch` instead of silently dropping the leg. A
+  device-only leg that fails to collect on attach still nulls only the
+  device-only fields. Still refused with the async forms: `--measure-command`,
+  `--extract-only`, `--resume` and a non-`batch` backend. Additive: the
+  manifest's `schema_version` stays `2` — the new `side` value is the only
+  new data — and a run without `--device-only-leg` is byte-identical. See
+  [`docs/cli/pex.md`](docs/cli/pex.md) "Separating device representation
+  from parasitics (`--device-only-leg`)".
 - **`klt extract --parasitics` keys coupling capacitors by net id, so
   same-labelled islands each keep their own** (#9516, 2026-12-08): when one
   drawn label sits on several unconnected nets (a sub-cell instanced twice,
