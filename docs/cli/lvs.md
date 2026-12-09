@@ -1858,9 +1858,11 @@ and the compare comes out as it would for one flat reference. A file the
 conversion changes is read back from a copy in a scratch directory, removed
 once the read is done, and each `.include` that named it is pointed at that
 copy; a file the conversion leaves unchanged is read in place, as before. No
-file on disk is modified, and `environment.reference_sha256` still hashes the
-top-level reference file alone, so `klt lvs --check` does not see a change
-inside an included file. Inside a copy, a relative `.include`/`.inc` path or
+file on disk is modified: `environment.reference_sha256` still hashes the
+top-level reference file alone, and it is `environment.reference_netlist_closure`
+(issue #9551) that pins every file of the closure -- by its bytes on disk,
+never a scratch copy -- so `klt lvs --check` does see a change inside an
+included file. Inside a copy, a relative `.include`/`.inc` path or
 `.lib '<file>' <section>` file is made absolute against the file's real
 directory so that it resolves from the scratch directory; the content of a
 `.lib` section is not converted. An included file the converter refuses — a

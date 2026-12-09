@@ -25,6 +25,7 @@ from klayout_tools import lvs_include_closure, sim_staging
 from klayout_tools._digest import sha256_file
 from klayout_tools.cli import main
 from klayout_tools.lvs import check_lvs_report, rerun_lvs_report, run_lvs
+from klayout_tools.netlist_normalize import convert_reference_netlist
 from test_lvs import (
     _GATE_LEVEL_LAYOUT_SPICE,
     _GATE_LEVEL_LIBRARY_SPICE,
@@ -42,16 +43,16 @@ TOP = ".subckt top a b c\nX1 a b c leaf\n.ends\n"
 CLOSURE = "environment.reference_netlist_closure"
 
 
-def _write_tree(root: Path, *, top: str = TOP) -> Path:
+def _write_tree(root: Path, *, top: str = TOP, leaf: str = LEAF) -> Path:
     """``<root>/top.spice`` -> ``tech library/mid.spice`` -> ``leaf.spice``.
     Returns the leaf."""
     lib = root / "tech library"
     lib.mkdir(parents=True)
     (root / "top.spice").write_text('.include "tech library/mid.spice"\n' + top)
     (lib / "mid.spice").write_text(".inc leaf.spice\n")
-    leaf = lib / "leaf.spice"
-    leaf.write_text(LEAF)
-    return leaf
+    path = lib / "leaf.spice"
+    path.write_text(leaf)
+    return path
 
 
 def _request(root: Path, layout: dict, reference: dict) -> Path:
@@ -189,40 +190,56 @@ def test_gate_level_reference_records_neither_key(tmp_path):
     assert "layout_netlist_closure" in env
 
 
+SIM_LEAF = (
+    ".subckt leaf a b c vss\n"
+    "X1 a b c vss sky130_fd_pr__nfet_01v8 L=0.15 W=1.0\n"
+    "R1 a b 1k\n"
+    ".ends\n"
+)
 SIM_TOP = (
     ".subckt top a b c vss\n"
     "X1 a b c vss sky130_fd_pr__nfet_01v8 L=0.15 W=1.0\n"
-    "X2 a c vss leaf\n"
+    "X2 a c vss vss leaf\n"
     ".ends\n"
 )
+PLAIN_LEAF = (
+    ".subckt leaf a b c vss\nM1 a b c vss nfet L=0.15U W=1.0U\nR1 a b 1k\n.ends\n"
+)
 PLAIN_TOP = (
-    ".subckt top a b c vss\nM1 a b c vss nfet L=0.15U W=1.0U\nX2 a c vss leaf\n.ends\n"
+    ".subckt top a b c vss\nM1 a b c vss nfet L=0.15U W=1.0U\n"
+    "X2 a c vss vss leaf\n.ends\n"
 )
 
 
 def test_subckt_call_form_pins_the_original_files(tmp_path):
-    """``subckt-call`` reads its converted text back from a scratch file. The
-    closure is walked from the reference on disk -- the file
-    ``reference_sha256`` hashes -- so the entries are the originals' hashes."""
+    """A ``subckt-call`` reference is converted before it is read -- included
+    files too (issue #9542) -- and read back from scratch copies. The closure
+    is walked from the reference on disk, the files ``reference_sha256``
+    hashes, so its entries pin the originals rather than the converted copies."""
     root = _repo(tmp_path)
-    leaf = _write_tree(root, top=SIM_TOP)
-    (root / "layout.spice").write_text(LEAF + PLAIN_TOP)
+    leaf = _write_tree(root, top=SIM_TOP, leaf=SIM_LEAF)
+    (root / "layout.spice").write_text(PLAIN_LEAF + PLAIN_TOP)
     request = _request(
         root,
         {"netlist": "layout.spice", "top": "top"},
         {"netlist": "top.spice", "form": "subckt-call", "deck": "sky130"},
     )
     report, report_path = _report(request)
+    # The included device card was converted, so the reader saw a copy of the
+    # leaf that differs from the file on disk.
     assert report["status"] == "match"
+    assert "reference.unresolved_subckt_call" not in report["category_counts"]
+    assert convert_reference_netlist(SIM_LEAF, deck="sky130").text != SIM_LEAF
 
     original = '.include "tech library/mid.spice"\n' + SIM_TOP
     assert (root / "top.spice").read_text() == original
+    assert "sky130_fd_pr__nfet_01v8" in leaf.read_text()
     closure = report["environment"]["reference_netlist_closure"]
     assert closure[0]["sha256"] == sha256_file(str(root / "top.spice"))
     assert closure[0]["sha256"] == report["environment"]["reference_sha256"]
     assert closure[2]["sha256"] == sha256_file(str(leaf))
 
-    leaf.write_text(LEAF_EDITED)
+    leaf.write_text(SIM_LEAF.replace("R1 a b 1k", "R1 a b 3k"))
     assert check_lvs_report(str(report_path))["status"] == "drifted"
 
 
