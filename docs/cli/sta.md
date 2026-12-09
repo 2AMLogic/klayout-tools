@@ -2602,16 +2602,36 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 ```
 
 - **`--check REPORT` (cheap mode).** Re-resolves the request's geometry source
-  (`def` or `verilog`) and standard-cell liberty and re-hashes them, comparing
-  against the digests the report recorded: `provenance.input.content_hash` and
-  `provenance.deck.content_hash`. No OpenROAD run. A `pdk.corners` (or
-  map-form `spef`) report hoists `provenance.input` and carries one
-  `corners[].deck.content_hash` per corner, so each corner is checked on its
-  own and the moved one is named, e.g. `corners[ss_100C_1v60].deck.content_hash`.
-  A map-form `spef` names the Liberty and interconnect corner together, e.g.
+  (`def` or `verilog`), standard-cell liberty and caller-supplied `spef`, and
+  re-hashes them, comparing against the digests the report recorded:
+  `provenance.input.content_hash`, `provenance.deck.content_hash` and, for a
+  request with a `spef`, the SPEF digest(s) below. No OpenROAD run. A
+  `pdk.corners` (or map-form `spef`) report hoists `provenance.input` and
+  carries one `corners[].deck.content_hash` per corner, so each corner is
+  checked on its own and the moved one is named, e.g.
+  `corners[ss_100C_1v60].deck.content_hash`. A map-form `spef` names the
+  Liberty and interconnect corner together, e.g.
   `corners[ss_100C_1v60,min].deck.content_hash`. Each entry is checked against
   its resolved Liberty digest. A missing entry, a recorded hash of `null`, or
   a corner added to or removed from the request counts as drift.
+  - **SPEF digest(s) (issue #9588).** The request's `spef` is resolved exactly
+    as a run resolves it (symlinks followed) and re-hashed against the
+    `spef_content_hash` the report recorded, so an edited SPEF reads `drifted`
+    (exit 3) naming only that field. A scalar `spef` adds one top-level
+    `spef_content_hash` entry, even when several Liberty corners share it. A
+    map-form `spef` adds one
+    `corners[<corner>,<axis>].spef_content_hash` entry per cell, labelled like
+    the deck entries and compared with that cell's own recorded digest: with
+    several Liberty corners, editing one interconnect file names each cell that
+    reads it. These entries follow the existing ones, so earlier entries keep
+    their positions. A request with no `spef` adds none.
+  - **A report with no recorded SPEF digest never matches.** A `null` or absent
+    `spef_content_hash` against a request that has a `spef` is drift, per the
+    same "nothing recorded is not a pass" rule as every other digest. In
+    particular a report written before the field existed now reads `drifted`
+    until it is regenerated; this is deliberate. A request that *drops* its
+    `spef` adds no SPEF entry, so that change is not reported by `--check`
+    (`--rerun` still sees it in its diff).
 - **`--rerun` (full mode, requires `--check`).** Re-runs the analysis and diffs
   the fresh report against the committed one, reporting every changed field
   under `drift`. Excluded from the diff: `provenance.klt_version` /
