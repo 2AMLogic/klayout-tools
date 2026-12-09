@@ -426,6 +426,10 @@ def run_extract_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
+        # The report documents `netlist_sha256: string | null`; a runner report
+        # that omits the digest must still carry the key. `setdefault`, so a
+        # digest the runner did supply is never overwritten.
+        report.setdefault("netlist_sha256", None)
         remote = {
             **sim_batch.batch_environment(config, job_id, status),
             **sim_batch.read_runner_identity(collected),
