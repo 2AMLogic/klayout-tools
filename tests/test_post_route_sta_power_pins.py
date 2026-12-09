@@ -257,8 +257,12 @@ def test_pin_check_stops_the_session_with_a_bracketed_error():
     assert check.lstrip().startswith('puts stderr "\\[ERROR KLT-POWER-PINS\\] ')
     assert lines[lines.index(check) + 1].strip() == "exit 1"
     assert "foreach klt_power_name [list u1/Y u2/Y u3/Y] {" in lines
-    # Pins are looked up by exact name, never re-parsed as a glob pattern.
-    assert "foreach klt_power_pin [get_pins -hierarchical *] {" in lines
+    # Pins are resolved by exact full name, never accepted as a re-parsed
+    # glob pattern (issue #9601: bounded lookup first, exact dict behind it;
+    # test_post_route_sta_power_pins_lookup.py runs the Tcl).
+    text = "\n".join(lines)
+    assert "get_full_name [lindex $klt_power_hits 0]] eq $klt_power_name" in text
+    assert "dict exists $klt_power_all $klt_power_name" in text
 
 
 def test_special_characters_are_tcl_quoted_in_pin_names():

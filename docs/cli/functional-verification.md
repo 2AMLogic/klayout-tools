@@ -1992,6 +1992,21 @@ holds on every path that resolves a `pdk` block — cocotb, Verilog-bench and
 `--pdk`/`--pdk-root` resolved nothing and leaves it `null`. Purely additive
 population of an existing field: no `schema_version` bump.
 
+**`provenance.pdk.linked_trees` names a cross-variant install (issue #9600).**
+`provenance.pdk` names the variant `find_pdk` resolved, but the models that ran
+can live in another one — e.g. `sky130A/libs.ref/<cell_library>` symlinked into
+`sky130B`. When the first resolved model file realpath-resolves into a
+*different* PDK variant tree than `provenance.pdk.name`, the block gains the
+shared formatter's additive `linked_trees`: `[{name, version}]` for that tree,
+`version` read exactly as `pdk.version` — the same field `klt sim` documents
+(see `docs/json-contract.md`) and the other model-library verbs emit. It is
+path-free (never an absolute root) and absent in the ordinary case where the
+models sit in the named variant's own tree, so such a run's `provenance.pdk` is
+unchanged. It is judged from the first resolved model file, not each one;
+`environment.sources[]` digests still record every file that ran.
+`provenance.deck` stays `null`: the model file feeds only the PDK block, never
+a deck. Additive; no `schema_version` bump.
+
 **Descriptor-declared roots (issue #7695).** A root described by a
 `klt-pdk.json` (such as an ASAP7 root from `scripts/assemble-asap7-pdk-root.py`)
 may name the models itself with `views.<cell_library>.verilog`, an ordered

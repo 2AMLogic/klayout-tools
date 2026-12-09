@@ -251,6 +251,7 @@ from .gen_compose_landing_pads import (
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
+from .gen_compose_net_contact import leg_regions, net_contact_warnings, net_pin_sets
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
@@ -270,13 +271,12 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _drawn_leg_intermediate_pad_regions,
     _leg_block_spacing_violation_um,
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
     _ring_port_side,
-    drawn_leg_footprint_region,
+    drawn_leg_footprint_region,  # noqa: F401 -- re-export (tests import it here)
     min_width_um_for_layer,
     read_block_layer_geometry,
     resolve_label_layer,
@@ -3209,25 +3209,8 @@ def compose(
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
 
-    def _leg_regions(
-        points: list[tuple[float, float]],
-        width: float,
-        drops: list[dict[str, Any]],
-        stub_widen: list[dict[str, Any]],
-        layer: tuple[int, int] | None,
-    ) -> dict[tuple[int, int] | None, Any]:
-        """Use the same drawn footprint to check a candidate and to register it."""
-        dbu = sources.dbu
-        side, cut = side_for_pair.drawn_side, side_for_pair.via_side_um
-        regions = {
-            layer: drawn_leg_footprint_region(
-                points, width, drops, stub_widen, dbu, layer, side, cut
-            )
-        }
-        regions.update(
-            _drawn_leg_intermediate_pad_regions(drops, dbu, layer, side, cut).items()
-        )
-        return regions
+    # One footprint builder for the check, the registration and the #9605 backstop.
+    _leg_regions = partial(leg_regions, dbu=sources.dbu, side_for_pair=side_for_pair)
 
     nets: list[dict[str, Any]] = []
     unrouted_nets: list[str] = []
@@ -3859,6 +3842,20 @@ def compose(
         if not result["routed"]:
             unrouted_nets.append(net_label)
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
+
+    # Backstop (#9605): the route-vs-route check above sees only what each
+    # routing path registers into `accepted_route_regions`; compare the final
+    # drawn geometry per net instead, whichever path drew it.
+    warnings.extend(
+        net_contact_warnings(
+            routed_geometry,
+            net_pin_sets(connectivity),
+            _leg_regions,
+            sources.dbu,
+            route_layer,
+            width_um,
+        )
+    )
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
     # Each entry gets one kdb.Text at its port's composed-frame position, on

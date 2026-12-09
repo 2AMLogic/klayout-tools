@@ -1792,7 +1792,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
     variant tree than `name` (a cross-variant symlink): a list of
     `{name, version}`, `version` read exactly as above. Path-free, absent
     otherwise, so a run without cross-tree resolution is byte-identical to
-    before. Populated by verbs that pass a model library (`klt sim` today).
+    before. Populated by verbs that pass a model library (`klt sim` today),
+    and by `klt functional-verification` (issue #9600), whose first resolved
+    cell-model file feeds this field alone: its `deck` stays `null`.
     Like `version`, it carries a revision and is excluded from `--rerun`
     drift comparison. Additive; no `schema_version` bump.
 - `deck` — the rule (or model) deck the run used, as

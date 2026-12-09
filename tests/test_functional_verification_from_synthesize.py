@@ -190,7 +190,7 @@ def test_effective_sources_prepend_netlist_first(work):
 
     _report(work)
     (work / "dut.v").write_text("module dut(); endmodule\n")
-    sources, block, _ = resolve_sources_with_synthesize(
+    sources, block, _, _ = resolve_sources_with_synthesize(
         {
             "options": {"from_synthesize": {"report": "report.json"}},
             "sources": ["dut.v"],
@@ -222,7 +222,7 @@ def test_response_block_through_the_real_path_envelope(repo, monkeypatch):
     }
     monkeypatch.chdir(repo)
 
-    sources, block, _ = resolve_sources_with_synthesize(
+    sources, block, _, _ = resolve_sources_with_synthesize(
         request, str(repo / "req"), "gcd", fv._path_envelope
     )
     assert sources == [
