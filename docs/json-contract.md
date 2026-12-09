@@ -3311,7 +3311,13 @@ the engine writes a reader's `Warning: ...` lines to file descriptor 1, and
 #7202) and every stream read through the shared `load_layout` helper
 (`klt cells`, `layers`, `stats`, `clip`, ...; issue #9530) forward them to
 stderr as they happen, so a run that prints one and then fails leaves that
-line ahead of the envelope.
+line ahead of the envelope. So do the stream reads that bypass
+`load_layout` (issue #9534): the `geometry_digest` reads behind `klt stats
+--geometry-digest` and `klt cell-hash`, the preflight read `klt extract`
+and `klt pex` share, `klt gen-compose`'s block reads, `klt layout-plan
+check`, the `klayout-runset` LVS engine's text-layer scan, the
+`klt place-and-route` pin-connectivity audit, `klt render` and `klt signoff
+attest`'s stream checks.
 
 ```json
 {

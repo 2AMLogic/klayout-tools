@@ -29,6 +29,7 @@ from collections.abc import Set
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
+from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._jsonnum import is_int
 
 if TYPE_CHECKING:
@@ -77,11 +78,12 @@ def load_view_layout(
     patterns = _checked_globs(exclude_cells, error_cls)
     datatypes = _checked_datatypes(exclude_datatypes, error_cls)
     if not patterns and not datatypes:
-        view.load_layout(path, False)
+        with native_stdout_to_stderr():
+            view.load_layout(path, False)
         return
 
     layout = kdb.Layout()
-    layout.read(path)
+    read_layout(layout, path)
     if patterns:
         _delete_cells(layout, top, patterns, error_cls)
     for index in layout.layer_indexes():
