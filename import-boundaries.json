@@ -1960,11 +1960,6 @@
       "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
     },
     {
-      "consumer": "inspect",
-      "exporter": "place_and_route",
-      "reason": "Issue #9529: the read is wrapped in _c_stdout.native_stdout_to_stderr so KLayout reader warnings cannot land ahead of the --format json envelope; same reuse as klt lvs (issue #9083)."
-    },
-    {
       "consumer": "interface_check",
       "exporter": "cli-infra",
       "reason": "Verb adapter uses the shared output envelope (issue #4024), as every verb does."
