@@ -423,6 +423,10 @@ def run_extract_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
+        # The report documents `netlist_sha256: string | null`; a runner report
+        # that omits the digest must still carry the key. `setdefault`, so a
+        # digest the runner did supply is never overwritten.
+        report.setdefault("netlist_sha256", None)
         report["spef_path"] = spef_envelope(spef, _abs(request["file"], base_dir))
         # Documented ``string | null`` (docs/json-contract.md): a runner that
         # omits the digest (relaxed ``runner_version_check`` skew) still yields
