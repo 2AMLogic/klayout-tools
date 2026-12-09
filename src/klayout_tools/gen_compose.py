@@ -217,6 +217,7 @@ from .gen_compose_base import (
     _nearest_grid_point_within,
     _port_probe_position_um,
     parse_direction_deg,
+    report_ports,
 )
 from .gen_compose_base import (
     _orient_port as _orient_port,
@@ -1017,12 +1018,12 @@ def _bbox_edges_um(bbox: Any, dbu_um: float) -> dict[str, float]:
 def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
     """Validate a ``blocks[].cell.ports[]`` array (#1189).
 
-    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and
-    is trusted as-is (:func:`_parse_blocks` only filters for a string
-    ``name``); a ``cell`` block's ports are **hand-declared** by the caller,
-    who has no tool checking them, so they are validated here against the
-    exact same shape ``klt gen`` emits (``docs/cli/gen.md``, "``ports[]``
-    entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
+    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and is trusted
+    as-is (:func:`_parse_blocks` only filters for a string ``name`` and drops a null
+    ``direction_deg``, see :func:`report_ports`); a ``cell`` block's ports are
+    **hand-declared** by the caller, who has no tool checking them, so they are
+    validated here against the exact same shape ``klt gen`` emits (``docs/cli/gen.md``,
+    "``ports[]`` entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
     (both or neither), ``width_um`` (> 0), ``direction_deg`` (an orthogonal
     0/90/180/270 -- every consumer in this module assumes an axis-facing
     port), ``layer`` (``{layer, datatype}`` integers), ``net``.
@@ -1285,15 +1286,12 @@ def _parse_blocks(
                     f"blocks[{index}] (id '{block_id}'): generator_report.gds_path "
                     "is required"
                 )
-            bbox_um = _require_bbox(
-                report.get("bbox_um"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
-            )
-            ports = report.get("ports") or []
+            where = f"blocks[{index}] (id '{block_id}').generator_report"
+            bbox_um = _require_bbox(report.get("bbox_um"), where=where)
+            ports = report_ports(report, where)
             derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
-                report.get("navigable_regions"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
+                report.get("navigable_regions"), where=where
             )
         ports_by_name: dict[str, dict[str, Any]] = {
             p["name"]: p

@@ -129,6 +129,9 @@ def _parse_access(raw: Any, where: str) -> dict[str, Any]:
     }
 
 
+_NAME_ENTRY_KEYS = {"name", "access", "direction_deg"}
+
+
 def _parse_label_names(
     raw_names: list[Any],
     shared_access: dict[str, Any] | None,
@@ -145,6 +148,10 @@ def _parse_label_names(
         if isinstance(entry, str):
             name = entry
         elif isinstance(entry, dict):
+            if unknown := set(entry) - _NAME_ENTRY_KEYS:
+                raise GenComposeError(
+                    f"{at} has unknown field(s): {', '.join(sorted(unknown))}"
+                )
             name = entry.get("name")
             raw_direction = entry.get("direction_deg")
             if entry.get("access") is not None:
@@ -169,12 +176,10 @@ def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
 
     ``{"layers": [{layer, datatype}...], "names": [...], "access": {...},
     "direction_deg": 0/90/180/270}``. ``names`` entries are label strings or
-    ``{"name": ..., "access": {...}, "direction_deg": ...}`` objects; a
-    per-name ``access``/``direction_deg`` overrides the shared top-level one.
-    A name with no access resolves to a port at its label position (no landing
-    search); one with no ``direction_deg`` derives a port without the key, so
-    the router reads its own default. Returns ``None`` when ``raw`` is ``None``
-    (option omitted).
+    ``{"name": ..., "access": {...}, "direction_deg": ...}`` objects; a per-name
+    value overrides the shared top-level one. A name with no access resolves to
+    a port at its label position (no landing search); with no ``direction_deg``
+    the port has none. Returns ``None`` when ``raw`` is ``None``.
     """
     if raw is None:
         return None
@@ -418,8 +423,7 @@ def derive_label_ports(
     cell in ``gds_path``. Returns ``(ports, reports, warnings, label_nets)``
     in ``names`` order, in the block's own (un-oriented, un-translated)
     frame; ``label_nets`` is the extraction the ports were resolved through,
-    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later. A name
-    given a ``direction_deg`` puts it on both its port and its report.
+    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later.
     ``pad_override_um``/``minimal_ladder`` are the request's pad-sizing
     policy, so the landing search measures the pads the router draws."""
     from .gen_compose import _load_block_cell
@@ -436,8 +440,7 @@ def derive_label_ports(
         name = entry["name"]
         net, metal, x, y = label_nets.ports[name]
         dbu = nets.dbu
-        direction = entry["direction_deg"]
-        facing = {} if direction is None else {"direction_deg": direction}
+        face = {"direction_deg": d} if (d := entry["direction_deg"]) is not None else {}
         landing = None
         if entry["access"] is not None:
             landing = _search_landing(
@@ -462,7 +465,7 @@ def derive_label_ports(
             "x_um": landing["x_um"] if landing else x * dbu,
             "y_um": landing["y_um"] if landing else y * dbu,
             "layer": {"layer": metal[0], "datatype": metal[1]},
-            **facing,
+            **face,
         }
         if landing and landing["pad_side_um"] > 0:
             port["width_um"] = landing["pad_side_um"]
@@ -478,7 +481,7 @@ def derive_label_ports(
                 "name": name,
                 "label_um": {"x": x * dbu, "y": y * dbu},
                 "layer": port["layer"],
-                **facing,
+                **face,
                 "landing": None
                 if landing is None
                 else {
