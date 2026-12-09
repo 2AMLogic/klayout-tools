@@ -19,6 +19,12 @@ was in no row, and the documented form graded worse than the plainer spec
 that never mentions it. A declared supply is now proven through its tie
 group (:func:`_paired_through_same_net_as`).
 
+Item 11's ERC half reads the tie group back through the same closure
+(:func:`_closed_over_tie_groups`, issue #9576): the pairing proves a supply
+through any paired name of its group, so an undrawn tie anywhere in that
+group -- a signal-to-signal link included -- has to block first
+(``signoff_power_delivery._erc_supply_findings``).
+
 **Why the closure is local rather than `klt erc`'s own.** `klt erc` closes
 over the same declarations (``erc_ties._declared_same_net_pairs`` /
 ``_same_net_group_ids``) for its short and substrate rules. Importing them
@@ -80,6 +86,27 @@ def _same_net_groups(same_net_as: dict[str, str]) -> dict[str, frozenset[str]]:
     return {name: frozenset(members) for name, members in groups.items()}
 
 
+def _closed_over_tie_groups(names: set[str], same_net_as: dict[str, str]) -> set[str]:
+    """``names`` -- upper-cased -- widened by the declared ties: every name
+    that shares a ``nets[].same_net_as`` tie group with one of them, the
+    names themselves included.
+
+    One closure for both halves of item 11, so they cannot read different
+    tie sets (issue #9576): the LVS half widens the paired names through it
+    (:func:`_paired_through_same_net_as`) and the ERC half widens the
+    declared supplies through it, so an undrawn tie is graded wherever it
+    sits in a group that reaches a supply
+    (:func:`~klayout_tools.signoff_power_delivery._erc_supply_findings`).
+    A tie group holding none of ``names`` adds nothing.
+    """
+    closed = set(names)
+    for group in set(_same_net_groups(same_net_as).values()):
+        members = {name.upper() for name in group}
+        if members & names:
+            closed |= members
+    return closed
+
+
 def _paired_through_same_net_as(
     paired: set[str], same_net_as: dict[str, str]
 ) -> set[str]:
@@ -89,19 +116,15 @@ def _paired_through_same_net_as(
 
     This is the alias rule item 11's LVS half applies (issue #9563). The
     cited ERC run has already graded each declared tie: one the layout does
-    not draw is ``erc.expected_short_missing``, and one of those naming a
-    declared supply renders ``supply_not_continuous`` before the pairing is
-    ever read (``_erc_supply_findings``). So the group is one node by the
-    spec's own declaration, and a row pairing any of its names is a row
-    pairing the supply. A spec that declares no tie gets ``paired`` back
-    unchanged -- the pre-#9563 reading.
+    not draw is ``erc.expected_short_missing``, and one anywhere in a
+    declared supply's tie group -- a signal-to-signal link included (issue
+    #9576) -- renders ``supply_not_continuous`` before the pairing is ever
+    read (``_erc_supply_findings``). So the group is one node by the spec's
+    own declaration, and a row pairing any of its names is a row pairing
+    the supply. A spec that declares no tie gets ``paired`` back unchanged
+    -- the pre-#9563 reading.
     """
-    proven = set(paired)
-    for group in set(_same_net_groups(same_net_as).values()):
-        aliases = {name.upper() for name in group}
-        if aliases & paired:
-            proven |= aliases
-    return proven
+    return _closed_over_tie_groups(paired, same_net_as)
 
 
 def _lvs_reference_carries_supplies(

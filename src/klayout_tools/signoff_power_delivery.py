@@ -55,6 +55,7 @@ from .signoff_power_delivery_substrate import (
     substrate_undecidable_gate,
 )
 from .signoff_power_delivery_supply_pairing import (
+    _closed_over_tie_groups,
     _erc_spec_same_net_as,
     _lvs_reference_carries_supplies,
 )
@@ -430,12 +431,11 @@ def _erc_supply_spec(
       reports zero violations -- it never asked. That must never read as a
       clean supply.
     - ``same_net_as`` -- the spec's ``nets[].same_net_as`` declarations as
-      ``{name: the entry it is one net with}`` (issue #9563), read for the
-      LVS half alone: a declared supply is proven in `net_correspondence`
-      through the name it is tied to -- see
-      :func:`_lvs_reference_carries_supplies`. Never folded into
-      ``supply_nets`` itself, which the findings, port and PDN checks read
-      by name.
+      ``{name: the entry it is one net with}`` (issue #9563): the tie group
+      both halves read -- the LVS half proves a supply through the tied name
+      (:func:`_lvs_reference_carries_supplies`), the findings gate grades an
+      undrawn tie for the whole group (issue #9576). Never folded into
+      ``supply_nets``, which the port and PDN checks read by name.
     - ``stackup`` -- every ``stackup[]`` entry's ``name`` *and* ``layer``,
       in one set, so a strap layer named either way (a role name like
       ``"met4"``, or a raw ``"71/20"``) matches.
@@ -548,14 +548,13 @@ def _erc_supply_spec(
 
 
 def _erc_supply_findings(
-    envelope: dict[str, Any], supply_nets: list[str]
+    envelope: dict[str, Any], supply_spec: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Every ``erc_findings[]`` entry that contradicts T1 item 11's own
-    supply-continuity rule -- ``[]`` when the run reports none.
-
-    Exactly five of `klt erc`'s seven rules are graded here
-    (``docs/cli/erc.md`` → "ERC finding checks"), and only for the *declared
-    supply* nets:
+    supply-continuity rule -- ``[]`` when the run reports none. Exactly five
+    of `klt erc`'s seven rules are graded here (``docs/cli/erc.md`` → "ERC
+    finding checks"), and only for the *declared supply* nets -- for the
+    undrawn-tie rule, for their whole ``nets[].same_net_as`` tie groups:
 
     - ``erc.unconnected_net`` naming a declared supply -- that supply matched
       zero islands (nothing carries its label) or more than one (the rail is
@@ -576,13 +575,12 @@ def _erc_supply_findings(
       none never acquires this blocker.
     - ``erc.supply_short`` -- two declared supplies resolved to the *same*
       island, which is likewise not one island per supply.
-    - ``erc.expected_short_missing`` naming a declared supply (issue #2463)
-      -- the spec declared two names as intentionally one net
-      (``nets[].same_net_as``) and the layout does not draw the tie, so that
-      supply is delivered to only part of what the spec says it feeds. Graded
-      under the same declared-name filter ``erc.unconnected_net`` uses, since
-      unlike ``erc.supply_short`` this rule can also name two *signal* nets,
-      which item 11 says nothing about.
+    - ``erc.expected_short_missing`` (issues #2463, #9576) -- a declared
+      ``nets[].same_net_as`` tie the layout does not draw, so that supply is
+      delivered to only part of what the spec says it feeds. Graded by tie
+      group because the LVS half proves the supply through it; a group with
+      no declared supply is not graded: the rule can also name two *signal*
+      nets, which item 11 says nothing about.
     - ``erc.missing_tie`` -- a well/tub with no tap drawn inside it, or a tap
       wired to the wrong net.
 
@@ -594,7 +592,8 @@ def _erc_supply_findings(
     item 11 does not simply require the ERC envelope's own
     ``status == "clean"``.
     """
-    declared = {name.upper() for name in supply_nets}
+    declared = {name.upper() for name in supply_spec["supply_nets"]}
+    tie_group = _closed_over_tie_groups(declared, supply_spec["same_net_as"])
     offending: list[dict[str, Any]] = []
     for finding in envelope.get("erc_findings") or []:
         if not isinstance(finding, dict):
@@ -609,9 +608,10 @@ def _erc_supply_findings(
             "erc.unlabelled_conductor",
         ):
             continue
+        graded = tie_group if rule == "erc.expected_short_missing" else declared
         for field in ("net", "other_net"):
             value = finding.get(field)
-            if isinstance(value, str) and value.upper() in declared:
+            if isinstance(value, str) and value.upper() in graded:
                 offending.append(finding)
                 break
     return offending
@@ -976,7 +976,7 @@ def _resolve_erc_supply_spec(
     if ties_unchecked:
         return None, _REASON_TIE_COVERAGE_INCOMPLETE, {"ties_unchecked": ties_unchecked}
 
-    if _erc_supply_findings(erc["envelope"], supply_spec["supply_nets"]):
+    if _erc_supply_findings(erc["envelope"], supply_spec):
         return None, _REASON_SUPPLY_NOT_CONTINUOUS, {}
 
     undecidable = substrate_undecidable_gate(erc["envelope"])  # issue #5346
