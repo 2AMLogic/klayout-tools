@@ -32,6 +32,7 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 SKY_MET2 = (69, 20)
 SKY_MET2_LABEL = (69, 5)
+SKY_MET1_LABEL = (68, 5)
 
 
 # --------------------------------------------------------------------------- #
@@ -39,13 +40,14 @@ SKY_MET2_LABEL = (69, 5)
 # --------------------------------------------------------------------------- #
 
 
-def _nested_block(tmp_path, name, bbox, shapes, ports):
+def _nested_block(tmp_path, name, bbox, shapes, ports, labels=()):
     """A hand-drawn block's ``generator_report`` plus its GDS.
 
     ``shapes`` is ``[(x0, y0, x1, y1)]`` of met2 in um; ``ports`` is
     ``[(name, net, (x, y), direction_deg)]`` on met2, a ``None`` net meaning a
     port that reports none. Every named net is also written as a text label --
-    what ``klt extract`` reads a net from.
+    what ``klt extract`` reads a net from. ``labels`` is ``[(text, (x, y),
+    label layer)]``: further text labels no port reports (#9628).
     """
     layout = kdb.Layout()
     layout.dbu = 0.001
@@ -54,6 +56,9 @@ def _nested_block(tmp_path, name, bbox, shapes, ports):
         cell.shapes(layout.layer(*SKY_MET2)).insert(
             kdb.DBox(*rect).to_itype(layout.dbu)
         )
+    for text, (x, y), label_layer in labels:
+        label = kdb.DText(text, x, y).to_itype(layout.dbu)
+        cell.shapes(layout.layer(*label_layer)).insert(label)
     report_ports = []
     for port, net, (x, y), direction in ports:
         if net is not None:
@@ -98,12 +103,12 @@ B_PORT = ("PB", "B", (1.3, 3.5), 90)
 B_SITE = "(21.300, 2.000)"
 
 
-def _compose(tmp_path, tgt_shapes, tgt_ports, *, src=SRC):
+def _compose(tmp_path, tgt_shapes, tgt_ports, *, src=SRC, tgt_labels=()):
     """``src`` (west) -> ``tgt`` (east); net ``A`` joins ``src.PS`` to ``tgt.PA``."""
     blocks = {
         "src": _nested_block(tmp_path, "src", src["bbox"], src["shapes"], src["ports"]),
         "tgt": _nested_block(
-            tmp_path, "tgt", (0.0, 0.0, 10.0, 4.0), tgt_shapes, tgt_ports
+            tmp_path, "tgt", (0.0, 0.0, 10.0, 4.0), tgt_shapes, tgt_ports, tgt_labels
         ),
     }
     (tmp_path / "pdk" / "sky130A" / "libs.tech").mkdir(parents=True)
@@ -388,3 +393,87 @@ def test_a_net_with_no_pin_on_the_block_is_not_checked_against_it():
     ports = {"PA": OWN_PAD, "PB": _port(5.0, 6.5, net="B")}
 
     assert _warn(ports, {"A": frozenset({("c", "P")})}) == []
+
+
+# --------------------------------------------------------------------------- #
+# compose(): metal only a text label names (#9628)
+# --------------------------------------------------------------------------- #
+
+#: The bar of net ``B`` with no port on it, only a label -- what a nested
+#: composition's internal net looks like in its own stream.
+B_LABEL = ("B", (1.3, 3.5), SKY_MET2_LABEL)
+
+
+def test_a_label_alone_names_the_metal_it_sits_on(tmp_path):
+    report, extracted = _compose(
+        tmp_path, [TGT_PA_PAD, B_BAR], [TGT_PA], tgt_labels=[B_LABEL]
+    )
+
+    assert [net["net"] for net in extracted["merged_net_labels"]] == ["A|B"]
+    (warning,) = report["warnings"]
+    assert "net 'A'" in warning and "carries net 'B'" in warning
+    assert "block 'tgt'" in warning and "69/20" in warning and B_SITE in warning
+    assert "text label" in warning and "port 'B'" not in warning
+    assert "'PA'" in warning
+
+
+def test_a_reported_port_names_a_polygon_before_a_label_does(tmp_path):
+    # The bar's port says `B`; a label on it says `C`. The port is the block's
+    # own report, so it wins and the warning still names the port.
+    report, _ = _compose(
+        tmp_path,
+        [TGT_PA_PAD, B_BAR],
+        [TGT_PA, B_PORT],
+        tgt_labels=[("C", (1.3, 1.0), SKY_MET2_LABEL)],
+    )
+
+    (warning,) = report["warnings"]
+    assert "carries net 'B'" in warning and "port 'PB'" in warning
+
+
+def test_a_label_on_another_planes_label_layer_names_nothing(tmp_path):
+    # `B` sits at the bar's position but on met1's label layer: it names met1
+    # metal (there is none), not the met2 bar the route crosses -- which
+    # `klt extract` agrees with, reading no net there.
+    report, extracted = _compose(
+        tmp_path,
+        [TGT_PA_PAD, B_BAR],
+        [TGT_PA],
+        tgt_labels=[("B", (1.3, 3.5), SKY_MET1_LABEL)],
+    )
+
+    assert report["nets"][0]["routed"] is True
+    assert report["warnings"] == []
+    assert extracted["merged_net_labels"] == []
+
+
+def test_two_labels_on_one_polygon_warn_once_naming_the_first(tmp_path):
+    # Both labels sit on the one bar (a short inside the block already); the
+    # route crosses it once, so one entry, named by the first label in text
+    # order whichever order the stream wrote them in.
+    report, _ = _compose(
+        tmp_path,
+        [TGT_PA_PAD, B_BAR],
+        [TGT_PA],
+        tgt_labels=[
+            ("B2", (1.3, 3.5), SKY_MET2_LABEL),
+            ("B1", (1.3, 0.5), SKY_MET2_LABEL),
+        ],
+    )
+
+    (warning,) = report["warnings"]
+    assert "carries net 'B1'" in warning and "B2" not in warning
+
+
+def test_a_label_naming_the_pins_own_internal_net_is_the_same_node(tmp_path):
+    # `PA` reports (and is labelled) `VSS` inside the block; the bar carries a
+    # `VSS` label too. One node by construction, as for a port reporting it.
+    report, _ = _compose(
+        tmp_path,
+        [TGT_PA_PAD, B_BAR],
+        [("PA", "VSS", (5.3, 2.0), 180)],
+        tgt_labels=[("VSS", (1.3, 3.5), SKY_MET2_LABEL)],
+    )
+
+    assert report["nets"][0]["routed"] is True
+    assert report["warnings"] == []
