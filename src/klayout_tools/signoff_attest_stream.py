@@ -11,6 +11,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ._c_stdout import read_layout
 from ._provenance import sha256_file
 from .build_identity import build_version, klayout_version
 from .env_provenance import find_repo_root
@@ -69,7 +70,7 @@ def _stream_checks(stream: str, digest: str) -> list[dict[str, Any]]:
         import klayout.db as kdb
 
         layout = kdb.Layout()
-        layout.read(stream)
+        read_layout(layout, stream)
     except Exception:
         layout = None
     checks: list[dict[str, Any]] = [

@@ -22,6 +22,8 @@ The derived port is reported on the net's own layer, so the router's existing
 via-drop ladder draws the stack at the chosen point; the search only decides
 *where* that is legal. The search is grid-based, bounded and deterministic:
 candidates are ranked by distance to the label (ties by ``x`` then ``y``).
+A landing is reported with its distance from the label, and one farther than
+a ladder footprint is warned about (#9528).
 The extraction itself is returned too (:class:`LabelNets`): a port derived
 without an ``access`` block lands at its label, and the ladder's intermediate
 pads are checked against the block's foreign metal through it (#8716).
@@ -39,6 +41,8 @@ from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError, parse_direction_deg
 from .gen_compose_dbu import dbu_matches
+from .gen_compose_label_candidates import _label_candidates
+from .gen_compose_landing_warning import _landing_warnings
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     pdk_family,
@@ -54,6 +58,8 @@ _MAX_ARRAY_SIDE = 16
 
 _LayerPair = tuple[int, int]
 
+_LAYER_PAIR_KEYS = {"layer", "datatype"}
+
 
 def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
     if (
@@ -64,6 +70,10 @@ def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
         raise GenComposeError(
             f"{where} must be a JSON object with integer 'layer'/'datatype' "
             "fields (the same shape `klt layers` reports)"
+        )
+    if unknown := set(raw) - _LAYER_PAIR_KEYS:
+        raise GenComposeError(
+            f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
         )
     return (raw["layer"], raw["datatype"])
 
@@ -204,31 +214,8 @@ def parse_ports_from_labels(raw: Any, where: str) -> dict[str, Any] | None:
 
 
 # --- label -> net ---------------------------------------------------------
-
-
-def _label_candidates(
-    src_layout: Any, src_cell: Any, layers: list[_LayerPair]
-) -> dict[str, list[tuple[_LayerPair, int, int]]]:
-    """``{label text: [(layer, x_dbu, y_dbu), ...]}`` for every text shape on
-    ``layers`` (flattened to the top cell frame), sorted for determinism."""
-    import klayout.db as kdb
-
-    found: dict[str, list[tuple[_LayerPair, int, int]]] = {}
-    for pair in layers:
-        index = src_layout.find_layer(pair[0], pair[1])
-        if index is None:
-            continue
-        it = src_cell.begin_shapes_rec(index)
-        while not it.at_end():
-            shape = it.shape()
-            if shape.is_text():
-                text = shape.text
-                point = it.trans() * kdb.Point(text.x, text.y)
-                found.setdefault(text.string, []).append((pair, point.x, point.y))
-            it.next()
-    for entries in found.values():
-        entries.sort(key=lambda e: (e[1], e[2], e[0]))
-    return found
+# (``_label_candidates``, the label-text collection, lives in
+# ``gen_compose_label_candidates.py``.)
 
 
 class MacroNets:
@@ -454,11 +441,7 @@ def derive_label_ports(
                 pad_override_um,
                 minimal_ladder,
             )
-            if landing["truncated"]:
-                warnings.append(
-                    f"block '{block_id}' port '{name}': landing search hit its "
-                    "candidate cap; a legal point farther from the label may exist"
-                )
+            warnings.extend(_landing_warnings(block_id, name, landing))
         port: dict[str, Any] = {
             "name": name,
             "net": name,
@@ -487,6 +470,7 @@ def derive_label_ports(
                 else {
                     "x_um": landing["x_um"],
                     "y_um": landing["y_um"],
+                    "distance_from_label_um": landing["distance_from_label_um"],
                     "layer": landing["layer"],
                     "up_to": landing["up_to"],
                     "via_count": landing["via_count"],

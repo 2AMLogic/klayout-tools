@@ -184,6 +184,7 @@ from . import gen_compose_layer_suggest as _layer_suggest
 from . import gen_compose_pin_labels as _pin_labels
 from . import gen_compose_port_request as _pr
 from . import gen_compose_well_tap as _well_tap
+from ._c_stdout import read_layout
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
 from ._paths import load_request_json, resolve_relative
@@ -687,12 +688,11 @@ def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
     gds_path = block["gds_path"]
     src_layout = kdb.Layout()
     try:
-        src_layout.read(gds_path)
+        read_layout(src_layout, gds_path)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise GenComposeError(
             f"block '{block_id}': could not read gds_path '{gds_path}': {exc}"
         ) from exc
-
     src_cell_name = block["cell_name"]
     src_cell = src_layout.cell(src_cell_name)
     if src_cell is None:
@@ -978,12 +978,11 @@ def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, fl
 
     layout = kdb.Layout()
     try:
-        layout.read(gds_path)
+        read_layout(layout, gds_path)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise GenComposeError(
             f"{where}: could not read cell.gds_path '{gds_path}': {exc}"
         ) from exc
-
     cell = layout.cell(cell_name)
     if cell is None:
         available = sorted(c.name for c in layout.each_cell())

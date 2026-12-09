@@ -81,7 +81,6 @@ from .signoff_artifact import (
 
 # Item 5's spec-row coverage sources (issue #3778) and the manifest ratchet
 # requiring them machine-derived (#5462); out of file for its size ceiling.
-from .signoff_attest_binding import attestation_record
 from .signoff_attest_canonical_yaml import rehash_checks as _rehash_yaml
 
 # The shared envelope/grading vocabulary every `signoff_*` sibling needs
@@ -140,11 +139,12 @@ from .signoff_coverage_disclosure import (
     drc_coverage_disclosure as _drc_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
-    item3_coverage_verdict as _item3_coverage_verdict,
-)
-from .signoff_coverage_disclosure import (
+    drc_waiver_disclosure,
     item3_key_invalid,
     read_require_coverage_disclosure,
+)
+from .signoff_coverage_disclosure import (
+    item3_coverage_verdict as _item3_coverage_verdict,
 )
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
@@ -161,6 +161,7 @@ from .signoff_derived_rows import (
 )
 from .signoff_details import (
     _DETAIL_BUILDERS,
+    _citation_pointer,
     _drc_rule_selection_detail,
     synthesis_disclosure,
 )
@@ -188,8 +189,10 @@ from .signoff_evidence_pin import (
     common_input_hash,
     content_hash_pin_state,
     declared_hash_unbound_disclosure,
+    generic_artifact_binding,
     generic_binding_check,
     pin_disclosure,
+    provenance_input_block,
     rehash_evidence_file,
     unanchored_detail,
 )
@@ -1919,6 +1922,10 @@ def _check_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
       manifest opts into ``require_coverage_disclosure`` (issue #5789; applied
       later in ``_build_tier_item``) -- see :func:`_drc_coverage_disclosure`
       and ``docs/cli/signoff.md`` ("DRC coverage is reported, not graded").
+      Neither are a `--waivers` run's waiver fields consulted (issue #9549):
+      a "clean" reached by waiving every marker passes exactly the same way,
+      and the citation says what it rests on -- see
+      :func:`drc_waiver_disclosure`.
     - ``lvs`` passes on ``status == "match"`` *and* (issue #1965, closing the
       gap left by #1952/#1964's additive ``power_connectivity`` block) its
       ``power_connectivity.status`` is not ``"mismatch"``. ``"unchecked"``
@@ -2357,6 +2364,7 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
         coverage = _drc_coverage_disclosure(kind, envelope)
         if coverage is not None:
             detail["coverage"] = coverage
+        detail.update(drc_waiver_disclosure(kind, envelope))
         # Issue #2768: a `--rules` subset says so in the check itself, quoted
         # verbatim; absent for a full-deck run, so old detail is unchanged.
         detail.update(_drc_rule_selection_detail(envelope))
@@ -4389,7 +4397,7 @@ def _bind_anchored_citation(
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
-    binding = _generic_artifact_binding(resolution["envelope"], resolution)
+    binding = generic_artifact_binding(resolution["envelope"], resolution)
     if item_id in _ITEMS_ACCEPTING_REGENERATION_CLAIMS:
         regeneration, refusal = _regeneration_claim(
             resolution["envelope"],
@@ -4805,46 +4813,6 @@ def _binding_check(
     return generic_binding_check(item_id, envelope, spec, anchored, present)
 
 
-def _generic_artifact_binding(
-    envelope: Mapping[str, Any], resolution: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The ``citation.artifact_binding`` disclosure for a ``"met"``
-    artifact-anchored generic citation (issue #2718): which item the
-    attestation declared, which artifact it is bound to (``path`` exactly as
-    the envelope names it -- a string or a ``{path, scope}`` object), and the
-    hash that artifact re-hashed to. ``summary``/``source`` are echoed when
-    the envelope carries them, so a reader sees what was audited without
-    opening the envelope; they are never graded. A graded, matching
-    regeneration claim (items 1/2, issue #2887) is added by
-    :func:`_bind_anchored_citation`, not here.
-    """
-    provenance = envelope.get("provenance") or {}
-    input_block = provenance.get("input") or {}
-    binding: dict[str, Any] = {
-        "t1_item": envelope.get("t1_item"),
-        "path": input_block.get("path"),
-        "content_hash": resolution["content_hash"],
-        "input_verified": resolution.get("input_verified"),
-    }
-    if resolution.get("input_members"):
-        binding["members"] = resolution["input_members"]
-    for field in ("summary", "source"):
-        value = envelope.get(field)
-        if isinstance(value, str):
-            binding[field] = value
-    # Issue #2844: an envelope produced by `klt signoff --attest` names the
-    # producer and how many item-specific checks backed its status, so a
-    # reader (or a fleet roll-up) can tell a derived pass from a hand-written
-    # one. Disclosure only -- never graded, and absent for any envelope that
-    # carries no `attestation` block.
-    attestation = envelope.get("attestation")
-    if isinstance(attestation, Mapping) and isinstance(
-        attestation.get("producer"), str
-    ):
-        binding["attestation"] = attestation_record(attestation)
-    return binding
-
-
 def _fold_pex_schematic_inputs(
     envelope: dict[str, Any],
     spec: dict[str, Any],
@@ -4958,6 +4926,13 @@ def _resolve_evidence(
     all (an array is a legal thing to point into); without one, the
     long-standing "not an object" -> :data:`_REASON_UNRECOGNIZED_ENVELOPE`
     refusal is untouched.
+
+    **Malformed provenance** (issue #9553): an envelope whose optional
+    ``provenance`` block -- or whose ``provenance.input`` -- is present but is
+    not an object is refused exactly as :func:`_classify` refuses a malformed
+    required field, :data:`_REASON_UNRECOGNIZED_ENVELOPE`, before anything
+    dereferences it. An absent or ``null`` block still reads as ``{}``. See
+    :func:`~klayout_tools.signoff_evidence_pin.provenance_input_block`.
     """
     pointer = spec.get("pointer")
     if spec["kind"] == "command":
@@ -5020,12 +4995,13 @@ def _resolve_evidence(
     try:
         fields = sta_manifest_fields(spec, envelope) if grade_sta else frozenset()
         check_kind = _classify(envelope, source_label, sta_fields=fields)
+        provenance, input_block = provenance_input_block(
+            check_kind, envelope, source_label
+        )
     except SignoffError as exc:
         # Keep version skew distinct from an unrecognized document.
         return None, _classify_failure_reason(exc)
 
-    provenance = envelope.get("provenance") or {}
-    input_block = provenance.get("input") or {}
     actual_hash = common_input_hash(input_block.get("content_hash"))
     content_hash_unresolved: dict[str, Any] | None = None
     yield_samples_source: str | None = None
@@ -5073,15 +5049,6 @@ def _resolve_evidence(
         "input_members": input_members,
     }
     return with_sim_closure(resolution, local_file, repo_root), None  # issue #7860
-
-
-def _citation_pointer(spec: Mapping[str, Any]) -> dict[str, Any]:
-    """The RFC 6901 ``pointer`` the evidence entry carried, as a citation
-    fragment (issue #5815) -- ``{}`` (a no-op update) when it named none, so
-    a citation of *part* of a composite document is distinguishable in the
-    JSON from a whole-envelope citation of the same file."""
-    pointer = spec.get("pointer")
-    return {"pointer": pointer} if pointer is not None else {}
 
 
 def _citation(
@@ -5133,6 +5100,7 @@ def _citation(
     coverage = _drc_coverage_disclosure(resolution["kind"], resolution["envelope"])
     if coverage is not None:
         citation["coverage"] = coverage
+    citation.update(drc_waiver_disclosure(resolution["kind"], resolution["envelope"]))
     # Issue #5815: a cross-check (`--engine both`) citation discloses what
     # was actually graded -- each engine's own status, the comparison
     # state, each side's coverage fields. Disclosure only, like every other

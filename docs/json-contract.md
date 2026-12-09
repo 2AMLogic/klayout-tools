@@ -675,6 +675,23 @@ fixture run other than `negative_control_failed` keep their `error.code` and
 gain a `negative control '<path>': ` message prefix. `status` and the exit
 code are unchanged. See `docs/cli/drc.md`'s "Negative control".
 
+Issue #9548 adds no field to `klt drc` and bumps no `schema_version`, but it
+changes the *value* of the existing `violations[].source_cell`/`source_path`
+pair on the curated engine, so identical inputs can report differently after
+an upgrade. A marker is now attributed only to a placed instance that drew a
+shape the rule measures at it, and one whose source shapes all lie under a
+single placed instance is attributed there even when its polygon left that
+instance's bounding box. A marker formerly filed under an instance that drew
+none of it moves to the owning instance or to `null`, and
+`source_cell_rollup` follows. Because a `--waivers` entry matches
+`source_cell`, a waiver keyed on such an instance no longer waives those
+markers: `waived`, `waived_count` and `waived_rule_counts` can shrink and
+`status` can go from `clean` to `violations` for a report whose inputs did
+not change — the waiver was hiding markers under a cell that did not draw
+them. `bbox`, `polygon`, `violation_count` and `rule_counts` are unchanged,
+and `--engine klayout` keeps the former containment-only attribution. See
+`docs/cli/drc.md`, "Per-instance attribution".
+
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
 `pin.declared_short` it **forces** `status: "mismatch"`, so a request whose
@@ -3307,9 +3324,17 @@ same reason, the slow-rule lines of a `klt drc` run that fails after
 printing them (a `--negative-control` whose own run printed lines, then
 failed its grading). Native KLayout reader diagnostics are a further case:
 the engine writes a reader's `Warning: ...` lines to file descriptor 1, and
-`klt lvs` (issue #9083) and `klt place-and-route`'s DEF merge read (issue
-#7202) forward them to stderr as they happen, so a `klt lvs` run that prints
-one and then fails leaves that line ahead of the envelope.
+`klt lvs` (issue #9083), `klt place-and-route`'s DEF merge read (issue
+#7202) and every stream read through the shared `load_layout` helper
+(`klt cells`, `layers`, `stats`, `clip`, ...; issue #9530) forward them to
+stderr as they happen, so a run that prints one and then fails leaves that
+line ahead of the envelope. So do the stream reads that bypass
+`load_layout` (issue #9534): the `geometry_digest` reads behind `klt stats
+--geometry-digest` and `klt cell-hash`, the preflight read `klt extract`
+and `klt pex` share, `klt gen-compose`'s block reads, `klt layout-plan
+check`, the `klayout-runset` LVS engine's text-layer scan, the
+`klt place-and-route` pin-connectivity audit, `klt render` and `klt signoff
+attest`'s stream checks.
 
 ```json
 {

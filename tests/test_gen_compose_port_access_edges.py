@@ -51,6 +51,13 @@ def test_access_value_validation(tmp_path, access, match):
             {"layers": [{"layer": 68, "datatype": 5}], "names": []},
             "names must be a non-empty array",
         ),
+        (
+            {
+                "layers": [{"layer": 68, "datatype": 5, "zzz": 1, "aaa": 2}],
+                "names": ["A"],
+            },
+            r"ports_from_labels\.layers\[0\] has unknown field\(s\): aaa, zzz",
+        ),
     ],
 )
 def test_ports_from_labels_validation(tmp_path, spec, match):

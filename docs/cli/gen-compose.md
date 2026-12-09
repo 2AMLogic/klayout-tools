@@ -3732,11 +3732,12 @@ second from the west side it faces. Omit both and the derived port carries no
 
 **Label to net.** The macro is extracted with `LayoutToNetlist` over the
 resolved PDK extraction deck's `metals`/`vias` stack (the connectivity model
-`klt extract` and `landed_on_block` use). The port takes the metal the label
-sits on (a label on the deck's `metal_labels` purpose maps to its metal), its
-`net` is the label name, and `layer` is that metal. A name matching no text,
-a label on no conductor, or one name on two different nets is a hard error
-naming the label.
+`klt extract` and `landed_on_block` use; this pass registers no devices, see
+"Landing distance" below). The port takes the metal the label sits on (a
+label on the deck's `metal_labels` purpose maps to its metal), its `net` is
+the label name, and `layer` is that metal. A name matching no text, a label
+on no conductor, or one name on two different nets is a hard error naming the
+label.
 
 **Landing search (`access`).** Without `access` the port sits at the label
 position. With it, the port net's own shapes on the label's metal are searched
@@ -3772,6 +3773,27 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
 
+**Landing distance (#9528).** A derived landing is expected on the label's
+own pad, so `landing.distance_from_label_um` reports how far the chosen point
+is from `label_um`. A landing more than one ladder footprint away -- the
+largest `pad_sides_um` entry -- adds a `warnings[]` entry of its own, naming
+the block, the port and the distance; one at or within a footprint adds
+none. Without a ladder (`up_to` is the label's own metal) there is no
+footprint and nothing is far: every grid point is legal, so the landing is
+the label's nearest grid point. The entry is worded separately from the
+candidate-cap one, and both can fire. The request still succeeds, because
+the search certifies that the ladder is legal at that point, not which
+*net* the point is on. "Label to net" has no devices, so a derived landing
+may sit on a conductor the device-aware extractor keeps separate. sky130's
+MiM capacitor is the case to know: it lands its `capm` top plate on `met4`
+through a `via3` that overlaps the `met3` bottom plate in plan view, which
+the metals/vias-only model reads as one net joining both plates, while
+`klt extract` keeps them two. The nearest legal point can then stand on the
+other plate's routing, reported as a success. Prove a far landing with
+[`klt extract --probe`](extract.md) on the label position and on the
+landing point: the extractor's answer is the reliable one, and two
+different `cluster_id`s mean the landing is not on the label's net.
+
 **Default landing (no `access`).** The port sits at the label. On each plane
 of its via ladder, the router checks the pad against the block's metal and
 connectivity on the output GDS grid. This includes a derived landing on a
@@ -3797,12 +3819,15 @@ by via layer `"layer/datatype"`) and the router draws the same array.
 
 **Response (additive).** Blocks that used the option carry
 `blocks[].derived_ports[]`:
-`{name, label_um: {x, y}, layer, landing: null | {x_um, y_um, layer, up_to,
-via_count, via_array, pad_sides_um, candidates_evaluated, truncated}}` (`via_count` is the
+`{name, label_um: {x, y}, layer, landing: null | {x_um, y_um,
+distance_from_label_um, layer, up_to, via_count, via_array, pad_sides_um,
+candidates_evaluated, truncated}}` (`via_count` is the
 total number of cuts: hops x rows x cols; `via_array` is `[rows, cols]`;
 `pad_sides_um` maps each pad layer to the pad side the search certified, keyed
 `"layer/datatype"` like `ports[].via_array.pitch_um`, so a caller drawing the
-ladder itself draws exactly the footprint that was checked). A name given a
+ladder itself draws exactly the footprint that was checked;
+`distance_from_label_um` is the Euclidean distance from `label_um` to the
+landing, #9528). A name given a
 `direction_deg` also carries it on its entry (`direction_deg`, the requested
 side) together with `direction_composed_deg`, the side the router used after
 the block's `orientation` -- the value the promoted `ports[]` entry reports.
@@ -3817,6 +3842,8 @@ carries composed-frame mirrors — `label_composed_um: {x, y}`, and when
 the block's `orientation` and translated by its `offset_um`, the same
 transform as `bbox_um` and the composed `ports[]`. Drive downstream
 geometry (routers, via-drops) from the composed fields.
+`landing.distance_from_label_um` is a distance, so it is the same in both
+frames.
 
 ## Worked example
 

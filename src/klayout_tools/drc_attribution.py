@@ -8,13 +8,20 @@ the ``"source_cell"`` / ``"source_path"`` pair (both ``None`` when no single
 placement can be named; the caller's top-cell attribution is then the only
 honest answer).
 
-Two attribution rules live here:
+Three attribution rules live here:
 
-- :func:`attribute_to_instance` -- the general rule: the innermost placement
-  whose bounding box wholly contains the violation's ``bbox``. Right for a
-  violation that sits *inside* one placement (a width or area fault), but only
-  approximate for a vertex marker, which can land on a child's boundary
-  without the child having drawn anything there.
+- :func:`attribute_to_instance` -- the containment lookup: the innermost
+  placement whose bounding box wholly contains the violation's ``bbox``. Right
+  for a violation that sits *inside* one placement (a width or area fault),
+  but containment alone only says where the marker *landed*: a vertex marker
+  can land on a child's boundary without the child having drawn anything
+  there, and a marker on a *derived* polygon can leave the bbox of the
+  placement that drew it altogether.
+- :func:`attribute_marker` -- the rule for every non-``"ongrid"`` marker of the
+  curated engine (issue #9548): the innermost containing placement that owns a
+  source shape of the marker, unless a deeper placement owns all of them --
+  which is also the answer when no containing placement owns any. A marker is
+  thereby filed under nobody that drew none of it.
 - :func:`attribute_grid_marker` -- the rule for ``"ongrid"`` point markers on a
   physical layer (issue #6447). The check runs on the *merged* region, whose
   boundary gains T-vertices where one shape's edge crosses another's. A
@@ -25,18 +32,25 @@ Two attribution rules live here:
   coordinate(s) at that point, and to no one when that evidence is absent,
   conflicting, or unprovable.
 
-Neither rule touches detection: the merged region stays the source of truth
+No rule touches detection: the merged region stays the source of truth
 for *what* is reported; this module only decides who it is filed under.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from .drc_check_kinds import _GRID_CHECKS
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
+
+#: One placed instance whose bbox touches a marker: the instance-name path
+#: from the checked cell's direct child down to it (inclusive), the instanced
+#: cell, the transforms from its own and its parent placement's coordinates to
+#: the checked cell's, and the instance's bbox in the checked cell's.
+_Candidate = tuple[list[str], Any, Any, Any, Any]
 
 #: One placed occurrence of a shape's owning cell: the cell-name chain from the
 #: checked cell's direct child down to the cell holding the shape (empty for a
@@ -71,66 +85,269 @@ def attribute_to_instance(top_cell: Any, bbox: Any) -> Attribution:
     bbox contains the violation, the *deepest* one (longest instance path)
     wins, with a deterministic tie-break (smallest world-bbox area, then
     lexicographic path) so repeated runs and different KLayout builds agree.
-    """
-    best_depth = -1
-    best_area: int | None = None
-    best_path: list[str] | None = None
 
+    Containment alone only says where the marker *landed*; the curated
+    engine's own rule is :func:`attribute_marker`, which asks who drew it.
+    """
+    best = min(_touching(top_cell, bbox, contain=True), key=_innermost, default=None)
+    if best is None:
+        return None, None
+    return best[0][-1], best[0]
+
+
+def _touching(top_cell: Any, bbox: Any, contain: bool = False) -> Iterator[_Candidate]:
+    """Every placed instance under ``top_cell`` whose own bounding box touches
+    ``bbox``, in KLayout's depth-first order -- or only those that fully
+    contain it when ``contain`` is set.
+
+    ``begin_instances_rec_touching`` over-returns edge-touching neighbours,
+    so full containment is never implied. A placement's subtree can hold a
+    shape touching ``bbox`` only if the placement's own bbox touches it, so
+    the unrestricted walk visits every placement that can own any of it.
+    """
     it = top_cell.begin_instances_rec_touching(bbox)
     while not it.at_end():
         inst_cell = it.inst_cell()
-        world = (it.trans() * it.inst_trans()) * inst_cell.bbox()
-        # Full containment (not mere touching): the violation must sit wholly
-        # inside this placement for it to be the origin. `begin_..._touching`
-        # over-returns edge-touching neighbours, so filter explicitly.
-        if (
-            world.left <= bbox.left
-            and world.bottom <= bbox.bottom
-            and world.right >= bbox.right
-            and world.top >= bbox.top
-        ):
-            path = [ie.inst().cell.name for ie in it.path()]
-            path.append(inst_cell.name)
-            depth = len(path)
-            area = world.width() * world.height()
-            if (
-                depth > best_depth
-                or (depth == best_depth and best_area is not None and area < best_area)
-                or (
-                    depth == best_depth
-                    and best_area is not None
-                    and area == best_area
-                    and best_path is not None
-                    and path < best_path
-                )
-            ):
-                best_depth = depth
-                best_area = area
-                best_path = path
+        parent = it.trans()
+        trans = parent * it.inst_trans()
+        world = trans * inst_cell.bbox()
+        if contain and not _holds_box(world, bbox):
+            it.next()
+            continue
+        path = [ie.inst().cell.name for ie in it.path()]
+        path.append(inst_cell.name)
         it.next()
+        yield path, inst_cell, trans, parent, world
 
-    if best_path is None:
+
+def _holds_box(world: Any, bbox: Any) -> bool:
+    """Whether the closed box ``world`` contains the closed box ``bbox``."""
+    return (
+        world.left <= bbox.left
+        and world.bottom <= bbox.bottom
+        and world.right >= bbox.right
+        and world.top >= bbox.top
+    )
+
+
+def _holds(candidate: _Candidate, bbox: Any) -> bool:
+    """Whether a placed instance's own bounding box fully contains ``bbox``."""
+    return _holds_box(candidate[4], bbox)
+
+
+def _innermost(candidate: _Candidate) -> tuple[int, int, list[str]]:
+    """Sort key preferring the deepest placement, then the smallest world
+    bbox, then the lexicographic path: a total order, so the same answer comes
+    out whichever instance KLayout's walk happens to visit first."""
+    path, _, _, _, world = candidate
+    return -len(path), world.width() * world.height(), path
+
+
+def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
+    """The ``(source_cell, source_path)`` for a non-``"ongrid"`` marker of
+    ``rule`` whose bounding box ``bbox`` is in the checked ``cell``'s
+    coordinates: the placed instance that *owns* the marker (issue #9548).
+
+    A placement owns the marker when a shape drawn in it, on one of the layers
+    the rule measures (:func:`_source_layers`), touches ``bbox``. Containment
+    -- :func:`attribute_to_instance`'s order -- then decides which owner is
+    named, and who drew the marker decides whether containment is believed:
+
+    - the innermost instance whose bbox holds the marker **and** that owns a
+      source shape of it. An instance that drew none of it is skipped, however
+      well its bbox fits: a child whose bbox spans a gap, or a sibling
+      container that a derived polygon strayed into (sky130's endcap probe
+      zone reaches 0.13 um past the diffusion, so it can leave the cell that
+      drew it).
+    - that instance is traded for the deeper one that owns *all* of the
+      marker's source shapes when there is one (:func:`_single_owner_chain`):
+      a marker that left its owner's bbox is still the owner's own. Shapes
+      drawn elsewhere -- a top-level wire over a macro's via, say -- keep the
+      containing instance, as before.
+    - when no containing instance owns any of the marker, that single owner
+      is the answer on its own.
+
+    When no placement is named, the pair is ``None``: the marker is owed to
+    geometry drawn in the checked cell itself, its source shapes lie under
+    more than one of the checked cell's direct placements and no instance
+    contains it, or nothing on the rule's layers touches it at all. No
+    bounding-box fallback is applied, so a waiver cannot reach such a marker
+    through a cell that drew none of it.
+    """
+    layers = _layer_indexes(cell.layout(), rule)
+    if not layers:
+        # No measured layer is in the stream, so ownership cannot be looked
+        # up -- nor can this rule have drawn anything. Keep the old answer.
+        return attribute_to_instance(cell, bbox)
+    touching = list(_touching(cell, bbox))
+
+    def owns(candidate: _Candidate) -> bool:
+        return _owns_shapes(candidate[1], candidate[2].inverted() * bbox, layers)
+
+    innermost = next(
+        (
+            candidate
+            for candidate in sorted(
+                (c for c in touching if _holds(c, bbox)), key=_innermost
+            )
+            if owns(candidate)
+        ),
+        None,
+    )
+    if innermost is not None and not _single_owner_chain(
+        cell, innermost, touching, bbox, layers, owns
+    ):
+        return innermost[0][-1], innermost[0]  # nothing below it owns all alone
+    chain = _single_owner_chain(cell, None, touching, bbox, layers, owns)
+    if innermost is not None and not _same_placement(
+        _chain_hop(chain, len(innermost[0])), innermost
+    ):
+        # A source shape lies outside `innermost`'s subtree (a top-level wire
+        # over a macro's via, say): it stays the container, as before.
+        return innermost[0][-1], innermost[0]
+    if not chain:
         return None, None
-    return best_path[-1], best_path
+    return chain[-1][0][-1], chain[-1][0]
+
+
+def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
+    """The drawn layers a ``rule`` marker is made of: what the checked region
+    is built from and, for a two-layer rule, ``other_layer``.
+
+    A derived region contributes the layers its derivation takes geometry
+    from -- ``base``, plus ``intersect_with`` where the mode clips or joins
+    it -- and not ``rule.layer``, which on a derived rule is only the
+    reporting name. A layer that merely *selects* whole polygons or edges (a
+    voltage marker, the poly that scopes ``gate_endcap``, a well context)
+    forms no part of a marker and is deliberately absent.
+    """
+    derived = rule.derived_layer
+    if derived is None:
+        layers = {rule.layer}
+    else:
+        layers = {derived.base}
+        if derived.mode in ("sized_intersection", "union"):
+            layers.add(derived.intersect_with)
+    if rule.other_layer is not None:
+        layers.add(rule.other_layer)
+    return tuple(layers)
+
+
+def _layer_indexes(layout: Any, rule: Any) -> list[int]:
+    """``layout.find_layer`` for every :func:`_source_layers` entry that is
+    in the stream."""
+    return [
+        index
+        for index in (layout.find_layer(*layer) for layer in _source_layers(rule))
+        if index is not None
+    ]
+
+
+def _owns_shapes(cell: Any, box: Any, layers: list[int], own: bool = False) -> bool:
+    """Whether a drawn shape on one of ``layers`` touches ``box`` (in
+    ``cell``'s coordinates), searching ``cell`` and every cell placed below it
+    -- or ``cell`` itself alone when ``own`` is set.
+
+    Touching is enough: an edge pair or a derived polygon lies on the boundary
+    of the shapes it was measured on. A text is not drawn geometry -- it forms
+    no marker, so it owns none.
+    """
+    import klayout.db as kdb
+
+    it = kdb.RecursiveShapeIterator(cell.layout(), cell, layers, box)
+    it.shape_flags = kdb.Shapes.SBoxes | kdb.Shapes.SPolygons | kdb.Shapes.SPaths
+    if own:
+        it.max_depth = 0
+    return not it.at_end()
+
+
+def _children(
+    touching: list[_Candidate], names: list[str], parent: Any
+) -> dict[tuple[tuple[str, ...], Any], _Candidate]:
+    """The direct child placements, among ``touching``, of the placement at
+    path ``names`` and transform ``parent`` -- keyed by path and transform,
+    so two *identical* placements (one cell, one spot) are one: they draw the
+    same shapes."""
+    return {
+        (tuple(candidate[0]), candidate[2]): candidate
+        for candidate in touching
+        if len(candidate[0]) == len(names) + 1
+        and candidate[0][:-1] == names
+        and candidate[3] == parent
+    }
+
+
+def _chain_hop(chain: list[_Candidate], depth: int) -> _Candidate | None:
+    """The placement at ``depth`` hops below the checked cell -- ``depth`` is
+    1 for a direct child -- or ``None`` when the chain stops above it."""
+    return chain[depth - 1] if 0 < depth <= len(chain) else None
+
+
+def _same_placement(first: _Candidate | None, second: _Candidate | None) -> bool:
+    """Whether two walk entries name one placement. Transform equality is
+    what tells two placements of one cell definition apart."""
+    return (
+        first is not None
+        and second is not None
+        and first[0] == second[0]
+        and first[2] == second[2]
+    )
+
+
+def _single_owner_chain(
+    top_cell: Any,
+    start: _Candidate | None,
+    touching: list[_Candidate],
+    bbox: Any,
+    layers: list[int],
+    owns: Callable[[_Candidate], bool],
+) -> list[_Candidate]:
+    """One placement per level below ``start`` (the checked cell itself when
+    ``None``): the single child whose subtree owns a source shape touching
+    ``bbox``, then the single such child below it, and so on.
+
+    The walk stops where the owners fork -- no single child owns, or the cell
+    draws a source shape of its own -- so every placement it returns has a
+    subtree holding *all* of the marker's source shapes that lie below
+    ``start``.
+    """
+    import klayout.db as kdb
+
+    cell = top_cell if start is None else start[1]
+    names: list[str] = [] if start is None else start[0]
+    parent = kdb.Trans() if start is None else start[2]
+    chain: list[_Candidate] = []
+    while True:
+        owning = [
+            candidate
+            for candidate in _children(touching, names, parent).values()
+            if owns(candidate)
+        ]
+        if len(owning) != 1 or _owns_shapes(
+            cell, parent.inverted() * bbox, layers, own=True
+        ):
+            return chain
+        chain.append(owning[0])
+        cell, names, parent = owning[0][1], owning[0][0], owning[0][2]
 
 
 def attribute_violation(rule: Any, cell: Any, bbox: Any) -> Attribution:
     """The ``(source_cell, source_path)`` for one violation of ``rule`` found
     under the checked ``cell``: the scoped geometry rule for a native
     physical-layer ``"ongrid"`` point marker (:func:`attribute_grid_marker`),
-    bbox containment (:func:`attribute_to_instance`) for everything else."""
+    the ownership rule (:func:`attribute_marker`) for everything else."""
     if _is_scoped_grid_marker(rule, bbox):
         return attribute_grid_marker(rule, cell, bbox.left, bbox.bottom)
-    return attribute_to_instance(cell, bbox)
+    return attribute_marker(rule, cell, bbox)
 
 
 def _is_scoped_grid_marker(rule: Any, bbox: Any) -> bool:
     """Whether ``bbox`` is the single-point marker of a native ``"ongrid"``
-    rule on a physical layer -- the only shape this module's geometry rule
+    rule on a physical layer -- the only shape this module's edge rule
     covers. A ``derived_layer`` rule checks a region built by boolean
     derivation rather than a drawn layer, so its markers have no source edge
-    on ``rule.layer`` to inspect (derived-layer ownership is out of scope);
-    a non-point ``bbox`` is not a vertex marker."""
+    on ``rule.layer`` to inspect; they take the ownership rule like every
+    other marker. A non-point ``bbox`` is not a vertex marker."""
     return (
         rule.check in _GRID_CHECKS
         and rule.derived_layer is None
