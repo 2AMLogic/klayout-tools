@@ -1257,6 +1257,7 @@
         "klayout_tools.signoff_pex_disclosure",
         "klayout_tools.signoff_power_delivery",
         "klayout_tools.signoff_power_delivery_substrate",
+        "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
         "klayout_tools.signoff_repin",
         "klayout_tools.signoff_corner_box",
