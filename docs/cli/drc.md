@@ -5237,6 +5237,34 @@ never waived at all. A container that drew nothing there, such as the cell
 holding the parent's own wiring, therefore matches no waiver for a macro's
 markers: they are waived under the macro's own cell or a cell below it.
 
+**Known limit — cell-definition-name keyed.** A waiver names a cell
+*definition*, never a placed instance: `cell` is compared with `source_cell`
+alone, and no instance-scoped key exists — `source_path` is not consulted,
+and it is a chain of definition names too (issue #9572). On a composed
+stream that leaves two things a waiver cannot say:
+
+- **Only this placement.** Placements of one definition are waived together:
+  where several blocks instantiate the same `diff_pair`, a waiver on it
+  accepts the matching markers under every placement.
+- **Every block generated under this name.** One entry does not reach the
+  same-named cells of several blocks, either. `klt gen-compose` copies each
+  block's tree as its own copy, so a name carried by several blocks — a
+  generic name such as `mos_array`, or a macro's own sub-cell such as
+  `route__ROUTE` — is kept by the first block carrying it in
+  `placement.order` and written with KLayout's native `$n` suffix in each
+  later one (`route__ROUTE$1`, `route__ROUTE$2`, …); the response's
+  `warnings[]` does not report that rename. A bare name therefore reaches
+  only the block that kept it, and which block that is changes with the
+  order.
+
+A waiver file is thus pinned to one composition of its input. After
+recomposing, re-check every waiver that names a composed-stream cell, taking
+the name from `violations[].source_cell` of a run made without `--waivers`.
+`unused_waivers` lists a waiver that matched no marker, which is how a waiver
+naming a definition the new composition no longer writes becomes visible. It
+does not catch a bare name that has passed to a different block carrying
+markers on the rule: the waiver accepts *those* and is not listed.
+
 **Are library cells expected to be DRC-clean under the curated deck?** Not
 necessarily. The curated deck is a transcription of the open rule manual, not
 the foundry signoff deck, and in places it is more conservative. The known
