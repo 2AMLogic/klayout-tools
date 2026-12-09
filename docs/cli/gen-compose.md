@@ -1249,21 +1249,32 @@ into the circuit.)
   ```
 
   The other net is named by the `connectivity[]` net that declares the port as
-  a pin when there is one, else by the port's own `net`. Nothing is raised when
-  the polygon carries a pin of the leg's own net, or a port whose `net` equals
-  the one reported by a pin the leg serves on that block (one node by
+  a pin when there is one, else by the port's own `net`, else (#9628) by a text
+  label in the block's own stream that sits on the metal: a nested
+  composition's *internal* nets — routes it drew but never promoted to a
+  `pins[]` entry — are named only there, in the labels `klt extract` reads a
+  net from, and no `ports[]` entry reports them. Such a warning reads `a text
+  label inside the block, not a reported port` where a port would be named; a
+  port on the polygon always wins over a label. Labels are read on the label
+  layer the PDK pairs with a layer some leg is routed on, so a label on another
+  plane names nothing, and a layer no leg is routed on (drawn only as a via
+  ladder's landing pad) is attributed through ports alone. Nothing is raised when
+  the polygon carries a pin of the leg's own net, or a port or label whose net
+  equals the one reported by a pin the leg serves on that block (one node by
   construction), or a pin of a net that shares a pin with the leg's net (the
-  exemption above); nor for **anonymous** metal — a polygon no port lies on, or
-  one whose ports name no net and are declared in no `connectivity[]` entry —
-  which is the dummy-metal case #1904 is right to skip. One entry per (net,
-  block, layer, other net) however many polygons or ports it spans, reported at
-  its lowest site; only blocks the net has a pin on are read, and `blocks[].cell`
-  blocks stay with #1527 (unchanged). A **warning, not a refusal**: nothing is
+  exemption above); nor for **anonymous** metal — a polygon no port and no
+  label lies on, or one whose ports name no net and are declared in no
+  `connectivity[]` entry — which is the dummy-metal case #1904 is right to
+  skip. One entry per (net, block, layer, other net) however many polygons or
+  ports it spans, reported at its lowest site; only blocks the net has a pin on
+  are read, and `blocks[].cell` blocks stay with #1527 (unchanged). A **warning,
+  not a refusal**: nothing is
   un-drawn, and `warnings[]` is the only field that changes (additive). The
-  attribution is only as good as the block's ports: metal whose net a block
-  never reports, or reports on another layer, stays unattributed, so a quiet
-  `warnings[]` is still not proof of the intended connectivity — `klt extract`
-  on the written stream remains the check.
+  attribution is only as good as what the block reports and labels: metal whose
+  net a block names on neither a port nor a label, or names only on another
+  layer, stays unattributed, so a quiet `warnings[]` is still not proof of the
+  intended connectivity — `klt extract` on the written stream remains the
+  check.
 - **A via drop that crowds the target block's own via cuts is now rejected
   (#5398, fixed).** The own-block checks above compared only *metal*. A via
   drop landing on a pin inside a PDK-authored cell with its own cut array
