@@ -11,7 +11,7 @@ sub-blocks that supply their evidence.
 from __future__ import annotations
 
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
-from ..signoff_coverage_disclosure import format_coverage
+from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
@@ -246,7 +246,10 @@ def print_drc_disclosures(citation: dict, item: dict | None = None) -> None:
     shown beside the "clean" it qualifies -- item 3's doc requires the claim
     to disclose these and ``klt signoff`` does not grade them, so a reviewer
     needs them in the artifact they read; absent for evidence committed
-    before ``klt drc`` reported coverage.
+    before ``klt drc`` reported coverage. ``waived:`` (issue #9549) follows
+    it for a citation whose ``klt drc`` run applied ``--waivers``; both come
+    from :func:`..signoff_coverage_disclosure.drc_citation_lines`, the one
+    renderer the ``detail.cited_evidence`` echo of a refusal shares.
 
     ``deck_drift:`` (issue #9550) prints only when the cited report ran
     against a deck this klt does not ship -- the case ``klt signoff
@@ -278,6 +281,5 @@ def print_drc_disclosures(citation: dict, item: dict | None = None) -> None:
                 member.get("deck_drift") or {},
                 f" ({where}: {label})" if label else f" ({where})",
             )
-    coverage = citation.get("coverage")
-    if coverage:
-        print(f"        coverage: {format_coverage(coverage)}")
+    for line in drc_citation_lines(citation):
+        print(f"        {line}")

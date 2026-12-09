@@ -143,8 +143,8 @@ from ..signoff import (
 )
 from ..signoff_artifact import artifact_resolution
 from ..signoff_corner_box import print_corner_box
+from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
-from ..signoff_coverage_disclosure import format_undisclosed
 from ..signoff_details import _pex_citation_lines
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
 from ..signoff_generator_batch import (
@@ -613,10 +613,10 @@ def _print_cite_line(citation: dict) -> None:
 def _print_coverage_undisclosed(item: dict) -> None:
     """Issue #5789: an item 3 refused under ``require_coverage_disclosure``
     prints what a ``met`` one would have -- the ``cite:`` line and its
-    ``coverage:`` statement, read from ``detail.cited_evidence`` (``citation``
-    itself is documented as present only on a ``met`` item) -- then the
-    entries the claim left undisclosed, beside the ``coverage:`` line they
-    qualify."""
+    ``coverage:`` and ``waived:`` statements (issue #9549), read from
+    ``detail.cited_evidence`` (``citation`` itself is documented as present
+    only on a ``met`` item) -- then the entries the claim left undisclosed,
+    beside the ``coverage:`` line they qualify."""
     detail = item.get("detail") or {}
     refusal = detail.get("coverage_undisclosed")
     if not refusal:
@@ -624,9 +624,8 @@ def _print_coverage_undisclosed(item: dict) -> None:
     cited = detail.get("cited_evidence") or {}
     if cited:
         _print_cite_line(cited)
-        coverage = cited.get("coverage")
-        if coverage:
-            print(f"        coverage: {_format_coverage(coverage)}")
+        for line in drc_citation_lines(cited):
+            print(f"        {line}")
     print(f"        coverage undisclosed: {format_undisclosed(refusal)}")
 
 
@@ -690,10 +689,11 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_input_verified(citation)
             # Issue #2718: items 1/2/9/10 -- bound artifact, or "not bound".
             _print_artifact_binding(item, citation)
-            # Issue #2002: a `drc` citation's own coverage statement, and
-            # (issue #9550) a `deck_drift: stale` line when the deck it ran
-            # against is not the one this klt ships -- reported, not graded,
-            # and for every member of a list-form item 3, not just the first.
+            # Issue #2002 / #9549: a `drc` citation's own coverage and waived
+            # statements, and (issue #9550) a `deck_drift: stale` line when the
+            # deck it ran against is not the one this klt ships -- reported, not
+            # graded, and for every member of a list-form item 3, not just the
+            # first. Each is absent for evidence that never reported it.
             print_drc_disclosures(citation, item)
             # Issue #4530: item 3 graded `met` through disclosed foundry-cell
             # exceptions -- every one is listed beside the verdict it qualifies.
