@@ -3307,9 +3307,11 @@ same reason, the slow-rule lines of a `klt drc` run that fails after
 printing them (a `--negative-control` whose own run printed lines, then
 failed its grading). Native KLayout reader diagnostics are a further case:
 the engine writes a reader's `Warning: ...` lines to file descriptor 1, and
-`klt lvs` (issue #9083) and `klt place-and-route`'s DEF merge read (issue
-#7202) forward them to stderr as they happen, so a `klt lvs` run that prints
-one and then fails leaves that line ahead of the envelope.
+`klt lvs` (issue #9083), `klt place-and-route`'s DEF merge read (issue
+#7202) and every stream read through the shared `load_layout` helper
+(`klt cells`, `layers`, `stats`, `clip`, ...; issue #9530) forward them to
+stderr as they happen, so a run that prints one and then fails leaves that
+line ahead of the envelope.
 
 ```json
 {
