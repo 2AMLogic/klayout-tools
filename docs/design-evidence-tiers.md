@@ -544,6 +544,18 @@ written to every block.
      `body_verification` block says whether the compare verified the body
      ties at all, and `"unchecked"` (a pre-extracted netlist) is not
      `"verified"`.
+    - For a `mixed-signal` block the Analog column's claim is read with the
+      digital partition in place: the analog partition's spec suite re-run
+      on parasitics extracted with the routed digital partition placed,
+      while the digital logic switches. A `klt pex` of the analog cell alone
+      does not make that claim. Until a tool can, a block manifest records
+      the shortfall as a declared gap beside its `klt pex` citation (a
+      `spec_rows."7"` row in the gap forms item 5 uses), and `klt signoff`
+      keeps item 7 `unmet` / `partial_coverage`, naming both the cited
+      report and the gap. The declaration **records** the missing claim and
+      never satisfies it (#9559; see
+      [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a declared gap
+      records the claim it cannot make" section).
 8. **Characterization report** — one aggregated, current artifact
    summarizing per-spec-row performance across conditions, with the
    evidence record each verdict rests on (#309 tracks the aggregation

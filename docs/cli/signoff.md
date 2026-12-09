@@ -5102,6 +5102,16 @@ a separate DC-tied return whose connection to a runset device body is
 unverified. Item 7 grades the simulated leg with that disclosed return.
 Item 2 (Layout) keeps its existing treatment of either leg.
 
+**A shortfall no cited report can express (issue #9559).** Each refusal
+above names what is wrong with the *cited report*. The complementary case is
+a report that is exactly right and still does not make the item's claim: for
+a `mixed-signal` block, a `klt pex` of the analog cell alone. A manifest
+records that as a declared gap beside the citation — a `spec_rows."7"` row,
+in item 5's gap forms — and item 7 grades `unmet` / `partial_coverage` with
+the cited report still named. The form records the shortfall; it does not
+satisfy the claim. See "Item 7: a declared gap records the claim it cannot
+make" below.
+
 Only the literal JSON boolean `true` in `environment.sdf.annotated` grants
 annotation credit. False, null, missing fields, strings (including `"true"`
 and `"false"`), numbers, arrays, and objects do not qualify. Malformed optional
@@ -5713,8 +5723,10 @@ Outcomes:
   manifests should prefer the justified form and name the issue that would
   close each gap.
 
-Item 6 rows accept the same two forms with the same outcomes. The rationale
-path resolves as given (like a `not_applicable` document), so a relative
+Item 6 rows accept the same two forms with the same outcomes, and so does a
+gap item 7 declares beside its `pex` citations (issue #9559; see "Item 7: a
+declared gap records the claim it cannot make" below). The rationale path
+resolves as given (like a `not_applicable` document), so a relative
 path is read against the process working directory. `schema_version`: no
 bump; every new report field is omitted when unused.
 
@@ -6081,7 +6093,8 @@ manifest group. The full compound citation carries the other parts.
 Without `spec_rows`, several passing citations grade `met` as the union of
 their verdicts. A single string/dict entry with no `spec_rows` renders
 exactly as before. The `spec_rows` list form applies to items 5 and 6 (item 6:
-#2908, below). Since issue #5786, an entry whose member graded `met` off a
+#2908, below), and to item 7 for a declared gap (issue #9559, below). Since
+issue #5786, an entry whose member graded `met` off a
 `klt yield` citation also carries that citation's own `yield_campaign`
 block, copied verbatim (never re-derived), so a multi-citation item 6
 discloses each cited campaign exactly as the single-citation form does; the
@@ -6120,9 +6133,10 @@ a failing or stale member makes it `unmet` with that member's reason and
 `detail.failed_citations` naming it, a wrong-kind member is `wrong_kind`, an
 unannotated digital `functional-verification` member is `not_post_layout`, and
 a malformed member or empty list is `invalid_evidence`. `spec_rows` is ignored
-for item 7. The manifest is the record of which cells were cited; `klt
-signoff` does not check they cover the hierarchy. A single string/object
-entry renders exactly as before.
+for item 7 unless it declares a row set of its own (issue #9559, below). The
+manifest is the record of which cells were cited; `klt signoff` does not check
+they cover the hierarchy. A single string/object entry renders exactly as
+before.
 
 To require a particular set of PVT corners for item 7, declare the corner
 IDs in the manifest. For example, a two-corner analog box looks like this.
@@ -6160,17 +6174,115 @@ coverage is incomplete, the reason is `partial_coverage` and each entry in
 output prints the count and names the missing corners. A declared box with
 no item 7 citation at all (the `evidence` entry is absent or `null`) is
 `no_evidence`, as it is without a box; its `detail.corner_box` lists every
-declared corner as missing, with an empty `keys`.
+declared corner as missing, with an empty `keys`. A `spec_rows` row set
+declared for item 7 is graded beside the box — see "Item 7: a declared gap
+records the claim it cannot make" below.
 
 `invalid_evidence` on the list-accepting items (4, 5, 6, 7) carries a
 `detail.problem` string naming the cause, e.g. `member 2 is not a string or
 an object with 'file'/'command'`.
 
+#### Item 7: a declared gap records the claim it cannot make (issue #9559)
+
+For a `mixed-signal` block the checklist's item 7 is "post-layout
+re-verified with the digital block in place": the analog partition's spec
+suite re-run on parasitics extracted with the routed digital partition
+placed, while the digital logic switches
+([`../design-evidence-tiers.md`](../design-evidence-tiers.md), T1 item 7).
+No `klt` verb produces that evidence. `klt pex` runs a cited testbench
+unchanged on both legs of one cell's comparison — it only re-points the
+testbench's DUT include ([`pex.md`](pex.md#the-dut-include-swap)) — so
+nothing can be added to the extracted leg alone, and nothing crosses the
+boundary to a neighbour cell. A `klt pex` of the analog cell alone is a
+complete, honest result for the block *without its neighbour*; it is not
+that claim, and before this issue the only way to say so was prose beside
+the envelope.
+
+A manifest now says it in a form the report grades: a declared gap under a
+`spec_rows` key of item 7's own, in the row and gap shapes item 5 uses
+("Declared gaps" above) — the free-text string, or the justified object
+carrying a reason, a hash-bound rationale and the issue that would close it:
+
+```json
+{
+  "evidence": {"7": "pex/ota.json"},
+  "spec_rows": {
+    "7": [
+      {
+        "id": "digital_neighbour_switching",
+        "gap": {
+          "reason": "klt pex has no aggressor stimulus; the digital block is not placed in the stream",
+          "rationale": {"file": "gaps/digital-neighbour.md", "content_hash": "sha256:..."},
+          "issue": "#1234"
+        }
+      }
+    ]
+  }
+}
+```
+
+The free-text form is `{"id": "digital_neighbour_switching", "gap": "<what
+is not exercised>"}`. The row id is the manifest author's own; it names what
+is owed, not a spec limit. The declaration is graded by item 5's rules
+through the same aggregation, and item 7's kind restriction still applies to
+every cited report first:
+
+- every cited `pex` report still grades as above — `wrong_kind`,
+  `not_post_layout`, `nothing_checked`, `no_parasitics`, `check_failed` and
+  `stale_evidence` are unchanged, and a failing report keeps its own
+  `reason` — while a passing one is listed under `citations_graded` with
+  `status: "met"`, exactly as a per-cell list names its members;
+- a declared gap (either form) then leaves item 7 `unmet` with `reason:
+  "partial_coverage"` and `citation: null`: `detail.declared_gaps`
+  (`[{id, gap}]`) or `detail.justified_gaps` (`[{id, reason, rationale,
+  issue}]`), beside the `failed_rows` / `uncovered_rows` / `unratified_rows`
+  / `row_sources` keys item 5 reports. The same holds for a per-cell list,
+  and for a declared gap with nothing cited at all;
+- a justified gap carries every outcome item 5's does: it is counted in
+  `t1_justified_gap_count`, one naming no issue is a
+  `justified_gap_without_issue_link` finding, and a rationale file that is
+  missing or unreadable grades `justified_gap_rationale_unreadable`, one
+  whose content hash no longer matches `justified_gap_rationale_stale`.
+  `--format text` lists each gap under the item and the `spec_rows[]` table
+  renders the row as `GAP`;
+- a malformed declaration is `unmet` / `invalid_evidence` for item 7 only: a
+  `gap` that is neither a non-empty string nor a valid object, a row with no
+  `id`, duplicate row ids, an empty or non-list row set, or a `"7.<suffix>"`
+  key whose suffix is not a partition. So is a citation whose `rows` names a
+  declared-gap row — a gap is never covered, either form;
+- a bare `"7"` key imposes the row set on both partitions of a
+  `mixed-signal` block; `"7.analog"` / `"7.digital"` scope it to one
+  ("Partition-qualified `spec_rows` keys", below).
+
+**It records the shortfall; it does not satisfy the claim.** A declared gap
+is pending work, never permanent (operator ruling on #5858, 2026-11-17):
+item 7 stays `unmet` and keeps blocking `tier: "T1"`, however clean the cited
+`klt pex` report is. What the form buys is a machine-readable statement of
+what is missing and which issue would close it, in place of prose.
+
+A manifest that declares no `spec_rows` key of item 7's grades exactly as
+before — a single citation or a per-cell list that names no row set still
+ignores `spec_rows`, so a committed report does not drift under `--check`.
+A row set item 7 does declare is otherwise an ordinary one: a non-gap row is
+covered only by a citation's `rows`, because a `klt pex` envelope carries no
+`measurements[]` tags for the #3778 derived coverage to read; an uncovered or
+unratified row is `partial_coverage` like any other item's; and
+configuration slices (issue #7006) grade as for items 5 and 6. The
+`joint_grid` form stays item 5's (`invalid_evidence` here).
+
+Under a `corner_box` the box keeps its own verdicts — `no_evidence` for
+nothing cited, `partial_coverage` for a missing corner — with the declared
+rows listed under `detail` beside `detail.corner_box`. A box the citations
+satisfy leaves the verdict to the rows, so a declared gap is still `unmet` /
+`partial_coverage`, with the box's summary beside it.
+
+`schema_version`: no bump; no new field and no new reason.
+
 #### Partition-qualified `spec_rows` keys (issue #3768)
 
-On a `mixed-signal` block the bare key `"5"` (or `"6"`) imposes one row set on
-**both** partitions. Use `"<item>.analog"` / `"<item>.digital"` to scope a
-declaration to one partition, the same spelling `evidence` uses. Each
+On a `mixed-signal` block the bare key `"5"` (or `"6"`, or `"7"`) imposes one
+row set on **both** partitions. Use `"<item>.analog"` / `"<item>.digital"` to
+scope a declaration to one partition, the same spelling `evidence` uses. Each
 partition resolves its rows by the qualified key first, then the bare item
 id, so declaring analog rows does not change the digital verdict:
 
@@ -6187,7 +6299,7 @@ id, so declaring analog rows does not change the digital verdict:
 A bare-only manifest behaves exactly as before. A suffix other than `analog` /
 `digital`, or malformed rows under a qualified key, degrades to
 `invalid_evidence` (a bad suffix for the item; malformed rows for that
-partition only), never the whole report. Items 5 and 6 share the reader.
+partition only), never the whole report. Items 5, 6 and 7 share the reader.
 `schema_version`: no bump.
 
 #### The per-spec-row table in the report (issue #5691)
