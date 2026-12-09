@@ -1,11 +1,11 @@
-"""``netlist_sha256`` / ``spef_sha256`` in the ``klt extract --backend batch``
-report (issue #9603).
+"""``netlist_sha256`` / ``spef_sha256`` / ``spef_content_hash`` in the
+``klt extract --backend batch`` report (issues #9603, #9631).
 
-The report documents ``netlist_sha256: string | null`` and
-``spef_sha256: string | null`` (``docs/cli/extract.md`` report-field table). A
-runner report that omits a digest must not leave the key absent in the client
-report, or a consumer that indexes it (``cli/extract_text.py``) raises
-``KeyError``.
+The report documents ``netlist_sha256: string | null``,
+``spef_sha256: string | null`` (``docs/cli/extract.md`` report-field table) and
+``spef_content_hash: string | null``. A runner report that omits a digest must
+not leave the key absent in the client report, or a consumer that indexes it
+(``cli/extract_text.py``) raises ``KeyError``.
 
 The fake runner and its fixtures come from ``test_extract_batch`` (a top-level
 module: ``tests/`` has no ``__init__.py``), which sits at its file-size ceiling
@@ -32,6 +32,10 @@ from test_extract_batch import (
 # below.
 from test_extract_batch import fake as fake
 from test_extract_batch import repo as repo
+
+# Set or drop one key of the stub runner's report.json without a KeyError when
+# the stub never carried it (`_drop_from_runner_report` below `del`s).
+from test_extract_batch_digests import _DROP, _set_runner_report_key
 
 
 def _drop_from_runner_report(fake: _FakeRunner, *keys: str) -> None:
@@ -119,3 +123,37 @@ def test_run_without_spef_and_without_a_digest_reports_path_and_digest_null(
     assert report["spef_path"] is None
     assert "spef_sha256" in report
     assert report["spef_sha256"] is None
+
+
+# --------------------------------------------------------------------------- #
+# spef_content_hash (issue #9631; the field itself is issue #9586)
+# --------------------------------------------------------------------------- #
+
+
+def test_runner_report_without_a_spef_content_hash_still_reports_it_null(
+    repo, fake, tmp_path, capsys
+):
+    # A runner older than #9586 (reachable under a relaxed
+    # `batch.runner_version_check`) never emits `spef_content_hash`; the
+    # documented shape is `string | null` with the key always present.
+    fake.outputs = _runner_outputs(spef=True)
+    _set_runner_report_key(fake, "spef_content_hash", _DROP)
+    assert "spef_content_hash" not in json.loads(fake.outputs["report.json"])
+    assert _run_doc(_request_doc(repo, tmp_path)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "spef_content_hash" in report
+    assert report["spef_content_hash"] is None
+    # The SPEF itself still arrived: only the missing key is the defect.
+    assert report["spef_sha256"] == hashlib.sha256(SPEF.encode()).hexdigest()
+
+
+def test_runner_supplied_spef_content_hash_passes_through_unchanged(
+    repo, fake, tmp_path, capsys
+):
+    # `setdefault`, never an overwrite: the runner's own digest is reported.
+    digest = "sha256:" + hashlib.sha256(SPEF.encode()).hexdigest()
+    fake.outputs = _runner_outputs(spef=True)
+    _set_runner_report_key(fake, "spef_content_hash", digest)
+    assert _run_doc(_request_doc(repo, tmp_path)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["spef_content_hash"] == digest

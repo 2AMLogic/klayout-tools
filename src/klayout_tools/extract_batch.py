@@ -432,6 +432,9 @@ def run_extract_batch(
         # sent without a digest is accepted on existence alone, so this is
         # `null` with `spef_path` set; the key must still be present.
         report.setdefault("spef_sha256", None)
+        # Same shape again for the content hash (issue #9586): a runner that
+        # predates it (relaxed ``runner_version_check`` skew) omits the key.
+        report.setdefault("spef_content_hash", None)
         # Documented ``string | null`` (docs/json-contract.md): a runner that
         # omits the digest (relaxed ``runner_version_check`` skew) still yields
         # the key. Set after ``write_collected`` so its digest verification
