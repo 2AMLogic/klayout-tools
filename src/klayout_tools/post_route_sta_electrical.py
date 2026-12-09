@@ -90,7 +90,15 @@ def _electrical_check_lines() -> list[str]:
             "  puts $klt_elec_rep",
             '  foreach klt_elec_line [split $klt_elec_rep "\\n"] {',
             '    if {[string match "*(VIOLATED)*" $klt_elec_line]} {',
-            "      set klt_elec_pin [lindex $klt_elec_line 0]",
+            # `lindex` list-parses the whole row and raises on an unbalanced `{`
+            # or `"` (issue #9599); this loop is outside the report `catch`, so
+            # an unguarded raise would abort the script and turn every later
+            # marker block into `not_run`. Fall back to the first
+            # whitespace-delimited field (`split` is a string op and never
+            # throws), costing a corrupt row only its list-aware pin parse.
+            "      if {[catch {lindex $klt_elec_line 0} klt_elec_pin]} {",
+            "        set klt_elec_pin [lindex [split [string trim $klt_elec_line]] 0]",
+            "      }",
             "      set klt_elec_obj [get_pins -quiet $klt_elec_pin]",
             "      if {[llength $klt_elec_obj]} {",
             "        set klt_elec_net [get_nets -quiet -of_objects $klt_elec_obj]",
