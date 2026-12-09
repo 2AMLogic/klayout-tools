@@ -79,6 +79,7 @@
         "klayout_tools.cli._arg_types",
         "klayout_tools.cli._argv_flags",
         "klayout_tools.cli._batch_parser_args",
+        "klayout_tools.cli._declared_pin_parsing",
         "klayout_tools.cli._deck_hash_parser_args",
         "klayout_tools.cli._doc_paths",
         "klayout_tools.cli._extract_passthrough_args",
@@ -1917,11 +1918,6 @@
     {
       "consumer": "extract",
       "exporter": "mom",
-      "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
-    },
-    {
-      "consumer": "extract",
-      "exporter": "place_and_route",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
     {

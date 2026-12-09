@@ -3723,7 +3723,8 @@ superset of one: `dry_run: true`, `status: "valid"`, `layout`, `deck`,
 `top`, `tops` (`null` on a zero- or one-`--top` dry run, or
 `[{"top": "<resolved cell name>"}, ...]` in `--top` order when two or more
 `--top` values are given; issue #5511), `deck_options`, `declared_pins`,
-`legs`, `reference_netlist`, `testbenches[]` (each `{request,
+(`top_cell_pins`, `def_pins`, `pin_source_cells` too, each only when its flag
+was given — issue #9556, below), `legs`, `reference_netlist`, `testbenches[]` (each `{request,
 schematic_netlist, sim}`, where `sim` is the nested `klt sim --dry-run`
 report verbatim) and `not_checked[]`. It rides the same envelope at the same
 `SCHEMA_VERSION` (`2`) — **no bump**.
@@ -3737,6 +3738,32 @@ report, so a reader can tell the two apart without looking at the argv.
 additive); it exists so a dry run states what it did not verify rather than
 letting a `"valid"` status imply more than it earned. See
 [`cli/pex.md`](cli/pex.md)'s "Validating an invocation without running it".
+
+### `klt pex` pin-promotion control echoes (issue #9556)
+
+`klt pex` gained the three `klt extract` controls that decide *which net a
+promoted pin is* — `--top-cell-pins`, `--def-pins` and `--pin-source-cells` —
+forwarded to the DUT extraction (and the `--device-only-leg` one) with the
+syntax and semantics they have on that verb. The disclosure is additive,
+under the opt-in-flag rule above: `extraction` gains **one key per control
+given and none otherwise** —
+
+| Field | Present | Value |
+| --- | --- | --- |
+| `extraction.top_cell_pins` | only with `--top-cell-pins` | `true` |
+| `extraction.def_pins` | only with `--def-pins` | the DEF `PINS` names the flag declared, sorted — not the path |
+| `extraction.pin_source_cells` | only with `--pin-source-cells` | the cell names, sorted |
+
+— identically in the top-level `extraction` object and in each multi-top
+`tops[].extraction`, since every top is extracted with the same flags.
+`klt pex --dry-run` reports the same three optional keys at its top level,
+beside `declared_pins`. A run with none of the flags carries none of the
+keys, so its envelope is byte-identical to one produced before they existed:
+no existing field changes name, type or meaning, and **`schema_version`
+stays `2`**. The two `--engine klayout-runset` shapes cannot honour the
+controls and refuse each by name (exit `1`, no `code`), like every other
+curated-deck-only option under that engine — never a silent drop. See
+[`cli/pex.md`](cli/pex.md), "Choosing which net becomes a pin".
 
 ### `klt pex --resistance-graph` echo fields (issue #5894)
 

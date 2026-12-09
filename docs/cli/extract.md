@@ -4680,6 +4680,11 @@ below an instance boundary keeps its net *name* (still useful in the written
 SPICE and in `nets[]`) but is **not** promoted to a pin — it stays the internal
 node it actually is once instanced.
 
+`klt pex --top-cell-pins` passes the flag straight through to the DUT
+extraction a post-layout comparison re-simulates (issue #9556; echoed as
+`extraction.top_cell_pins`) — see [`pex.md`](pex.md), "Choosing which net
+becomes a pin".
+
 **How the extractor identifies top-cell ports.** With `--top-cell-pins`, the
 extractor probes the conductor at each top-cell label's position. A label
 directly over an instance's metal can mark that net as a port. A label in
@@ -4894,6 +4899,11 @@ them is harmless (the below-top-label pass is a structural no-op on a
 DEF-merged layout, see above) but does not need to be done, since
 `--def-pins` alone already covers the DEF-merge case fully.
 
+`klt pex --def-pins <path-to-def>` passes the flag straight through, the
+path read from the working directory as here (issue #9556; the derived
+names are echoed as `extraction.def_pins`) — see [`pex.md`](pex.md),
+"Choosing which net becomes a pin".
+
 ## Renaming promoted pins to their declared name (`--rename-declared-pins`, issue #2854)
 
 `--pins`/`--def-pins` reconciliation (above) only *demotes*: a promoted pin
@@ -5107,6 +5117,13 @@ demotion, so only surviving pins count. A surviving pin with no label of its
 own in a named cell (kept only because its joined name equals a probed pin's)
 keeps the joined-name match. Without `--pin-source-cells` every joined label
 counts, as before.
+
+`klt pex --pin-source-cells CELL[,CELL...]` passes the flag straight through
+(issue #9556; echoed as `extraction.pin_source_cells`). Before it did, a
+`gen-compose`d block whose port labels sit in a sub-cell could be extracted
+correctly by `klt extract` yet only over-promoted by `klt pex`, where every
+`delta[]` row then failed with `pin_count_mismatch` — see [`pex.md`](pex.md),
+"Choosing which net becomes a pin".
 
 ## Net-name collisions from internally-repeated sub-cells (issue #1540)
 
