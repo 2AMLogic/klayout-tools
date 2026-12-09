@@ -70,6 +70,10 @@ class RunInputs(NamedTuple):
     #: ``find_pdk``'s dict for the install the ``pdk`` input's cell models
     #: resolved from (issue #9591); ``None`` when no pdk input was given.
     pdk: dict[str, Any] | None
+    #: One resolved cell-model file; names ``provenance.pdk.linked_trees`` when
+    #: the models live in another variant tree (issue #9600). It is never
+    #: recorded as a deck: ``provenance.deck`` stays ``null`` for this verb.
+    pdk_model_path: str | None
 
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
         if sdf is not None:
@@ -147,7 +151,7 @@ def resolve_run_inputs(
             "request.hdl_toplevel must be a non-empty string"
         )
     pdk_input = merge_pdk_input(request_doc, request_dir, pdk_variant, pdk_root)
-    sources, synth_block, pdk_info = resolve_sources_with_synthesize(
+    sources, synth_block, pdk_info, pdk_model_path = resolve_sources_with_synthesize(
         request_doc,
         request_dir,
         hdl_toplevel,
@@ -177,6 +181,7 @@ def resolve_run_inputs(
         list(sources),
         provenance,
         pdk_info,
+        pdk_model_path,
     )
 
 
@@ -185,8 +190,14 @@ def with_run_inputs(report: dict[str, Any], inputs: RunInputs) -> dict[str, Any]
 
     ``provenance.pdk`` (issue #9591) names the install the ``pdk`` input's cell
     models resolved from, through the shared formatter the layout and timing
-    verbs use; it stays ``null`` when no pdk input was given."""
+    verbs use; it stays ``null`` when no pdk input was given. When those models
+    live in a *different* variant tree, ``pdk.linked_trees`` names it (issue
+    #9600): the first resolved model file goes in as ``deck_path``, which the
+    formatter reads for ``linked_trees``. No ``deck_name`` is passed, so
+    ``deck_block`` returns ``None`` and ``provenance.deck`` stays ``null`` --
+    the model file is never recorded as a deck."""
     with_from_synthesize(report, inputs.from_synthesize)
     report["environment"]["sources"] = inputs.sources
-    report["provenance"] = {**build_provenance(pdk=inputs.pdk), **inputs.provenance}
+    provenance = build_provenance(pdk=inputs.pdk, deck_path=inputs.pdk_model_path)
+    report["provenance"] = {**provenance, **inputs.provenance}
     return report
