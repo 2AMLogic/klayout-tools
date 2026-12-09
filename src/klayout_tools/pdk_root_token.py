@@ -13,8 +13,9 @@ The ``--check``/``--rerun`` consumers expand the token again on the verifying
 host (:func:`klayout_tools._report_verify.resolve_committed_path`), against the
 roots the caller knows first and then the host's own: ``$PDK_ROOT`` when set,
 then the install ``klayout_tools.pdk.find_pdk`` resolves for the variant the
-token's first path segment names (a store install reached without
-``$PDK_ROOT``). PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
+token's path names (a store install reached without ``$PDK_ROOT``) -- the
+first segment that names one, which on a version-manager store is not the
+first of all. PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
 carves out of verb self-containment, which is why this module sits in the
 ``pdk`` group rather than beside any one verb's report assembly.
 """
@@ -115,19 +116,30 @@ def resolve_pdk_root_token(value: Any, pdk_roots: Iterable[str]) -> Any:
 def host_pdk_roots(token: str) -> list[str]:
     """The install roots this host offers for ``token`` (a ``$PDK_ROOT/``
     path): ``$PDK_ROOT`` when set, then the root ``find_pdk`` resolves for the
-    variant its first path segment names -- ``sky130A`` in
-    ``$PDK_ROOT/sky130A/libs.tech/...``. A flat install's ``$PDK_ROOT/libs.tech/
-    ...`` names no variant, so only the environment can place it."""
+    variant the token's path names. The segments before the variant's own
+    ``libs.tech``/``libs.ref`` are tried in order and the first that resolves
+    wins: ``sky130A`` in ``$PDK_ROOT/sky130A/libs.tech/...``, or the fifth of
+    a version-manager store's ``$PDK_ROOT/ciel/sky130/versions/<rev>/sky130A/
+    libs.ref/...`` (issue #9543), whose leading segments name the manager,
+    the family and the revision. A flat install's ``$PDK_ROOT/libs.tech/...``
+    names no variant, so only the environment can place it."""
     roots = []
     env_root = os.environ.get("PDK_ROOT")
     if env_root:
         roots.append(os.path.abspath(os.path.expanduser(env_root)))
     segments = token.removeprefix(PDK_ROOT_TOKEN).removeprefix("/").split("/")
-    if len(segments) > 1 and segments[0] != "libs.tech":
+    if len(segments) > 1:
         from . import pdk
 
-        try:
-            roots.append(pdk.find_pdk(variant=segments[0])["root"])
-        except pdk.PdkNotFoundError:
-            pass
+        leading = []
+        for segment in segments:
+            if segment in ("libs.tech", "libs.ref"):
+                break
+            leading.append(segment)
+        for variant in leading:
+            try:
+                roots.append(pdk.find_pdk(variant=variant)["root"])
+            except pdk.PdkNotFoundError:
+                continue
+            break
     return roots

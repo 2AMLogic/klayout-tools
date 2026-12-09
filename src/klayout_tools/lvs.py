@@ -2763,11 +2763,12 @@ def read_reference_netlist(
     reader silently degrade the netlist into the confusing
     ``net.merged``/``topology`` cascade this issue describes.
 
-    ``form="subckt-call"`` converts the file from the simulation form to the
-    plain-element form first (see
-    :mod:`klayout_tools.netlist_normalize`), resolving device names through the
-    curated :mod:`klayout_tools.pdk_models` table (via ``deck`` and/or
-    ``device_map``), then reads the converted text.
+    ``form="subckt-call"`` converts the file -- and, with it, every file its
+    ``.include`` lines reach (issue #9542) -- from the simulation form to the
+    plain-element form first (see :mod:`klayout_tools.netlist_normalize`
+    and :mod:`~klayout_tools.netlist_normalize_includes`), resolving device
+    names through the curated :mod:`klayout_tools.pdk_models` table (via
+    ``deck`` and/or ``device_map``), then reads the converted text.
 
     ``placeholder_value_classes`` (issue #1907) is an optional *output*
     collector, populated only for ``form="subckt-call"``: the converter's own
@@ -2845,11 +2846,8 @@ def read_reference_netlist(
     """
     import klayout.db as kdb
 
-    from .netlist_normalize import (
-        NormalizeError,
-        convert_reference_netlist,
-        detect_subckt_call_devices,
-    )
+    from .netlist_normalize import NormalizeError, detect_subckt_call_devices
+    from .netlist_normalize_includes import convert_subckt_call_closure, discard_scratch
 
     text = _read_reference_text(path, prepared=gate_level_converted)
     text, read_path, tmp_path = prepare_reference_text(
@@ -2859,24 +2857,25 @@ def read_reference_netlist(
     read_text = text
 
     converted: str | None = None
+    scratch_dir: str | None = None
     if form == "subckt-call":
         try:
-            conversion = convert_reference_netlist(
+            closure = convert_subckt_call_closure(
                 text,
+                path,
                 deck=deck,
                 device_map=device_map,
                 resistor_value_classes=resistor_value_classes,
                 deck_options=deck_options,
                 mos_flavour_classes=mos_flavour_classes,
+                placeholder_value_classes=placeholder_value_classes,
             )
         except NormalizeError as exc:
             raise LvsError(
                 f"could not convert subckt-call reference netlist "
                 f"'{path}' to plain-element form: {exc}"
             ) from exc
-        converted = conversion.text
-        if placeholder_value_classes is not None:
-            placeholder_value_classes.update(conversion.placeholder_value_classes)
+        converted, scratch_dir = closure.text, closure.scratch_dir
     elif form == "gate-level-verilog":
         converted = gate_level_converted
         if converted is None:
@@ -2977,6 +2976,7 @@ def read_reference_netlist(
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.remove(tmp_path)
+        discard_scratch(scratch_dir)
     return netlist
 
 

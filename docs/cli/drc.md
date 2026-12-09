@@ -5929,9 +5929,12 @@ step (2) first places that token on the verifying host, in order: against the
 `--pdk-root` this invocation passes; then against the install `klt pdk find`
 resolves for the variant the report's own `provenance.pdk.name` records
 (`$PDK_ROOT`, then the store search); then against the host's `$PDK_ROOT` and
-the store install of the variant the token's first path segment names. The
-first placement that exists is hashed, and the check carries it as an
-additive `resolved` key so a mismatch names the file that was actually read.
+the store install of the variant the token's path names -- the first segment
+that names one, which on a version-manager store
+(`$PDK_ROOT/ciel/sky130/versions/<rev>/sky130A/...`; issue #9543) is not
+the first of all. The first placement that exists is hashed, and the check
+carries it as an additive `resolved` key so a mismatch names the file that
+was actually read.
 A token no root can place is the `deck_not_found` case above with `recorded`
 holding the token; reports written before #8493 carry the producing host's
 absolute path and keep verifying exactly as before (a `--rerun` of one reports
