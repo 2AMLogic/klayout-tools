@@ -22,6 +22,8 @@ The derived port is reported on the net's own layer, so the router's existing
 via-drop ladder draws the stack at the chosen point; the search only decides
 *where* that is legal. The search is grid-based, bounded and deterministic:
 candidates are ranked by distance to the label (ties by ``x`` then ``y``).
+A landing is reported with its distance from the label, and one farther than
+a ladder footprint is warned about (#9528).
 The extraction itself is returned too (:class:`LabelNets`): a port derived
 without an ``access`` block lands at its label, and the ladder's intermediate
 pads are checked against the block's foreign metal through it (#8716).
@@ -39,6 +41,7 @@ from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError
 from .gen_compose_dbu import dbu_matches
+from .gen_compose_landing_warning import _landing_warnings
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     pdk_family,
@@ -450,11 +453,7 @@ def derive_label_ports(
                 pad_override_um,
                 minimal_ladder,
             )
-            if landing["truncated"]:
-                warnings.append(
-                    f"block '{block_id}' port '{name}': landing search hit its "
-                    "candidate cap; a legal point farther from the label may exist"
-                )
+            warnings.extend(_landing_warnings(block_id, name, landing))
         port: dict[str, Any] = {
             "name": name,
             "net": name,
@@ -481,6 +480,7 @@ def derive_label_ports(
                 else {
                     "x_um": landing["x_um"],
                     "y_um": landing["y_um"],
+                    "distance_from_label_um": landing["distance_from_label_um"],
                     "layer": landing["layer"],
                     "up_to": landing["up_to"],
                     "via_count": landing["via_count"],
