@@ -392,6 +392,7 @@
         "klayout_tools.extract_pin_source",
         "klayout_tools.extract_netselect",
         "klayout_tools.extract_orient",
+        "klayout_tools.extract_output_paths",
         "klayout_tools.extract_cap_top_plate",
         "klayout_tools.extract_cut_resistance",
         "klayout_tools.extract_mom_capacitor",

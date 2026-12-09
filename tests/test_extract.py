@@ -623,7 +623,7 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
 
     report = run_extract(path, "sky130", output=str(tmp_path / "inv.spice"))
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     # The tmp_path fixture seeds a .git marker for repo-relative paths (#2659).
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
     assert report["deck"] == "sky130"
@@ -9013,7 +9013,7 @@ def test_sky130_corpus_extraction_produces_well_formed_report(layout_path, tmp_p
         str(layout_path), "sky130", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -9032,7 +9032,7 @@ def test_gf180mcu_corpus_extraction_produces_well_formed_report(layout_path, tmp
         str(layout_path), "gf180mcu", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -21940,10 +21940,10 @@ def test_extract_request_document_stdin_form(tmp_path, capsys, monkeypatch):
     assert code == 0
     # Issue #2659: the resolved layout, reported as the `{path, scope}`
     # envelope. The request document's own *resolution* is unchanged -- only
-    # the shape the result is reported in. `netlist_path` is an output path
-    # and still the plain resolved string.
+    # the shape the result is reported in. Issue #9595 extends the same
+    # envelope to `netlist_path`, the output path.
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(output)
+    assert report["netlist_path"] == {"path": "inv.spice", "scope": "repo"}
     assert report["device_count"] == 2
 
 
@@ -21978,10 +21978,10 @@ def test_extract_request_document_relative_paths_resolve_against_its_directory(
     code, report = _run_extract_json(capsys, [str(request_path)])
 
     assert code == 0
-    # The document-relative resolution is what is under test; #2659 only
-    # changed how the resolved *input* path is reported.
+    # The document-relative resolution is what is under test; #2659 / #9595
+    # only changed how the resolved input / output paths are reported.
     assert report["file"] == {"path": "design/inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(design_dir / "inv.spice")
+    assert report["netlist_path"] == {"path": "design/inv.spice", "scope": "repo"}
 
 
 def test_extract_request_document_is_mutually_exclusive_with_argv_flags(
@@ -23508,11 +23508,11 @@ def test_rerun_of_a_report_predating_the_field_replays_no_override(tmp_path):
 # manifest. `klt sim`/`klt pex` fixed the same defect for their own
 # input-path fields in issue #1261.
 #
-# `netlist_path`/`abstracted_cells[].lef_path` are deliberately *not* part of
-# this: output artifacts stay plain strings and are not what `provenance.input`
-# covers -- see `extract.SCHEMA_VERSION`'s note and `docs/json-contract.md`'s
-# "Path fields: envelope vs. plain string". `spef_path` joined the envelope at
-# schema 5 (#9586); its tests live in tests/test_extract_spef_envelope.py.
+# `netlist_path`/`abstracted_cells[].lef_path` are *not* part of this: outputs,
+# not what `provenance.input` covers -- the real paths here, scoped to `{path,
+# scope}` where the report is emitted (`extract.SCHEMA_VERSION`'s note and
+# `docs/json-contract.md`). `spef_path` joined the envelope at schema 5 (#9586),
+# these at 6 (#9595): tests/test_extract_{spef,netlist_path}_envelope.py.
 # --------------------------------------------------------------------------- #
 
 
@@ -23537,7 +23537,7 @@ def test_run_extract_file_is_repo_relative_inside_a_repo(tmp_path):
 
     report = run_extract(path, "sky130", output=str(root / "inv.spice"))
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["file"] == {"path": "blocks/inv.gds", "scope": "repo"}
 
 
@@ -23558,11 +23558,11 @@ def test_run_extract_file_is_external_outside_any_repo(tmp_path_factory):
 
 
 def test_run_extract_output_paths_stay_plain_strings(tmp_path):
-    """The deliberate boundary (issue #2659): only the *input* `file` is
-    retyped. `netlist_path` is an output artifact -- a caller chaining on the
-    written netlist still reads a usable filesystem path out of the response,
-    including for a netlist written outside any repo, which the `{path,
-    scope}` shape could only have reported as `path: null`."""
+    """The in-process half of the output-path contract (issue #9595):
+    `run_extract` returns `netlist_path` as a usable filesystem path -- `klt pex`
+    opens it -- including for a netlist written outside any repo, which the
+    `{path, scope}` shape could only report as `path: null`. The emitted report
+    scopes it (`scope_output_paths`; test_extract_netlist_path_envelope.py)."""
     root = _make_fake_repo(tmp_path)
     path = _write_gds(_make_inverter_layout(), root / "inv.gds")
     outside = tmp_path / "outside-the-repo.spice"
@@ -23717,8 +23717,8 @@ def test_extract_text_output_renders_the_file_envelope_not_a_dict_repr(
 ):
     """`--format text` is a courtesy, but it must stay readable: `file` is
     rendered through the shared `env_provenance.render_path_field` helper
-    `klt sim`/`klt pex` already use. `netlist_path` keeps printing its plain
-    string."""
+    `klt sim`/`klt pex` already use, and so is `netlist_path` (schema 6, issue
+    #9595; `test_extract_netlist_path_envelope.py` pins its three shapes)."""
     root = _make_fake_repo(tmp_path)
     path = _write_gds(_make_inverter_layout(), root / "inv.gds")
     out = root / "inv.spice"
@@ -23744,7 +23744,7 @@ def test_extract_text_output_renders_the_file_envelope_not_a_dict_repr(
     outside = capsys.readouterr().out
 
     assert "file: inv.gds\n" in inside
-    assert f"netlist_path: {out}\n" in inside
+    assert "netlist_path: inv.spice\n" in inside
     assert "file: <outside repo>\n" in outside
 
 
