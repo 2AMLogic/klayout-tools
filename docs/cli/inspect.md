@@ -276,4 +276,6 @@ descriptor 1 as it reads. This verb forwards them to **stderr**, so under
   content, without per-record geometry.
 - [`klt clip`](clip.md) — writes a window or a cell's subtree out as its own
   stream.
+- [`klt cut`](cut.md) — writes a copy of a stream with selected shapes
+  removed; `--window` here lists what its `--remove-box` removes.
 - [`klt diff`](diff.md) — compares two streams record by record.

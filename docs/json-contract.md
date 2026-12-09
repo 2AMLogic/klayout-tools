@@ -3399,6 +3399,7 @@ attest`'s stream checks.
   | `drc` | `negative_control_failed` | `--negative-control` (both engines): the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. Any other error of the fixture run keeps its own code and is prefixed `negative control '<path>': ` (issue #8218). See [docs/cli/drc.md](cli/drc.md) "Negative control". |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
+  | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
 
 Under `--format text` (the default), errors remain the pre-existing
 plain-text stderr line: `klt <command>: <message>`. Text is a courtesy
@@ -3976,6 +3977,30 @@ every key it does not know as ignorable. No existing command's
 `Warning:` lines for the stream to stderr, as `klt lvs` does for a netlist, so
 its stdout is one JSON document whatever the stream. See
 [`cli/inspect.md`](cli/inspect.md).
+
+### `klt cut` (issue #9567)
+
+`klt cut` is a new stream-writing verb: it copies a GDSII/OASIS layout with
+selected shapes removed and reports what it removed, in the shared envelope
+at `schema_version: 1`. Its contract is additive-only — no existing command's
+JSON changes — and follows the rules above:
+
+- `rules[]` holds one entry per distinct `--remove-layer`, in the order
+  given, each `{layer: [layer, datatype], removed: <int>}`; `removed_total`
+  is their sum and is always at least `1` on a successful run. `removed`
+  counts geometry shapes only: text labels and instances are never removed.
+- `cell` is the cell that was edited (the `--remove-cell` value, else the top
+  cell) and `cell_count` counts every cell of the output stream, which the
+  copy preserves. `top` is a string or `null`, `box_um` an array or `null`;
+  neither changes type with the flags given.
+- A run whose rules match no shape is an error, not an empty success: exit
+  `1`, empty stdout, no output file, `error.code` `nothing_removed`. A rule
+  that matched nothing while another removed shapes is not an error; it
+  reports `removed: 0`.
+- As with every verb, KLayout's reader warnings for the stream go to stderr
+  (issue #9530), so stdout is one JSON document whatever the stream.
+
+See [`cli/cut.md`](cli/cut.md).
 
 ## Static typing of the envelope
 

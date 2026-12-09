@@ -121,6 +121,15 @@
         "klayout_tools.corner_matrix"
       ]
     },
+    "cut": {
+      "kind": "verb",
+      "description": "`klt cut` implementation: core module plus CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.cut_cmd",
+        "klayout_tools.cli.parsers.cut",
+        "klayout_tools.cut"
+      ]
+    },
     "deck": {
       "kind": "verb",
       "description": "`klt deck` implementation: core modules plus CLI adapter.",
@@ -1780,6 +1789,11 @@
       "consumer": "clip",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "cut",
+      "exporter": "cli-infra",
+      "reason": "Issue #9567: the verb's adapter uses the shared output envelope and --region-style box parser, as every verb does."
     },
     {
       "consumer": "components",

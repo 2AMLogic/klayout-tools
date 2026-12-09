@@ -78,6 +78,7 @@ from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
+from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
@@ -218,6 +219,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_clip_parser(subparsers)
     add_inspect_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
+    add_cut_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
         subparsers,
@@ -1190,8 +1192,7 @@ def _add_yield_sensitivity_parser(subparsers: argparse._SubParsersAction) -> Non
         "yield-sensitivity",
         help=(
             "campaign parameter draws + output values -> ranked "
-            "contribution to the spread (needs the klt-yield-native "
-            "extension)"
+            "contribution to the spread (needs the klt-yield-native extension)"
         ),
         description=(
             "Rank a completed Monte Carlo campaign's device/process "
@@ -2081,8 +2082,7 @@ def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
             "as its reference instead of `klt synthesize`'s pre-CTS one. "
             "Runs `openroad` as a subprocess (once per stage) -- requires "
             "an `openroad` binary on `$PATH`. Takes a request-document path "
-            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional "
-            "file args."
+            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional file args."
         ),
     )
     place_and_route_parser.add_argument(
