@@ -281,6 +281,15 @@ from .signoff_na import (
 from .signoff_pex_disclosure import _pex_body_bias_disclosure, _pex_engine_disclosure
 from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
+# Item 7's declared row set -- a gap beside its `pex` citations (issue
+# #9559) -- and the report-list route it leaves.
+from .signoff_post_layout_rows import (
+    _REPORT_LIST_ITEMS,
+    _declared_rows_unmet,
+    _evidence_route,
+    _grade_corner_box_rows,
+)
+
 # T1 item 11's ("Power delivery (structural)") grading subsystem lives in its
 # own module (issue #2626, split out of this one at ~7600 lines), following
 # the same precedent as `extract.py`'s splits. `_build_power_delivery_item`
@@ -5322,8 +5331,8 @@ def _build_tier_item(
     item5_require_derived_invalid = (
         require_derived_rows_invalid and item_id == DERIVED_ROWS_ITEM_ID
     )
-    report_list = corner_box is not None or (
-        item_id in _REPORT_LIST_ITEMS and isinstance(raw_entry, list)
+    post_layout_rows, report_list = _evidence_route(
+        item_id, raw_entry, corner_box, spec_rows, spec_rows_invalid
     )
     # Decided before the evidence is resolved at all: an item this build has no
     # rules for, and (issue #7807) a `requires` on any item but 5.
@@ -5360,12 +5369,15 @@ def _build_tier_item(
             or has_requires(raw_entry)  # issue #7807: a lone citation too
             or (raw_entry is not None and required_kind_pair is not None)
         )
+        # Issue #9559: item 7's declared row set grades the same way.
+        or post_layout_rows
     ):
         # Issue #2959: item 5 may cite several envelopes (and declare the
         # spec rows they must cover) -- graded per citation, then aggregated.
         # Issue #4354: item 4 may cite one ``klt lvs`` report per cell;
         # ``spec_rows`` has no meaning for LVS, so it is ignored there.
-        # Issue #4562: likewise item 7, one ``klt pex`` report per cell.
+        # Issue #4562: likewise item 7, one ``klt pex`` report per cell,
+        # which ignores ``spec_rows`` unless item 7 declares a row set.
         multi_rows, multi_rows_invalid = _multi_citation_rows(
             report_list, spec_rows, spec_rows_invalid
         )
@@ -5416,25 +5428,6 @@ def _build_tier_item(
         **({"detail": failure_detail} if failure_detail else {}),
     }
 
-
-#: T1 item 4 (LVS): accepts a list of ``klt lvs`` reports -- one per cell of
-#: an analog partition (issue #4354) -- but never ``spec_rows``, so it is
-#: kept out of :data:`_ITEMS_ACCEPTING_MULTI_CITATION`.
-_LVS_ITEM_ID = 4
-
-#: T1 item 3 (DRC): likewise accepts a list of ``klt drc`` reports -- one per
-#: cell of a multi-cell library (issue #5031).
-_DRC_ITEM_ID = 3
-
-#: T1 item 7 (post-layout verification): likewise accepts a list of
-#: ``klt pex`` reports -- one per cell of a hierarchical design (issue
-#: #4562) -- and never ``spec_rows``.
-_POST_LAYOUT_ITEM_ID = 7
-
-#: Per-cell report-list items (no ``spec_rows``); 2 = layout (#5044).
-_REPORT_LIST_ITEMS: frozenset[int] = frozenset(
-    {2, _DRC_ITEM_ID, _LVS_ITEM_ID, _POST_LAYOUT_ITEM_ID}
-)
 
 #: Issue #3741: the RTL-flow evidence kinds of T1 item 5, digital -- the tier
 #: doc's "multi-corner STA **plus** a bit-exact functional test suite". A
@@ -5522,6 +5515,11 @@ def _grade_multi_citation(
     lands in ``uncovered_rows`` with per-member shortfalls under
     ``detail.joint_rows``. A member no citation names, or a Monte Carlo
     member, is ``invalid_evidence`` (see ``_post_member_outcome``).
+
+    Issue #9559: item 7 reaches here with a row set of its own (a declared
+    gap beside its ``pex`` citations) and grades by the same rules; its
+    ``corner_box`` is graded after these checks by
+    :func:`~.signoff_post_layout_rows._grade_corner_box_rows`.
     """
 
     def invalid(
@@ -5577,27 +5575,20 @@ def _grade_multi_citation(
             **row_info,
         }
         return "unmet", first[1], None, detail, extra
-    if corner_box is not None:
-        return corner_box.grade(met_envelopes or {}, graded, extra)
     # Check artifact hashes and timing margins before grading partial coverage.
     post_member = _post_member_outcome(
         spec_rows, required_kind_pair, graded, met_envelopes, row_info, extra, joint
     )
     if post_member is not None:
         return post_member
+    if corner_box is not None:
+        return _grade_corner_box_rows(
+            corner_box, met_envelopes or {}, graded, extra, row_info
+        )
     # Issue #5462: under the ratchet a row credited on the manifest's word
     # alone is not coverage, so it joins the other provisional conditions.
     asserted = asserted_rows(row_info) if require_derived else []
-    if row_info and (
-        row_info["uncovered_rows"]
-        or row_info["declared_gaps"]
-        # Issues #5599 + #6985: a justified gap and a structural row are
-        # dispositions, not coverage -- each forces `partial_coverage`.
-        or row_info.get("justified_gaps")
-        or row_info.get("structural_rows")
-        or row_info["unratified_rows"]
-        or asserted
-    ):
+    if _declared_rows_unmet(row_info, asserted):
         detail = {**row_info, **({"asserted_rows": asserted} if asserted else {})}
         return "unmet", _REASON_PARTIAL_COVERAGE, None, detail, extra
     kinds_unmet = _grade_required_kinds(required_kind_pair, graded, row_info, extra)
