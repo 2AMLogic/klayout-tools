@@ -355,7 +355,7 @@ def run_pex_dry_run(
     # (#9457).
     repo_root = env_provenance_repo.checkout_root_for(layout_path)
 
-    requests, _ = _load_testbench_requests(testbench_paths, timeout_s)
+    requests, _, _ = _load_testbench_requests(testbench_paths, timeout_s)
     # Issue #7818: the 24 extraction options `_extraction_preflight` reads,
     # bundled once -- the flat keyword signature above is the public
     # contract and stays unchanged.
