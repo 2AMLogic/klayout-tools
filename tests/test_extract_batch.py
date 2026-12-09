@@ -27,6 +27,7 @@ FAKE_BUCKET = "fake-batch-jobs-000000000000"
 CLIENT_VERSION = "0.7.0"
 RUNNER_TREE = "/tmp/tmp.Runner01"
 NETLIST = ".SUBCKT top a b\nM1 a b a a nfet\n.ENDS\n"
+SPEF = '*SPEF "IEEE 1481-1999"\n*DESIGN "top"\n*D_NET a 1.0\n*END\n'
 
 
 def _status(state: str, exit_code: str = "0", detail: str = "") -> str:
@@ -44,15 +45,18 @@ def _status(state: str, exit_code: str = "0", detail: str = "") -> str:
     )
 
 
-def _runner_outputs(*, stderr: str = "stage: extract\n") -> dict[str, str]:
+def _runner_outputs(
+    *, stderr: str = "stage: extract\n", spef: bool = False
+) -> dict[str, str]:
     report = {
         "schema_version": 1,
         "file": f"{RUNNER_TREE}/layout/top.gds",
         "netlist_path": f"{RUNNER_TREE}/netlist.spice",
         "netlist_sha256": hashlib.sha256(NETLIST.encode()).hexdigest(),
+        "spef_path": None,
+        "spef_sha256": None,
     }
-    return {
-        "report.json": json.dumps(report),
+    outputs = {
         "netlist.spice": NETLIST,
         "stderr.log": stderr,
         "tree_root.txt": f"{RUNNER_TREE}\n{RUNNER_TREE}\n",
@@ -60,6 +64,11 @@ def _runner_outputs(*, stderr: str = "stage: extract\n") -> dict[str, str]:
             {"runner_klt_version": CLIENT_VERSION, "client_klt_version": CLIENT_VERSION}
         ),
     }
+    if spef:
+        report["spef_path"] = f"{RUNNER_TREE}/{eb.BATCH_SPEF_FILENAME}"
+        report["spef_sha256"] = hashlib.sha256(SPEF.encode()).hexdigest()
+        outputs[eb.BATCH_SPEF_FILENAME] = SPEF
+    return {"report.json": json.dumps(report), **outputs}
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -267,22 +276,43 @@ def test_unforwardable_argv_flag_is_refused(repo, fake, tmp_path, capsys):
     assert fake.aws_calls() == []
 
 
-def test_host_path_outputs_in_a_request_are_refused(repo, fake, tmp_path, capsys):
+def _request_doc(repo: Path, tmp_path: Path, **fields) -> Path:
+    """A request document asking for a SPEF (so ``parasitics`` is on), with
+    every default overridable by ``fields``. ``spef`` is relative, so it
+    resolves against this document's directory: ``tmp_path / "out" / "o.spef"``.
+    """
     doc = tmp_path / "run.json"
-    doc.write_text(
-        json.dumps(
-            {
-                "schema": extract.REQUEST_SCHEMA,
-                "file": str(repo / "layout" / "top.gds"),
-                "deck": "sky130",
-                "pdk": "sky130A",
-                "spef": str(tmp_path / "o.spef"),
-            }
-        ),
-        encoding="utf-8",
-    )
-    assert main(["extract", str(doc), "--backend", "batch", "--format", "json"]) == 1
-    assert "spef" in _error(capsys)["message"]
+    body = {
+        "schema": extract.REQUEST_SCHEMA,
+        "file": str(repo / "layout" / "top.gds"),
+        "deck": "sky130",
+        "pdk": "sky130A",
+        "parasitics": True,
+        "output": str(tmp_path / "o.spice"),
+        "spef": "out/o.spef",
+        **fields,
+    }
+    doc.write_text(json.dumps(body), encoding="utf-8")
+    return doc
+
+
+def _run_doc(doc: Path) -> int:
+    return main(["extract", str(doc), "--backend", "batch", "--format", "json"])
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("pdk_root", "pdk"), ("subcircuit_output", "sub.spice")],
+)
+def test_host_path_outputs_that_do_not_come_back_are_refused(
+    repo, fake, tmp_path, capsys, field, value
+):
+    """The request also carries a SPEF, which is accepted: the refusal names
+    only the field whose content never comes back."""
+    doc = _request_doc(repo, tmp_path, **{field: str(tmp_path / value)})
+    assert _run_doc(doc) == 1
+    message = _error(capsys)["message"]
+    assert message.startswith(f"{field} cannot apply to --backend batch")
     assert fake.aws_calls() == []
 
 
@@ -363,43 +393,108 @@ def test_no_netlist_run_ships_no_output(repo, fake, tmp_path):
     assert not (tmp_path / "o.spice").exists()
 
 
-def _drop_from_runner_report(fake: _FakeRunner, *keys: str) -> None:
-    report = json.loads(fake.outputs["report.json"])
-    for key in keys:
-        del report[key]
-    fake.outputs["report.json"] = json.dumps(report)
+# --------------------------------------------------------------------------- #
+# SPEF comes back (issue #9587)
+# --------------------------------------------------------------------------- #
 
 
-def test_runner_report_without_a_digest_still_reports_netlist_sha256_null(
-    repo, fake, tmp_path, capsys
+def test_spef_is_collected_written_and_reported(
+    repo, fake, no_local_extract, tmp_path, capsys
 ):
-    # The documented shape is `netlist_sha256: string | null` (docs/cli/extract.md
-    # report-field table): a runner report that omits the digest must not leave
-    # the key absent in the client report, or `report["netlist_sha256"]` raises.
-    _drop_from_runner_report(fake, "netlist_sha256")
-    out = tmp_path / "o.spice"
-    assert main(_argv(repo, out)) == 0
-    assert out.read_text(encoding="utf-8") == NETLIST
+    fake.outputs = _runner_outputs(spef=True)
+    spef = tmp_path / "out" / "o.spef"
+    assert _run_doc(_request_doc(repo, tmp_path)) == 0
+    assert spef.read_text(encoding="utf-8") == SPEF
+    assert (tmp_path / "o.spice").read_text(encoding="utf-8") == NETLIST
     report = json.loads(capsys.readouterr().out)
-    assert "netlist_sha256" in report
-    assert report["netlist_sha256"] is None
-    assert report["netlist_path"] == str(out)
+    # The caller's own path, not the runner's scratch path.
+    assert report["spef_path"] == str(spef)
+    assert report["spef_sha256"] == hashlib.sha256(SPEF.encode()).hexdigest()
+    # The runner writes a fixed name; the caller's path is never sent.
+    request = json.loads(_tar_members(fake)["request.json"])
+    assert request["spef"] == eb.BATCH_SPEF_FILENAME
+    assert request["parasitics"] is True
+    assert str(tmp_path) not in json.dumps(request)
+    cmd = fake.job_json["cmd"]
+    assert (
+        f'cp {eb.BATCH_SPEF_FILENAME} "$EDA_OUTPUT_DIR/{eb.BATCH_SPEF_FILENAME}"' in cmd
+    )
+    assert no_local_extract == []
 
 
-def test_runner_supplied_netlist_digest_passes_through_unchanged(
-    repo, fake, tmp_path, capsys
-):
+def test_job_without_spef_neither_asks_for_nor_copies_one(repo, fake, tmp_path, capsys):
     assert main(_argv(repo, tmp_path / "o.spice")) == 0
+    assert eb.BATCH_SPEF_FILENAME not in fake.job_json["cmd"]
+    assert "spef" not in json.loads(_tar_members(fake)["request.json"])
     report = json.loads(capsys.readouterr().out)
-    assert report["netlist_sha256"] == hashlib.sha256(NETLIST.encode()).hexdigest()
+    assert report["spef_path"] is None
+    assert report["spef_sha256"] is None
+    assert not (tmp_path / "out").exists()
 
 
-def test_no_netlist_run_without_a_digest_reports_path_and_digest_null(
-    repo, fake, tmp_path, capsys
+def test_no_netlist_run_still_collects_the_spef(repo, fake, tmp_path, capsys):
+    outputs = _runner_outputs(spef=True)
+    del outputs["netlist.spice"]
+    report = json.loads(outputs["report.json"])
+    report.update(netlist_path=None, netlist_sha256=None)
+    fake.outputs = {**outputs, "report.json": json.dumps(report)}
+    doc = _request_doc(repo, tmp_path, output=None, no_netlist=True)
+    assert _run_doc(doc) == 0
+    assert (tmp_path / "out" / "o.spef").read_text(encoding="utf-8") == SPEF
+    assert not (tmp_path / "o.spice").exists()
+    request = json.loads(_tar_members(fake)["request.json"])
+    assert "output" not in request
+    assert request["spef"] == eb.BATCH_SPEF_FILENAME
+    cmd = fake.job_json["cmd"]
+    assert eb.BATCH_SPEF_FILENAME in cmd
+    assert f"cp {eb.BATCH_NETLIST_FILENAME}" not in cmd
+    result = json.loads(capsys.readouterr().out)
+    assert result["netlist_path"] is None
+    assert result["spef_path"] == str(tmp_path / "out" / "o.spef")
+
+
+@pytest.mark.parametrize("content", ["tampered\n", None], ids=["mismatched", "missing"])
+def test_bad_collected_spef_fails_the_run_and_writes_nothing(
+    repo, fake, tmp_path, capsys, content
 ):
-    _drop_from_runner_report(fake, "netlist_sha256")
-    assert main(_argv(repo, tmp_path / "o.spice", "--no-netlist")) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["netlist_path"] is None
-    assert "netlist_sha256" in report
-    assert report["netlist_sha256"] is None
+    """Like a bad netlist, and the (good) netlist is not left behind either."""
+    fake.outputs = _runner_outputs(spef=True)
+    if content is None:
+        del fake.outputs[eb.BATCH_SPEF_FILENAME]
+    else:
+        fake.outputs[eb.BATCH_SPEF_FILENAME] = content
+    assert _run_doc(_request_doc(repo, tmp_path)) == 1
+    error = _error(capsys)
+    assert error["code"] == "batch_job_failed"
+    assert "spef_sha256" in error["message"]
+    assert "no local fallback" in error["message"]
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "o.spice").exists()
+
+
+def test_spef_without_parasitics_is_refused_before_any_aws_call(
+    repo, fake, no_local_extract, tmp_path, capsys
+):
+    assert _run_doc(_request_doc(repo, tmp_path, parasitics=False)) == 1
+    assert "--spef requires --parasitics" in _error(capsys)["message"]
+    assert fake.aws_calls() == []
+
+
+def test_unwritable_spef_destination_is_refused_before_any_aws_call(
+    repo, fake, no_local_extract, tmp_path, capsys
+):
+    """The run is long and its scratch copy of the SPEF is gone once the call
+    returns, so a destination that cannot be written fails up front."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory\n", encoding="utf-8")
+    doc = _request_doc(repo, tmp_path, spef=str(blocker / "o.spef"))
+    assert _run_doc(doc) == 1
+    assert "cannot write SPEF" in _error(capsys)["message"]
+    assert fake.aws_calls() == []
+
+
+def test_spef_flag_stays_a_request_document_field(repo, fake, tmp_path, capsys):
+    argv = _argv(repo, tmp_path / "o.spice", "--parasitics")
+    assert main([*argv, "--spef", str(tmp_path / "o.spef")]) == 1
+    assert "--spef" in _error(capsys)["message"]
+    assert fake.aws_calls() == []

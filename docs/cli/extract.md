@@ -363,14 +363,27 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
 - **What is forwarded.** A [request document](#request-document) is forwarded
   whole. From the command line only the layout, `--deck`, `--top`, `--pdk`,
   `--parasitics`, `--no-netlist`, `--deck-option` and `-o` are forwarded; any
-  other flag is refused (exit `1`) — put the run in a request document.
-  `pdk_root`, `spef` and `subcircuit_output` name host paths whose content
-  does not come back, and are refused.
+  other flag is refused (exit `1`) — put the run in a request document, which
+  is how a batch run asks for a SPEF (`spef`, below).
+  `pdk_root` and `subcircuit_output` name host paths whose content does not
+  come back, and are refused.
 - **What comes back.** The netlist is written to `-o` (checked against the
   runner's `netlist_sha256`) and the runner's report becomes the JSON report,
   with runner scratch paths rewritten to your checkout and
   `environment.remote` added (`job_id`, `state`, instance, `timeout_s`,
   `job_ceiling`, and `stderr_tail`).
+- **A SPEF comes back too.** A request document carrying `spef` (which, as
+  locally, requires `parasitics`) has the runner write the SPEF to a fixed
+  name beside the netlist; it is copied to the job's outputs and written to
+  your `spef` path (relative paths resolve against the request document), and
+  the report's `spef_path` is that local path. The file is checked against the
+  runner's `spef_sha256` exactly as the netlist is: a missing or mismatching
+  SPEF fails the run with `batch_job_failed`, and nothing is written. Your
+  `spef` path never leaves this host, and is checked for being writable
+  *before* the job is submitted, since the extraction is the long part. It
+  works under `--no-netlist` (the SPEF is collected with no netlist). This is
+  the route for a long `--parasitics --spef` extraction that feeds
+  [`klt sta`](sta.md)'s `spef`.
 - **stderr / progress.** The runner always runs with `--progress`; its stage
   lines and heartbeat are returned (`stderr.log`), echoed to this host's
   stderr on success, and quoted in the error on failure.
@@ -7751,7 +7764,11 @@ tell the islands apart by name.
 
 Additive field: `spef_path` (top-level, alongside `netlist_path`) — the
 resolved SPEF path, or `null` when `--spef` was omitted (byte-identical to
-before this feature existed).
+before this feature existed). Beside it, `spef_sha256` (issue #9587) is the
+SHA-256 hex digest of the SPEF bytes written, `null` exactly when `spef_path`
+is. A long extraction can run on the fleet instead of this host: a request
+document with `spef` under `--backend batch` returns the SPEF
+(see "Batch backend").
 
 ### Slimming the parasitics report (`--report-parasitics {full,slim}`, issue #5816)
 
@@ -10059,6 +10076,7 @@ numbering described in
 | `label_scope`      | string                     | Additive field (issue #9298), present only under `--label-scope`: the applied scope, `"top"` -- nets were named from the labels drawn directly in the top cell `top` only, sub-cell labels were ignored, and `warnings[]` carries the "extraction is flat" disclosure. `klt extract --check <report> --rerun` replays the flag from it. Absent on an unflagged run. See "Top-cell label scope" below. |
 | `label_layers`     | object \| `null`           | Additive field (issue #2656). The `--label-layer` override this run read net/pin names through — `{"<role>": [layer, datatype] \| null, ...}`, keys sorted — or `null` when the flag was never given. The record of *which GDS purpose a run read names from*, which the `deck` name alone no longer answers once it can be overridden; `klt extract --check <report> --rerun` reads it back and replays the same purposes. See "Overriding a deck's label layers". |
 | `spef_path`        | string \| `null`           | Additive field (issue #948). Resolved path of the written SPEF file when `--spef` was given; `null` otherwise. See "SPEF export".                       |
+| `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes; `null` exactly when `spef_path` is. The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds. `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
 | `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 

@@ -16,16 +16,20 @@ extract-specific:
    verbatim. The layout and every input-file field (``def_pins``,
    ``def_net_connections``, ``net_names_from_lvs``, ``abstract_cell_lef``)
    must be tracked files under
-   the root; host-path outputs (``pdk_root``, ``spef``, ``subcircuit_output``)
-   are refused, since nothing but the netlist and report come back.
+   the root; host-path outputs that do not come back (``pdk_root``,
+   ``subcircuit_output``) are refused. ``spef`` is accepted: the runner writes
+   it to a fixed name beside the netlist and the client writes it to the
+   caller's path.
 2. **What runs.** ``klt extract request.json`` on the runner, wrapped in
    ``timeout`` for the request's extract timeout (``--timeout-s``), with
    ``progress`` forced on and ``KLT_EXTRACT_BACKEND=local`` so the runner
    cannot recurse. stderr (the ``--progress`` stage lines and heartbeat) is
    teed to ``stderr.log`` and returned.
-3. **What comes back.** The netlist is written to ``-o`` and the runner's
-   report becomes this run's report, with runner scratch paths rewritten to
-   the caller's root and ``environment.remote`` added.
+3. **What comes back.** The netlist is written to ``-o``, the SPEF (when the
+   request carries ``spef``) to the caller's ``spef`` path -- each checked
+   against the hash the runner reported -- and the runner's report becomes
+   this run's report, with runner scratch paths rewritten to the caller's
+   root and ``environment.remote`` added.
 4. **The ceiling is honest.** ``timeout_seconds`` is the extract timeout plus
    the batch overhead, never capped client-side; one above the fleet's
    ``max_job_seconds`` goes through
@@ -56,6 +60,12 @@ from . import (
     sim_batch_job_timeout,
 )
 from .extract_base import REQUEST_SCHEMA
+from .extract_batch_files import (
+    BATCH_NETLIST_FILENAME,
+    BATCH_SPEF_FILENAME,
+    checked_spef,
+    write_collected,
+)
 from .extract_netlist_target import default_output_path
 from .extract_spef import ExtractError
 
@@ -72,15 +82,13 @@ DEFAULT_TIMEOUT_S = 3000.0
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
 BATCH_REQUEST_FILENAME = "request.json"
-#: The runner-side output name (relative to the extracted tree).
-BATCH_NETLIST_FILENAME = "netlist.spice"
 BATCH_JOB_TOOL = "klayout"
 
 #: Request fields that name an input file: must be git-tracked under the root.
 _INPUT_FILE_FIELDS = ("def_net_connections", "def_pins", "net_names_from_lvs")
 _INPUT_FILE_LIST_FIELDS = ("abstract_cell_lef",)
 #: Request fields that name a host path whose content never comes back.
-_REFUSED_PATH_FIELDS = ("pdk_root", "spef", "subcircuit_output")
+_REFUSED_PATH_FIELDS = ("pdk_root", "subcircuit_output")
 #: Argv-form flags the batch backend forwards. Anything else set on the argv
 #: form is refused: put it in a request document, which is forwarded whole.
 ARGV_FORWARDED = ("file", "deck", "top", "pdk", "parasitics", "no_netlist")
@@ -125,8 +133,8 @@ def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
     if refused:
         raise ExtractError(
             f"{', '.join(refused)} cannot apply to --backend batch: it names a "
-            "path on this host, and only the netlist and report come back "
-            "from the runner; drop it, or use --backend local"
+            "path on this host, and only the netlist, SPEF and report come "
+            "back from the runner; drop it, or use --backend local"
         )
     layout = request.get("file")
     if not isinstance(layout, str) or not layout:
@@ -183,7 +191,9 @@ def package(
     """Validate ``request`` and select the input tree, **without** building
     the archive. Returns the tree and the runner request: ``request`` with
     every input path made root-relative, the output pinned to the runner's
-    ``netlist.spice`` (or absent under ``no_netlist``) and ``progress`` on.
+    ``netlist.spice`` (or absent under ``no_netlist``), ``spef`` (when given)
+    pinned to the runner's ``extract.spef`` and ``progress`` on. The caller's
+    own ``spef`` path is never sent (see :func:`checked_spef`).
     """
     layout = _checked_layout(request, base_dir)
     root = _batch_tree.resolve_root(
@@ -198,6 +208,9 @@ def package(
     runner_request.pop("output", None)
     if not request.get("no_netlist"):
         runner_request["output"] = BATCH_NETLIST_FILENAME
+    runner_request.pop("spef", None)
+    if request.get("spef") is not None:
+        runner_request["spef"] = BATCH_SPEF_FILENAME
     runner_request["progress"] = True
 
     tree = _batch_tree.measure_tree_within_cap(
@@ -226,13 +239,18 @@ def build_job_spec(
     pdk: str,
     timeout_s: float,
     no_netlist: bool,
+    spef: bool = False,
     client_version: str | None = None,
     version_check: str = "enforce",
 ) -> sim_batch.BatchJobSpec:
     """The extract job: runner-version preflight, extract the tree, run
     ``klt extract request.json`` there under ``timeout`` (report to
-    ``report.json``, stderr teed to ``stderr.log``), then copy the netlist to
+    ``report.json``, stderr teed to ``stderr.log``), then copy the netlist
+    (unless ``no_netlist``) and the SPEF (when ``spef``) to
     ``$EDA_OUTPUT_DIR``."""
+    copied = [] if no_netlist else [BATCH_NETLIST_FILENAME]
+    if spef:
+        copied.append(BATCH_SPEF_FILENAME)
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
@@ -245,14 +263,9 @@ def build_job_spec(
         client_version=client_version,
         version_check=version_check,
         tree_root_subdir="",
-        extra_tail=(
-            ""
-            if no_netlist
-            else (
-                f"if [ -f {BATCH_NETLIST_FILENAME} ]; then "
-                f"cp {BATCH_NETLIST_FILENAME} "
-                f'"$EDA_OUTPUT_DIR/{BATCH_NETLIST_FILENAME}"; fi'
-            )
+        extra_tail="; ".join(
+            f'if [ -f {name} ]; then cp {name} "$EDA_OUTPUT_DIR/{name}"; fi'
+            for name in copied
         ),
     )
     return _batch_common.build_job_spec(
@@ -324,31 +337,6 @@ def _read_report(collected: str, job_id: str) -> dict[str, Any]:
     )
 
 
-def _write_collected_netlist(
-    collected: str, report: dict[str, Any], output: str, job_id: str
-) -> None:
-    from ._provenance import sha256_file
-
-    source = os.path.join(collected, BATCH_NETLIST_FILENAME)
-    expected = report.get("netlist_sha256")
-    if not os.path.isfile(source) or (
-        expected is not None and sha256_file(source) != expected
-    ):
-        raise ExtractError(
-            f"batch job {job_id}: the collected {BATCH_NETLIST_FILENAME} is "
-            "missing or does not match the netlist_sha256 the runner reported "
-            f"{_NO_FALLBACK}",
-            code=_batch_common.BATCH_JOB_FAILED_CODE,
-            job_id=job_id,
-        )
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-        with open(source, "rb") as src, open(output, "wb") as dst:
-            dst.write(src.read())
-    except OSError as exc:
-        raise ExtractError(f"could not write netlist '{output}': {exc}") from exc
-
-
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
@@ -379,6 +367,7 @@ def run_extract_batch(
             "--backend batch requires --pdk (it selects the runner image and the "
             "runner's PDK, e.g. --pdk sky130A)"
         )
+    spef = checked_spef(request, base_dir)
     tree, runner_request = package(
         request,
         base_dir,
@@ -408,6 +397,7 @@ def run_extract_batch(
             pdk=pdk,
             timeout_s=timeout_s,
             no_netlist=no_netlist,
+            spef=spef is not None,
             version_check=config.runner_version_check,
         )
         try:
@@ -421,8 +411,14 @@ def run_extract_batch(
         collected = os.path.join(scratch, "outputs")
         _collect(config, job_id, status, collected, runner=runner)
         report = _read_report(collected, job_id)
-        if output is not None and not no_netlist:
-            _write_collected_netlist(collected, report, output, job_id)
+        write_collected(
+            collected,
+            report,
+            netlist=None if no_netlist else output,
+            spef=spef,
+            job_id=job_id,
+            no_fallback=_NO_FALLBACK,
+        )
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
@@ -430,6 +426,7 @@ def run_extract_batch(
         # that omits the digest must still carry the key. `setdefault`, so a
         # digest the runner did supply is never overwritten.
         report.setdefault("netlist_sha256", None)
+        report["spef_path"] = spef
         remote = {
             **sim_batch.batch_environment(config, job_id, status),
             **sim_batch.read_runner_identity(collected),
