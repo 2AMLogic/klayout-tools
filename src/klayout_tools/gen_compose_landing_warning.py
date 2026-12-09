@@ -1,11 +1,14 @@
-"""Far-landing warning for ``klt gen-compose`` label-derived ports (#9528).
+"""Landing warnings for ``klt gen-compose`` label-derived ports (#9528).
 
 :func:`_search_landing` (``gen_compose_port_search.py``) reports each landing's
 ``distance_from_label_um``; :func:`_far_landing_warning` turns a landing
-farther from its label than one ladder footprint into a ``warnings[]`` entry.
-Split out of ``gen_compose_port_search.py`` to keep that module under the
-per-file size ratchet (as #5608 did for ``gen_compose_port_access.py``). It
-reads only the landing dict, so it imports nothing from its siblings.
+farther from its label than one ladder footprint into a ``warnings[]`` entry,
+and :func:`_landing_warnings` returns that entry after the candidate-cap one
+(both can fire). Split out of ``gen_compose_port_search.py`` and
+``gen_compose_port_access.py`` to keep them under the per-file size ratchet
+(as #5608 did for the latter): the cap-hit warning moved here unchanged so
+that a landing warning no longer grows ``derive_label_ports``. It reads only
+the landing dict, so it imports nothing from its siblings.
 """
 
 from __future__ import annotations
@@ -44,3 +47,19 @@ def _far_landing_warning(
         "say) joins it the conductor it landed on may be a different net in "
         "`klt extract`; prove the landing's net with `klt extract --probe`"
     )
+
+
+def _landing_warnings(block_id: str, name: str, landing: dict[str, Any]) -> list[str]:
+    """Every ``warnings[]`` entry one landing earns: the candidate-cap one
+    (the search stopped early, so a legal point farther out may exist), then
+    the far-landing one. Worded separately, so both can fire (#9528)."""
+    warnings: list[str] = []
+    if landing["truncated"]:
+        warnings.append(
+            f"block '{block_id}' port '{name}': landing search hit its "
+            "candidate cap; a legal point farther from the label may exist"
+        )
+    far = _far_landing_warning(block_id, name, landing)
+    if far is not None:
+        warnings.append(far)
+    return warnings

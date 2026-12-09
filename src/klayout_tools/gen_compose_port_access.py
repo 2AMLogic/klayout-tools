@@ -41,7 +41,7 @@ from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError
 from .gen_compose_dbu import dbu_matches
-from .gen_compose_landing_warning import _far_landing_warning
+from .gen_compose_landing_warning import _landing_warnings
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     pdk_family,
@@ -440,14 +440,7 @@ def derive_label_ports(
                 pad_override_um,
                 minimal_ladder,
             )
-            if landing["truncated"]:
-                warnings.append(
-                    f"block '{block_id}' port '{name}': landing search hit its "
-                    "candidate cap; a legal point farther from the label may exist"
-                )
-            far = _far_landing_warning(block_id, name, landing)
-            if far is not None:
-                warnings.append(far)
+            warnings.extend(_landing_warnings(block_id, name, landing))
         port: dict[str, Any] = {
             "name": name,
             "net": name,
