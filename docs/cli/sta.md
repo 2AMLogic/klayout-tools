@@ -452,7 +452,8 @@ consume the same declaration.
   extracted-route numbers).
 - `coverage` — `"checked"` (the report ran; `violation_count: 0` is a real
   zero), `"unsupported"` (OpenSTA rejected the report command, or a marked
-  max-transition or max-capacitance violator row could not be parsed), or
+  violator row of that class could not be parsed — see "Unreadable rows"
+  below), or
   `"not_run"` (the session never reached the check). Counts, `net_count`,
   `worst_excess` and `worst_pin` are `null` unless `coverage` is `"checked"`
   — an absent check can never be read as zero violations.
@@ -473,6 +474,32 @@ consume the same declaration.
   `"unsupported"` rather than a guessed count. `worst_pin` omits the
   `(low)`/`(high)` edge qualifier OpenSTA prints. `coverage`'s null rules
   apply: counts, slack and pin are `null` unless `"checked"`.
+
+- **Unreadable rows (issue #9589).** When a class is `"unsupported"` because
+  some `(VIOLATED)` rows could not be parsed (not because OpenSTA rejected the
+  command, or the session ended before the report closed), it additionally
+  carries three members, on all four classes:
+
+  | Member | Meaning |
+  | --- | --- |
+  | `readable_violation_count` | rows that parsed. A floor on the violators, **not** a count: the table was incomplete |
+  | `unparsed_row_count` | rows that did not parse |
+  | `unparsed_sample` | the first (at most 5) unparsed rows in report order, each stripped and truncated to 200 characters |
+
+  `coverage` stays `"unsupported"` and the counts, `worst_excess` /
+  `worst_slack_ns` and `worst_pin` stay `null`: a partial table never reads as
+  `"checked"`, and the readable rows are never reported as the count. The
+  members are absent from every other state (`checked`, `not_run`, a rejected
+  command), so a reader can tell "the report failed to parse" from "no
+  violators" without the retained `engine_log`. Additive; no `schema_version`
+  bump.
+
+  The engine session prints each captured table one line at a time. On
+  OpenROAD `26Q3-1510-g6cb3f2b704`, a single `puts` of a multi-thousand-row
+  table spliced bytes between neighbouring rows (102 of 18 000 rows on a
+  3 000-violator set, with the same rows clean from `sta::redirect_string`
+  itself and from line-at-a-time output), which dropped the whole class on
+  large designs.
 
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`

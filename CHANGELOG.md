@@ -15,6 +15,23 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sta` `electrical_checks` survive a large violator set and say why a
+  class is unreadable** (#9589, 2026-12-09): on a design with thousands of
+  max-slew violators the engine session printed the whole `report_check_types`
+  table in one `puts`, and on OpenROAD `26Q3-1510-g6cb3f2b704` that spliced
+  bytes between neighbouring rows (102 of 18 000 rows on a synthetic
+  3 000-violator set; `sta::redirect_string` itself was clean). One unreadable
+  row degraded the whole class to `coverage: "unsupported"` with null counts.
+  Each table is now printed line by line, which returned exact counts
+  (`checked`, 3 000 and 12 000 violators) on the same set. A class that is
+  still `"unsupported"` because rows were unreadable additionally carries
+  `readable_violation_count`, `unparsed_row_count` and a bounded
+  `unparsed_sample` (at most 5 rows, 200 characters each); the counts stay
+  `null`, so a partial table never reads as `checked`. A corrupted
+  `min_pulse_width` / `min_period` number is now reported as unreadable too,
+  where it raised. Additive: no `schema_version` bump, and a `checked`,
+  `not_run` or rejected-command class is byte-identical. See
+  [`docs/cli/sta.md`](docs/cli/sta.md) "Electrical limit checks".
 - **`klt pex --submit-only` / `--attach` carry `--device-only-leg`** (#9558,
   2026-12-09): the parasitic-free third leg was refused with
   `pex_async_unsupported` because it called `run_sim` directly, outside the
