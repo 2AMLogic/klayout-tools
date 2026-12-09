@@ -9,6 +9,10 @@ to appear in the cited LVS report's ``net_correspondence`` under its own
 name, so the documented alias form graded ``lvs_supply_unproven`` wherever
 the plainer spec that declares less graded ``met``.
 
+The ERC half reads the same tie group back (issue #9576): an undrawn tie
+anywhere in a declared supply's group is ``supply_not_continuous``, so the
+pairing never crosses a link the layout does not draw.
+
 Covers ``signoff_power_delivery_supply_pairing.py``, where that test lives
 with its tie resolution. Its own file rather than ``test_signoff.py``: that
 file sits at its per-file size ratchet entry (``scripts/README.md``).
@@ -25,6 +29,7 @@ from klayout_tools.erc_ties import _declared_same_net_pairs, _same_net_group_ids
 from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_power_delivery import _erc_supply_spec
 from klayout_tools.signoff_power_delivery_supply_pairing import (
+    _closed_over_tie_groups,
     _lvs_reference_carries_supplies,
     _same_net_groups,
 )
@@ -228,6 +233,23 @@ def test_the_closure_agrees_with_klt_erc_s_own_tie_closure(ties):
         }
 
 
+@pytest.mark.parametrize(
+    "ties, closed",
+    [
+        ({}, {"VDD"}),
+        ({"A": "B"}, {"VDD"}),
+        ({"VDD": "x"}, {"VDD", "X"}),
+        ({"x": "VDD", "y": "x"}, {"VDD", "X", "Y"}),
+    ],
+    ids=["no-ties", "another-group", "one-hop", "chain-toward-the-supply"],
+)
+def test_names_close_over_the_tie_group_that_reaches_them(ties, closed):
+    """Both halves widen a name set the same way (issue #9576): every name
+    sharing a tie group with one of them, whatever the case it was written
+    in; a group none of them is in adds nothing."""
+    assert _closed_over_tie_groups({"VDD"}, ties) == closed
+
+
 def test_a_spec_without_ties_has_no_tie_group():
     assert _same_net_groups({}) == {}
 
@@ -276,6 +298,10 @@ ALIAS_NETS = [
     {"name": "VDD", "kind": "supply", "same_net_as": "vdda"},
     {"name": "GND", "kind": "supply", "same_net_as": "vssa"},
 ]
+
+#: A declared supply reached from a far name through further ties
+#: (issue #9576): `VDD ~ A ~ B ~ C`, `VDD` the only `"kind": "supply"`.
+CHAIN_TIES = {"VDD": "A", "A": "B", "B": "C"}
 
 
 def _grade_item_11(tmp_path, nets, *, lvs_envelope=PIN_ROW_REPORT, erc=None):
@@ -329,29 +355,133 @@ def test_item_11_alias_spec_is_unproven_while_no_name_of_a_tie_group_pairs(
     assert item["reason"] == "lvs_supply_unproven"
 
 
-def test_item_11_undrawn_tie_blocks_before_the_alias_can_prove_anything(tmp_path):
-    """The alias rule rests on the ERC half: a declared tie the layout does
-    not draw is `erc.expected_short_missing`, and that is
-    `supply_not_continuous` even though the pin name it names is paired."""
-    finding = {
+def _undrawn_tie(net: str, other_net: str) -> dict:
+    """An `erc.expected_short_missing` finding: the spec declared
+    ``net ~ other_net`` one net and the layout does not draw the tie."""
+    return {
         "rule": "erc.expected_short_missing",
         "description": (
-            "declared nets 'VDD' and 'vdda' are declared one net "
+            f"declared nets {net!r} and {other_net!r} are declared one net "
             '("same_net_as") but the tie is not drawn: they resolve to '
             "separate electrical nets"
         ),
-        "net": "VDD",
-        "other_net": "vdda",
+        "net": net,
+        "other_net": other_net,
         "gate_id": None,
         "layer": None,
         "bbox": None,
         "islands": None,
     }
+
+
+def _violations(*findings: dict) -> dict:
+    """ERC-envelope overrides for a run reporting exactly ``findings``."""
+    return {
+        "status": "violations",
+        "erc_findings": list(findings),
+        "erc_finding_count": len(findings),
+    }
+
+
+def _tied_nets(supply: str, ties: dict[str, str]) -> list[dict]:
+    """A spec's ``nets[]``: ``supply``, the only declared supply, and every
+    name a tie mentions as a ``"signal"``, each entry carrying the
+    ``same_net_as`` declaration written on it."""
+    entries = {supply: {"name": supply, "kind": "supply"}}
+    for name, other in ties.items():
+        entries.setdefault(name, {"name": name, "kind": "signal"})
+        entries[name]["same_net_as"] = other
+        entries.setdefault(other, {"name": other, "kind": "signal"})
+    return list(entries.values())
+
+
+def test_item_11_undrawn_tie_blocks_before_the_alias_can_prove_anything(tmp_path):
+    """The alias rule rests on the ERC half: a declared tie the layout does
+    not draw is `erc.expected_short_missing`, and that is
+    `supply_not_continuous` even though the pin name it names is paired."""
     item = _grade_item_11(
-        tmp_path,
-        ALIAS_NETS,
-        erc={"status": "violations", "erc_findings": [finding], "erc_finding_count": 1},
+        tmp_path, ALIAS_NETS, erc=_violations(_undrawn_tie("VDD", "vdda"))
     )
 
     assert item["status"] == "unmet"
     assert item["reason"] == "supply_not_continuous"
+
+
+# --------------------------------------------------------------------------- #
+# The ERC half grades an undrawn tie for the same tie group (issue #9576)
+# --------------------------------------------------------------------------- #
+
+
+def test_item_11_undrawn_signal_to_signal_tie_blocks_the_alias_proof(tmp_path):
+    """The reproduction issue #9576 was filed on: `VDD ~ X`, `Y ~ X`, only
+    `Y` paired and `X ~ Y` not drawn. The finding names no declared supply,
+    so the ERC half did not grade it and the pairing carried `VDD` to
+    ``met``; the supply is not delivered to ``Y`` at all."""
+    item = _grade_item_11(
+        tmp_path,
+        _tied_nets("VDD", {"VDD": "X", "Y": "X"}),
+        lvs_envelope=_report("Y"),
+        erc=_violations(_undrawn_tie("Y", "X")),
+    )
+
+    assert item["status"] == "unmet"
+    assert item["reason"] == "supply_not_continuous"
+
+
+@pytest.mark.parametrize(
+    "undrawn",
+    [("VDD", "A"), ("A", "B"), ("B", "C")],
+    ids=["link-naming-the-supply", "signal-to-signal-link", "link-at-the-paired-name"],
+)
+@pytest.mark.parametrize(
+    "ties",
+    [CHAIN_TIES, {"A": "VDD", "B": "A", "C": "B"}],
+    ids=["written-away-from-the-supply", "written-toward-the-supply"],
+)
+def test_item_11_blocks_a_supply_chain_wherever_the_undrawn_link_sits(
+    tmp_path, undrawn, ties
+):
+    """`VDD ~ A ~ B ~ C` with only `C` paired: the link not drawn may name
+    the supply, sit between two signal names, or touch the paired name, and
+    the ties may be written in either direction."""
+    item = _grade_item_11(
+        tmp_path,
+        _tied_nets("VDD", ties),
+        lvs_envelope=_report("C"),
+        erc=_violations(_undrawn_tie(*undrawn)),
+    )
+
+    assert item["status"] == "unmet"
+    assert item["reason"] == "supply_not_continuous"
+
+
+def test_an_undrawn_tie_in_a_group_no_supply_reaches_is_not_graded(tmp_path):
+    """Issue #2463's filter keeps its purpose: the rule also names two
+    *signal* nets, and a tie group holding no declared supply is not power
+    delivery -- here beside a supply's own, fully drawn group."""
+    nets = [
+        *_tied_nets("VDD", {"VDD": "X"}),
+        {"name": "A", "kind": "signal", "same_net_as": "B"},
+        {"name": "B", "kind": "signal"},
+    ]
+    item = _grade_item_11(
+        tmp_path,
+        nets,
+        lvs_envelope=_report("X"),
+        erc=_violations(_undrawn_tie("A", "B")),
+    )
+
+    assert item["status"] == "met"
+    assert item["reason"] is None
+
+
+def test_a_drawn_chain_still_proves_its_supply_through_one_paired_name(tmp_path):
+    """Issue #9563's rule is unchanged: every tie drawn, so no
+    `erc.expected_short_missing`, and the row pairing `C` alone proves
+    `VDD` through `VDD ~ A ~ B ~ C`."""
+    item = _grade_item_11(
+        tmp_path, _tied_nets("VDD", CHAIN_TIES), lvs_envelope=_report("C")
+    )
+
+    assert item["status"] == "met"
+    assert item["reason"] is None
