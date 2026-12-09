@@ -1290,6 +1290,7 @@
         "klayout_tools.signoff_sta_geometry",
         "klayout_tools.signoff_store_pin",
         "klayout_tools.signoff_timing_margin",
+        "klayout_tools.signoff_unmatched_evidence",
         "klayout_tools.signoff_unmet_reasons",
         "klayout_tools.signoff_upstream_source",
         "klayout_tools.signoff_yield_disclosure"

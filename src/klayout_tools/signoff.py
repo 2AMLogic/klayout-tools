@@ -241,7 +241,7 @@ from .signoff_justified_gap import (
     _na_document,
     _read_spec_rows,
     _SpecRowsKey,
-    justified_gap_report_fields,
+    report_findings,
 )
 
 # The per-citation `requires` assertion (issue #7807): `_build_tier_item`,
@@ -3416,7 +3416,7 @@ def build_tier_report(
     composed_count = compose_rows(items, manifest, tiers_doc, repo_root, generator_exec)
     # Issue #5599: justified gaps are counted at the top level; one naming
     # no issue is a finding (operator ruling on #5858, 2026-11-17).
-    justified_gap_count, findings = justified_gap_report_fields(items)
+    justified_gap_count, findings = report_findings(items, evidence, doc, partitions)
 
     for ladder_row in doc["ladder"]:
         if ladder_row["tier"] == "T1":

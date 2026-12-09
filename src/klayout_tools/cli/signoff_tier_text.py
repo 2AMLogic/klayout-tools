@@ -15,6 +15,7 @@ from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
+from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from .color import Palette
 
 
@@ -159,6 +160,24 @@ def _print_justified_gaps(item: dict) -> None:
             )
 
 
+def _print_unmatched_evidence_keys(result: dict) -> None:
+    """One line per ``evidence`` key no graded row reads (issue #9617), or
+    nothing when every key is read.
+
+    The justified-gap finding is printed inline beside its gap; this one
+    belongs to no row -- the key matched none -- so it is printed once, in
+    the report header with the other manifest declarations, where a claimant
+    checking whether their citation counted will look. Reported only: the
+    verdict below it is unchanged by the key."""
+    for finding in result.get("findings") or []:
+        if finding.get("finding") == FINDING_UNMATCHED_EVIDENCE_KEY:
+            print(
+                f"finding: {FINDING_UNMATCHED_EVIDENCE_KEY} "
+                f"-- evidence key {finding['key']!r} matches no graded row; "
+                "it was not graded and cannot change the verdict"
+            )
+
+
 def _print_partition_boundary(result: dict) -> None:
     """Print a `"mixed-signal"` manifest's declared partition boundary (issue
     #2278) under the `block:`/`kind:` header, or nothing when it declared
@@ -181,6 +200,15 @@ def _print_partition_boundary(result: dict) -> None:
     print("partition boundary:")
     for partition, text in boundary.items():
         print(f"  {partition}: {text}")
+
+
+def _print_manifest_notes(result: dict) -> None:
+    """The report header's statements about the manifest itself, printed
+    ahead of the ``tier:`` line: the declared partition boundary, then any
+    ``evidence`` key no graded row reads (issue #9617). One call, so the
+    tier-report renderer gains no line for the second."""
+    _print_partition_boundary(result)
+    _print_unmatched_evidence_keys(result)
 
 
 def print_upstream_source(result: dict, label: str) -> None:
