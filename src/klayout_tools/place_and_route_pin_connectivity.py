@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from klayout_tools._c_stdout import read_layout
 from klayout_tools._layout import region
 from klayout_tools.decks import (
     ExtractionDeck,
@@ -43,7 +44,7 @@ class _Stream:
         import klayout.db as kdb
 
         self.layout = kdb.Layout()
-        self.layout.read(path)
+        read_layout(self.layout, path)
         top = self.layout.cell(top_name)
         if top is None:
             raise ValueError(f"top cell {top_name} is absent from the stream")

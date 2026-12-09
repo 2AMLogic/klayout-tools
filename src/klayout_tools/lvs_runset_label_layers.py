@@ -32,6 +32,8 @@ import os
 import re
 from typing import Any
 
+from ._c_stdout import read_layout
+
 #: A text-layer declaration in a KLayout LVS/DRC deck: an optional Ruby
 #: assignment name, then ``labels(l, d)`` / ``input_labels(l, d)`` with the
 #: blanks sky130 writes around the comma. ``get_polygons(8, 2)`` -- a *shape*
@@ -117,7 +119,7 @@ def layout_text_layers(
 
     try:
         layout = kdb.Layout()
-        layout.read(layout_path)
+        read_layout(layout, layout_path)
     except Exception:
         return None
     cell = layout.cell(top) if top else None

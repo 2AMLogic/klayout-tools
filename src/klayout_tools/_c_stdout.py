@@ -54,3 +54,10 @@ def read_netlist(netlist: Any, path: str, reader: Any) -> None:
     stderr for the duration of the read."""
     with native_stdout_to_stderr():
         netlist.read(path, reader)
+
+
+def read_layout(layout: Any, path: str) -> None:
+    """``layout.read(path)`` with native stdout diagnostics sent to stderr for
+    the duration of the read."""
+    with native_stdout_to_stderr():
+        layout.read(path)
