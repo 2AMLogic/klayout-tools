@@ -15,6 +15,26 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sta` `constraints.power_activity_pins` no longer enumerates every pin
+  of the design per corner** (#9601, 2026-12-09): the in-session existence
+  check listed all pins (`get_pins -hierarchical *`) to validate the few names
+  a request gives. On OpenROAD `26Q3-1510-g6cb3f2b704` (a flat sky130
+  gate-level netlist, one single-threaded session, shipped Tcl timed against
+  the old block in the same session) that was 1.1 s at 250k pins and 3.5-3.9 s
+  at 750k pins (13-17 % of a load + link + `report_power_metric` probe session;
+  a full `klt sta` session does more, so the share there is smaller), once per
+  analyzed corner; it is now 1.3-1.5 ms at both sizes. Each name is resolved with `get_pins -quiet
+  <name>`, accepted only when it returns exactly one pin whose full name is
+  the requested string, and any name that lookup does not accept is decided
+  against the full-name enumeration (built lazily, never for a request whose
+  names all resolve). Acceptance and rejection are unchanged: an exact
+  `inst/PIN` is accepted, a glob, a top-level port and a nonexistent pin are
+  rejected with the same `[ERROR KLT-POWER-PINS]` message. The fallback is
+  deliberate, not defensive: on that build `get_pins` reads a name starting
+  with `-` as an option (`STA-0562`) and a `*`/`?` in a real instance name as
+  a wildcard, so the lookup alone crashed on, or wrongly rejected, pins the
+  exact lookup accepts. A request without the field emits a byte-identical
+  script. Additive: no `schema_version` bump, no new field.
 - **`klt sta` `electrical_checks` survive a large violator set and say why a
   class is unreadable** (#9589, 2026-12-09): on a design with thousands of
   max-slew violators the engine session printed the whole `report_check_types`
