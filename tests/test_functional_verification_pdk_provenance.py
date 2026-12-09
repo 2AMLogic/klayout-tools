@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 
 import pytest
 
@@ -219,3 +220,93 @@ def test_provenance_pdk_reuses_the_resolution_the_models_came_from(work, monkeyp
 
     assert len(calls) == 1
     assert report["provenance"]["pdk"]["version"] == SOURCES_STAMP
+
+
+# linked_trees: the models live in a different variant tree (#9600)
+
+
+def _link_models_into_other_variant(work, *, stamp="rev-b"):
+    """Leave ``sky130A``'s ``libs.ref/<lib>`` a symlink into a second variant
+    tree ``sky130B`` that holds the models -- the cross-variant shape of #3070.
+    ``sky130A`` stays the variant ``find_pdk`` names; ``sky130B`` is where the
+    bytes that ran really live."""
+    other = _make_install(
+        work / "install", "sky130B", sources=stamp, assets=("libs_ref",)
+    )
+    _make_verilog_view(other, CELL_LIBRARY)
+    library = work / "install" / "sky130A" / "libs.ref" / CELL_LIBRARY
+    shutil.rmtree(library)
+    library.symlink_to(other / "libs.ref" / CELL_LIBRARY)
+
+
+def _request_for(path, work, monkeypatch):
+    """The request for one of the three report paths that resolve a pdk block."""
+    if path == "verilog_top":
+        (work / "tb.v").write_text("module tb; endmodule\n")
+        monkeypatch.setattr(fv, "_run_verilog_top", lambda *a, **k: {"environment": {}})
+        return {
+            "engine": "icarus",
+            "hdl_toplevel": "gcd",
+            "sources": ["gcd.v", "tb.v"],
+            "testbench": {"verilog_top": "tb"},
+            "pdk": _pdk_block(work),
+        }
+    if path == "from_synthesize":
+        (work / "gcd_synth.v").write_bytes(NETLIST)
+        (work / "report.json").write_text(
+            json.dumps(
+                {
+                    "hdl_toplevel": "gcd",
+                    "netlist_path": str(work / "gcd_synth.v"),
+                    "netlist_sha256": hashlib.sha256(NETLIST).hexdigest(),
+                    "provenance": {"deck": {"name": f"{CELL_LIBRARY}__tt_025C_1v80"}},
+                }
+            )
+        )
+        return _base_request(
+            options={"from_synthesize": {"report": "report.json"}},
+            pdk=_pdk_block(work),
+        )
+    return _base_request(pdk=_pdk_block(work))
+
+
+PATHS = ["rtl", "verilog_top", "from_synthesize"]
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_cross_variant_models_name_the_linked_tree(work, monkeypatch, path):
+    _link_models_into_other_variant(work)
+
+    report = _run(work, _request_for(path, work, monkeypatch))
+
+    block = report["provenance"]["pdk"]
+    assert block["name"] == "sky130A"  # still the variant find_pdk resolved
+    assert block["linked_trees"] == [{"name": "sky130B", "version": "rev-b"}]
+    # The deck contract is untouched: only the PDK block learns of the tree.
+    assert report["provenance"]["deck"] is None
+    assert str(work) not in json.dumps(report["provenance"])
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_same_tree_models_emit_no_linked_trees(work, monkeypatch, path):
+    report = _run(work, _request_for(path, work, monkeypatch))
+
+    assert "linked_trees" not in report["provenance"]["pdk"]
+    _assert_names_the_install(report, work)  # byte-identical to the formatter's own
+
+
+def test_model_path_without_a_deck_name_reaches_only_the_pdk_block(work):
+    """FV hands the first resolved model to ``build_provenance`` as ``deck_path``
+    with no ``deck_name``. The formatter reads it for ``linked_trees`` while
+    ``deck_block`` returns ``None`` -- the behaviour that keeps FV's
+    ``provenance.deck`` ``null``, pinned here so a change to ``deck_block`` that
+    started recording a nameless deck path cannot slip past unnoticed."""
+    _link_models_into_other_variant(work)
+    info = pdk.find_pdk(variant="sky130A", root=str(work / "install"))
+    library = work / "install" / "sky130A" / "libs.ref" / CELL_LIBRARY
+    model = str(library / "verilog" / f"{CELL_LIBRARY}.v")
+
+    block = build_provenance(pdk=info, deck_path=model)
+
+    assert block["pdk"]["linked_trees"] == [{"name": "sky130B", "version": "rev-b"}]
+    assert block["deck"] is None
