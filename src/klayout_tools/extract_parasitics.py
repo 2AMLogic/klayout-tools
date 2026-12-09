@@ -1598,7 +1598,7 @@ def _inject_parasitics(
     docstring. Resolving by name used a last-write-wins dict, so every same-named entry
     silently resolved to whichever net object happened to be inserted last: the first
     entry moved that net's terminals onto legs, and every other same-named entry found
-    terminals left, fell through to the Gamma-shunt fallback, and emitted a device
+    no terminals left, fell through to the Gamma-shunt fallback, and emitted a device
     instance name derived from the same (colliding) net string -- duplicate SPICE
     instance names, and R/C computed for one island silently attached to a different
     island's terminals. A per-entry ``instance_name`` counter below keeps device
