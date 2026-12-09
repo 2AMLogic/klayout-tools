@@ -10,7 +10,9 @@ item 11: reading and hash-verifying a cited ERC supply spec
 and place-and-route halves of the item's two branches
 (:func:`_pdn_branch_reason`, :func:`_lvs_reference_carries_supplies`), and
 rendering the item's final report entry (:func:`_build_power_delivery_item`,
-via :func:`_grade_power_delivery`).
+via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
+:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), as the
+substrate and tie-coverage readers live in theirs.
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -51,6 +53,10 @@ from .signoff_power_delivery_substrate import (
     add_substrate_continuity,
     erc_ties_checked_by_assertion,
     substrate_undecidable_gate,
+)
+from .signoff_power_delivery_supply_pairing import (
+    _erc_spec_same_net_as,
+    _lvs_reference_carries_supplies,
 )
 from .signoff_power_delivery_tie_coverage import (
     _REASON_TIE_COVERAGE_INCOMPLETE,
@@ -164,7 +170,9 @@ from .signoff_unmet_reasons import (
 #:   ``power_connectivity.status`` is not ``"match"`` (``"unchecked"`` does
 #:   not satisfy item 11, unlike item 4); otherwise, its
 #:   ``net_correspondence`` does not pair every declared supply net to a
-#:   reference-side net, so the supplies were not part of the compare.
+#:   reference-side net -- itself or any name in its declared
+#:   ``nets[].same_net_as`` tie group (issue #9563) -- so the supplies were
+#:   not part of the compare.
 #: - :data:`_REASON_LVS_DID_NOT_PASS` -- the ERC half of the item *is*
 #:   complete (every declared supply resolved to its declared island count,
 #:   every declared tie was computed and found, no supply-side finding), and
@@ -411,8 +419,8 @@ def _erc_supply_spec(
 
     Returns ``({"supply_nets": [<name>, ...], "stackup": {<name/layer>,
     ...}, "tie_count": <int>, "tie_names": [<name>, ...],
-    "ties_disclosure_reason": <str> | None}, None)``
-    on success:
+    "ties_disclosure_reason": <str> | None, "same_net_as": {<name>:
+    <name>}}, None)`` on success:
 
     - ``supply_nets`` -- every ``nets[]`` entry declared ``"kind":
       "supply"``, by name. Item 11 requires at least one: `klt erc` computes
@@ -421,6 +429,13 @@ def _erc_supply_spec(
       zero supply findings for the same reason a DRC deck with no rules
       reports zero violations -- it never asked. That must never read as a
       clean supply.
+    - ``same_net_as`` -- the spec's ``nets[].same_net_as`` declarations as
+      ``{name: the entry it is one net with}`` (issue #9563), read for the
+      LVS half alone: a declared supply is proven in `net_correspondence`
+      through the name it is tied to -- see
+      :func:`_lvs_reference_carries_supplies`. Never folded into
+      ``supply_nets`` itself, which the findings, port and PDN checks read
+      by name.
     - ``stackup`` -- every ``stackup[]`` entry's ``name`` *and* ``layer``,
       in one set, so a strap layer named either way (a role name like
       ``"met4"``, or a raw ``"71/20"``) matches.
@@ -528,6 +543,7 @@ def _erc_supply_spec(
         # disclosure was made is decided by the envelope's own recorded
         # coverage reason, never by re-reading the spec.
         "ties_disclosure_reason": disclosure_reason,
+        "same_net_as": _erc_spec_same_net_as(document),
     }, None
 
 
@@ -614,66 +630,6 @@ def _strap_layers(envelope: dict[str, Any]) -> list[str]:
         for strap in straps
         if isinstance(strap, dict) and isinstance(strap.get("layer"), str)
     ]
-
-
-def _lvs_reference_carries_supplies(
-    envelope: dict[str, Any], supply_nets: list[str]
-) -> bool:
-    """Whether an LVS report proves its **reference netlist carried the
-    supply nets**, i.e. that the supplies were part of the compare rather
-    than absent from it (T1 item 11's analog/full-custom branch).
-
-    True only when ``options.power_connectivity`` was not explicitly
-    disabled (``False``) *and* every declared supply appears in the report's
-    own ``net_correspondence`` (``docs/cli/lvs.md``) paired to a non-``None``
-    reference-side net. A SPICE reference satisfies both by construction --
-    it declares its own supply nets and pins, which is exactly why item 4's
-    ``power_connectivity`` reports ``"unchecked"`` for it, and it has no
-    reason to ever disable the option. A signal-only ``gate-level-verilog``
-    reference does not: its supplies normally exist on the layout side
-    alone, so they never pair, and such a block must instead prove item 11
-    through the PDN branch (the `klt place-and-route` response plus
-    ``power_connectivity``). Rejecting an explicit ``options.power_connectivity:
-    false`` closes the remaining gap -- a gate-level-verilog reference that
-    *does* declare explicit power ports could otherwise pair here even
-    though the caller turned the power/ground check off, letting a block
-    reach ``"met"`` with power delivery never actually verified.
-
-    Name comparison is case-insensitive, matching how `klt lvs` itself
-    matches power pin/net names (``NetlistSpiceReader`` upper-cases what it
-    reads -- see ``docs/cli/lvs.md``'s ``options.power_connectivity``).
-
-    A row's ``layout`` is `klt lvs`'s own ``expanded_name()``-derived alias
-    string (``_build_net_correspondence`` in ``lvs_mismatch.py``): for a
-    label-merged net -- the ordinary shape a routed supply grid extracts as,
-    with per-cell rail labels, strap labels, and the promoted pin label all
-    landing on one electrical net -- every alias is joined with ``|``, e.g.
-    ``"G_VDDR_M1|MNT_G|VDDR|VDDR1"``. A declared supply name is proven when
-    it is *any one* of a row's ``|``-split aliases, not only when it equals
-    the row's full joined string -- exact-string equality would reject
-    exactly the shape `klt lvs` produces for a real supply grid (issue
-    #2405). This mirrors the alias-membership interpretation
-    ``match_net_clusters`` already applies on the erc side of item 11
-    (``erc.py``), keeping the two halves' notion of "the declared name
-    matches this net" consistent -- ``match_net_clusters`` splits
-    ``expanded_name()`` on KLayout's own ``,`` separator (the raw,
-    un-escaped spelling ERC reads directly from ``pya``), while this
-    function splits on ``|`` (the ``spice_safe_net_name``-escaped spelling
-    `klt lvs` writes into its JSON envelope) -- different separators for the
-    same underlying alias set, each matching the convention of the string
-    it actually receives.
-    """
-    if (envelope.get("options") or {}).get("power_connectivity") is False:
-        return False
-    paired: set[str] = set()
-    for row in envelope.get("net_correspondence") or []:
-        if not isinstance(row, dict):
-            continue
-        layout = row.get("layout")
-        reference = row.get("reference")
-        if isinstance(layout, str) and isinstance(reference, str) and reference:
-            paired.update(alias.upper() for alias in layout.split("|") if alias)
-    return all(name.upper() in paired for name in supply_nets)
 
 
 def _resolve_power_delivery_parts(
@@ -1771,7 +1727,9 @@ def _grade_power_delivery(
     par = by_kind.get("place-and-route")
     if par is not None:
         reason = _pdn_branch_reason(par, lvs, supply_spec)
-    elif _lvs_reference_carries_supplies(lvs["envelope"], supply_spec["supply_nets"]):
+    elif _lvs_reference_carries_supplies(
+        lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
+    ):
         reason = None
     else:
         reason = _REASON_LVS_SUPPLY_UNPROVEN
