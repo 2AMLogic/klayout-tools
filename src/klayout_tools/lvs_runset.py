@@ -23,11 +23,12 @@ from typing import Any
 
 from . import runset_launch
 from ._c_stdout import read_netlist
-from ._provenance import build_provenance, sha256_file
+from ._provenance import build_provenance
 from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
+from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,
     _device_label,
@@ -513,16 +514,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "counts": verdict["counts"],
         "warnings": verdict.get("warnings", []),
         "device_classes": verdict["coverage"]["declared_device_classes"]["layout"],
-        "environment": {
-            "engine": RUNSET_ENGINE,
-            "engine_version": runset_block["klayout_application_version"],
-            # Issue #5795: basename in both modes; version in engine_version.
-            "klayout_binary": os.path.basename(binary),
-            "netgen_binary": None,
-            "layout_sha256": sha256_file(layout),
-            "reference_sha256": sha256_file(reference),
-            "extracted_netlist": None,
-        },
+        "environment": runset_environment(
+            binary, runset_block, layout, reference, request["reference"]
+        ),
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],
