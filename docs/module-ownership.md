@@ -213,6 +213,8 @@ arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_pr
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
 
+**Naming trap**: `klt inspect` follows the same pair, but its core module is `stream_inspect.py`, not `inspect.py` — a top-level `inspect.py` in the package would be able to shadow the standard library's `inspect` module. Its CLI pair is `cli/inspect_cmd.py`, registered from `cli/parsers/inspect.py`.
+
 **Naming trap**: `version` is an exception to the `<verb>.py` naming pattern above — there is no `src/klayout_tools/version.py`. `klt version`'s core module is `build_identity.py` (`cli/version_cmd.py` imports `version_report` from `..build_identity`).
 
 ## Finding Functionality

@@ -50,6 +50,7 @@ docs/
     functional-verification.md
     gen-compose.md
     gen.md
+    inspect.md
     kb.md
     array-check.md
     fill.md
