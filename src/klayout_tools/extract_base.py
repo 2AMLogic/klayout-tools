@@ -43,19 +43,18 @@ if TYPE_CHECKING:
 #: citation only there and reported drift from every other checkout even
 #: with every byte of evidence committed beside it.
 #:
-#: Only `file` -- the *output*-artifact paths this response also carries
-#: (`netlist_path`, `spef_path`, `abstracted_cells[].lef_path`) stay plain
-#: strings, per docs/json-contract.md's "Path fields: envelope vs. plain
-#: string" table and its #2073 disposition. The `{path, scope}` shape
-#: carries no repo root of its own, so a `scope: "repo"` entry is only
-#: resolvable against *one* root per envelope (here: the input layout's,
-#: which is the repo a cited envelope is committed in). An output written
-#: outside that repo would therefore degrade to `path: null` and leave a
-#: caller with no machine-readable handle on the file it just asked `klt` to
-#: write -- a real loss for an output path, and no gain at all for
-#: `input_verified`, which reads only `file` (`signoff.py`'s
-#: `_INPUT_ARTIFACT_FIELDS`). See `env_provenance.repo_relative_path`.
-SCHEMA_VERSION = 4
+#: At 4 only `file` changed; the output paths (`netlist_path`, `spef_path`,
+#: `abstracted_cells[].lef_path`) stayed plain strings (#2073): an envelope
+#: resolves against one root, so an output written outside it degrades to
+#: `path: null`, leaving no handle on the file `klt` was asked to write.
+#:
+#: 5 (issue #9586): `spef_path` became a `{path, scope}` envelope (`null`
+#: unchanged without `--spef`) and `spef_content_hash` was added, as #9226
+#: did for `klt sim`'s `outdir` (#9187 ruling) -- a committed report carried
+#: its checkout's absolute path, and the caller chose `--spef`, so it knows
+#: where the file is. Schema-4 reports keep the string (#2073);
+#: `netlist_path`/`abstracted_cells[].lef_path` stay plain strings.
+SCHEMA_VERSION = 5
 
 
 _METRIC_NAME_BY_FIELD = {

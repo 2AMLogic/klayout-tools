@@ -7749,9 +7749,27 @@ inherits every other `Y` island's couplings); the inherited part is that the
 blocks, and the `<net>:<N>` node names a coupling row references, cannot
 tell the islands apart by name.
 
-Additive field: `spef_path` (top-level, alongside `netlist_path`) — the
-resolved SPEF path, or `null` when `--spef` was omitted (byte-identical to
-before this feature existed).
+Additive fields: `spef_path` (top-level, alongside `netlist_path`) — the
+written SPEF, or `null` when `--spef` was omitted (byte-identical to before
+this feature existed) — and `spef_content_hash`, the `sha256:<hex>` digest of
+the SPEF bytes, `null` exactly when `spef_path` is.
+
+Since `schema_version` 5 (issue #9586) `spef_path` is the `{path, scope}`
+envelope `file` already is, resolved against the same repo root (the checkout
+containing the input layout): `{"path": "layout/block.spef", "scope": "repo"}`
+when the SPEF was written inside it, `{"path": null, "scope": "external"}`
+when it was written outside it or into a git-ignored directory. The report
+therefore never carries the producing checkout's absolute path, so a committed
+`--spef` report stays portable; the caller chose `--spef` and already knows
+the file's location. `spef_content_hash` binds the report to the SPEF's bytes
+instead — the SPEF is reproducible (fixed `*DATE`, issue #1627), so the digest
+is the same from any checkout at one klt version (the `*VERSION` header line
+names the klt version). `klt sta` reports its own `spef_content_hash` in the
+same form. Reports committed at `schema_version` 4 keep the plain absolute
+string (docs/json-contract.md, "Path fields: envelope vs. plain string");
+`--format text` prints either shape without a traceback (`spef_path:
+layout/block.spef`, or `<outside repo>` for an external SPEF). Rationale and
+the #9226/#9187 precedent: `docs/json-contract.md`.
 
 ### Slimming the parasitics report (`--report-parasitics {full,slim}`, issue #5816)
 
@@ -9928,7 +9946,7 @@ numbering described in
 
 ```json
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "file": { "path": "design.gds", "scope": "repo" },
   "deck": "sky130",
   "top": "ota_5t",
@@ -10008,7 +10026,7 @@ numbering described in
 
 | Field              | Type                       | Description                                                                                          |
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `schema_version`   | integer                    | Version of this command's JSON shape (`4`; per-command, per `docs/json-contract.md`).        |
+| `schema_version`   | integer                    | Version of this command's JSON shape (`5`; per-command, per `docs/json-contract.md`). `4` retyped `file` to the `{path, scope}` envelope (issue #2659); `5` did the same for `spef_path` (issue #9586). |
 | `file`             | object                     | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 4 — it was the raw input path string through `schema_version` 3): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt extract` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `deck`             | string                     | Extraction deck used (`"sky130"` / `"gf180mcu"`).                                                      |
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
@@ -10058,7 +10076,8 @@ numbering described in
 | `def_pins`         | array\<string\> \| `null`  | Additive field (issue #3061). The `--def-pins` set as given — a sorted list (`[]` included), or `null` when the flag was not given. Always present; `--check --rerun` replays `--def-pins` from it. |
 | `label_scope`      | string                     | Additive field (issue #9298), present only under `--label-scope`: the applied scope, `"top"` -- nets were named from the labels drawn directly in the top cell `top` only, sub-cell labels were ignored, and `warnings[]` carries the "extraction is flat" disclosure. `klt extract --check <report> --rerun` replays the flag from it. Absent on an unflagged run. See "Top-cell label scope" below. |
 | `label_layers`     | object \| `null`           | Additive field (issue #2656). The `--label-layer` override this run read net/pin names through — `{"<role>": [layer, datatype] \| null, ...}`, keys sorted — or `null` when the flag was never given. The record of *which GDS purpose a run read names from*, which the `deck` name alone no longer answers once it can be overridden; `klt extract --check <report> --rerun` reads it back and replays the same purposes. See "Overriding a deck's label layers". |
-| `spef_path`        | string \| `null`           | Additive field (issue #948). Resolved path of the written SPEF file when `--spef` was given; `null` otherwise. See "SPEF export".                       |
+| `spef_path`        | object \| `null`           | Additive field (issue #948). The written SPEF file as a `{"path", "scope"}` envelope when `--spef` was given (`schema_version` 5, issue #9586; a plain absolute path string in `schema_version` 4 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it. `null` when `--spef` was omitted. See "SPEF export".                       |
+| `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts (the SPEF's `*DATE` is fixed, issue #1627), and the same form `klt sta`'s `spef_content_hash` reports. See "SPEF export". |
 | `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 

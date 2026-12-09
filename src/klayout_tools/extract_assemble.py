@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import env_provenance, env_provenance_repo
+from ._digest import content_hash
 from ._provenance import build_provenance
 from .decks import FinFETExtractionDeck, deck_source_path
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
@@ -324,9 +325,20 @@ def assemble_extract_report(
         parasitics_report["model"]["resistance_network"] = RESISTANCE_NETWORK_MODEL_NOTE
 
     # Additive field (issue #948): `null` unless `--spef` was given, the
-    # resolved SPEF path otherwise -- see `run_extract`'s `spef_output`
-    # docstring paragraph and `docs/cli/extract.md`'s "SPEF export" section.
-    result["spef_path"] = spef_path
+    # written SPEF otherwise -- see `run_extract`'s `spef_output` docstring
+    # paragraph and `docs/cli/extract.md`'s "SPEF export" section. Since
+    # `schema_version` 5 (issue #9586) it is the `{path, scope}` envelope
+    # against the same `repo_root` as `file` above, so a committed `--spef`
+    # report no longer carries its producing checkout's absolute path;
+    # `spef_content_hash` binds the report to the SPEF bytes instead of a
+    # location. The file was written moments ago by `write_spef_block`, so
+    # `content_hash` is `None` only when `--spef` was omitted.
+    result["spef_path"] = (
+        None
+        if spef_path is None
+        else env_provenance.repo_relative_path(spef_path, repo_root=repo_root)
+    )
+    result["spef_content_hash"] = None if spef_path is None else content_hash(spef_path)
 
     # Additive, independently-optional field (issue #2245): `null` unless
     # `--subcircuit` was given, the sliced sub-circuit's own report otherwise
