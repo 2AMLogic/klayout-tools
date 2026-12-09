@@ -8,9 +8,11 @@ ratchet, following the same precedent as :mod:`.signoff_derived_rows` and
     The manifest's declared row set for T1 items 5 and 6, read by
     :func:`_read_spec_rows` and resolved per partition by -- well, not
     here: :func:`_resolve_spec_rows` stayed behind (it needs the partition
-    machinery). Every name this module defines is re-imported at the top of
-    :mod:`.signoff`, so ``signoff.<name>`` keeps resolving exactly as
-    before the split.
+    machinery). Item 7 declares a gap through the same reader and grades it
+    through the same aggregation (issue #9559; only its routing is its own,
+    :mod:`.signoff_post_layout_rows`). Every name this module defines is
+    re-imported at the top of :mod:`.signoff`, so ``signoff.<name>`` keeps
+    resolving exactly as before the split.
 
 ``justified declared gaps`` (issue #5599)
     A ``spec_rows`` row's ``gap`` may be the free-text string (unchanged

@@ -6,7 +6,9 @@ roll-up (issue #827, Phase 1c of epic #706); this module owns the
 report still reproduces from its manifest (:func:`check_tier_report`,
 :func:`check_fleet_report`), the volatile/doc-prose/run-identity path
 exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
-:data:`DOC_PROSE_REPORT_PATHS`, :data:`RUN_IDENTITY_REPORT_PATHS`), and
+:data:`DOC_PROSE_REPORT_PATHS`, :data:`RUN_IDENTITY_REPORT_PATHS`), the
+install-relative ``deck_drift`` disclosure it drops likewise
+(:data:`DECK_DRIFT_REPORT_PATHS`, issue #9550), and
 the committed-report loading and diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
@@ -190,6 +192,40 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 )
 
 
+#: The tier-report paths ``--check`` drops from **both** the verdict diff and
+#: the ``doc_drift`` diff because they are a comparison against the *running
+#: install*, not a fact about the evidence (issue #9550): a ``drc`` citation's
+#: report-only ``deck_drift`` -- on ``citation`` for a ``met`` item, on
+#: ``detail.cited_evidence`` for an ``unmet`` one, and on every member of
+#: ``citations[]`` for a ``met`` item 3 graded from a list of per-cell reports
+#: (issue #5031) -- the three places a full citation is embedded in a tier
+#: report. A site missed here reads ``drifted`` on the added key alone, so
+#: ``test_check_exclusion_covers_every_deck_drift_in_a_built_report`` derives
+#: the sites from built reports instead of restating this list.
+#:
+#: ``deck_drift.state`` and ``running_deck_content_hash`` are functions of
+#: the deck the verifying klt ships, so they move on a klt upgrade that
+#: changed the deck with no evidence changed -- the same class of fact as the
+#: ``build`` block :data:`VOLATILE_REPORT_PATHS` excludes. Failing ``--check``
+#: on it would also grade a deck drift through the back door: the opt-in
+#: ratchet issue #9550 deliberately left out. And it keeps a report committed
+#: before the field existed verifying on its graded content, instead of
+#: reading ``drifted`` on the fresh side's new key alone.
+#:
+#: Nothing is hidden by dropping it: unlike ``build``, the block already *is*
+#: a comparison -- the cited deck hash against the running one -- so the
+#: embedded ``fresh`` report states the drift outright, whatever the
+#: committed record said. ``klt drc --check`` stays the gate that fails on
+#: it.
+DECK_DRIFT_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("items", LIST_ITEM, "citation", "deck_drift"),
+        ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
+    }
+)
+
+
 def _build_identity_unresolved(block: Any) -> bool:
     """Whether a ``build`` block's identity is honest to compare at all.
 
@@ -279,8 +315,9 @@ def _check_signoff_report(
     """
     # Run identity is dropped from both diffs (and so is never doc drift).
     # Also dropped: fields derived from `items[]` (issue #5903), which stay
-    # compared through the items themselves.
-    ignored = RUN_IDENTITY_REPORT_PATHS | DERIVED_REPORT_PATHS
+    # compared through the items themselves, and the install-relative
+    # `deck_drift` disclosure (issue #9550) -- see its constant for why.
+    ignored = RUN_IDENTITY_REPORT_PATHS | DERIVED_REPORT_PATHS | DECK_DRIFT_REPORT_PATHS
     committed_graded = strip_path_patterns(committed, ignored)
     fresh_graded = strip_path_patterns(fresh, ignored)
     result = build_rerun_result(
@@ -331,8 +368,11 @@ def check_tier_report(
     Re-grades ``manifest`` (:func:`build_tier_report` -- the same work
     rendering the report does, including actually running any command-backed
     evidence it cites) and diffs the result against the committed report,
-    excluding :data:`VOLATILE_REPORT_PATHS` (build identity) and
-    :data:`DOC_PROSE_REPORT_PATHS` (the checklist's own wording).
+    excluding :data:`VOLATILE_REPORT_PATHS` (build identity),
+    :data:`DOC_PROSE_REPORT_PATHS` (the checklist's own wording) and the
+    report-only ``deck_drift`` disclosure (:data:`DECK_DRIFT_REPORT_PATHS`,
+    issue #9550 -- already a comparison against the running install, so it
+    is read off the embedded ``fresh`` report, never graded here).
     ``status: "match"`` when nothing else moved; ``"drifted"``, naming every
     field that did, otherwise -- a changed item ``status``/``reason``, a moved
     citation ``content_hash``, a different ``t1_met_count``.

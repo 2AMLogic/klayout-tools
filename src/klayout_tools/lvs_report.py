@@ -104,7 +104,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
-    from .lvs_include_closure import closure_environment
+    from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -476,6 +476,7 @@ def assemble_lvs_report(
                 if prepared_reference is not None
                 else sha256_file(reference_netlist_path)
             ),
+            **reference_closure(reference_netlist_path, reference_form, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names

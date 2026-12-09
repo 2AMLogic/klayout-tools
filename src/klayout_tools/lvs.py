@@ -280,8 +280,8 @@ from .lvs_gate_level_prune import (
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_include_closure import (
     closure_check_result,
-    closure_rerun_excludes,
-    has_layout_netlist_closure,
+    has_netlist_closure,
+    netlist_closures_rerun_excludes,
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
@@ -1630,8 +1630,7 @@ def check_lvs_report(
 
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
     ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
-    or ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
-    :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
+    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
     Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
     (#1373) carries informational version skew without affecting ``status``.
@@ -1685,7 +1684,8 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks, layout_path, skipped)
+    overrides = layout_path, reference_path
+    result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -1813,7 +1813,7 @@ def _reconstruct_lvs_request(
 
     layout_spec: dict[str, Any] = {"top": top} if top else {}
     if has_deck:
-        layout_key = "netlist" if has_layout_netlist_closure(committed) else "file"
+        layout_key = "netlist" if has_netlist_closure(committed) else "file"
         layout_spec[layout_key] = layout
         layout_spec["deck"] = deck["name"]
         # Issue #2394: replay only the options the *caller* pinned, not the
@@ -2107,7 +2107,7 @@ def rerun_lvs_report(
     )
     exclude = (
         passthrough_rerun_excludes(committed)
-        | closure_rerun_excludes(committed)
+        | netlist_closures_rerun_excludes(committed)
         | pin_order_rerun_excludes(committed)
         | legacy_stock_mode_excludes(committed, fresh)
     )

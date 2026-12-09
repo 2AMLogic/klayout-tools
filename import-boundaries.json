@@ -767,6 +767,7 @@
         "klayout_tools.lvs_runset_sg13g2_cards",
         "klayout_tools.lvs_runset_top",
         "klayout_tools.lvs_runset_census",
+        "klayout_tools.lvs_runset_environment",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_ports",
@@ -1239,6 +1240,7 @@
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
+        "klayout_tools.signoff_deck_drift",
         "klayout_tools.signoff_derived_bounds",
         "klayout_tools.signoff_derived_rows",
         "klayout_tools.signoff_details",
@@ -1264,8 +1266,10 @@
         "klayout_tools.signoff_nothing_checked",
         "klayout_tools.signoff_output",
         "klayout_tools.signoff_pex_disclosure",
+        "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
         "klayout_tools.signoff_power_delivery_substrate",
+        "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
         "klayout_tools.signoff_repin",
         "klayout_tools.signoff_corner_box",
@@ -2284,6 +2288,11 @@
       "consumer": "signoff",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "drc",
+      "reason": "Issue #9550: a drc citation's report-only deck_drift places and hashes the cited report's deck with drc_report_check.resolve_report_deck -- the resolver and per-engine hashing klt drc --check's provenance.deck.content_hash row uses -- so 'stale' agrees with that row by construction instead of through a second resolver kept in step."
     },
     {
       "consumer": "signoff",

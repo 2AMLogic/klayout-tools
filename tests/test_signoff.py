@@ -1963,15 +1963,15 @@ def test_tier_report_item_3_citation_omits_coverage_for_legacy_evidence(tmp_path
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": path,
         "command": None,
         "kind": "drc",
         "check_status": "clean",
         "content_hash": "sha256:layoutA",
-        # Issue #2196: this fixture's envelope names a `file` that does not
-        # exist beside the evidence, so nothing was re-hashed -- the pinned
-        # hash was compared only against the envelope's own claim.
+        # Issue #2196: this fixture names no artifact beside the evidence, so
+        # nothing was re-hashed -- the pin was compared to the claim alone.
         "input_verified": None,
         "exit_status": 0,
     }
@@ -4698,6 +4698,7 @@ def test_met_item_carries_a_citation_with_file_hash_and_exit_status(tmp_path):
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
     assert item_3["reason"] is None
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": drc_path,
         "command": None,
@@ -4708,10 +4709,9 @@ def test_met_item_carries_a_citation_with_file_hash_and_exit_status(tmp_path):
         # artifact reachable from the grading context).
         "input_verified": None,
         "exit_status": 0,
-        # Issue #2002: item 3's citation also quotes the three `coverage`
-        # fields docs/design-evidence-tiers.md requires the claim to
-        # disclose. `deck_scope` is `[]` because this fixture's coverage
-        # block predates that field, not because the deck declares no scope.
+        # Issue #2002: the three `coverage` fields the tiers doc requires the
+        # claim to disclose; `deck_scope` is `[]` because this fixture's
+        # coverage block predates that field, not because the deck has none.
         "coverage": {
             "layers_in_stream_without_rules": [],
             "rules_skipped": [],
@@ -7342,6 +7342,7 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
     assert item_3["reason"] is None
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": None,
         "command": "klt drc design.gds --deck sky130",
@@ -7352,9 +7353,8 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
         "input_verified": None,
         "exit_status": 0,
         # Issue #2002: a command-backed `drc` citation quotes the coverage
-        # block off the envelope the command actually printed, exactly like
-        # the file-backed path -- `deck_scope` is `[]` here because
-        # DRC_CLEAN_ENVELOPE's fixture coverage block predates that field.
+        # block off the envelope the command printed, like the file-backed
+        # path -- `deck_scope` is `[]` because the fixture predates it.
         "coverage": {
             "layers_in_stream_without_rules": [],
             "rules_skipped": [],
