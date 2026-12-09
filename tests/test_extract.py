@@ -21940,10 +21940,10 @@ def test_extract_request_document_stdin_form(tmp_path, capsys, monkeypatch):
     assert code == 0
     # Issue #2659: the resolved layout, reported as the `{path, scope}`
     # envelope. The request document's own *resolution* is unchanged -- only
-    # the shape the result is reported in. `netlist_path` is an output path
-    # and still the plain resolved string.
+    # the shape the result is reported in. Issue #9595 extends the same
+    # envelope to `netlist_path`, the output path.
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(output)
+    assert report["netlist_path"] == {"path": "inv.spice", "scope": "repo"}
     assert report["device_count"] == 2
 
 
@@ -21978,10 +21978,10 @@ def test_extract_request_document_relative_paths_resolve_against_its_directory(
     code, report = _run_extract_json(capsys, [str(request_path)])
 
     assert code == 0
-    # The document-relative resolution is what is under test; #2659 only
-    # changed how the resolved *input* path is reported.
+    # The document-relative resolution is what is under test; #2659 / #9595
+    # only changed how the resolved input / output paths are reported.
     assert report["file"] == {"path": "design/inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(design_dir / "inv.spice")
+    assert report["netlist_path"] == {"path": "design/inv.spice", "scope": "repo"}
 
 
 def test_extract_request_document_is_mutually_exclusive_with_argv_flags(
