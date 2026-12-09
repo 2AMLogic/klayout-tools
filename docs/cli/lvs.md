@@ -1003,6 +1003,10 @@ echoes already carry. `environment.klayout_binary` records the binary's
 basename (e.g. `"klayout"`); the version stays in `environment.engine_version`
 and `provenance.runset.klayout_application_version`, and an override remains
 visible in the echoed `options`.
+This engine's `environment` pins the reference's `.include` closure as well
+(`reference_netlist_closure`, issue #9551) -- walked from the file the request
+named, not from the prepared copy the runset reads -- and records no
+`layout_netlist_closure`, since its layout is always a stream.
 
 The separate `--deck NAME` flag is unrelated to the runset: it is the
 command-line spelling of the request's `layout.deck` field (issue #5733,
@@ -1828,7 +1832,11 @@ reference, or one under a symlinked directory, reads its includes -- quoted or
 not -- from the real location; every other form resolves against the directory
 of the path as given. An absolute or `~`-relative quoted path, and a quoted URI
 the reader opens itself (`file:///...`, `data:...`, `http:...`, `pipe:...`), is
-left as written. With a deck, the KLayout engine follows nested `.include` and
+left as written. Every file the reference's `.include`/`.inc` lines reach is
+pinned in the report as `environment.reference_netlist_closure` (issue #9551)
+and re-hashed by `klt lvs --check`, so an edit inside an included reference
+file can no longer flip the verdict while a committed report keeps checking
+`match`. With a deck, the KLayout engine follows nested `.include` and
 `.inc` directives in both the layout and reference netlists when resolving
 drawn-resistor and MoM-capacitor X cards. A matching `.SUBCKT` definition
 takes precedence over device recovery. An X card with no matching definition
@@ -1850,9 +1858,11 @@ and the compare comes out as it would for one flat reference. A file the
 conversion changes is read back from a copy in a scratch directory, removed
 once the read is done, and each `.include` that named it is pointed at that
 copy; a file the conversion leaves unchanged is read in place, as before. No
-file on disk is modified, and `environment.reference_sha256` still hashes the
-top-level reference file alone, so `klt lvs --check` does not see a change
-inside an included file. Inside a copy, a relative `.include`/`.inc` path or
+file on disk is modified: `environment.reference_sha256` still hashes the
+top-level reference file alone, and it is `environment.reference_netlist_closure`
+(issue #9551) that pins every file of the closure -- by its bytes on disk,
+never a scratch copy -- so `klt lvs --check` does see a change inside an
+included file. Inside a copy, a relative `.include`/`.inc` path or
 `.lib '<file>' <section>` file is made absolute against the file's real
 directory so that it resolves from the scratch directory; the content of a
 `.lib` section is not converted. An included file the converter refuses — a
@@ -5044,7 +5054,7 @@ section this engine buckets rather than fully structures:
 | `category_error_counts` | object\<string, int\> | Issue #1132: `category_counts`, but counting only `severity: "error"` entries per category — lets a caller gate on "does category X have any real defect" without re-reading `mismatches[]` and re-filtering by `severity` itself. Same sorted-keys convention as `category_counts`; a category with zero `error` entries (all `warning`, e.g. an all-`warning` `topology.flattened` run) is simply absent from this object rather than reported as `0`, matching `category_counts`'s own "no entries of this category" convention. `sum(category_error_counts.values()) == error_count`. For what determines each count — the per-category granularity and the documented rules that change it — see the `category_counts` row above. |
 | `counts` | object | Side-by-side `layout`/`reference`/`matched` tallies for `nets`, `devices`, `pins`. `matched` counts only a **strictly successful** pairing (e.g. a device paired with identical parameters and class) — a device paired despite a `device.property`/`device.class` mismatch is *not* counted as matched. **Scope mismatch for `"engine": "klayout"` (issue #1887):** `layout`/`reference` are scoped to the **top circuit only** (`layout_circuit.each_net()`/`pin_count()` and the reference-side equivalents — one circuit's own declared nets/pins), while `matched` is scoped to the **entire compared hierarchy** (every matched circuit, top and subcircuits alike — the same accumulators that back `net_correspondence`, see below). These are genuinely different scopes reported side by side under names that read as three comparable numbers for the same quantity, so `matched` can — and, once any subcircuit below top also matches, routinely does — numerically **exceed both** `layout` and `reference`. That is not a bug in the compare; it is a fact about what each field counts, and a caller comparing `matched` against `layout`/`reference` as if they shared a denominator will misread it. For `"engine": "netgen"`, this scope split does **not** apply: `layout`, `reference`, and `matched` are all top-circuit-scoped, and `matched` is exact on a `"match"` verdict and `0` on a `"mismatch"` verdict (a separate, netgen-only known limitation — see "Engine" -> `"netgen"` above). |
 | `device_classes` | array\<string\> \| `null` | The layout-side deck's `ExtractionDeck.device_classes` (see `klt extract`'s own field of the same name) — what that deck is structurally capable of recognising, not what this compare found. Deck-dependent, not MOS-only (issue #1130 added resistor/capacitor/bipolar/diode extraction to both registered decks) — as of 2026-08-21, sky130 reports `["nfet", "pfet", "pnp", "sky130_fd_pr__model__cap_mim", "sky130_fd_pr__model__cap_mim_m4", "resistor"]` and gf180mcu reports `["nfet", "pfet", "bjt", "cap_mim_2f0_m4m5_noshield", "resistor", "diode_nd2ps_06v0", "diode_pd2nw_06v0"]` — re-check the installed deck's own `device_classes` rather than treating either list as a value this doc pins for future decks/versions. Present whenever a `layout.deck` is given — always for `layout.file` (inline extraction, where the deck is required), and also for the pre-extracted `layout.netlist` shape when a `layout.deck` is supplied alongside it (issue #585). `null` only when no `layout.deck` was given (the bare `{"netlist": ..., "top": ...}` shape). |
-| `environment` | object | Reproducibility block: `engine`, `engine_version` (the installed `klayout` package version for `"engine": "klayout"`; netgen's own reported version, parsed from its startup banner, for `"engine": "netgen"` — `null` if unparseable), `netgen_binary` (issue #2373 — the absolute path of the netgen executable that produced the verdict, as resolved from `options.netgen_binary` / `$KLT_NETGEN_BINARY` / `netgen` / `netgen-lvs` on `$PATH`; always `null` for `"engine": "klayout"`, which launches no subprocess. A host-local path, so it is excluded from `klt lvs --check --rerun`'s drift diff — the comparator's semantic identity is `engine_version`, which is not excluded), `layout_sha256` (of `layout.file`, or of `layout.netlist` when no extraction ran — the top-level file only), `layout_netlist_closure` / `layout_netlist_closure_error` (issue #8424 — exactly one of the two for a pre-extracted `layout.netlist`, neither for `layout.file`, so a `layout.file` report is unchanged. `layout_netlist_closure` is that file's resolved `.include`/`.inc` closure in resolution order: entry 0 is the top-level file (its `sha256` equals `layout_sha256`), then each include, as `{"path", "scope", "sha256"}` (the committable shape `layout` uses), or `{"target", "sha256": null, "unhashed_reason"}` for a `$VAR` target or an absolute path under this host's `$PDK_ROOT`; the same entries and the same resolver as `klt sim`'s `environment.netlist_closure`. `layout_netlist_closure_error` says why the closure could not be recorded — for example a closure past the shared resolver's limit of 64 included files or 32 MiB of included bytes, which a large pre-extracted layout split across includes can reach — and that `layout_sha256` then pins only the top-level file. Recording the closure never changes the compare; `klt lvs --check` re-hashes it, see "Cheap mode" below), `reference_sha256` (of `reference.netlist`), `extracted_netlist` (path to the retained intermediate netlist when `options.keep_extracted` is set and `layout.file` was given; `null` otherwise — excluded from `klt lvs --check --rerun`'s drift diff, see "Full mode (`--rerun`)" below). |
+| `environment` | object | Reproducibility block: `engine`, `engine_version` (the installed `klayout` package version for `"engine": "klayout"`; netgen's own reported version, parsed from its startup banner, for `"engine": "netgen"` — `null` if unparseable), `netgen_binary` (issue #2373 — the absolute path of the netgen executable that produced the verdict, as resolved from `options.netgen_binary` / `$KLT_NETGEN_BINARY` / `netgen` / `netgen-lvs` on `$PATH`; always `null` for `"engine": "klayout"`, which launches no subprocess. A host-local path, so it is excluded from `klt lvs --check --rerun`'s drift diff — the comparator's semantic identity is `engine_version`, which is not excluded), `layout_sha256` (of `layout.file`, or of `layout.netlist` when no extraction ran — the top-level file only), `layout_netlist_closure` / `layout_netlist_closure_error` (issue #8424 — exactly one of the two for a pre-extracted `layout.netlist`, neither for `layout.file`, so a `layout.file` report is unchanged. `layout_netlist_closure` is that file's resolved `.include`/`.inc` closure in resolution order: entry 0 is the top-level file (its `sha256` equals `layout_sha256`), then each include, as `{"path", "scope", "sha256"}` (the committable shape `layout` uses), or `{"target", "sha256": null, "unhashed_reason"}` for a `$VAR` target or an absolute path under this host's `$PDK_ROOT`; the same entries and the same resolver as `klt sim`'s `environment.netlist_closure`. `layout_netlist_closure_error` says why the closure could not be recorded — for example a closure past the shared resolver's limit of 64 included files or 32 MiB of included bytes, which a large pre-extracted layout split across includes can reach — and that `layout_sha256` then pins only the top-level file. Recording the closure never changes the compare; `klt lvs --check` re-hashes it, see "Cheap mode" below), `reference_sha256` (of `reference.netlist` — the top-level file only), `reference_netlist_closure` / `reference_netlist_closure_error` (issue #9551 — exactly one of the two for every SPICE `reference.netlist`, on either engine and under `reference.form: "subckt-call"` too; neither for `reference.form: "gate-level-verilog"`, whose Verilog is converted rather than read through `.include`, so those reports are unchanged. `reference_netlist_closure` is the reference's resolved `.include`/`.inc` closure in resolution order, in the same entry shapes as `layout_netlist_closure`: entry 0 is the top-level file (its `sha256` equals `reference_sha256`), then each include, hashed as the file sits on disk — never the scratch copy a `subckt-call` conversion reads back. A `.lib` section's file is not followed; only `.include`/`.inc` lines are. `reference_netlist_closure_error` says why the closure could not be recorded — the resolver's limit, an include that resolves nowhere — and that `reference_sha256` then pins only the top-level file. Like the layout's, recording it never changes the compare; `klt lvs --check` re-hashes it, see "Cheap mode" below), `extracted_netlist` (path to the retained intermediate netlist when `options.keep_extracted` is set and `layout.file` was given; `null` otherwise — excluded from `klt lvs --check --rerun`'s drift diff, see "Full mode (`--rerun`)" below). |
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issues #2693, #8306) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>, "sha256": "<64 hex>"}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library, and `sha256` pins the file's raw bytes for `klt lvs --check`. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
@@ -8096,6 +8106,9 @@ external-scope side still reports `actual: null` / the clean "no field to
 rerun" error.
 `--layout`/`--reference` without `--check` are clean errors (exit 1). Note
 `--deck-file` applies to a fresh `klayout-runset` run, never to `--check`.
+An override replaces its side's whole include closure too, not only the
+top-level hash: the includes are re-walked from the given file ("Cheap
+mode" below).
 
 ### Cheap mode (default)
 
@@ -8194,6 +8207,39 @@ those. A report with neither key (a `layout.file` report, or
 one written before #8424) checks exactly as before and has no `skipped` key.
 `--rerun` does not count a fresh report's added closure as drift against such
 a report.
+
+**Included files of the reference netlist (issue #9551).**
+`environment.reference_sha256` pins only the top-level file, and the reader
+follows the reference's `.include`/`.inc` directives exactly as it follows the
+layout's (under `reference.form: "subckt-call"` the conversion reads that same
+closure), so on its own it could not see an edit inside an included file. When
+the report records `environment.reference_netlist_closure`, `--check` re-hashes
+every include in it by the same rules: one
+`environment.reference_netlist_closure[<i>].sha256` entry per include, after the
+layout's own. The issue's repro — `top.spice` is `.include leaf.spice` plus a
+`.subckt top ...` instantiating `leaf`, and a device size in `leaf.spice` is
+edited — used to leave the saved report answering `match` forever; it is now
+`drifted` (exit 3), naming the file:
+
+```text
+status: drifted
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+  [DRIFTED] environment.reference_netlist_closure[1].sha256
+      file:     leaf.spice
+      expected: d786…
+      actual:   9595…
+```
+
+A missing include, or one recorded `scope: "external"`, is `unverifiable`
+(exit 4); a recorded `reference_netlist_closure_error` and an unhashed
+(`$VAR`/`$PDK_ROOT`) include are listed under `skipped` — each exactly as for
+the layout. With `--reference <ref>`, the reference's includes are re-walked
+from `<ref>` (relative from it, absolute as written), as `--layout <B>` does
+for the layout's. A report written before #9551 carries no reference key: it
+checks exactly as before, the include edit stays invisible to it, and
+`--rerun` does not count a fresh report's added reference closure as drift
+against it.
 
 **Pin-order / cell-library files of a `gate-level-verilog` reference (issue
 #8306).** Each `provenance.pin_order_sources[<i>]` entry records `sha256` (raw
