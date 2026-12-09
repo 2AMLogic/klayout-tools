@@ -251,7 +251,7 @@ from .gen_compose_landing_pads import (
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
-from .gen_compose_net_contact import leg_regions, net_contact_warnings, net_pin_sets
+from .gen_compose_net_contact import contact_warnings, leg_regions, net_pin_sets
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
@@ -3843,18 +3843,18 @@ def compose(
             unrouted_nets.append(net_label)
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
-    # Backstop (#9605): the route-vs-route check above sees only what each
-    # routing path registers into `accepted_route_regions`; compare the final
-    # drawn geometry per net instead, whichever path drew it.
-    warnings.extend(
-        net_contact_warnings(
-            routed_geometry,
-            net_pin_sets(connectivity),
-            _leg_regions,
-            sources.dbu,
-            route_layer,
-            width_um,
-        )
+    # Backstops (#9605, #9620): compare the final drawn geometry per net, and
+    # against each endpoint block's own metal, whichever path drew it.
+    warnings += contact_warnings(
+        routed_geometry,
+        net_pin_sets(connectivity),
+        _leg_regions,
+        sources.dbu,
+        route_layer,
+        width_um,
+        blocks,
+        offsets_um,
+        _own_block_layer_geometry,
     )
 
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
