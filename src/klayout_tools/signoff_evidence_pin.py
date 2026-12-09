@@ -1,6 +1,9 @@
-"""File-backed ``functional-verification`` evidence pins for :mod:`.signoff`:
-the grader's own re-hash of the cited evidence file and the unverifiable-pin
-note (issues #3063, #3747, #4893; extracted for the file-size ratchet)."""
+"""The ``provenance.input`` readers for :mod:`.signoff`: the grader's own
+re-hash of a file-backed ``functional-verification`` citation and the
+unverifiable-pin note (issues #3063, #3747, #4893), the shape-checked read of
+a cited envelope's ``provenance`` block (issue #9553), and the
+``citation.artifact_binding`` disclosure of a met artifact-anchored generic
+citation (issue #2718); extracted for the file-size ratchet."""
 
 from __future__ import annotations
 
@@ -9,6 +12,8 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import sha256_file
+from .signoff_attest_binding import attestation_record
+from .signoff_base import SignoffError
 from .signoff_git_source import git_scoped
 from .signoff_unmet_reasons import _REASON_UNANCHORED_EVIDENCE, _REASON_WRONG_ITEM
 
@@ -20,6 +25,50 @@ CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
 PIN_VERIFIED = "verified"
 PIN_STALE = "stale"
 PIN_UNVERIFIABLE = "unverifiable"
+
+
+def provenance_input_block(
+    kind: str, envelope: Mapping[str, Any], source: str
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """``(provenance, input)`` -- an envelope recognised as ``kind``: its
+    optional ``provenance`` block and the ``input`` block inside it, each
+    ``{}`` when the envelope carries none or ``null``.
+
+    Raises :class:`SignoffError` when either is present but is not an object
+    (issue #9553). Every declared shape types ``provenance``
+    ``dict[str, Any] | None`` and ``docs/json-contract.md`` types its
+    ``input`` ``{content_hash, role}`` or ``null``, so a string, array or
+    number there is a malformed envelope exactly as a mistyped required field
+    is. Envelope validation leaves optional fields to their readers; this is
+    the read every grading path that dereferences the block goes through
+    first, so none of them calls ``.get`` on it unchecked or reads a
+    malformed block as an absent one.
+    """
+    provenance = _object_or_empty(
+        envelope.get("provenance"), kind, "provenance", source
+    )
+    if not provenance:
+        return {}, {}
+    return provenance, _object_or_empty(
+        provenance.get("input"), kind, "provenance.input", source
+    )
+
+
+def _object_or_empty(
+    value: Any, kind: str, label: str, source: str
+) -> Mapping[str, Any]:
+    """``value`` when it is an object, ``{}`` when it is ``None``, and a
+    :class:`SignoffError` naming the field otherwise."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise SignoffError(
+            f"envelope '{source}' matches the klt {kind} shape but its "
+            f"'{label}' is {type(value).__name__}, expected an object or "
+            "null -- a malformed envelope is rejected rather than graded (see "
+            "docs/cli/signoff.md)"
+        )
+    return value
 
 
 def common_input_hash(value: Any) -> str | None:
@@ -213,6 +262,54 @@ def declared_hash_unbound_disclosure(
     if not isinstance(declared, str) or not declared:
         return {}
     return {"input_verified_note": DECLARED_HASH_UNBOUND}
+
+
+def generic_artifact_binding(
+    envelope: Mapping[str, Any], resolution: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The ``citation.artifact_binding`` disclosure for a ``"met"``
+    artifact-anchored generic citation (issue #2718): which item the
+    attestation declared, which artifact it is bound to (``path`` exactly as
+    the envelope names it -- a string or a ``{path, scope}`` object), and the
+    hash that artifact re-hashed to. ``summary``/``source`` are echoed when
+    the envelope carries them, so a reader sees what was audited without
+    opening the envelope; they are never graded. A graded, matching
+    regeneration claim (items 1/2, issue #2887) is added by
+    :func:`~klayout_tools.signoff._bind_anchored_citation`, not here.
+
+    A ``provenance`` block, or an ``input`` inside it, that is present but
+    not an object raises :class:`SignoffError` (issue #9553) -- a resolution
+    :func:`~klayout_tools.signoff._resolve_evidence` produced has already
+    refused that shape, so this guard only keeps the read itself safe.
+    """
+    _, input_block = provenance_input_block(
+        "generic",
+        envelope,
+        resolution.get("file") or resolution.get("command") or "<evidence>",
+    )
+    binding: dict[str, Any] = {
+        "t1_item": envelope.get("t1_item"),
+        "path": input_block.get("path"),
+        "content_hash": resolution["content_hash"],
+        "input_verified": resolution.get("input_verified"),
+    }
+    if resolution.get("input_members"):
+        binding["members"] = resolution["input_members"]
+    for field in ("summary", "source"):
+        value = envelope.get(field)
+        if isinstance(value, str):
+            binding[field] = value
+    # Issue #2844: an envelope produced by `klt signoff --attest` names the
+    # producer and how many item-specific checks backed its status, so a
+    # reader (or a fleet roll-up) can tell a derived pass from a hand-written
+    # one. Disclosure only -- never graded, and absent for any envelope that
+    # carries no `attestation` block.
+    attestation = envelope.get("attestation")
+    if isinstance(attestation, Mapping) and isinstance(
+        attestation.get("producer"), str
+    ):
+        binding["attestation"] = attestation_record(attestation)
+    return binding
 
 
 def rehash_evidence_file(
