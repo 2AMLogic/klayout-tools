@@ -100,24 +100,51 @@ def _supply_block(tmp_path, pdk_root, name, order, vdd_port):
     )
 
 
+def _strip_text_shapes(gds_path):
+    """Rewrite ``gds_path`` without a single text shape, on any layer or cell.
+
+    The geometry and the report's declared ``ports[]`` are untouched: only the
+    drawn net labels go, so nothing but the ports can name a net inside it."""
+    layout = kdb.Layout()
+    layout.read(str(gds_path))
+    for cell in layout.each_cell():
+        for layer in layout.layer_indexes():
+            shapes = cell.shapes(layer)
+            for text in list(shapes.each(kdb.Shapes.STexts)):
+                shapes.erase(text)
+    layout.write(str(gds_path))
+
+
 def _top_supply_compose(
-    tmp_path, pdk_root, *, m1=ISSUE_M1, m2=ISSUE_M2, m1_x=0.0, m2_x=60.0, flip_m2=None
+    tmp_path,
+    pdk_root,
+    *,
+    m1=ISSUE_M1,
+    m2=ISSUE_M2,
+    m1_x=0.0,
+    m2_x=60.0,
+    flip_m2=None,
+    strip_labels=False,
 ):
-    """The top compose: one VDD net between the nested blocks ``m1`` and ``m2``."""
-    m2_entry = {
-        "id": "m2",
-        "generator_report": _supply_block(tmp_path, pdk_root, "m2", *m2),
-    }
+    """The top compose: one VDD net between the nested blocks ``m1`` and ``m2``.
+
+    ``strip_labels`` removes every text shape from the nested blocks' streams
+    before the top compose reads them (#9634), so the #9620 pass cannot name a
+    strap through "a text label inside the block" and only the #9621 pass's
+    extraction from a declared port can."""
+    m2_report = _supply_block(tmp_path, pdk_root, "m2", *m2)
+    m1_report = _supply_block(tmp_path, pdk_root, "m1", *m1)
+    if strip_labels:
+        for nested in (m1_report, m2_report):
+            _strip_text_shapes(nested["gds_path"])
+    m2_entry = {"id": "m2", "generator_report": m2_report}
     if flip_m2:
         m2_entry["orientation"] = flip_m2
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},
             "blocks": [
-                {
-                    "id": "m1",
-                    "generator_report": _supply_block(tmp_path, pdk_root, "m1", *m1),
-                },
+                {"id": "m1", "generator_report": m1_report},
                 m2_entry,
             ],
             "placement": {
@@ -178,6 +205,34 @@ def test_compose_warns_for_each_block_whose_other_supply_strap_a_leg_runs_over(
     assert 58.93 <= _site(m2_warning)[0] <= 63.65
     # And it is the short `klt extract` reads, so the warning is not noise.
     assert _merged_labels(tmp_path) == ["GND|VDD"]
+
+
+def test_compose_names_the_strap_from_a_declared_port_when_no_label_can(
+    tmp_path, pdk_root
+):
+    # The three compose() tests here once told the #9621 pass from its absence;
+    # since #9628 the #9620 pass names these same straps from a text label
+    # inside the block, so they pass with this pass deleted. With every text
+    # shape stripped from the nested blocks, only extraction from a declared
+    # port can name the strap: this is the compose-level test that fails if the
+    # #9621 pass does (#9634).
+    report = _top_supply_compose(tmp_path, pdk_root, strip_labels=True)
+
+    assert [(net["net"], net["routed"]) for net in report["nets"]] == [("VDD", True)]
+    m1_warning, m2_warning = report["warnings"]
+    for warning, block in ((m1_warning, "m1"), (m2_warning, "m2")):
+        assert "net 'VDD'" in warning and f"block '{block}'" in warning
+        assert "net 'GND'" in warning and SKY_MET2_TEXT in warning
+        # This pass's own wording, not #9620's "carries net 'GND' (a text label
+        # inside the block, ...)": nothing else could have named the strap.
+        assert "the block's own net 'GND', which 'VDD' does not name" in warning
+    assert 6.9 <= _site(m1_warning)[0] <= 11.62
+    assert 58.93 <= _site(m2_warning)[0] <= 63.65
+    # No `_merged_labels()` oracle here, by construction: `klt extract` reads a
+    # short as two net labels on one node, and the composed `top.gds` keeps only
+    # its own `VDD` text once the blocks' `GND` text is gone, so it reads
+    # nothing. That blind spot is what this pass covers. The geometry is the
+    # one the unstripped test above checks against `klt extract`.
 
 
 def test_compose_stays_quiet_when_the_leg_meets_only_its_own_net(tmp_path, pdk_root):
