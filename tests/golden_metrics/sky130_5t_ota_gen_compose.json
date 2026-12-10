@@ -49,7 +49,7 @@
     "extract.pin_count": 2,
     "extract.probes_count": 0,
     "extract.resistor_bend_approximations_count": 0,
-    "extract.schema_version": 7,
+    "extract.schema_version": 8,
     "extract.single_terminal_nets_count": 25,
     "extract.split_net_labels_count": 0,
     "extract.unbiased_pmos_body_nets_count": 0,

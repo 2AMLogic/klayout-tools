@@ -71,8 +71,8 @@ def _subcircuit_argv(gds: str, *extra: str) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
-def test_schema_version_is_7():
-    assert SCHEMA_VERSION == 7
+def test_schema_version_is_8():
+    assert SCHEMA_VERSION == 8
 
 
 def test_the_issues_own_reproduction_is_a_clean_repo_relative_envelope(
@@ -90,7 +90,7 @@ def test_the_issues_own_reproduction_is_a_clean_repo_relative_envelope(
 
     assert lint["status"] == "clean"
     assert lint["finding_count"] == 0
-    assert report["schema_version"] == 7
+    assert report["schema_version"] == 8
     assert report["subcircuit"]["path"] == {
         "path": "layout/digital/block.STAGE.spice",
         "scope": "repo",
