@@ -185,6 +185,7 @@ from .signoff_evidence_pin import (
     declared_hash_unbound_disclosure,
     generic_artifact_binding,
     generic_binding_check,
+    lvs_layout_refusal,
     pin_disclosure,
     provenance_input_block,
     rehash_evidence_file,
@@ -4379,20 +4380,17 @@ def _bind_anchored_citation(
     generator_exec: GeneratorExecution | None = None,
     execution_detail: dict[str, Any] | None = None,
 ) -> str | None:
-    """For a ``"generic"`` citation of an artifact-anchored item (issue
-    #2718), require the bound artifact to re-hash to the recorded hash and
-    attach ``citation["artifact_binding"]`` -- or return the refusing
-    reason. For ``lvs``: ``stale_evidence`` when its reference drifted (#9684).
+    """Refuse an LVS citation with a stale reference or, for item 4, a stale layout.
+    For an artifact-anchored ``generic`` citation, verify the recorded hash and
+    attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
-    By the time this runs the manifest pin has matched the envelope's own
-    claim; for an anchored item that claim must also hold against the
-    artifact itself (issue #2196's re-hash), or the binding is only one
-    self-report deep. ``False`` (re-hashed, differs) is
-    :data:`_REASON_STALE_EVIDENCE`; ``None`` (nothing could be re-hashed
-    from here) is :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
+    The manifest pin already matches the envelope. For an anchored generic
+    item, a mismatch with the artifact itself is :data:`_REASON_STALE_EVIDENCE`.
+    If the artifact cannot be re-hashed, return :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
     """
     if check_kind == "lvs":
-        return reference_drift.refusal(resolution, execution_detail)
+        reference_refusal = reference_drift.refusal(resolution, execution_detail)
+        return reference_refusal or lvs_layout_refusal(item_id, resolution)
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
