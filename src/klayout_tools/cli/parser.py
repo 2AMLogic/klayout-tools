@@ -1714,8 +1714,8 @@ def _add_equiv_parser(subparsers: argparse._SubParsersAction) -> None:
             " re-resolve and re-hash the request's gold/gate sources and liberty and"
             " compare against REPORT's recorded provenance.input.content_hash/"
             "aux_content_hash -- no Yosys run. Combine with --rerun for full mode."
-            "Exits 0 if still consistent, 3 if drifted -- see docs/cli/equiv.md,"
-            "'--check / --rerun'"
+            " Exits 0 if still consistent, 3 if drifted -- see docs/cli/equiv.md,"
+            " '--check / --rerun'"
         ),
     )
     equiv_parser.add_argument(
