@@ -15,6 +15,23 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`--check --format text` prints a drifted check's identity label on an
+  ASCII stdout, instead of a traceback** (#9718, 2026-12-10): the
+  `--attest ... --check` text report labels a drifted check's entry with its
+  identity (`attestation.checks.2.name  [audit command café]:`), and #9706
+  fitted only the two value lines under that heading. A passing audit check
+  renamed from `ci` to `café` (same `argv`) therefore still killed the report
+  with `UnicodeEncodeError` and exit 1 under a C locale (`LC_ALL=C
+  PYTHONUTF8=0`), where the drift exit 3 was owed. The label is now fitted
+  with the same helper as the values, so the heading reads `[audit command
+  caf\xe9]` on that stdout, keeps `café` on a UTF-8 one and prints `caf?`
+  under an explicit `PYTHONIOENCODING=ascii:replace`; the report is complete
+  with exit 3 in each case. The field name before the label, the report path
+  and the JSON report (which keeps `café` in both `check.name` and `fresh`)
+  are unchanged, and so is the layout of an entry that carries no check
+  label. This retires the "check labels ... are not escaped" clause of the
+  #9706 entry below: drift `field` names and the report path stay unescaped.
+
 - **`klt signoff --attest --format text` prints a report whose description or
   check name is not ASCII on an ASCII stdout, instead of a traceback**
   (#9708, 2026-12-10): on the C-locale stdout of #9706 (`LC_ALL=C
@@ -28,9 +45,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   the notes, the skipped `local_only` checks and the pin remedy. Only the
   characters the stream's own handler cannot encode are escaped (`caf\xe9`);
   the UTF-8 report, a caller-selected `replace` handler (`caf?`), the exit
-  statuses, the JSON report and the `-o` envelope are unchanged. The drift
-  heading's check label is the shared drift report's and is not escaped
-  here (#9718).
+  statuses, the JSON report and the `-o` envelope are unchanged. The shared
+  drift report fits its heading's check label separately (#9718).
 
 - **`--check --format text` prints a drift report whose value is not ASCII on
   an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
