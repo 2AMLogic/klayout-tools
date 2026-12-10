@@ -14,9 +14,10 @@ ships: `cdac-array/` (sub-block exports only, no strict pick) sorts ahead of
 `sar-sequencer/`. The unit tests build the pointer fixtures synthetically in
 `tmp_path`; the live tests ingest the real sky130-bandgap (fresh directory
 and shipped card) and sky130-sar-adc (shipped card) at pinned upstream
-revisions, so they stay reproducible as the upstream repos move on. Their
-`gh api` visibility read is retried on a transient 503/504 (issue #9723; see
-`test_ingest_canary_visibility_retry.py`).
+revisions, so they stay reproducible as the upstream repos move on. Both
+request the shared `transient_visibility_retry` fixture (`tests/conftest.py`),
+so a transiently refused `gh api` visibility read is retried (issues #9723,
+#9728; see `test_ingest_canary_visibility_retry.py`).
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from pathlib import Path
 
 import pytest
 
-from ingest_canary_helpers import retry_transient_visibility
 from klayout_tools._provenance import content_hash
 from test_ingest_canary import _SKIP_NO_NETWORK, _make_layout, ic
 
@@ -394,17 +394,6 @@ def _stage_shipped_card(blocks_dir: Path, slug: str) -> None:
     output = blocks_dir / slug / "output"
     output.mkdir(parents=True)
     shutil.copy(REPO_ROOT / "blocks" / slug / "output" / "layout.json", output)
-
-
-@pytest.fixture
-def transient_visibility_retry(monkeypatch):
-    """The live cases re-read a visibility `gh api` refused with a transient
-    `(HTTP 503)` / `(HTTP 504)` instead of failing the leg (issue #9723).
-    `scripts/ingest-canary.py`'s own gate stays single-read: the retry exists
-    only where a test asks for it."""
-    monkeypatch.setattr(
-        ic, "repo_visibility", retry_transient_visibility(ic.repo_visibility)
-    )
 
 
 @_SKIP_NO_NETWORK
