@@ -24,6 +24,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_image import other_calls, pointer_record, serve_pointer
 
 
 def _pinned_request(tmp_path: Path, **overrides) -> dict:
@@ -157,6 +158,64 @@ def test_run_sim_refuses_before_any_submit_or_launch(tmp_path, monkeypatch):
         sim.run_sim(str(path))
     assert raised.value.code == sim.ENGINE_VERSION_UNMET_CODE
     assert runner.argvs_matching("launch", "--apply") == []
+
+
+def _incident_run(tmp_path, *, dry_run=False):
+    """A pinned ``ihp-sg13g2`` request with three corners and three hosts."""
+    _write_body(tmp_path)
+    request = _batch_request(
+        tmp_path,
+        corners={"temperature_c": [-40, 27, 125]},
+        engine_version="47",
+        models={"pdk": "ihp-sg13g2"},
+        remote={"hosts": 3},
+    )
+    return sim.run_sim(str(_write_request(tmp_path, request)), dry_run=dry_run)
+
+
+def test_run_sim_plans_three_shards_when_the_published_pointer_matches(
+    tmp_path, monkeypatch
+):
+    calls = serve_pointer(monkeypatch, pointer_record())
+    report = _incident_run(tmp_path, dry_run=True)
+
+    assert report["published_runner"]["status"] == "match"
+    plan = report["job_ceiling"]
+    assert plan["split"] is True
+    assert plan["effective_hosts"] == 3
+    assert plan["job_unit_count"] == 1
+    assert len(calls) == 1 and other_calls(calls) == []
+
+
+def test_run_sim_refuses_a_pin_the_published_pointer_excludes_before_any_submit(
+    tmp_path, monkeypatch
+):
+    """Issue #9700, through the real ``eda-batch-image/1`` parser: the one
+    command the refused run makes is the pointer read -- no upload, no launch."""
+    record = pointer_record()
+    record["tools"]["ngspice"] = "ngspice-46"
+    calls = serve_pointer(monkeypatch, record)
+    with pytest.raises(sim.SimError) as raised:
+        _incident_run(tmp_path)
+    assert raised.value.code == sim.ENGINE_VERSION_UNMET_CODE
+    assert "requires ngspice 47" in str(raised.value)
+    assert len(calls) == 1 and other_calls(calls) == []
+
+
+def test_run_sim_stops_a_skewed_client_at_the_skew_gate_before_any_submit(
+    tmp_path, monkeypatch
+):
+    """Three inspected jobs from the 46 shard failures on 2026-12-10 (#9649)
+    used klt 0.9.2 against a 0.10.0 runner. They exited 87 with
+    ``batch_runner_version_mismatch`` and their ngspice probes reported 47.
+    A client that reads the pointer refuses once, with the skew."""
+    record = pointer_record()
+    record["tools"].update(klt_build="0.10.0", klt="0.10.0", ngspice="ngspice-47")
+    calls = serve_pointer(monkeypatch, record, client="0.9.2")
+    with pytest.raises(sim.SimError) as raised:
+        _incident_run(tmp_path)
+    assert raised.value.code == sb.BATCH_RUNNER_MISMATCH_CODE
+    assert len(calls) == 1 and other_calls(calls) == []
 
 
 def test_published_runner_identities_carry_engine_identity(tmp_path):

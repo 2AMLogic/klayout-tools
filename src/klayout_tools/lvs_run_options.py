@@ -40,6 +40,7 @@ from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
+from .lvs_runset import RUNSET_ENGINE, RUNSET_ONLY_OPTIONS
 from .lvs_source_cards import parse_source_cards
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
@@ -214,6 +215,26 @@ def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
     return value
 
 
+def _refuse_runset_only_options(options: Any, engine: str) -> None:
+    """Refuse an ``options`` key only the ``klayout-runset`` engine reads
+    (issue #9697) when the request resolved to another engine.
+
+    A recognized-but-inert key is the same silent failure as an unknown one:
+    the caller believes ``options.klayout_binary`` or
+    ``options.runset_timeout_s`` was applied and gets the unoptioned verdict.
+    Key *presence* decides, so a neutral value (``false``) is refused too. A
+    non-object ``options`` is left for the parsers below to report.
+    """
+    if not isinstance(options, dict):
+        return
+    wrong = [key for key in options if key in RUNSET_ONLY_OPTIONS]
+    if wrong:
+        raise LvsError(
+            f"options.{wrong[0]} is not supported by engine '{engine}' "
+            f"(it only applies to engine '{RUNSET_ENGINE}')"
+        )
+
+
 def _parse_lvs_run_options(
     request: dict[str, Any],
     request_dir: str,
@@ -224,8 +245,10 @@ def _parse_lvs_run_options(
     """Parse and validate the request-option block of `run_lvs`.
 
     Pure parsing: no file IO and no netlist access. Evaluation order and every
-    `LvsError` message are unchanged from when this was inline in `run_lvs`.
+    `LvsError` message are unchanged from when this was inline in `run_lvs`,
+    except that a ``klayout-runset``-only option is refused first (issue #9697).
     """
+    _refuse_runset_only_options(request.get("options"), engine)
     deck_options = layout_spec.get("deck_options")
     if deck_options is not None:
         if not isinstance(deck_options, dict) or not all(

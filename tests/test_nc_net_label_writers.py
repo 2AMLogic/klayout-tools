@@ -60,9 +60,15 @@ def _two_level_gds(tmp_path, label: str) -> str:
 
 def _slice(tmp_path, capsys, label: str):
     """Run ``klt extract --subcircuit RES`` on the two-level fixture; return
-    the parsed report and the slice deck's lines."""
-    gds = _two_level_gds(tmp_path, label)
-    out = tmp_path / "sliced.spice"
+    the parsed block, the slice deck's lines and the deck's own path.
+
+    The layout sits in a ``.git``-marked checkout so ``subcircuit.path`` is a
+    ``scope: "repo"`` envelope (issue #9639), which a consumer resolves
+    against that checkout."""
+    root = tmp_path / "checkout"
+    (root / ".git").mkdir(parents=True)
+    gds = _two_level_gds(root, label)
+    out = root / "sliced.spice"
     code = main(
         [
             "extract",
@@ -81,9 +87,10 @@ def _slice(tmp_path, capsys, label: str):
     )
     captured = capsys.readouterr()
     assert code == 0, captured.err
-    report = json.loads(captured.out)
-    lines = Path(report["subcircuit"]["path"]).read_text().splitlines()
-    return report["subcircuit"], lines
+    sub = json.loads(captured.out)["subcircuit"]
+    assert sub["path"]["scope"] == "repo"
+    deck = root / sub["path"]["path"]
+    return sub, deck.read_text().splitlines(), deck
 
 
 @pytest.mark.parametrize(
@@ -93,7 +100,7 @@ def _slice(tmp_path, capsys, label: str):
 def test_subcircuit_slice_writes_the_label_at_pins_and_terminals(
     tmp_path, capsys, label, token
 ):
-    sub, lines = _slice(tmp_path, capsys, label)
+    sub, lines, deck = _slice(tmp_path, capsys, label)
 
     # The `.SUBCKT RES` header pin and the `X$1` resistor card's terminal
     # both carry the label's own spelling (`-` stays `\x2d`-escaped).
@@ -103,13 +110,13 @@ def test_subcircuit_slice_writes_the_label_at_pins_and_terminals(
     assert card.split()[1:5] == [token, "vss", "vsubs", "rppd"]
     assert f"* pin {label}" in lines
     # The slice report's hash matches the deck on disk.
-    assert sub["sha256"] == sha256_file(sub["path"])
+    assert sub["sha256"] == sha256_file(deck)
 
 
 def test_subcircuit_slice_report_is_unchanged_for_the_control(tmp_path, capsys):
     """The `nca` control's sub-circuit report keeps every field's value from
     before the fix (issue #6735's first acceptance criterion)."""
-    sub, _lines = _slice(tmp_path, capsys, "nca")
+    sub, _lines, _deck = _slice(tmp_path, capsys, "nca")
 
     assert sub["cell"] == "RES"
     assert [pin["name"] for pin in sub["pins"]] == ["nca", "vss", "vsubs"]
