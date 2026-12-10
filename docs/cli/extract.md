@@ -373,9 +373,14 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   with runner scratch paths rewritten to your checkout and
   `environment.remote` added (`job_id`, `state`, instance, `timeout_s`,
   `job_ceiling`, and `stderr_tail`). The client upgrades older path fields to
-  the schema-7 envelopes, including a schema-6 runner's string `subcircuit.path`,
-  and reports the upgraded schema version. A schema-1 report with parasitics
-  cannot be upgraded because it lacks the per-terminal resistor topology.
+  the schema-7 envelopes and reports the upgraded schema version (a newer
+  runner's own version is kept). Deck slicing stays local-only (see above): no
+  batch request can ask for a `subcircuit` slice. The upgrade covers a
+  `subcircuit.path` only as compatibility handling of an already-collected
+  runner report that carries the block, such as a schema-6 runner's plain
+  string, which becomes the `{path, scope}` envelope. A schema-1 report with
+  parasitics cannot be upgraded because it lacks the per-terminal resistor
+  topology.
 - **A SPEF comes back too.** A request document carrying `spef` (which, as
   locally, requires `parasitics`) has the runner write the SPEF to a fixed
   name beside the netlist; it is copied to the job's outputs and written to

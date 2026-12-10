@@ -38,7 +38,7 @@ from klayout_tools._report_verify import (
 )
 from klayout_tools.cli import main
 from klayout_tools.extract import SCHEMA_VERSION, run_extract
-from klayout_tools.extract_output_paths import scope_output_paths
+from klayout_tools.extract_output_paths import scope_batch_report, scope_output_paths
 
 # pytest finds fixtures by module attribute name.
 repo = teb.repo
@@ -248,42 +248,51 @@ def test_cheap_check_of_a_committed_subcircuit_report_still_verifies(tmp_path, c
 # --------------------------------------------------------------------------- #
 # --backend batch
 # --------------------------------------------------------------------------- #
+#
+# `klt extract --backend batch` refuses `subcircuit` before upload (issue
+# #9676): the runner does not return the sliced deck, so no CLI run submits a
+# `--subcircuit` request or collects a `subcircuit` block. The refusal is pinned
+# by `test_extract_batch.py::test_local_only_fields_are_refused_before_any_runner_call`.
+# `scope_batch_report` still upgrades a `subcircuit` block that an
+# already-collected runner report carries (a runner that sliced a deck for some
+# other caller), so the three report shapes it can meet are exercised on it
+# directly -- not through the CLI, which would stop at the refusal.
 
 
 @pytest.mark.parametrize(
-    ("runner_version", "runner_path", "emitted_version"),
+    ("runner_version", "plain_path", "emitted_version"),
     [
-        (6, f"{teb.RUNNER_TREE}/netlist.STAGE.spice", 7),
-        (7, {"path": "netlist.STAGE.spice", "scope": "repo"}, 7),
-        (8, {"path": "netlist.STAGE.spice", "scope": "repo"}, 8),
+        (6, True, 7),
+        (7, False, 7),
+        (8, False, 8),
     ],
+    ids=["schema-6-plain-string", "schema-7-envelope", "schema-8-newer-runner"],
 )
-def test_batch_scopes_a_runner_report_deck_path(
-    repo, fake, tmp_path, capsys, runner_version, runner_path, emitted_version
+def test_scope_batch_report_scopes_a_collected_runner_deck_path(
+    repo, runner_version, plain_path, emitted_version
 ):
-    request = teb._request_doc(
-        repo, tmp_path, subcircuit=_CELL, parasitics=False, spef=None
-    )
-    report_json = json.loads(fake.outputs["report.json"])
-    report_json["schema_version"] = runner_version
-    report_json["file"] = {"path": "layout/top.gds", "scope": "repo"}
-    report_json["netlist_path"] = {"path": "netlist.spice", "scope": "repo"}
-    report_json["subcircuit"] = {
-        "cell": _CELL,
-        "path": runner_path,
-        "sha256": "0" * 64,
+    root = repo.resolve()
+    deck = {"path": "netlist.STAGE.spice", "scope": "repo"}
+    collected = {
+        "schema_version": runner_version,
+        "file": {"path": "layout/top.gds", "scope": "repo"},
+        "netlist_path": {"path": "netlist.spice", "scope": "repo"},
+        "subcircuit": {
+            "cell": _CELL,
+            # A schema-6 runner's plain string, already rewritten to this
+            # host's checkout (`rewrite_runner_paths`) by the time it is scoped.
+            "path": str(root / deck["path"]) if plain_path else dict(deck),
+            "sha256": "0" * 64,
+        },
     }
-    fake.outputs["report.json"] = json.dumps(report_json)
+    before = copy.deepcopy(collected)
 
-    assert teb._run_doc(request) == 0
+    report = scope_batch_report(collected, str(root / "layout" / "top.gds"))
 
-    report = json.loads(capsys.readouterr().out)
     assert report["schema_version"] == emitted_version
-    assert report["subcircuit"]["path"] == {
-        "path": "netlist.STAGE.spice",
-        "scope": "repo",
-    }
-    assert str(repo) not in json.dumps(report["subcircuit"])
+    assert report["subcircuit"] == {**before["subcircuit"], "path": deck}
+    assert str(root) not in json.dumps(report)
+    assert collected == before  # a copy, never an in-place rewrite
 
 
 def test_batch_scopes_legacy_input_paths_before_upgrading_the_report(
