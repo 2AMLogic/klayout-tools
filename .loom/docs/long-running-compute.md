@@ -67,8 +67,12 @@ that applies:
    your own fan-out to it, then narrow the *work*: a 3-corner smoke grid that
    proves the harness in 20 minutes is a shippable increment; a 45-point grid
    that needs 6 hours is not, in one session. Land the harness plus the reduced
-   run, and file the full sweep as a follow-up issue naming exactly what is left
-   to compute.
+   run as a `Part of #N` PR and record exactly what is left to compute as the
+   unchecked items on the issue's own checklist (`builder-pr.md` → "Multi-PR
+   landings") — the merge resets the issue to `loom:issue` and the next Builder
+   picks them up. Do not file the full run as a new follow-up issue (#16379):
+   a remainder issue costs its own Curator → Builder → Judge lap, and a Curator
+   may split it again.
 
 3. **Hand off with `loom:blocked`, naming the compute gap.** If the issue's
    acceptance criteria genuinely cannot be met without multi-hour compute and

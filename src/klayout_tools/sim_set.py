@@ -192,6 +192,7 @@ def _run_one(
                 _on_job,
                 tracker.on_state,
                 tracker.on_failure,
+                tracker.on_awaiting_retry,
                 launch_budget_s=launch_budget_s,
             )
             with observe_batch_jobs(observer):
@@ -328,6 +329,14 @@ def _execute_members(
     ).run(workers)
 
 
+def _with_member_capacity_retries(
+    run_kwargs: dict[str, Any], count: int | None
+) -> dict[str, Any]:
+    """``run_kwargs`` with each member's own capacity-retry pass count set to
+    the caller's explicit ``count`` (issue #9725); unchanged when ``None``."""
+    return run_kwargs if count is None else {**run_kwargs, "capacity_retries": count}
+
+
 def run_sim_set(
     request_paths: list[str],
     *,
@@ -335,6 +344,7 @@ def run_sim_set(
     max_in_flight: int = DEFAULT_MAX_IN_FLIGHT,
     run: Callable[..., dict[str, Any]] = run_sim,
     capacity_retries: int = 0,
+    member_capacity_retries: int | None = None,
     retry_interrupted: int = 0,
     sleep: Callable[[float], None] = time.sleep,
     preflight: Callable[..., Any] | None = None,
@@ -349,6 +359,10 @@ def run_sim_set(
 
     ``capacity_retries`` (default 0: off) re-submits a request refused with a
     capacity code up to that many more times, with doubling backoff.
+    ``member_capacity_retries`` (issue #9725) is the caller's *explicit*
+    ``--capacity-retries`` for each sharded member's own capacity-retry
+    passes, which default on in the request; ``None`` leaves each request's
+    own value or that default, and an explicit ``0`` turns the passes off.
 
     ``retry_interrupted`` (default 0: off; issue #9310) resumes a request
     whose units came back ``batch_job_interrupted`` -- the fleet reclaimed its
@@ -389,6 +403,8 @@ def run_sim_set(
         raise SimError(f"--capacity-retries must be >= 0 (got {capacity_retries!r})")
     if isinstance(retry_interrupted, bool) or retry_interrupted < 0:
         raise SimError(f"--retry-interrupted must be >= 0 (got {retry_interrupted!r})")
+
+    run_kwargs = _with_member_capacity_retries(run_kwargs, member_capacity_retries)
 
     dirs = _request_dirs(request_paths, outdir)
     protected_aggregate = aggregate_path if portable_paths else None

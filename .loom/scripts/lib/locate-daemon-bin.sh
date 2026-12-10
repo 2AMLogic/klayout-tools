@@ -285,6 +285,10 @@ loom_daemon_self_bin_override() {
 loom_resolve_self_daemon_bin() {
     loom_daemon_self_bin_override && return 0
     local self_root
+    # Deliberately SCRIPT-relative, not the project root of _find_repo_root
+    # (#16420): tier 2 above wants the checkout THIS copy of the library ships
+    # in — the build implementing the logic it delegates to — and only then the
+    # caller's own $REPO_ROOT, probed separately below.
     self_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)" || self_root=""
     local base candidate installed="" installed_v="" cand_v=""
     # The installed daemon (tier 3/4's answer), resolved once: a repo-local build

@@ -33,7 +33,8 @@ host config → repo config — see `config_resolver.rs`).
       "buildBackoffHigh": 40,
       "buildBackoffLow": 25,
       "noChangePassesPerHead": 3,
-      "reviewLaneParkHolds": 5
+      "reviewLaneParkHolds": 5,
+      "reviewThrashHeads": 5
     }
   }
 }
@@ -61,6 +62,7 @@ below. Types/ranges are strict **on this surface** (see Validation).
 | `rework` | `buildBackoffLow` | 25 | 0–100000, `< high` | Per-repo PR-debt level that releases it | `autonomous.workFinder.buildBackoff.low` | — |
 | `rework` | `noChangePassesPerHead` | 3 | 1–100 (integer) | The per-head bound on review re-dispatch (#15967): the most no-change review passes (a Judge pass without a verdict, a Doctor pass without a change) one PR head gets before the PR is held for the operator with `loom:operator`. Read at every release and reap; the windowed Judge backstop (#11855) is unchanged beside it. See [The per-head bound](#the-per-head-bound-15967). Hot-applies | — | — |
 | `rework` | `reviewLaneParkHolds` | 5 | 2–100 (integer) | The repo-level breaker over those holds (#15971): the most open PRs held for one repo-level cause (an equal `ci=` token on their hold records) a red `main`'s review lane tolerates before the repo's Judge and Doctor steps are parked and one operator item names the cause. Read at every step gather (`step_dispatch/review_lane_park.rs`). See [The repo-level breaker](#the-repo-level-breaker-15971). Hot-applies | — | — |
+| `rework` | `reviewThrashHeads` | 5 | 2–100 (integer) | The multi-reviewer thrash bound (#17167): the most consecutive reviewed heads of a Champion-held PR that may each draw a blocking verdict (the Judge, the independent second review or a ratification key) before Doctor is stopped on it and the PR is parked for the operator through the Doctor-cycle-cap record, with a per-reviewer, per-head table. Read at every step gather and every Doctor queue (`champion_hold/review_thrash.rs`). See [The multi-reviewer thrash bound](#the-multi-reviewer-thrash-bound-17167). Hot-applies | — | — |
 | `champion` | `prSlice` | 10 | 1–1000 | PR rows Champion handles before the promotion pass (#10753) | — | `LOOM_CHAMPION_PR_SLICE` |
 | `champion` | `promotionSlice` | 3 | 1–100 | Fresh promotion verdicts per pause while PR rows remain | — | `LOOM_CHAMPION_PROMOTION_SLICE` |
 | `champion` | `tier2Cap` | 2 | 0–100 (0 disables) | No-level promotions per repo per pass (old Tier 2 cap, mapped by population #11512) | — | `LOOM_CHAMPION_TIER2_CAP` |
@@ -206,6 +208,30 @@ many PRs is counted over a few ticks; it adds no forge read.
 Like the bound, the limit is read where it is used (every step gather), so a
 committed edit applies without a restart.
 
+### The multi-reviewer thrash bound (#17167)
+
+`rework.reviewThrashHeads` (default **5**) is how many consecutive reviewed
+heads of a Champion-held PR may each draw a blocking verdict — the Judge's,
+the independent second review's (#16709) or a ratification key's — before
+Doctor is stopped on that PR. It bounds the loop the Doctor-cycle cap does
+not: that cap is counted by a `/loom:sweep` run, and a ratification PR is
+driven instead by Champion's hold, the step engine's Doctor and Judge draws
+and the ratification lane, none of which counts rounds. On the PR that
+motivated the bound (#17167) that loop ran to 15 Doctor heads, every reviewed
+head blocked by at least one reviewer.
+
+Once the last N reviewed heads are each blocked, the daemon stops drawing
+Doctor for the PR (the step classifier and the role runner's Doctor queue
+alike), and the step gather posts the Doctor-cycle-cap record — a trusted
+comment opening with `<!-- loom:doctor-cycle-cap -->` and carrying a
+per-reviewer, per-head table — so Champion's Capped-PR Recovery Pass routes
+the PR to the operator inbox as it does for a capped PR. The bound lifts when
+a reviewed head draws no blocking verdict: that is the reviewers converging.
+It is read from the verdict markers every reviewer already posts, so it
+survives the fresh hold notice a new head gets, and a blocking verdict on that
+new head parks the PR again. The rule and its record are specified in the
+sweep's execution model, `sweep-execution-model.md`, under "Doctor-cycle cap".
+
 ### Role-runner knobs (`autonomous.roleRunner.*`)
 
 These are not hyperparameter-surface fields: they live under `autonomous.roleRunner`
@@ -251,8 +277,9 @@ Notes:
   knobs (#12185), idle exit, and the backoff pair re-read config every tick,
   the lease TTL re-resolves
   from the layer on every lease check, `noChangePassesPerHead` (#15967)
-  is read at every release and reap, and `reviewLaneParkHolds` (#15971) at
-  every step gather — a committed-block edit lands without
+  is read at every release and reap, `reviewLaneParkHolds` (#15971) at
+  every step gather, and `reviewThrashHeads` (#17167) at every step gather
+  and Doctor queue — a committed-block edit lands without
   a daemon restart. The exception is `dispatch.tickIntervalSecs`, which still
   needs a restart (#12090). (The single-knob env vars are process
   environment: fixed at launch, as always.)
@@ -327,9 +354,10 @@ organization-owned repository, push permission, an active `merge_queue` rule,
 required checks, and a workflow audit proving that every required suite
 validates the combined merge-group tree. The switch also needs operator
 authorization, because a ruleset change is a protected-settings change. To
-roll back, set the mode back to direct and have the operator remove the
-`merge_queue` rule. The `merge_group` workflow trigger can stay, because it is
-inert without a queue. Full checklist, evidence and rollback steps:
+roll back, pause new admissions and drain or dequeue existing entries in
+queue mode. Have the operator remove the `merge_queue` rule and the
+`loom/merge-authorization` requirement and verify the pre-cutover CI checks.
+Then switch to direct mode and resume merges. The full checklist is in
 [merge-queue-ci](merge-queue-ci.md).
 
 ### The setting: `champion.mergeMode` (#10255)
@@ -374,8 +402,11 @@ Exit codes are 0 for ok, 1 for failed or not capable, 2 for an invalid config,
 **Opt-in.** Queue execution is compiled on (`QUEUE_EXECUTION_ENABLED = true`,
 #12323). Under `direct` (the default), `enqueue` and `dequeue` refuse with
 `NOT_QUEUE_MODE` before any forge call. Under `queue`, they reach the forge;
-the repo also needs the `merge_group` check workflow
-(`defaults/optional/github-workflows/merge-group-check.yml`).
+the repo also needs the daemon running (its group pass publishes
+`loom/merge-authorization` as the writer App, #16590) and a ruleset entry for
+that context bound to the writer's App ID. No workflow publishes it:
+`defaults/optional/github-workflows/merge-group-check.yml` is retired as a
+publisher.
 
 ## Tranche roadmap
 

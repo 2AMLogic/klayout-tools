@@ -20,7 +20,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd)"
 # Prefer the installed hook (a Loom-installed consumer repo has no defaults/
 # directory at all); fall back to defaults/ for Loom's own source tree. See
 # issue #6496. DEFAULTS_HOOK stays strictly the defaults/ path -- it is the
