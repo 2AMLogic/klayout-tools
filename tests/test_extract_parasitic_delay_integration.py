@@ -104,6 +104,23 @@ def test_the_delay_fields_change_nothing_else_in_the_report_or_netlist(
     assert not any(k in n for n in base["parasitics"]["nets"] for k in _DELAY_NET_KEYS)
 
 
+def test_cli_delay_warning_identifies_an_unlabelled_gate_by_its_terminals(
+    tmp_path, capsys
+):
+    layout = _make_inverter_layout()
+    layout.top_cell().shapes(layout.layer(67, 5)).clear()  # remove the li1 pin labels
+    gds = _write_gds(layout, tmp_path / "unlabelled.gds")
+    code, report = _run_extract_json(
+        capsys,
+        [str(gds), "--deck", "sky130", "--parasitics", "--parasitics-delay", "$1.S"],
+    )
+    assert code == 0
+    assert any(
+        "'$anon<$1.G,$2.G>'" in w and "none of the requested driver(s) $1.S" in w
+        for w in report["warnings"]
+    )
+
+
 def test_the_report_names_the_model_and_marks_it_an_estimate(inverter, tmp_path):
     parasitics = _extract(inverter, tmp_path, "d", parasitics_delay=["$1.G"])[
         "parasitics"

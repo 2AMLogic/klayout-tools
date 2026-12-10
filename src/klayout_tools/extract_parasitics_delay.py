@@ -53,7 +53,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import ExtractError
-from .extract_report_canonicalize import structural_net_name
+from .extract_report_canonicalize import (
+    parasitics_net_attachment_key,
+    structural_net_name,
+)
 
 if TYPE_CHECKING:
     from .extract_netselect import NetSelectors
@@ -175,10 +178,7 @@ def elmore_delays(
             if node in up and up[node][1] == index:
                 continue
             if neighbour in seen:
-                raise ValueError(
-                    f"the resistors form a loop through {node!r} and "
-                    f"{neighbour!r}, so there is no RC tree to take Elmore on"
-                )
+                raise ValueError("the resistors form a loop, so there is no RC tree")
             seen.add(neighbour)
             up[neighbour] = (node, index, ohms)
             order.append(neighbour)
@@ -349,8 +349,10 @@ def _attach_delays(
             _compute_net_delay(net, drivers, variants)
         except _NotComputable as exc:
             _null_net_delay(net)
-            unresolved.setdefault(str(exc), []).append(net["net"])
-    for reason, names in unresolved.items():
+            name = structural_net_name(net["net"], parasitics_net_attachment_key(net))
+            unresolved.setdefault(str(exc), []).append(name)
+    for reason, names in sorted(unresolved.items()):
+        names.sort()
         warnings.append(
             f"--parasitics-delay: delay_ps is null for net(s) {_name_nets(names)} "
             f"-- {reason}. See docs/cli/extract.md's '--parasitics-delay' section."
@@ -376,12 +378,6 @@ def _digit_run_key(run: str) -> tuple[int, str]:
     return len(significant), significant
 
 
-def _attachments(net: Mapping[str, Any]) -> str:
-    """The net's sorted ``<device>.<terminal>`` list: structure, not a counter."""
-    terminals = net.get("terminals") or ()
-    return ",".join(sorted(f"{t.get('device')}.{t.get('terminal')}" for t in terminals))
-
-
 def _natural_key(net: Mapping[str, Any]) -> tuple[Any, ...]:
     """``bus2`` before ``bus10``. ``re.split`` with a capture group alternates
     text (even index) and digit runs (odd), so parts compare like with like.
@@ -389,7 +385,7 @@ def _natural_key(net: Mapping[str, Any]) -> tuple[Any, ...]:
     one the canonical view reports), not its counter. Nets sharing one label
     (un-strapped islands) tie-break on terminals, then measured values --
     never ``net_id``: a renumbering must not change the reported pair."""
-    attachments = _attachments(net)
+    attachments = parasitics_net_attachment_key(net)
     name = structural_net_name(net["net"], attachments)
     parts = [
         _digit_run_key(part) if index % 2 else part

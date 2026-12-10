@@ -14,10 +14,24 @@ import json
 
 import test_extract_runset as base
 from klayout_tools import extract_runset
+from klayout_tools.evidence_canonicalize import canonicalize
 from klayout_tools.extract import check_extract_report, run_extract
 from test_extract_runset import _inputs
 
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name
+
+
+def test_canonical_report_preserves_a_runset_variable_named_net_ids(
+    tmp_path, fake_klayout
+):
+    report = base._run(tmp_path, deck_vars={"net_ids": "first"})
+    first = canonicalize(report, "extract")
+    assert first["deck_vars"]["net_ids"] == "first"
+    assert first["provenance"]["runset"]["deck_vars"]["net_ids"] == "first"
+
+    report["deck_vars"]["net_ids"] = "second"
+    report["provenance"]["runset"]["deck_vars"]["net_ids"] = "second"
+    assert canonicalize(report, "extract") != first
 
 
 def test_check_report_matches_a_freshly_written_runset_report(tmp_path, fake_klayout):

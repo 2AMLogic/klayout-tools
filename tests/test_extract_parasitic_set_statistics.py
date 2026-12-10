@@ -27,7 +27,13 @@ import pytest
 from klayout_tools.evidence_canonicalize import canonicalize
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_netselect import NetSelectors
-from test_extract_parasitic_delay import _attach, _report, _resolved, _star_net
+from test_extract_parasitic_delay import (
+    _attach,
+    _ladder_net,
+    _report,
+    _resolved,
+    _star_net,
+)
 
 _INVERTER = Path(__file__).parent / "corpus" / "sky130" / "sky130_fd_sc_hd__inv_1.gds"
 
@@ -284,6 +290,54 @@ def _pair(report: dict) -> dict:
     return report["parasitics"]["set_statistics"]["c_ff"]["worst_adjacent_pair"]
 
 
+def test_unmeasured_anonymous_nets_keep_the_same_canonical_exclusions():
+    def canonical(numbers):
+        report = _anonymous_report(numbers)
+        block = report["parasitics"]
+        selectors = _resolved(block, "\\$*")
+        # Only M0 has an RC row and a computable delay; the other two nets
+        # still have device terminals in the top-level extract report.
+        block["nets"] = block["nets"][:1]
+        block["nets"][0]["terminals"].append(
+            {"device": "S", "terminal": "D", "leg_net": "sink", "resistance_ohm": 1}
+        )
+        report["devices"].append(
+            {"name": "S", "nets": {"D": report["nets"][0]["name"]}}
+        )
+        report["warnings"] = _attach(block, ["M0.G"], selectors=selectors)
+        return canonicalize(report, "extract")
+
+    first = canonical((1, 2, 3))
+    assert first == canonical((1, 3, 2))
+    for metric in ("c_ff", "r_ohm", "delay_ps"):
+        assert _stats(first["parasitics"])[metric]["excluded_nets"] == [
+            "$anon<M1.G>",
+            "$anon<M2.G>",
+        ]
+
+
+def test_delay_warnings_survive_anonymous_renumbering_and_row_reordering():
+    def canonical(numbers):
+        report = _anonymous_report(numbers)
+        block = report["parasitics"]
+        block["nets"].sort(key=lambda row: row["net"])
+        report["warnings"] = _attach(
+            block, ["M0.G"], selectors=_resolved(block, "\\$*")
+        )
+        return canonicalize(report, "extract")
+
+    first = canonical((1, 2, 3))
+    assert first == canonical((3, 2, 1))
+    warnings = first["warnings"]
+    assert len(warnings) == 2
+    assert any("'$anon<M0.G>'" in w and "no sink" in w for w in warnings)
+    assert any(
+        "'$anon<M1.G>', '$anon<M2.G>'" in w
+        and "none of the requested driver(s) M0.G" in w
+        for w in warnings
+    )
+
+
 def test_permuting_anonymous_counters_does_not_change_the_canonical_report():
     first, permuted = _anonymous_report((1, 2, 3)), _anonymous_report((1, 3, 2))
     # Same layout, two counter assignments: the raw names differ but both reports
@@ -294,6 +348,18 @@ def test_permuting_anonymous_counters_does_not_change_the_canonical_report():
     canonical = canonicalize(first, "extract")
     assert canonical == canonicalize(permuted, "extract")
     assert _pair(canonical)["nets"] == ["$anon<M0.G>", "$anon<M1.G>"]
+
+
+def test_loop_warning_keeps_the_reason_and_terminals_across_renumbering():
+    def warning(name):
+        net = _ladder_net(name, node_c_ff=[1.0, 2.0], seg_r_ohm=[3.0])
+        net["segments"] *= 2  # a second path between the two nodes
+        (message,) = _attach(_report(net), ["U0.A"])
+        return message
+
+    message = warning("\\$3")
+    assert message == warning("\\$9")
+    assert "'$anon<U0.A,U1.A>'" in message and "form a loop" in message
 
 
 def test_a_real_change_in_the_measurement_still_differs_whatever_the_counters():

@@ -211,7 +211,8 @@ def _canonicalize_extract_report_for_rerun_diff(
     ``klt extract --check <report> --rerun`` stops reporting bookkeeping-only
     differences as ``status: "drifted"``:
 
-    - strip every ``net_id`` (and ``net_ids`` list) recursively. Within one run,
+    - strip every ``net_id`` recursively and the ``net_ids`` of each
+      worst adjacent pair in the matched-set statistics. Within one run,
       :func:`~klayout_tools.extract_parasitics._inject_parasitics` indexes nets by
       cluster ID in ``nets_by_id``.
       :func:`~klayout_tools.extract._mom_ground_entry_for_crosscheck`
@@ -273,6 +274,7 @@ def _canonicalize_extract_report_for_rerun_diff(
 
     parasitics = normalized.get("parasitics")
     if isinstance(parasitics, dict):
+        _canonicalize_set_statistics(parasitics.get("set_statistics"))
         parasitics_nets = parasitics.get("nets")
         if isinstance(parasitics_nets, list):
             parasitics["nets"] = sorted(
@@ -280,7 +282,7 @@ def _canonicalize_extract_report_for_rerun_diff(
                 key=lambda entry: (
                     (
                         entry.get("net", ""),
-                        _parasitics_net_attachment_key(entry),
+                        parasitics_net_attachment_key(entry),
                     )
                     if isinstance(entry, dict)
                     else ("", "")
@@ -309,7 +311,7 @@ def normalized_netlist_sha256(devices: list[Any], nets: list[Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
+def parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
     """The sorted ``<device>.<terminal>`` attachment list a single
     ``parasitics.nets[]`` entry's own ``terminals[]`` already names --
     :func:`_canonicalize_extract_report_for_rerun_diff`'s sort tiebreaker
@@ -329,19 +331,31 @@ def _parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
     )
 
 
+def _canonicalize_set_statistics(statistics: Any) -> None:
+    """Drop per-run pair IDs and order exclusions by their rewritten names."""
+    if not isinstance(statistics, dict):
+        return
+    for key in ("c_ff", "r_ohm", "delay_ps"):
+        quantity = statistics.get(key)
+        if not isinstance(quantity, dict):
+            continue
+        pair = quantity.get("worst_adjacent_pair")
+        if isinstance(pair, dict):
+            pair.pop("net_ids", None)
+        excluded = quantity.get("excluded_nets")
+        if isinstance(excluded, list):
+            excluded.sort()
+
+
 def _strip_net_id_and_rewrite_names(
     value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
 ) -> Any:
-    """Walk the entire report, dropping every ``net_id`` (and the ``net_ids``
-    list of them, e.g. ``parasitics.set_statistics``' ``worst_adjacent_pair``)
-    and rewriting anonymous names in string leaves. New fields carrying either
-    need no registration. The caller separately handles ``structural_id`` on
-    top-level net rows."""
+    """Drop ``net_id`` keys recursively and rewrite anonymous names in string leaves."""
     if isinstance(value, dict):
         return {
             key: _strip_net_id_and_rewrite_names(val, name_map, spice_map)
             for key, val in value.items()
-            if key not in ("net_id", "net_ids")
+            if key != "net_id"
         }
     if isinstance(value, list):
         return [

@@ -9409,8 +9409,9 @@ spelling `parasitics.nets[].terminals[]` carries — `device` is the device's
 `XI0.M1.D` is device `XI0.M1`, terminal `D`). A bus usually has one driver per
 bit, so give one value per net; a net takes whichever requested driver is one
 of its terminals. **A driver is never inferred.** A net the delay cannot be
-taken on gets `delay_ps: null` and one `warnings[]` entry per reason listing the
-nets, never a guess:
+taken on gets `delay_ps: null` and one `warnings[]` entry per reason. The warning
+lists affected nets in sorted order, using device-terminal attachments to
+identify anonymous nets when available. The possible reasons are:
 
 - none of the requested drivers is a terminal of the net;
 - more than one requested driver sits on the net (ambiguous);
@@ -9490,9 +9491,9 @@ name that no layout net carries:
   Nets that share one label tie-break on their terminals and then their
   measured values, never on `net_id`, so a renumbering of islands or of
   anonymous nets cannot change which pair is reported.
-- `net_ids` are extraction bookkeeping like `net_id`: the raw report keeps them,
-  and the canonical comparison view (`klt evidence canonicalize`, `--check --rerun`) drops
-  them with every other `net_id`.
+- The canonical comparison view (`klt evidence canonicalize`, `--check --rerun`)
+  drops the extraction IDs in each `worst_adjacent_pair.net_ids` and sorts
+  `excluded_nets` by canonical name. The raw report keeps the IDs for lookup.
 - A quantity a net does not have (`delay_ps` is `null`, or the net emitted no
   row) is left out: the statistics are over the nets that **do** have it,
   `excluded_nets` lists the rest, and adjacency pairs neighbours among the nets
