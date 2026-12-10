@@ -314,6 +314,18 @@ the runner publishes one. Additive and absent otherwise; the existing fields
 and `schema_version` are unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Asynchronous submit, status and cancel".
 
+`klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
+account for the job's own budget (issue #9712). A `running` / `executing`
+record is stale only once its `updated_at` is older than the later of 900 s
+and the job's submitted `timeout_seconds` (`job.json`) plus the fleet
+harness's 30 s kill grace; `job.json` is read once, bounded and best-effort,
+and only when the 900 s rule would already flag the record. A `job.json`
+that is missing, unreadable or malformed, or whose `timeout_seconds` is not a
+positive integer, keeps the 900 s rule. `stale_seconds` stays the age of
+`updated_at`; no field is added, removed or retyped and `schema_version` is
+unchanged. An absent `stale` is not proof that the worker is alive. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Asynchronous submit, status and cancel".
+
 `klt sim` on a **sharded** `batch` run (issue #5522) adds two top-level
 roll-ups to `environment.remote` beside the existing `fleet[]` array:
 `job_ids` (every non-`null` shard's `job_id`, in shard order) and a worst-of
