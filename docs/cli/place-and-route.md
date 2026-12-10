@@ -4950,7 +4950,10 @@ The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
 failures retain empty streams and a `launch_failed` metadata record. No
-timeout is added. If a timeout or interrupt supplies partial captured data,
+stage timeout is added: the driver waits one second at a time and keeps
+waiting while OpenROAD runs, so a Ctrl-C, SIGTERM or SIGHUP that lands just
+as it starts waiting is acted on at the next interval instead of when the
+stage ends (#9715). If a timeout or interrupt supplies partial captured data,
 those bytes are retained; an interrupt remains an interrupt. Stdlib
 interrupts may supply no captured data, and abrupt process termination or
 power loss cannot guarantee retention. `openroad -version` probes are not
