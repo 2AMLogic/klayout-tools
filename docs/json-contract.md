@@ -131,6 +131,11 @@ request is unchanged — byte-identical deck, byte-identical response — and th
 `corners[].measurements[]` entry. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Measurements that are not `.meas` cards (`measurements[].expr`)".
 
+`klt lvs` rejects unknown request fields at the top level and directly
+inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
+using a field introduced in a newer release receives an application error
+(exit 1) from a build with this validation that predates the field.
+
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
 the numeric bounds for that corner. The aggregate measurement retains the
