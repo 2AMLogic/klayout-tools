@@ -462,6 +462,7 @@
         "klayout_tools.functional_verification_run_results",
         "klayout_tools.functional_verification_hdl_units",
         "klayout_tools.functional_verification_sdf",
+        "klayout_tools.functional_verification_sdf_cond_twin",
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_output_concat",

@@ -51,8 +51,11 @@ SDF_IOPATH_SYNTAX_REASONS: dict[str, str] = {
         "removed before annotation and counted here, and 'arcs' names every "
         "affected cell arc. The cell's unconditional arcs are kept, but the "
         "state-dependent delay detail of the dropped arcs is NOT represented "
-        "in this run. Simple 'COND D' / 'COND D==1'b1' entries are left in "
-        "place"
+        "in this run. A dropped arc with no unconditional IOPATH on the same "
+        "from/to in the same cell would run with no delay, so the run is "
+        "refused before the build (issue #9513) and a refusal's 'count' and "
+        "'arcs' cover only those arcs. Simple 'COND D' / 'COND D==1'b1' "
+        "entries are left in place"
     ),
 }
 

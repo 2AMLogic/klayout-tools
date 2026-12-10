@@ -795,7 +795,11 @@ caller can see which arcs ran with no module-path delay. Every other class's
 entry is byte-identical to before (no `arcs` key). Issue #5296 added the
 `iopath_cond_expression` class (`COND`-wrapped `IOPATH` entries whose
 condition is an operator expression Icarus rejects), which carries `arcs` the
-same way. A run with no such
+same way. Issue #9513: when a removed `COND` entry's arc has no bare `IOPATH` on
+the same `from`/`to` in the same `CELL`, the run is refused before the build
+(exit 1) and `error.sdf.dropped.iopath_cond_expression` carries `count` and
+`arcs` for those twinless arcs only, so a success report's class always has
+`IOPATH` coverage for each arc it lists. A run with no such
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
