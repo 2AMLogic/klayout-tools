@@ -14,8 +14,10 @@ naming the issue that landed each increment and the flag that enables it:
   deck that curates `PARASITICS.metal_overlaps`.
 - **Stage 2b** — lateral sidewall coupling + fringe shielding: **partial**
   (#976) — computed only for a same-layer net pair naming a declared
-  `--critical-net` net, sky130 is the only deck curating the coefficients, and
-  the fringe-shielding deduction this stage names is *not* implemented.
+  `--critical-net` net, only the decks curating `PARASITICS.metal_sidewalls`
+  (sky130 and gf180mcu, #5742, as of `main` @ `5bffaad1e`, 2026-12-10) compute
+  it, and the fringe-shielding deduction this stage names is *not*
+  implemented.
 - **Stage 2c** — edge-to-lower-plane fringe (`defaultsideoverlap`): **not
   started** — no coefficient field on `ParasiticsDeck`, no deck data, no
   geometry pass.
@@ -1272,7 +1274,8 @@ Each increment is separately mergeable; none changes default output.
 
 ### Summary
 
-State column as of 2026-11-13 (`main` @ `d9bc36811`); it matches the per-stage
+State column as of 2026-11-13 (`main` @ `d9bc36811`), except the 2b row, which
+was re-verified 2026-12-10 (`main` @ `5bffaad1e`); it matches the per-stage
 sections above and the status block at the top of this document.
 
 | Stage | State | Enabled by | Fidelity gain over Stage 0 | Cost | Primary measurement | Blocked on |
@@ -1280,7 +1283,7 @@ sections above and the status block at the top of this document.
 | **0** lumped ground C + star R | **shipped** | `klt extract --parasitics` | baseline | — | — | — |
 | **1** measurement scaffolding | **shipped** (Epic #709 Phase 1a) | `klt pex` | none (enables all) | owned by #709 | is the measurement | — |
 | **2a** vertical overlap C | **shipped** (#760) | `--parasitics` (unconditional, decks curating `metal_overlaps`) | 2.1× on the crossover term; first non-zero coupling path | **low** | magic `ext2spice` cross-check + re-sim delta | — |
-| **2b** lateral sidewall C + fringe shielding | **partial** (#976) — critical nets only, sky130 only, no fringe-shielding deduction | `--critical-net` (with `--parasitics`) | **largest** — touches 93.5% of reported C | medium | magic cross-check + crosstalk bench | 2a's plumbing |
+| **2b** lateral sidewall C + fringe shielding | **partial** (#976) — critical nets only, on decks curating `metal_sidewalls` (sky130 and gf180mcu, #5742), no fringe-shielding deduction | `--critical-net` (with `--parasitics`) | **largest** — touches 93.5% of reported C | medium | magic cross-check + crosstalk bench | 2a's plumbing |
 | **2c** side-overlap fringe | **not started** | — | small refinement; completes the coefficient set | low (after 2a/2b) | per-net total-C agreement with magic | 2a, 2b |
 | **3** distributed RC | **partial** (#977) — ladder from existing lumped totals, critical nets only; §3.D resistance graph shipped (#2982, #2983) | `--distributed-rc` (requires `--critical-net`); `--resistance-graph` / `--resistance-graph-r-cut` | removes ~2× single-section delay bias; fixes branch-count R bias | **high** | node-solve + `extresist` cross-check; R-bound canary row | 2 (ordering), #709 for re-sim claims |
 | **4** quasi-static field solve | **partial** — solver shipped as its own verb (#718, #719, #797), plus an opt-in single-net ground-C cross-check/replacement in `klt extract`; not an automatic or whole-layout oracle for Stages 2–3 | `klt mom`; `klt extract --mom-net` for one net's ground C (#798); `klt pex --mom-rlc-net` to splice a solved net's R/L/C (#988) | bounded error; the oracle for 2–3 | highest | #719's closed-form + convergence criteria | #718 |
