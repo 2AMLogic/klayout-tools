@@ -327,7 +327,7 @@ from .synthesize_driving_cell import (
 from .synthesize_driving_cell import (
     liberty_cell_names as _liberty_cell_names,
 )
-from .synthesize_equiv_declarations import equiv_declarations
+from .synthesize_equiv_declarations import build_equiv_request
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
 )
@@ -1650,11 +1650,9 @@ def _verify_synthesis_equivalence(
 ) -> dict[str, Any]:
     """The ``verify_equivalence`` gate :func:`run_synthesize` calls after a
     successful synthesis: reuses :func:`klayout_tools.equiv.run_equiv`'s
-    existing request contract, with ``gold`` set to the same RTL ``sources``
-    this synthesis run just read and ``gate`` set to the netlist it just
-    produced (``liberty`` attached so the standard-cell instances resolve as
-    real logic, not an undefined blackbox -- see
-    :func:`klayout_tools.equiv._resolve_side`'s own docs).
+    existing request contract, built by
+    :func:`~klayout_tools.synthesize_equiv_declarations.build_equiv_request`
+    (``gold`` = the RTL this run read, ``gate`` = the netlist it produced).
 
     The equiv request is written to a real file under
     ``synthesize_output_dir`` (this run's own ``.klt/synthesize/`` -- never
@@ -1683,29 +1681,16 @@ def _verify_synthesis_equivalence(
         synthesize_output_dir,
         request_filename or f"equiv_request_{hdl_toplevel}.json",
     )
-    equiv_request: dict[str, Any] = {
-        "gold": {"sources": resolved_sources, "top": hdl_toplevel},
-        "gate": {
-            "sources": [netlist_path],
-            "top": hdl_toplevel,
-            "liberty": liberty_path,
-        },
-    }
-    # Issue #9652: the library cells and hard macros the synthesis script
-    # declared before `hierarchy` -- see `synthesize_equiv_declarations`.
-    gold_extra, gate_extra = equiv_declarations(
-        sources=resolved_sources, liberty_path=liberty_path, macro_inputs=macro_inputs
+    equiv_request = build_equiv_request(
+        sources=resolved_sources,
+        hdl_toplevel=hdl_toplevel,
+        netlist_path=netlist_path,
+        liberty_path=liberty_path,
+        engine=engine,
+        parameters=parameters,
+        defines=defines,
+        macro_inputs=macro_inputs,
     )
-    equiv_request["gold"].update(gold_extra)
-    equiv_request["gate"].update(gate_extra)
-    if engine is not None:
-        equiv_request["engine"] = engine
-    if parameters:
-        # Issue #3466: the gold RTL must be elaborated like the synthesis was.
-        equiv_request["gold"]["parameters"] = dict(parameters)
-    if defines:
-        # Issue #4196: ... and preprocessed with the same defines.
-        equiv_request["gold"]["defines"] = dict(defines)
     try:
         with open(equiv_request_path, "w", encoding="utf-8") as handle:
             json.dump(equiv_request, handle, indent=2)

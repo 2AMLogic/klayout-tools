@@ -148,9 +148,20 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
     }
     # Issue #9652: only present when given, so an unchanged request's report
     # (and every consumer that iterates a side's keys) is byte-identical.
+    side.update(_resolve_declarations(spec, request_dir, label))
+    return side
+
+
+def _resolve_declarations(
+    spec: dict[str, Any], request_dir: str, label: str
+) -> dict[str, Any]:
+    """The resolved ``liberty_fallback`` / ``blackbox_verilog`` /
+    ``blackbox_liberty`` of a side (see :func:`_resolve_side`) -- only the
+    ones the request gave, so ``{}`` for a side that declares none."""
+    declared: dict[str, Any] = {}
     fallback = spec.get("liberty_fallback")
     if fallback is not None:
-        side["liberty_fallback"] = _resolve_declared_file(
+        declared["liberty_fallback"] = _resolve_declared_file(
             fallback, request_dir, label, "liberty_fallback"
         )
     for key in ("blackbox_verilog", "blackbox_liberty"):
@@ -161,11 +172,11 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
             raise EquivError(
                 f"request.{label}.{key} must be a non-empty array of paths when given"
             )
-        side[key] = [
+        declared[key] = [
             _resolve_declared_file(entry, request_dir, label, key, index=index)
             for index, entry in enumerate(entries)
         ]
-    return side
+    return declared
 
 
 def _resolve_declared_file(

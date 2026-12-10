@@ -1,4 +1,5 @@
-"""Declared modules for ``klt synthesize --verify-equivalence`` (issue #9652).
+"""The ``klt equiv`` request behind ``klt synthesize --verify-equivalence``,
+and the declared modules it carries (issue #9652).
 
 The synthesis script loads two kinds of declaration before ``hierarchy`` that
 the equivalence gate used to omit, so a design needing either one synthesized
@@ -85,3 +86,45 @@ def equiv_declarations(
         declared.setdefault(key, []).append(macro_input["path"])
     gold.update({key: list(paths) for key, paths in declared.items()})
     return gold, {key: list(paths) for key, paths in declared.items()}
+
+
+def build_equiv_request(
+    *,
+    sources: Sequence[str],
+    hdl_toplevel: str,
+    netlist_path: str,
+    liberty_path: str,
+    engine: str | None,
+    parameters: dict[str, int | str] | None,
+    defines: dict[str, str | None] | None,
+    macro_inputs: Iterable[dict[str, str]],
+) -> dict[str, Any]:
+    """The ``klt equiv`` request the gate runs: ``gold`` is the RTL ``sources``
+    this synthesis run read, ``gate`` the netlist it produced with its
+    ``liberty`` attached so the standard-cell instances resolve as real logic
+    rather than an undefined blackbox (see
+    :func:`klayout_tools.equiv_report._resolve_side`), plus whatever
+    :func:`equiv_declarations` adds -- nothing, for a design with no library
+    cell named in its RTL and no macro, so that request is unchanged.
+    """
+    gold: dict[str, Any] = {"sources": list(sources), "top": hdl_toplevel}
+    gate: dict[str, Any] = {
+        "sources": [netlist_path],
+        "top": hdl_toplevel,
+        "liberty": liberty_path,
+    }
+    request: dict[str, Any] = {"gold": gold, "gate": gate}
+    if engine is not None:
+        request["engine"] = engine
+    if parameters:
+        # Issue #3466: the gold RTL must be elaborated like the synthesis was.
+        gold["parameters"] = dict(parameters)
+    if defines:
+        # Issue #4196: ... and preprocessed with the same defines.
+        gold["defines"] = dict(defines)
+    gold_extra, gate_extra = equiv_declarations(
+        sources=sources, liberty_path=liberty_path, macro_inputs=macro_inputs
+    )
+    gold.update(gold_extra)
+    gate.update(gate_extra)
+    return request
