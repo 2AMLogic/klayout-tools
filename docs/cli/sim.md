@@ -418,16 +418,22 @@ the pre-submit manifest check above still refuses both.
 
 **Reading `the batch runner's report reported no ngspice version`
 ([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700)).** That
-top-level `engine_version_unmet` is the submit-side comparison finding no
-`environment.engine_version` in the recovered `report.json`. A runner whose
-engine cannot report a version produces it, but so does *any* runner-side
-refusal or crash before a report exists, so it does not say which. Read the
-runner's own error first: each unit's `batch_job_failed` quotes it with its
-`runner_code`, and a job's `outputs/report.json` carries it as `error.code`.
-The 2026-12-10 incident (46 shards across four requests) was a
-`klayout-tools` 0.9.2 client against a runner image carrying `klt` 0.10.0:
-every shard exited 87 with `batch_runner_version_mismatch` within 20 seconds
-of starting, while the runner's ngspice probe reported 47. A 0.9.2 client
+top-level `engine_version_unmet` means the submit-side check had no
+`environment.engine_version` to compare. This can happen when the engine
+cannot report its version or when a runner refusal or crash prevents a normal
+report. If recovery finds a runner error envelope, each unit's
+`batch_job_failed` includes the message and exposes the envelope's
+`error.code` as `runner_code` when present. Look for the envelope in the
+job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds no
+envelope, check the exit code in the `batch_job_failed` diagnostic and read
+`harness.log` under the job's S3 prefix.
+
+On 2026-12-10, 46 shards across four requests failed within about 90 seconds
+of launch ([#9649](https://github.com/2AMLogic/klayout-tools/issues/9649)).
+The three inspected jobs used a `klayout-tools` 0.9.2 client against a runner
+image carrying `klt` 0.10.0. They exited 87 with
+`batch_runner_version_mismatch` after 9, 13 and 18 seconds, and all three
+runner probes reported ngspice 47. A 0.9.2 client
 reads no S3 image pointer and has no pre-submit pin check (that check first
 ships in 0.10.0), so it launched every shard. A client that reads the pointer
 refuses once, before any upload or launch: under the default

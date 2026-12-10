@@ -160,13 +160,31 @@ def test_run_sim_refuses_before_any_submit_or_launch(tmp_path, monkeypatch):
     assert runner.argvs_matching("launch", "--apply") == []
 
 
-def _incident_run(tmp_path):
-    """A 3-corner ``ihp-sg13g2`` request pinning ``"47"``: it would shard."""
+def _incident_run(tmp_path, *, dry_run=False):
+    """A pinned ``ihp-sg13g2`` request with three corners and three hosts."""
     _write_body(tmp_path)
-    request = _batch_request(tmp_path, corners={"temperature_c": [-40, 27, 125]})
-    request["engine_version"] = "47"
-    request["models"] = {"pdk": "ihp-sg13g2"}
-    return sim.run_sim(str(_write_request(tmp_path, request)))
+    request = _batch_request(
+        tmp_path,
+        corners={"temperature_c": [-40, 27, 125]},
+        engine_version="47",
+        models={"pdk": "ihp-sg13g2"},
+        remote={"hosts": 3},
+    )
+    return sim.run_sim(str(_write_request(tmp_path, request)), dry_run=dry_run)
+
+
+def test_run_sim_plans_three_shards_when_the_published_pointer_matches(
+    tmp_path, monkeypatch
+):
+    calls = serve_pointer(monkeypatch, pointer_record())
+    report = _incident_run(tmp_path, dry_run=True)
+
+    assert report["published_runner"]["status"] == "match"
+    plan = report["job_ceiling"]
+    assert plan["split"] is True
+    assert plan["effective_hosts"] == 3
+    assert plan["job_unit_count"] == 1
+    assert len(calls) == 1 and other_calls(calls) == []
 
 
 def test_run_sim_refuses_a_pin_the_published_pointer_excludes_before_any_submit(
@@ -187,11 +205,10 @@ def test_run_sim_refuses_a_pin_the_published_pointer_excludes_before_any_submit(
 def test_run_sim_stops_a_skewed_client_at_the_skew_gate_before_any_submit(
     tmp_path, monkeypatch
 ):
-    """The 2026-12-10 shard failures (#9649): klt 0.9.2 against a 0.10.0 runner
-    image that reports ngspice 47. Each shard died on the runner (exit 87,
-    ``batch_runner_version_mismatch``) and the submit-side report check then
-    called the error envelope "no ngspice version". A client that reads the
-    pointer refuses once, with the skew."""
+    """Three inspected jobs from the 46 shard failures on 2026-12-10 (#9649)
+    used klt 0.9.2 against a 0.10.0 runner. They exited 87 with
+    ``batch_runner_version_mismatch`` and their ngspice probes reported 47.
+    A client that reads the pointer refuses once, with the skew."""
     record = pointer_record()
     record["tools"].update(klt_build="0.10.0", klt="0.10.0", ngspice="ngspice-47")
     calls = serve_pointer(monkeypatch, record, client="0.9.2")

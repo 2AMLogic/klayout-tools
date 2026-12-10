@@ -200,8 +200,8 @@ def test_default_pointer_does_not_describe_cmos5l(tmp_path, monkeypatch, pointer
 
 
 # Issue #9700: the pre-submit ``engine_version`` pin, read through the real
-# ``eda-batch-image/1`` parser rather than an injected manifest. Incident shape:
-# a 3-corner ``ihp-sg13g2`` request pinning ``"47"`` (it would shard).
+# ``eda-batch-image/1`` parser. Pass a corner count of three to preflight for
+# an ``ihp-sg13g2`` request pinning ``"47"``.
 
 
 def _pinned_request(tmp_path, pin="47", pdk="ihp-sg13g2"):
@@ -287,11 +287,10 @@ def test_pin_on_the_separate_cmos5l_profile_defers_without_a_read(
 def test_a_skewed_client_is_refused_for_the_skew_not_the_engine(
     tmp_path, monkeypatch, pointer, pin
 ):
-    """The shape of the 2026-12-10 shard failures: a 0.9.2 client against a
-    runner image carrying klt 0.10.0 (which reports ngspice 47 fine). The
-    runner would exit 87 on every shard; the preflight stops it once, and the
-    version-skew gate runs before the engine pin, so even a pin the image
-    excludes is reported as the skew."""
+    """Three jobs sampled from the 46 shard failures on 2026-12-10 (#9649)
+    used a 0.9.2 client and a klt 0.10.0 runner. Each exited 87 and its ngspice
+    probe reported 47. The preflight checks version skew before the engine
+    pin, so even a pin the image excludes is reported as the skew."""
     pointer["tools"].update(klt_build="0.10.0", klt="0.10.0", ngspice="ngspice-47")
     calls = serve_pointer(monkeypatch, pointer, client="0.9.2")
     with pytest.raises(SimError) as error:
