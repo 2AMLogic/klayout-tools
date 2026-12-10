@@ -421,7 +421,7 @@ before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty}` (absolute paths; `liberty` is `null` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocess actually ran, in seconds. |
@@ -693,8 +693,19 @@ reproduce *from this request*".
 
 - **Cheap mode** re-resolves the request's gold/gate sources (the same
   `_resolve_side` a run uses) and re-hashes them, comparing against the
-  report's `provenance.input.content_hash`. No Yosys run. Because the
-  hash is content-derived and path-independent, this is the verification
+  report's `provenance.input.content_hash`. No Yosys run. It then compares
+  each side's `defines` and `parameters` (issue #9668): four more
+  `checks[]` entries — `gold.defines`, `gate.defines`, `gold.parameters`,
+  `gate.parameters`, in that order after the content hash, so no earlier
+  position moves — each the report's own `gold`/`gate` echo against what
+  the request resolves to. They are request values, not files, so no
+  content hash covers them, and without this comparison a committed
+  `equivalent` report read as `match` against a request whose dropped
+  define flips the verdict. A dropped, added or changed value reports
+  `drifted` naming `<side>.<field>`; a recorded value that is absent (a
+  report predating the echo) counts as `{}`, so such a report matches only
+  a request with no override. Because the hash is content-derived and
+  path-independent, this is the verification
   step for a **retrieved remote-run envelope** — the report may carry the
   remote host's absolute paths and `--check` still verifies it against
   local copies of the same sources (see
