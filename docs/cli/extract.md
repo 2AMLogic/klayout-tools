@@ -775,7 +775,15 @@ a parasitic-free leg (either runset shape) is refused by `klt signoff`
 report carries a top-level `engine`, `deck_file`, `deck_vars`, `deck: null`,
 `parasitics: null`, `pdk: null`, and `provenance.runset` (`deck_file`,
 `deck_vars`, `content_hash`, `klayout_application_version`, `exit_status`,
-`engine_error_lines`) — the same block `klt lvs` emits. When
+`engine_error_lines`) — the same block `klt lvs` emits. Since issue #9670
+`provenance.klayout_version` is the standalone application's own `-v` — the value
+`provenance.runset.klayout_application_version` carries, probed once per run and
+`null` when the probe fails — and the pip wheel is recorded beside it as the
+additive `provenance.klayout_module_version`, the rule `klt drc --engine klayout`
+follows since #5660. **This changes the meaning of `provenance.klayout_version` for
+this engine:** a report written earlier recorded the wheel there (and no
+`klayout_module_version`); `klt env-provenance check-engine` still reads it as
+wheel-backed. When
 `--device-param` was given it also carries `device_params`
 (`{class: {PARAM: {"name", "suffix"}}}`, sorted); the key is **absent**, not
 `null`, otherwise, so a report without the flag is byte-identical to one from
@@ -889,7 +897,10 @@ are all unchanged.
 
 `--engine klayout-runset` reports do not carry the flag: that engine is the
 standalone `klayout` application, which `--with klayout==` does not pin
-(pinning it is out of scope for #7824).
+(pinning it is out of scope for #7824). For the same reason their
+`provenance.klayout_version` names that application, not the wheel (issue
+#9670; see "`--engine klayout-runset`" above), so the `--with klayout==` replay
+below applies to the default engine only.
 
 Replaying a committed extract report needs the **recorded** engine, not the
 tested one — the two are distinct choices even for the same release. Worked

@@ -68,7 +68,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import env_provenance, env_provenance_repo, runset_launch
-from ._provenance import build_provenance
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
@@ -353,7 +352,9 @@ def run_extract_klayout_runset(
             "PDK and that --top names the cell the devices are drawn in"
         )
 
-    provenance = build_provenance(input_path=path)
+    provenance = runset_launch.runset_provenance(
+        path, runset_block["klayout_application_version"]
+    )
     provenance["deck"] = {
         "name": os.path.basename(resolved_deck),
         "content_hash": runset_launch.sha_prefixed(resolved_deck),
