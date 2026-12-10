@@ -2455,6 +2455,16 @@ as `{}`), so the same sources elaborated with different overrides report
 request's `defines` (issue #4196): a changed, added or removed define reports
 `drifted`.
 
+For a request with several sources, `provenance.input.content_hash` changed
+value in #9036 (the per-file digests are sorted now, not the paths), so a
+report recorded by a release through 0.10.0 carries the earlier digest. The
+check accepts either one for the same source bytes (issue #9738): such a
+report is `match`, with the earlier digest as the entry's `expected` and the
+current one as its `actual`, until it is regenerated with `klt synthesize`.
+An edited, added or removed source is still `drifted`. `--rerun` has no such
+tolerance — it diffs the committed report against a fresh one — so it reports
+the field as drift until the report is regenerated.
+
 The `synthesis` check compares the fast flag, reduced passes and custom script
 SHA-256. A legacy report with no block uses default mapping. A malformed block
 or a change in mapping effort or script content reports `drifted`. Full
