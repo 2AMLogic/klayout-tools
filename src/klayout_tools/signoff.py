@@ -327,8 +327,8 @@ from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
     constraint_completeness_status,
+    sta_check_disclosure,
     sta_citation_detail,
-    sta_exception_disclosure,
     sta_item_exception_detail,
 )
 from .signoff_sta_geometry import (
@@ -2492,7 +2492,7 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
             "worst_hold_slack_ns": worst.get("worst_hold_slack_ns"),
             "timing_status": worst.get("timing_status"),
             "constraint_completeness_status": constraint_completeness_status(worst),
-            **sta_exception_disclosure(envelope),
+            **sta_check_disclosure(envelope),
         }
     elif kind == "functional-verification":
         sdf = _sdf_metadata(envelope)
