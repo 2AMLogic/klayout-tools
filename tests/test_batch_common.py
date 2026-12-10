@@ -17,7 +17,7 @@ from klayout_tools import netlist_batch as nb
 from klayout_tools import place_and_route_batch as par_batch
 from klayout_tools import signoff_generator_batch as sgb
 from klayout_tools import sim_commands as sc
-from klayout_tools.extract import ExtractError
+from klayout_tools.extract import SCHEMA_VERSION, ExtractError
 from klayout_tools.sim import SimError
 
 
@@ -107,8 +107,27 @@ def test_extract_read_report_rejects_a_non_extract_report(tmp_path):
 
 
 def test_extract_read_report_accepts_an_extract_report(tmp_path):
-    _write_report(tmp_path, {"netlist_path": "/x"})
-    assert eb._read_report(str(tmp_path), "job1") == {"netlist_path": "/x"}
+    # `_read_report` requires a positive integer `schema_version` (issue #9639),
+    # so a runner report without one is not an accepted report.
+    payload = {"schema_version": SCHEMA_VERSION, "netlist_path": "/x"}
+    _write_report(tmp_path, payload)
+    report = eb._read_report(str(tmp_path), "job1")
+    assert report == payload
+    assert report["schema_version"] == SCHEMA_VERSION
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"schema_version": None}, {"schema_version": 0}, {"schema_version": True}],
+    ids=["missing", "none", "non-positive", "bool"],
+)
+def test_extract_read_report_rejects_a_report_without_a_valid_version(tmp_path, fields):
+    _write_report(tmp_path, {"netlist_path": "/x", **fields})
+    with pytest.raises(
+        ExtractError, match="missing or invalid extract schema_version"
+    ) as err:
+        eb._read_report(str(tmp_path), "job1")
+    assert err.value.code == _batch_common.BATCH_JOB_FAILED_CODE
 
 
 def test_extract_timeout_must_be_positive():
