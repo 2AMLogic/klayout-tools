@@ -244,21 +244,24 @@ def test_check_round_trips_an_envelope_that_carries_the_note(tmp_path, capsys):
     assert report["status"] == "match"
 
 
-def test_check_of_an_envelope_minted_before_the_change_reports_drift(tmp_path, capsys):
-    # An envelope committed by an earlier klt, from an inventory that already
-    # carried ``pins.exceptions``, has no ``unrecognized`` check. ``--check``
-    # reports the added check as the whole-list ``attestation.checks`` drift an
-    # inventory that gained a check always produces; a re-attest clears it.
-    repo, inventory = _inventory(tmp_path, exceptions=_EXCEPTIONS)
+def _write_pre_note_envelope(repo: Path, inventory: str) -> Path:
+    """Model an older attestation for the same inventory, with no pin notes."""
     old = build_attestation(9, inventory)
-    old["attestation"]["checks"] = [
-        c for c in old["attestation"]["checks"] if c["role"] != "unrecognized"
-    ]
-    old["attestation"]["check_count"] -= 1
-    old["attestation"]["passed_count"] -= 1
+    (note,) = _unrecognized(old)
+    attestation = old["attestation"]
+    attestation["checks"].remove(note)
+    attestation["check_count"] -= 1
+    attestation["passed_count"] -= 1
     committed = repo / "evidence" / "item9.json"
     committed.parent.mkdir()
     committed.write_text(render_envelope(old))
+    return committed
+
+
+def test_check_of_an_envelope_minted_before_the_change_reports_drift(tmp_path, capsys):
+    # The added check is whole-list drift. Re-attesting clears it.
+    repo, inventory = _inventory(tmp_path, exceptions=_EXCEPTIONS)
+    committed = _write_pre_note_envelope(repo, inventory)
     capsys.readouterr()
 
     code = main(
@@ -324,6 +327,33 @@ def _klt_ascii(repo: Path, *args: str) -> subprocess.CompletedProcess:
         capture_output=True,
         check=False,
     )
+
+
+def test_check_of_old_envelope_with_non_ascii_pin_on_ascii_stdout(tmp_path, capsys):
+    key = "r\u00e9vision"
+    repo, inventory = _inventory(tmp_path, **{key: _EXCEPTIONS})
+    committed = _write_pre_note_envelope(repo, inventory)
+    argv = ["--attest", "9", "--inventory", inventory, "--check", str(committed)]
+    capsys.readouterr()
+    assert main(["signoff", *argv]) == 3
+    reference = capsys.readouterr().out
+    assert "status: drifted" in reference
+    assert "  attestation.checks:" in reference
+    assert key in reference
+
+    run = _klt_ascii(repo, *argv)
+
+    assert run.returncode == 3, run.stderr.decode("utf-8", "replace")
+    assert b"Traceback" not in run.stderr
+    # Compare the complete report, including the nested fresh check list.
+    assert run.stdout == reference.encode("ascii", "backslashreplace")
+
+    json_run = _klt_ascii(repo, *argv, "--format", "json")
+    assert json_run.returncode == 3, json_run.stderr.decode("utf-8", "replace")
+    report = json.loads(json_run.stdout)
+    assert report["status"] == "drifted"
+    assert report["fresh_status"] == "pass"
+    assert [c["key"] for c in _unrecognized(report["fresh"])] == [key]
 
 
 @pytest.mark.parametrize(("key", "shown"), _ODD_KEYS.items())
