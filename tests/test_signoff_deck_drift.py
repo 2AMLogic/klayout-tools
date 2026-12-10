@@ -74,30 +74,6 @@ def _drc(provenance=None, **overrides) -> dict:
     return envelope
 
 
-def _lvs() -> dict:
-    """A passing ``klt lvs`` envelope carrying a deck hash of its own -- the
-    control that only ``drc`` citations gain the disclosure."""
-    return {
-        "schema_version": 1,
-        "engine": "klayout",
-        "layout": "design.spice",
-        "reference": "golden.spice",
-        "top": "INV",
-        "parameter_tolerance": None,
-        "status": "match",
-        "mismatch_count": 0,
-        "category_counts": {},
-        "counts": {},
-        "device_classes": [],
-        "environment": {"engine": "klayout", "engine_version": "0.30.10"},
-        "mismatches": [],
-        "provenance": {
-            **_provenance(deck_hash=OTHER),
-            "input": {"content_hash": "sha256:layoutA"},
-        },
-    }
-
-
 def _klayout_deck(tmp_path, name="deck.drc", text="# rule\n"):
     """A deck script on disk plus the ``klayout``-engine report that names it.
     That engine reports under the common coverage contract, so its block is
@@ -362,18 +338,9 @@ def test_cited_klt_version_absent_is_none(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_non_drc_citations_carry_no_deck_drift(tmp_path):
-    """An ``lvs`` citation carries a deck hash of its own and still renders
-    without the disclosure -- it is ``drc`` citations' alone."""
-    path = _write(tmp_path, "lvs.json", _lvs())
-    report = build_tier_report(
-        {"block": "demo-block", "kind": "analog", "evidence": {"4": path}}
-    )
-
-    item = next(entry for entry in report["items"] if entry["id"] == 4)
-    assert item["status"] == "met"
-    assert "deck_drift" not in item["citation"]
-    assert deck_drift_disclosure("lvs", _lvs()) == {}
+@pytest.mark.parametrize("kind", ["extract", "pex", "sim"])
+def test_other_citation_kinds_carry_no_deck_drift(kind):
+    assert deck_drift_disclosure(kind, {"provenance": _provenance()}) == {}
 
 
 def test_only_deck_drift_differs_between_the_three_states(tmp_path):
