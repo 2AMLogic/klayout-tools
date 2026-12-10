@@ -44,6 +44,11 @@
 # Hermetic: local git fixtures (a local bare "origin") under a private
 # TMPDIR. No forge, no network.
 #
+# The `gh` stub answers the block's PR-title read (#16226's resync PR guard,
+# its first step) with a non-resync title, so every case below exercises the
+# update itself; the resync PR's routing to Doctor is
+# test-resync-conflict-union-gate.sh's section 4.
+#
 # Usage:
 #   ./.loom/scripts/tests/test-judge-payload-drop-guard.sh
 
@@ -161,6 +166,9 @@ echo "$*" >> "$LOG"
 case "$*" in
     *"--json mergeStateStatus"*) echo "DIRTY" ;;
     *"--json headRefName"*) echo "feature/issue-999" ;;
+    # The block reads the PR title first (#16226's resync PR guard) and fails
+    # closed on an empty answer; a non-resync title lets the update run.
+    *"--json title --jq .title"*) echo "${STUB_PR_TITLE:-feat: a feature PR}" ;;
     *) exit 0 ;;
 esac
 STUB
@@ -259,8 +267,8 @@ check_case1() {
         "[$mode] falls back through the EXISTING post-verdict.sh changes-requested path (not a new one)"
     assert_contains "$gh_calls" "loom:merge-conflict" \
         "[$mode] reuses the existing loom:merge-conflict label"
-    assert_contains "$gh_calls" "loom:changes-requested" \
-        "[$mode] reuses the existing loom:changes-requested label"
+    assert_not_contains "$gh_calls" "loom:changes-requested" \
+        "[$mode] leaves the workflow transition to the verdict writer"
 }
 
 # =====================================================================

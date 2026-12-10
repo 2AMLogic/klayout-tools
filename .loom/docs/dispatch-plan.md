@@ -4,15 +4,22 @@ The **dispatch plan** is the order Loom will work in, published as a
 projection of the work finder's real tick. It has two layers, and they answer
 different questions:
 
-| Layer | Question | Issue | Implementation |
+| Layer | Question | Issue | Where it lives |
 |-------|----------|-------|----------------|
 | Host-local plan | "What is *this* daemon going to start next?" | #9288 | `loom-daemon/src/work_finder/dispatch_plan.rs` |
-| Fleet merge | "What is *the fleet* working on, when several hosts list the same issue?" | #9310 | `loom-daemon/src/work_finder/dispatch_plan_merge.rs` |
+| Fleet merge | "What is *the fleet* working on, when several hosts list the same issue?" | #9310 | This document: a written rule, with no in-repo implementation (#16585) |
 
 The host-local layer is documented with the rest of the queue surface in
 [`daemon-reference.md`](daemon-reference.md) ("Dispatch plan (#9288)") and
 as the `loom.queue.*` span attributes in
 [`telemetry-schema.md`](telemetry-schema.md). This document is about the second layer: the fleet merge.
+
+The fleet merge is a **written rule**. Loom publishes each host's plan but
+ships no code that folds several hosts' plans into one: the Rust reference
+was removed in #16585, because nothing in this repository called it and its
+planned CLI consumer (#9524) was closed as not planned. A consumer that
+presents several hosts' plans together — a fleet dashboard, for instance —
+implements the rule below itself.
 
 ## Why a merge rule at all
 
@@ -27,9 +34,23 @@ runs it (`plan_state: running`), host B sees it held by a peer
 rows would count that issue twice, call it blocked, and interleave the two
 hosts by whichever happened to see more work.
 
-`merge_plans(&[HostPlan]) -> FleetPlan` is the one rule that resolves both.
+The fleet merge rule below resolves both.
 
 ## The rule
+
+The merge takes one plan per host — the host's id, its `plan.shard` posture
+and its rows — and returns one **fleet plan**:
+
+- `hosts`: the contributing host ids, sorted. A host that contributed no
+  rows is still listed, so an idle host is visibly present rather than
+  missing.
+- `items`: one per `repo#issue` + `step`, in fleet order. Each item carries
+  its `repo`, `issue` and resolved `step`, the `plan_state` of its
+  **primary** (the observation that classifies the item), the `primary`
+  observation itself, and `others` — every other host's observation of the
+  same item and step, best first by the same rule, omitted when there are
+  none. An observation is a host id plus that host's own row, carried
+  through unchanged.
 
 ### 1. Fold by `repo#issue` + `step`
 
@@ -64,8 +85,9 @@ together.
 The work finder's step tick sets `step` on every row it publishes: each
 row is one drawn `(item, step)` (`step_dispatch/tick.rs`, #11909).
 
-The final fixture case covers one host reporting the same issue at two
-steps with equal state and position. The merge breaks that tie on `step`.
+One host can report the same issue at two steps with equal state and
+position. The merge breaks that tie on `step`, in ascending wire-name order
+(`builder` before `judge`).
 
 ### 2. Pick the primary
 
@@ -99,6 +121,8 @@ best-first by the same rule, so a UI can still show "host-b: held by a peer".
    in that host's own `position` order and handed out round by round: round
    *k* of every host precedes round *k+1*, and hosts within a round go by
    host id.
+3. **`repo`, issue number, then `step`** — the last resort, when one host
+   reports two rows at the same position. `step` compares by wire name.
 
 The interleave is what keeps two hosts' positions from being compared as one
 scale. It also means one host's long backlog never buries another host's
@@ -127,23 +151,22 @@ double-count age and would make the merged order depend on telemetry
 latency.
 
 The merge is **pure, total and deterministic**: the output depends only on
-the input slice, never on its order, and an empty fleet merges to an empty
+the input plans, never on their order, and an empty fleet merges to an empty
 plan. A single-host fleet is a pass-through — every row becomes one item with
 no `others`, in that host's own plan order.
 
 ## Changing the merge rule
 
-`merge_plans` in `loom-daemon/src/work_finder/dispatch_plan_merge.rs`
-merges the `HostPlan` rows into the `FleetPlan` defined in
-`loom-daemon/src/types/fleet_plan.rs`. To change the ordering, update the
-relevant case in `loom-daemon/tests/fixtures/dispatch-plan-merge.json`,
-the Rust implementation and this guide. The tests in
-`loom-daemon/src/work_finder/dispatch_plan_merge_tests.rs` read that
-fixture and also check empty input and input-order independence.
+This document is the whole specification: to change the rule, change it
+here. The Rust reference (`merge_plans` and its `HostPlan` / `FleetPlan`
+types), its tests and its JSON fixture were removed in #16585, so nothing in
+this repository checks the examples above against an implementation. A
+consumer that implements the rule keeps its own tests for it.
 
 ## Pre-#9288 rows
 
-A host can report a row without plan fields. The Rust reader defaults its
-state to `Unknown`, leaves `position` absent, and resolves a missing
-`step` to `builder`. Within the same state and host, rows with a reported
-position sort ahead of rows without one.
+A host can report a row without plan fields. The host-local plan's reader
+(`loom-daemon/src/types/dispatch_plan.rs`) defaults its state to `Unknown`,
+leaves `position` absent, and resolves a missing `step` to `builder`. Within
+the same state and host, rows with a reported position sort ahead of rows
+without one.

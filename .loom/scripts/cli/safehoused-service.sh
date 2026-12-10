@@ -132,24 +132,11 @@ in this script's header comment.
 EOF
 }
 
-# ---------- repo root (for config resolution only) ----------
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then echo "$dir"; return 0; fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir main_repo
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then echo "$main_repo"; return 0; fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
-
-# ---------- shared libs (domain / systemd detection + socket resolver) ----------
+# ---------- shared libs (repo root for config resolution; domain / systemd
+# ---------- detection + socket resolver) ----------
 _LOOM_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)"
+# shellcheck source=../lib/repo-root.sh
+source "$_LOOM_LIB_DIR/repo-root.sh"
 if [[ -r "$_LOOM_LIB_DIR/launchd-domain.sh" ]]; then
     # shellcheck source=../lib/launchd-domain.sh
     source "$_LOOM_LIB_DIR/launchd-domain.sh"
@@ -339,7 +326,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-REPO_ROOT="$(find_repo_root)"
+REPO_ROOT="$(_find_workspace_root_from || true)"
 
 # Binary: flag > env > discovery.
 SAFEHOUSED_BIN="${OPT_BIN:-${SAFEHOUSED_BIN:-}}"

@@ -68,10 +68,10 @@ extract_block() {
 
 PRECHECK="$(extract_block '**Run this precheck before judging the axes**')"
 HOLD_BEHAVIOR="$(extract_block '**Hold behavior** — name the')"
-# End-marker range, not a fixed -A<N> window (#14078): the `if ! RELEASED=$(…)`
-# wrapper pushed the echo past +3 and a fixed window truncated the block mid-`if`.
-CENSUS_RELEASED="$(awk -v m='RELEASED=$("$GH_READ" pr list' -v e='echo "Released holds, not yet merged:' '
-    f == 0 && index($0, m) { f = 1 }
+# End-marker range, not a fixed -A<N> window (#14078, #16698): starts at the
+# top-level RELEASED="" init and stops at the echoed summary line.
+CENSUS_RELEASED="$(awk -v m='RELEASED=""' -v e='echo "Released holds, not yet merged:' '
+    f == 0 && $0 == m      { f = 1 }
     f == 1                 { print }
     f == 1 && index($0, e) { exit }
 ' "$CHAMPION_MD")"
@@ -90,7 +90,7 @@ chmod +x "$WORK/.loom/scripts/post-comment.sh"
 # FIX_PR       the "0. PR facts" payload (commits, labels, headRefOid; #12242)
 # FIX_COMMENTS its trusted comments (loom-daemon forge trusted-comments --gh-shape)
 # FIX_EVENTS   issues/N/events payload; FIX_EVENTS_FAIL=1 makes the read fail
-# FIX_LIST     gh pr list payload for the census
+# FIX_CENSUS_ISSUES / FIX_CENSUS_COMMENTS_DIR  REST candidate pages + per-PR comment pages for the census (#16698)
 # #13200: the facts file lives under /tmp/loom-champion/<sha256 of the git common dir, first 12 hex>, not in .git.
 FACTS_DIR="/tmp/loom-champion/$(printf '%s\n' "$WORK" | sha256sum | cut -c1-12)"
 mkdir -p "$FACTS_DIR"; trap 'rm -rf "$WORK" "$FACTS_DIR"' EXIT
@@ -121,6 +121,25 @@ loom-daemon() {
     # simulates the configured digest (empty = none configured).
     [[ "$1 $2 $3" == "config get champion.standingAuthorizations" ]] && { printf '%s\n' "${DIGEST_STUB:-}"; return 0; }
     [[ "$1 $2 $3" == "forge trusted-comments --fetch" ]] || { echo "unexpected loom-daemon: $*" >&2; return 99; }
+    if [[ -n "${FIX_CENSUS_COMMENTS_DIR:-}" ]]; then
+        local pr="$4"
+        [[ -n "${CENSUS_LOG:-}" ]] && echo "COMMENTS pr=$pr" >>"$CENSUS_LOG"
+        if [[ -f "$FIX_CENSUS_COMMENTS_DIR/pr-$pr.fail" ]]; then
+            # Simulates a later comment page failing after an earlier page
+            # succeeded: real `forge trusted-comments --fetch` exits 1 with
+            # empty stdout.
+            return 1
+        fi
+        local raw="[]"
+        [[ -f "$FIX_CENSUS_COMMENTS_DIR/pr-$pr.json" ]] && raw=$(cat "$FIX_CENSUS_COMMENTS_DIR/pr-$pr.json")
+        # Flatten multi-page REST comment arrays in chronological order and
+        # apply the workspace trust policy (mirroring comment_trust.rs).
+        jq -c -s '[.[] | if type == "array" then .[] else . end
+          | if type == "array" then .[] else . end
+          | select(((.author_association // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              or ((.user.login // "") | test("^loom-fleet-dispatch(-[0-9]+)?\\[bot\\]$")))]' <<<"$raw"
+        return 0
+    fi
     printf '%s\n' "$FIX_COMMENTS"
 }
 gh_read() {
@@ -131,7 +150,17 @@ gh_read() {
     done
     case "$1 $2" in
         "pr view") jq -r "$filter" <<<"{\"comments\": $FIX_COMMENTS}" ;;
-        "pr list") jq -r "$filter" <<<"$FIX_LIST" ;;
+        "pr list")
+            [[ -n "${CENSUS_LOG:-}" ]] && echo "PR_LIST $*" >>"$CENSUS_LOG"
+            jq -r "$filter" <<<"$FIX_LIST"
+            ;;
+        "api repos/{owner}/{repo}/issues?state=open&labels=loom:pr&per_page=100&page="*)
+            local page="${2##*page=}"
+            [[ -n "${CENSUS_LOG:-}" ]] && echo "API_ISSUES page=$page" >>"$CENSUS_LOG"
+            [[ "${FIX_CENSUS_FAIL_PAGE:-}" == "$page" ]] && return 1
+            local s=$(( (page - 1) * 100 )) e=$(( page * 100 ))
+            jq -c --argjson s "$s" --argjson e "$e" '.[$s:$e]' <<<"${FIX_CENSUS_ISSUES:-[]}"
+            ;;
         *) echo "unexpected GH_READ call: $*" >&2; return 99 ;;
     esac
 }
@@ -214,7 +243,7 @@ assert_doc_contains '- **The other red entries in the table above**, unchanged.'
 echo
 
 echo "Test 2: never held -> the precheck does not block (a claim-machinery PR is judged on the axes alone)"
-export FIX_PR FIX_COMMENTS FIX_EVENTS FIX_EVENTS_FAIL FIX_LIST
+export FIX_PR FIX_COMMENTS FIX_EVENTS FIX_EVENTS_FAIL
 FIX_PR=$(pr_json "$HOLD_HEAD" loom:pr); FIX_COMMENTS='[]'; FIX_EVENTS='[]'; FIX_EVENTS_FAIL=0
 OUT=$(run_precheck)
 assert_contains "$OUT" "BLOCKED=false PRIOR=false" "no prior hold, nothing blocks"
@@ -400,6 +429,13 @@ if [[ -z "$RELEASE_DAEMON" || ! -x "$RELEASE_DAEMON" ]]; then
     echo "  SKIP: no loom-daemon build for this checkout - the real release-decision leg does not run"
 else
     VERDICT_B="<!-- loom:verdict-sha sha=$B verdict=approved -->"
+    # #16144: the verb also runs the stale-check guard, whose rows arrive in
+    # the --from-stdin document beside the comments. This suite is about the
+    # markers, so the rows describe a fresh head.
+    release_doc() { jq -cn --arg c "$1" '{comments: $c, required: ["ci"],
+      check_runs: [{name: "ci", status: "completed", conclusion: "success", started_at: "2026-11-28T10:00:00Z", completed_at: "2026-11-28T10:00:00Z"}],
+      statuses: null, base_tip: {sha: "0123456789abcdef0123456789abcdef01234567", committed_at: "2026-11-26T09:00:00Z"},
+      merge_queue: false, base_ref: "main"}'; }
     for digest in "" "1c4b2a6d"; do
         DIGEST_STUB="$digest"
         FIX_PR=$(pr_json "$B" loom:pr loom:blocked)
@@ -412,7 +448,7 @@ else
 $NOTICE
 $VERDICT_B"
         RC=0
-        REL_OUT="$(printf '%s\n' "$HISTORY" | "$RELEASE_DAEMON" merge-pr release-hold --pr 10280 --head-sha "$B" --operator alice --labels $'loom:pr\nloom:blocked' 2>/dev/null)" || RC=$?
+        REL_OUT="$(printf '%s\n' "$(release_doc "$HISTORY")" | "$RELEASE_DAEMON" merge-pr release-hold --pr 10280 --head-sha "$B" --operator alice --labels $'loom:pr\nloom:blocked' --from-stdin 2>/dev/null)" || RC=$?
         assert_eq 0 "$RC" "digest='${digest:-none}': the emitted history authorizes the audited release at B"
         assert_contains "$REL_OUT" "LOOM-HOLD-RELEASE-OK" "digest='${digest:-none}': the release decision prints its sentinel"
     done
@@ -422,7 +458,7 @@ $VERDICT_B"
     STALE_HISTORY="$(jq -r '.body' <<<"$HOLD_COMMENT")
 $VERDICT_B"
     RC=0
-    REL_OUT="$(printf '%s\n' "$STALE_HISTORY" | "$RELEASE_DAEMON" merge-pr release-hold --pr 10280 --head-sha "$B" --operator alice --labels $'loom:pr\nloom:blocked' 2>/dev/null)" || RC=$?
+    REL_OUT="$(printf '%s\n' "$(release_doc "$STALE_HISTORY")" | "$RELEASE_DAEMON" merge-pr release-hold --pr 10280 --head-sha "$B" --operator alice --labels $'loom:pr\nloom:blocked' --from-stdin 2>/dev/null)" || RC=$?
     assert_eq 1 "$RC" "only the A marker and B approval: refused"
     assert_contains "$REL_OUT" "hold-state head=$HOLD_HEAD" "refusal names the stale marker's head"
     assert_contains "$REL_OUT" "current head=$B" "refusal names the current head"
@@ -432,9 +468,45 @@ fi
 FIX_PR=$(pr_json "$HOLD_HEAD" loom:pr loom:blocked)
 FIX_COMMENTS="[$HOLD_COMMENT]"
 FIX_EVENTS='[]'
-echo
 
-echo "Test 13: operator release condition (#12594) — survives a new head, no prior hold marker needed"
+echo "Test 11e: #16798 — after dispatch, the recorded merge-risk release produces a decision"
+# What the PR carried on 2026-12-04, as the daemon's step_dispatch tests
+# replay it too: the merge-risk notice at an older head, the operator's
+# ruling and `clear the hold` comment, a new approval at a moved head, and
+# loom:blocked taken off by hand. No Champion step reached it for 12 h — the
+# step draw's re-evaluation ladder held it, at the head it was written
+# against — so these legs pin the other half: once drawn, every branch leaves
+# a record. $HOLD_HEAD stands for bdd091e26, $B for 79219f91a.
+RULING=$(jq -n '{author: {login: "rjwalters"}, body: "**Operator ruling** (rjwalters, 2026-12-04, attended `/fleet:decide` round 20261204-r25): ordinary `klt gen-compose` must report a net it cannot connect as unroutable.", createdAt: "2026-12-04T03:40:23Z"}')
+APPROVED_B=$(jq -n --arg b "<!-- loom:verdict-sha sha=$B verdict=approved -->
+✅ **Approved!** Both items from the 2026-12-04 operator ruling are satisfied at \`$B\`." '{author: {login: "loom-fleet-dispatch"}, body: $b, createdAt: "2026-12-04T04:26:16Z"}')
+CLEAR_HOLD=$(jq -n '{author: {login: "rjwalters"}, body: "clear the hold — **Operator ruling**: \"Once Judge approves the new head, merge it under this ruling\".", createdAt: "2026-12-04T16:42:30Z"}')
+FIX_PR=$(pr_json "$B" loom:pr loom:important)
+FIX_COMMENTS="[$HOLD_COMMENT, $RULING, $APPROVED_B, $CLEAR_HOLD]"
+FIX_EVENTS=$(unlabeled_event "2026-12-04T03:41:00Z")
+OUT=$(run_precheck)
+assert_contains "$OUT" "BLOCKED=false PRIOR=true" "the precheck does not bind: a release signal followed the hold"
+assert_contains "$OUT" "REASON=operator comment cleared the hold — rjwalters at 2026-12-04T16:42:30Z" "release path (b): the operator's instruction, by who and when"
+assert_contains "$OUT" "MANUAL=true" "release path (e): the human's label removal is on record"
+assert_lacks "$OUT" "EDIT" "no label write from the precheck"
+assert_lacks "$OUT" "PARK" "no park from the precheck"
+# Axes red again, but with the concern the human already released: a PASS
+# that names the release (Step 2's reversal block carries it) — no silent skip.
+OUT=$(run_hold_behavior "$BULLET")
+assert_contains "$OUT" "BLOCKED=false" "the same concern the human released passes on to critical-files"
+assert_lacks "$OUT" "POST" "no hold notice for a concern that was released"
+assert_lacks "$OUT" "PARK" "no label put back"
+# Axes red with a concern nobody released: a fresh notice AT THE NEW HEAD,
+# the record --release-hold reads, with the label.
+OUT=$(run_hold_behavior '- **Kept set (merge gate)**: edits `merge-pr.sh` verdict guard.')
+assert_contains "$OUT" "BLOCKED=true" "held"
+assert_contains "$OUT" "POST 10280 --pr --body" "a fresh hold notice is posted for the new head"
+assert_contains "$(cat "$WORK/last_post")" "<!-- champion:hold-state head=$B" "the notice records the current head: the record names PR and head"
+assert_contains "$OUT" "PARK park-record apply --pr 10280 --reason champion merge-risk hold --by champion" "label reasserted"
+FIX_PR=$(pr_json "$HOLD_HEAD" loom:pr loom:blocked)
+FIX_COMMENTS="[$HOLD_COMMENT]"
+FIX_EVENTS='[]'
+echo
 cond_comment() { # <marker-suffix ""|-met> <createdAt> <text> [author]
     jq -n --arg m "<!-- loom:release-condition$1 -->" --arg t "$3" --arg at "$2" --arg who "${4:-rjwalters}" \
         '{author: {login: $who}, body: ($m + "\n" + $t), createdAt: $at}'
@@ -564,27 +636,166 @@ assert_contains "$OUT" "BLOCKED=true PRIOR=true" "quoting champion:merge-risk-ho
 assert_contains "$OUT" "release after #12000 merges; the champion:merge-risk-hold above stays until then" "text on the marker line is quoted"
 echo
 
-echo "Test 12: census lists hand-released, unmerged holds (merge-risk, critical-file, ratification), not quoted markers"
-FIX_LIST=$(jq -n '[
-  {number: 10280, comments: [{body: "<!-- champion:merge-risk-hold -->\nheld"}]},
-  {number: 9001,  comments: [{body: "<!-- champion:critical-file-hold -->\nheld"}]},
-  {number: 9002,  comments: [{body: "LGTM"}]},
-  {number: 9003,  comments: [{body: "quoting <!-- champion:merge-risk-hold --> in prose"}]},
-  {number: 9004,  comments: [{body: "<!-- champion:critical-file-hold -->\nheld"}, {body: "<!-- champion:critical-file-hold-cleared -->\nnarrowed"}]},
-  {number: 9005,  comments: [{body: "<!-- champion:ratification-hold -->\n<!-- champion:hold-state head=abc -->"}, {body: "<!-- champion:ratification-release-respected -->\n<!-- champion:hold-state head=abc -->"}]},
-  {number: 9006,  comments: [{body: "<!-- champion:ratification-hold -->"}, {body: "<!-- champion:ratification-hold-cleared -->"}]}
-]')
-OUT=$(
-    GH_READ=gh_read
-    eval "$CENSUS_RELEASED"
-)
-assert_eq "Released holds, not yet merged: #10280 #9001 #9005" "$OUT" "exactly the marker-bearing PRs are listed: operator-released ratification #9005 in, auto-cleared critical-file #9004 and ratification-cleared #9006 out (#13875)"
-FIX_LIST='[]'
-OUT=$(
-    GH_READ=gh_read
-    eval "$CENSUS_RELEASED"
-)
-assert_eq "Released holds, not yet merged: none" "$OUT" "an empty set still reports a line"
+echo "Test 12: census uses bounded paginated REST reads + forge trusted-comments across multiple pages (#16698)"
+CENSUS_DIR="$WORK/census-comments"
+mkdir -p "$CENSUS_DIR"
+
+# Helper to build REST comment objects (trusted fleet/maintainer vs untrusted outsider).
+c_trusted()   { jq -cn --arg b "$1" '{user: {login: "loom-fleet-dispatch[bot]"}, author_association: "NONE", body: $b}'; }
+c_owner()     { jq -cn --arg b "$1" '{user: {login: "rjwalters"}, author_association: "OWNER", body: $b}'; }
+c_untrusted() { jq -cn --arg b "$1" '{user: {login: "outsider"}, author_association: "NONE", body: $b}'; }
+
+# PR #10280: trusted merge-risk hold -> listed (and duplicated on page 2 -> listed once).
+printf '[%s]\n' "$(c_trusted $'<!-- champion:merge-risk-hold -->\nheld')" >"$CENSUS_DIR/pr-10280.json"
+# PR #9001: trusted critical-file hold on page 1, UNTRUSTED clear on page 2 -> untrusted ignored -> listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted $'<!-- champion:critical-file-hold -->\nheld')" \
+    "$(c_untrusted $'<!-- champion:critical-file-hold-cleared -->\nspoofed clear')" >"$CENSUS_DIR/pr-9001.json"
+# PR #9002: ordinary comment -> not listed.
+printf '[%s]\n' "$(c_owner 'LGTM')" >"$CENSUS_DIR/pr-9002.json"
+# PR #9003: quoted marker in prose -> not listed.
+printf '[%s]\n' "$(c_owner 'quoting <!-- champion:merge-risk-hold --> in prose')" >"$CENSUS_DIR/pr-9003.json"
+# PR #9004: trusted critical-file hold on page 1, trusted clear on LATER page 2 -> not listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted $'<!-- champion:critical-file-hold -->\nheld')" \
+    "$(c_trusted $'<!-- champion:critical-file-hold-cleared -->\nnarrowed')" >"$CENSUS_DIR/pr-9004.json"
+# PR #9005: trusted ratification hold on page 1, trusted ratification-release-respected on LATER page 2 -> listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted $'<!-- champion:ratification-hold -->\n<!-- champion:hold-state head=abc -->')" \
+    "$(c_trusted $'<!-- champion:ratification-release-respected -->\n<!-- champion:hold-state head=abc -->')" >"$CENSUS_DIR/pr-9005.json"
+# PR #9006: trusted ratification hold + cleared -> not listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted '<!-- champion:ratification-hold -->')" \
+    "$(c_trusted '<!-- champion:ratification-hold-cleared -->')" >"$CENSUS_DIR/pr-9006.json"
+# PR #9007: UNTRUSTED merge-risk hold -> untrusted marker ignored -> not listed.
+printf '[%s]\n' "$(c_untrusted $'<!-- champion:merge-risk-hold -->\nspoofed hold')" >"$CENSUS_DIR/pr-9007.json"
+# PR #9008: trusted ratification hold on page 1, UNTRUSTED ratification-release-respected on page 2 -> not listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted '<!-- champion:ratification-hold -->')" \
+    "$(c_untrusted '<!-- champion:ratification-release-respected -->')" >"$CENSUS_DIR/pr-9008.json"
+# Ordinary issue #8001 and excluded-label PRs #8002/#8003/#8004: give them a
+# merge-risk hold comment so any failure to filter before reading comments would
+# also visibly leak them into RELEASED.
+for skip_n in 8001 8002 8003 8004; do
+    printf '[%s]\n' "$(c_trusted '<!-- champion:merge-risk-hold -->')" >"$CENSUS_DIR/pr-$skip_n.json"
+done
+# Page 2 PR #9010: trusted merge-risk hold -> listed.
+printf '[%s]\n' "$(c_trusted '<!-- champion:merge-risk-hold -->')" >"$CENSUS_DIR/pr-9010.json"
+# Page 2 PR #9011: ratification released on page 1, re-armed on LATER page 2 -> not listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted '<!-- champion:ratification-release-respected -->')" \
+    "$(c_trusted $'<!-- champion:ratification-hold -->\nre-armed')" >"$CENSUS_DIR/pr-9011.json"
+# Page 2 PR #9012: critical-file hold on page 1, critical-file-release-respected on page 2 -> latest cf-hold family marker is still hold -> listed.
+printf '[%s]\n[%s]\n' \
+    "$(c_trusted '<!-- champion:critical-file-hold -->')" \
+    "$(c_trusted '<!-- champion:critical-file-release-respected -->')" >"$CENSUS_DIR/pr-9012.json"
+
+# Build a 2-page REST /issues?state=open&labels=loom:pr listing:
+# Page 1 has 100 items (13 named items + 87 ordinary filler issues), Page 2 has
+# duplicate #10280 plus #9010, #9011, #9012.
+FIX_CENSUS_ISSUES=$(jq -n '
+  [
+    {number: 10280, pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9001,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9002,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9003,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9004,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9005,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9006,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9007,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9008,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 8001,                    labels: [{name: "loom:pr"}]},
+    {number: 8002,  pull_request: {}, labels: [{name: "loom:pr"}, {name: "loom:blocked"}]},
+    {number: 8003,  pull_request: {}, labels: [{name: "loom:pr"}, {name: "loom:operator"}]},
+    {number: 8004,  pull_request: {}, labels: [{name: "loom:pr"}, {name: "loom:frozen"}]}
+  ]
+  + [range(20001; 20088) | {number: ., labels: [{name: "loom:pr"}]}]
+  + [
+    {number: 10280, pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9010,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9011,  pull_request: {}, labels: [{name: "loom:pr"}]},
+    {number: 9012,  pull_request: {}, labels: [{name: "loom:pr"}]}
+  ]
+')
+
+run_census_released() {
+    (
+        cd "$WORK" || exit 1
+        export STUB_LOG="$WORK/census-write.log"; : >"$STUB_LOG"
+        export CENSUS_LOG="$WORK/census-read.log"; : >"$CENSUS_LOG"
+        export FIX_CENSUS_COMMENTS_DIR="$CENSUS_DIR"
+        export FIX_CENSUS_ISSUES FIX_CENSUS_FAIL_PAGE
+        GH_READ=gh_read
+        HELD_STRUCTURAL_UNAVAILABLE=0
+        eval "$CENSUS_RELEASED"
+        echo "DEGRADED=$HELD_STRUCTURAL_UNAVAILABLE"
+    )
+}
+
+FIX_CENSUS_FAIL_PAGE=""
+OUT=$(run_census_released)
+assert_contains "$OUT" "Released holds, not yet merged: #10280 #9001 #9005 #9010 #9012" \
+    "multi-page candidates deduped, later-page clear/release honored, untrusted markers ignored (#16698)"
+assert_contains "$OUT" "DEGRADED=0" "successful multi-page scan does not flag HELD_STRUCTURAL_UNAVAILABLE"
+READ_LOG=$(cat "$WORK/census-read.log")
+assert_contains "$READ_LOG" "API_ISSUES page=1" "candidate page 1 fetched via REST /issues"
+assert_contains "$READ_LOG" "API_ISSUES page=2" "candidate page 2 fetched via REST /issues"
+assert_lacks "$READ_LOG" "PR_LIST" "census never issues the bulk GraphQL pr list"
+assert_eq "1" "$(grep -cx 'COMMENTS pr=10280' "$WORK/census-read.log")" "duplicate #10280 across pages reads comments once"
+for skip_n in 8001 8002 8003 8004; do
+    assert_lacks "$READ_LOG" "COMMENTS pr=$skip_n" "ordinary issue / excluded-label PR #$skip_n filtered before reading comments"
+done
+assert_eq "" "$(cat "$WORK/census-write.log")" "census only reads PRs (no writes)"
+echo
+
+echo "Test 12b: successful empty scan prints none and keeps HELD_STRUCTURAL_UNAVAILABLE=0"
+FIX_CENSUS_ISSUES='[]'
+FIX_CENSUS_FAIL_PAGE=""
+OUT=$(run_census_released)
+assert_contains "$OUT" "Released holds, not yet merged: none" "empty listing prints existing none line"
+assert_contains "$OUT" "DEGRADED=0" "empty listing is not degraded"
+assert_eq "" "$(cat "$WORK/census-write.log")" "empty scan performs no writes"
+
+# Also when page 1 only has ordinary issues / excluded-label PRs (zero surviving PRs).
+FIX_CENSUS_ISSUES='[{"number":8001,"labels":[{"name":"loom:pr"}]},{"number":8002,"pull_request":{},"labels":[{"name":"loom:pr"},{"name":"loom:blocked"}]}]'
+OUT=$(run_census_released)
+assert_contains "$OUT" "Released holds, not yet merged: none" "filtered-to-empty scan prints existing none line"
+assert_contains "$OUT" "DEGRADED=0" "filtered-to-empty scan is not degraded"
+assert_lacks "$(cat "$WORK/census-read.log")" "COMMENTS pr=" "filtered-to-empty scan reads zero PR comments"
+echo
+
+echo "Test 12c: candidate page 2 fails after page 1 succeeds -> partial list discarded, HELD_STRUCTURAL_UNAVAILABLE=1"
+FIX_CENSUS_ISSUES=$(jq -n '
+  [{number: 10280, pull_request: {}, labels: [{name: "loom:pr"}]}]
+  + [range(20001; 20100) | {number: ., labels: [{name: "loom:pr"}]}]
+  + [{number: 9010, pull_request: {}, labels: [{name: "loom:pr"}]}]
+')
+FIX_CENSUS_FAIL_PAGE=2
+OUT=$(run_census_released)
+assert_contains "$OUT" "Released holds, not yet merged: none" "partial candidate list discarded on page 2 failure"
+assert_lacks "$OUT" "#10280" "page 1 matching candidate #10280 is not echoed when page 2 fails"
+assert_contains "$OUT" "DEGRADED=1" "candidate page 2 failure sets HELD_STRUCTURAL_UNAVAILABLE=1"
+assert_contains "$(cat "$WORK/census-read.log")" "API_ISSUES page=1" "page 1 succeeded before page 2 failed"
+assert_contains "$(cat "$WORK/census-read.log")" "API_ISSUES page=2" "page 2 was attempted"
+assert_eq "" "$(cat "$WORK/census-write.log")" "failed candidate scan performs no writes"
+FIX_CENSUS_FAIL_PAGE=""
+echo
+
+echo "Test 12d: comment page fails on a later candidate after an earlier candidate matched -> partial list discarded, HELD_STRUCTURAL_UNAVAILABLE=1"
+FIX_CENSUS_ISSUES='[
+  {"number": 10280, "pull_request": {}, "labels": [{"name": "loom:pr"}]},
+  {"number": 9001,  "pull_request": {}, "labels": [{"name": "loom:pr"}]},
+  {"number": 9005,  "pull_request": {}, "labels": [{"name": "loom:pr"}]}
+]'
+: >"$CENSUS_DIR/pr-9001.fail"
+OUT=$(run_census_released)
+rm -f "$CENSUS_DIR/pr-9001.fail"
+assert_contains "$OUT" "Released holds, not yet merged: none" "partial released list discarded when a later PR's comment page fails"
+assert_lacks "$OUT" "#10280" "already-matched #10280 is discarded when #9001 comment fetch fails"
+assert_contains "$OUT" "DEGRADED=1" "comment page failure sets HELD_STRUCTURAL_UNAVAILABLE=1"
+assert_contains "$(cat "$WORK/census-read.log")" "COMMENTS pr=10280" "earlier candidate #10280 comments succeeded before #9001 failed"
+assert_contains "$(cat "$WORK/census-read.log")" "COMMENTS pr=9001" "failing candidate #9001 comments were attempted"
+assert_eq "" "$(cat "$WORK/census-write.log")" "failed comment scan performs no writes"
 echo
 
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

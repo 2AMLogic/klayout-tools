@@ -57,7 +57,7 @@ make_fixture() {
 }
 
 echo ""
-echo "Test group 1: absent .loom/AGENTS.md is created, rendered, idempotent (#13576)"
+echo "Test group 1: absent .loom/AGENTS.md is created from the template, idempotent (#13576, #16398)"
 C1="$(make_fixture create yes)"
 OUT="$(cd "$C1" && bash "$SCRIPT" 2>&1)"
 if [[ -f "$C1/.loom/AGENTS.md" ]]; then
@@ -71,15 +71,19 @@ if grep -q '{{' "$C1/.loom/AGENTS.md" 2>/dev/null; then
 else
     pass "(#13576) no placeholders remain"
 fi
-if grep -q '2020-01-01' "$C1/.loom/AGENTS.md" 2>/dev/null; then
-    pass "(#13576) install date taken from install-metadata.json"
+# #16398: the template is installed byte for byte — no install date, no link
+# rewrite — so the created file is the template whatever the metadata says.
+assert_eq "$(cksum < "$TEMPLATE_SRC")" "$(cksum < "$C1/.loom/AGENTS.md")" \
+    "(#16398) created file is the template byte for byte"
+if grep -Eq 'Installation Date|Last updated:' "$C1/.loom/AGENTS.md" 2>/dev/null; then
+    fail "(#16398) an install date line was written into .loom/AGENTS.md"
 else
-    fail "(#13576) install date not taken from install-metadata.json"
+    pass "(#16398) no install date line in .loom/AGENTS.md"
 fi
 if grep -q '](\.loom/' "$C1/.loom/AGENTS.md" 2>/dev/null; then
-    fail "(#13576) .loom/ links not localized"
+    fail "(#5975) root-relative .loom/ link target in .loom/AGENTS.md"
 else
-    pass "(#13576) .loom/ links localized"
+    pass "(#5975) no root-relative .loom/ link target in .loom/AGENTS.md"
 fi
 BEFORE="$(cksum < "$C1/.loom/AGENTS.md")"
 (cd "$C1" && bash "$SCRIPT" >/dev/null 2>&1)
@@ -126,7 +130,7 @@ else
 fi
 
 echo ""
-echo "Test group 6: missing install-metadata.json falls back to today's date (#13576)"
+echo "Test group 6: a missing install-metadata.json changes nothing (#13576, #16398)"
 C6="$(make_fixture nometa yes no)"
 (cd "$C6" && bash "$SCRIPT" >/dev/null 2>&1)
 if [[ -f "$C6/.loom/AGENTS.md" ]] && ! grep -q '{{' "$C6/.loom/AGENTS.md"; then
@@ -134,6 +138,8 @@ if [[ -f "$C6/.loom/AGENTS.md" ]] && ! grep -q '{{' "$C6/.loom/AGENTS.md"; then
 else
     fail "(#13576) not created / placeholders left when metadata is absent"
 fi
+assert_eq "$(cksum < "$TEMPLATE_SRC")" "$(cksum < "$C6/.loom/AGENTS.md")" \
+    "(#16398) without metadata the file is still the template byte for byte"
 
 # --- summary -----------------------------------------------------------------
 echo ""

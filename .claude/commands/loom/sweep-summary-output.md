@@ -16,6 +16,7 @@ disable-model-invocation: true
 ## Contents
 
 - [Summary Output](#summary-output)
+- [Backlog accounting (#16379)](#backlog-accounting-16379)
 - [Session Transcript Archival (completion hook, #3726)](#session-transcript-archival-completion-hook-3726)
 
 ---
@@ -37,16 +38,22 @@ When the entire list has been processed, print a summary table with each issue's
   #129  → rate-limited (unresumable: judge TOKEN_EXPIRED mid-phase, human attention required)  [wave 2]
   #130  → merged  (PR #461; rate-limited (downgraded: builder MODEL_CREDITS_EXHAUSTED on opus — same attempt re-dispatched on sonnet))  [wave 2]
   #131  → merged  (PR #462; rate-limited (downgraded: builder SPEND_LIMIT on opus — same attempt re-dispatched on session default))  [wave 2]
+  #133  → closed (curator: low value vs. cost — fail-safe edge case filed as a review follow-up)  [wave 2]
   #199  → routed  (existing PR #200, judged in this wave)            [wave 2]
   #198  → merged  (existing PR #201, was loom:pr)                    [wave 2]
   #197  → skipped (multiple open PRs reference issue: #210, #211)    [wave 2]
   #196  → completed externally (daemon/champion; PR #212 merged, closed before wave 3) [wave 3]
   #195  → completed externally (daemon/champion; issue closed, no PR)    [wave 3]
 
-Total: 7 merged, 3 blocked, 2 skipped, 1 rate-limited (unresumable), 2 completed externally.
+Total: 7 merged, 3 blocked, 2 skipped, 1 rate-limited (unresumable), 2 completed externally, 1 closed (curator).
+
+Issues filed this run: 3 (judge 2, orchestrator 1)
+Open issues: 14 -> 9 (-5)
 ```
 
 Wave annotation eases failure triage (e.g., "every issue in wave 2 failed → probably a base-branch problem, not the issues themselves").
+
+The last two lines are the run's **backlog accounting** — "Backlog accounting (#16379)" below for how they are computed and what a positive net means.
 
 **`rate-limited` vs `blocked` (issue #3683).** Semantically distinct — reuse the `TOKEN_EXPIRED` / `TOKEN_EXHAUSTED` vocabulary from `.loom/scripts/lib/classify-error.sh` for the reason. `blocked (...)` means the **work itself** failed (build error, doctor cycle exhausted) and a human must fix the actual problem — except `blocked (rebase budget exhausted …)`, which is **not** a quality verdict and never reads `doctor cycle exhausted`: the PR is still approved, but `main` moved under it 4 times ("Doctor-cycle cap"). Re-sweep once `main` settles; nothing needs fixing. `rate-limited (...)` means only that a role subagent was killed by an account rate limit mid-phase, so an **extra orchestrator pass** was needed to reach the phase's expected exit state — it says nothing about work quality. A `rate-limited (resumed: <what completed>)` outcome already succeeded (mid-phase-death recovery finished the missing steps); only a `rate-limited (unresumable: ...)` outcome — where the forge state cannot be recovered without human help — needs attention.
 
@@ -66,6 +73,53 @@ Always name the **classifier category** and the model substitution in a `downgra
 **`park failed (label missing)` (issue #13330).** A park/hold write (`park-record apply`, `operator-decision apply`, or any label add that parks an issue) that exits non-zero because the hold label does not exist on the forge is **never passed over**: report the issue as `park failed (label missing: <label>)` and point at `./.loom/scripts/sync-labels.sh`. The issue is then unprotected — the hold did not land — so remove `loom:curated` from it (or, if you cannot, flag it in the summary) so no later pass promotes it. It is a `blocked`-axis outcome (a human must fix the forge), not `skipped`.
 
 **`completed externally` vs sweep-driven outcomes (issue #4884).** A third axis, distinct from both of the above: `completed externally (daemon/champion; ...)` means the candidate reached a terminal state (merged or closed) **without this sweep run doing the work** — a daemon/champion (roleRunner/champion-on-idle, or the legacy daemon) merged its PR or closed it independently, and this sweep's "8a. Wave-boundary candidate re-verification" (or step 1's per-issue pre-flight) discovered that on re-read. It is **not** a `merged` (this sweep did not produce or land that PR), **not** a `blocked` (nothing failed), and **not** a plain `skipped` (the candidate failed no pre-flight condition — it finished elsewhere first). Keep the three axes separate in the summary: `merged`/`routed` = this sweep drove the outcome; `blocked`/`skipped`/`rate-limited` = this sweep could not or did not proceed; `completed externally` = some other actor already finished the job. Several `completed externally` entries in one wave suggest a daemon/champion is racing the sweep (see "Modern daemon coexistence" in Coexistence, below), not that the sweep is malfunctioning.
+
+**`closed (curator: <reason>)` (issue #16379).** A fourth sweep-driven outcome: the Curator this sweep dispatched at step 2 closed the candidate as not planned (obsolete, duplicate, low value vs. cost), quoting its rationale comment. It is **not** `completed externally` — this sweep's own subagent did it — and **not** `skipped`: the candidate reached a deliberate terminal state without a Builder being dispatched. Counted in `Total:` as `closed (curator)`. Its counterpart for a parked candidate is `blocked (curator parked: <reason>)`, which reuses `blocked`.
+
+## Backlog accounting (#16379)
+
+**Two halves, taken at opposite ends of the run.** The *start* half is taken once before the first wave — Modes A/B: `sweep-wave-lifecycle.md` step 0 → "Backlog snapshot"; Mode C: `sweep-mode-c-lifecycle.md` C0 — and yields `SWEEP_START_TS`, `OPEN_ISSUES_START`, and a running `FILED_THIS_RUN` list (`role=#M` entries, grown from each role subagent's `Filed: #M` line and the orchestrator's own filings). This section is the *end* half, run at step 8b (Modes A/B) or C3 (Mode C) immediately before the summary prints.
+
+**Why a sweep reports this.** A sweep can *grow* the backlog it was sent to shrink: every role in the lifecycle may file issues, and under `all` each of those is a candidate for the next lap. One measured `all` run on a small single-purpose repository merged 12 PRs, filed 15 issues (7 Judge, 2 Builder, 4 Curator, 2 orchestrator), and was halted with 16 open issues against 10 at the start — and the operator noticed only when the hours added up, because the summary reported per-candidate outcomes and nothing about the run's own filings. The two lines below make that visible at the moment the operator reads the result.
+
+**End-of-run reads — plain `gh api`, not `$GH_READ`** (the end count must reflect just-merged and just-filed items from the final wave) and REST, not `gh issue list --limit` (which truncates at 100 and spends GraphQL quota):
+
+```bash
+# 1. Live open-issue count. PRs are excluded: the /issues endpoint returns both,
+#    and the metric is issues. --paginate runs the jq per page; awk sums pages.
+OPEN_ISSUES_END=$(gh api --paginate "repos/{owner}/{repo}/issues?state=open&per_page=100" \
+  --jq '[.[] | select(.pull_request == null)] | length' | awk '{s+=$1} END {print s+0}')
+
+# 2. Every issue created since the sweep started (PRs excluded). `since=` filters
+#    on updated_at — which every newly created issue satisfies — and the jq
+#    narrows to created_at. state=all, so a follow-up filed and then closed
+#    during the run still counts as filed.
+gh api --paginate "repos/{owner}/{repo}/issues?state=all&since=$SWEEP_START_TS&per_page=100" \
+  --jq '.[] | select(.pull_request == null and .created_at >= "'"$SWEEP_START_TS"'") | "\(.number)\t\(.title)"'
+```
+
+Both timestamps are GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, so the string compare in read 2 is exact.
+
+**Attribution — `Issues filed this run`.** Join read 2's `#M` numbers against `FILED_THIS_RUN`:
+
+- a number the list names → that entry's role (`judge`, `builder`, `curator`, `doctor`, `orchestrator`);
+- a number the list does **not** name → `external` — filed by a human, a peer sweep, the daemon's work finder, or a subagent that forgot to echo it. Never guess a role for it: `external` is the honest label, and a role under-count shows up as one.
+
+List roles in the order `judge, builder, curator, doctor, orchestrator, external`, omitting zeros; `K` is the total across roles.
+
+**The two summary lines** — printed after the per-candidate table and its `Total:` in Modes A/B, and after the per-PR table and its `Total:` in Mode C:
+
+```
+Issues filed this run: 5 (judge 2, builder 1, curator 1, orchestrator 1)
+Open issues: 10 -> 12 (+2)
+```
+
+- `Issues filed this run: <K> (<role> <n>, …)`. With no filings it is exactly `Issues filed this run: 0` — no parenthesis, no role list. An `external` entry is counted in `K` and named as `external`; it is still part of the open-issue delta.
+- `Open issues: <start> -> <end> (<net>)`, with `<net>` signed (`+2`, `-3`, `0`). If `OPEN_ISSUES_START` is empty because the snapshot read failed, print `Open issues: <end> at completion (start unavailable)` — never a fabricated start.
+
+**Reading the numbers.** `Issues filed` counts what the run *created*; `Open issues` nets that against what it *closed* (merges closing `Closes #N` issues, Curator closes). A sweep over N issues on a small repository that found no real defects prints `Issues filed this run: 0` and a negative net — the acceptance for #16379. A positive net on a run that merged PRs means the run filed more than it closed. A high `judge` count beside mostly `merged` rows is a Judge — or a dispatch brief — applying the old file-by-default bar; `judge.md` → "Creating Follow-up Issues" is the text to check, not the repository.
+
+Nothing here is persisted or enforced by a script: the two reads and the join are the whole mechanism, so a sweep cannot fail on its own accounting. If a read fails, say so in place of the line (`Open issues: unavailable (gh api failed)`) rather than omitting it silently.
 
 ## Session Transcript Archival (completion hook, #3726)
 
