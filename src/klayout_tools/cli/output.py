@@ -38,6 +38,7 @@ Design notes (additive envelope, not a wrapping one):
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import gzip
 import io
@@ -71,7 +72,19 @@ def _printable_stdout() -> Iterator[None]:
     render, an unencodable character prints as a ``\\uXXXX`` escape instead
     (the JSON, ASCII-escaped, keeps the original string). A handler the caller
     or runtime already chose (``replace``, ``surrogateescape``) is left alone,
-    and the stream's own handler is restored afterwards."""
+    and the stream's own handler is restored afterwards.
+
+    That policy has a gap a *value* renderer must close itself (issue #9706):
+    ``surrogateescape`` -- the runtime's handler under a C locale with UTF-8
+    mode off -- encodes only lone-surrogate bytes, so it still raises on an
+    ``é`` that an ASCII stream cannot hold, and this context manager
+    deliberately does not touch it. A renderer that prints arbitrary payload
+    values (``repr()`` keeps printable non-ASCII) therefore passes them through
+    :func:`_encodable_on_stdout`, which escapes only what the stream's own
+    handler cannot encode. The division of responsibility: this manager owns the
+    strict-stream fallback and never overrides a caller-selected handler; the
+    per-value helper owns the unencodable characters in the values it prints,
+    and likewise leaves the handler -- and everything it can encode -- alone."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if reconfigure is None or getattr(sys.stdout, "errors", None) != "strict":
         yield
@@ -81,6 +94,42 @@ def _printable_stdout() -> Iterator[None]:
         yield
     finally:
         reconfigure(errors="strict")
+
+
+def _encodable_on_stdout(text: str) -> str:
+    """``text``, with only the characters stdout's own handler cannot encode
+    escaped as ``\\xNN`` / ``\\uXXXX`` (issue #9706).
+
+    Text the stream can write as it is -- the whole string on a UTF-8 stdout,
+    ``?`` for a ``replace`` handler, a lone surrogate under ``surrogateescape``
+    -- is returned unchanged: the caller's handler is neither replaced nor
+    second-guessed, and readable Unicode stays readable. A stream with no known
+    encoding (``StringIO``) is left alone too. The escape is the codec's own
+    ``backslashreplace``, the format :func:`_printable_stdout` gives a strict
+    stream, so both fallbacks read the same."""
+    stream = sys.stdout
+    encoding = getattr(stream, "encoding", None)
+    errors = getattr(stream, "errors", None)
+    if not encoding or not errors:
+        return text
+    try:
+        text.encode(encoding, errors)
+    except UnicodeEncodeError:
+        pass
+    else:
+        return text
+    escape = codecs.lookup_error("backslashreplace")
+    parts: list[str] = []
+    for char in text:
+        try:
+            char.encode(encoding, errors)
+        except UnicodeEncodeError as exc:
+            parts.append(
+                escape(UnicodeEncodeError(encoding, char, 0, 1, exc.reason))[0]
+            )
+        else:
+            parts.append(char)
+    return "".join(parts)
 
 
 def emit_success(
@@ -295,6 +344,12 @@ def render_rerun_drift(result: dict) -> None:
     provenance chatter a gate does not need), so a non-zero exit always
     means "something that could be compared did not match". Absent key ->
     byte-identical output, as with ``doc_drift``.
+
+    The ``committed``/``fresh`` values print as ``repr()``, which keeps
+    printable non-ASCII; each is fitted to the stream by
+    :func:`_encodable_on_stdout` so a stdout whose handler cannot encode it
+    (ASCII + ``surrogateescape``) still gets the whole report (issue #9706).
+    The JSON report keeps the original strings.
     """
     print(f"report: {result['report']}")
     print(f"status: {result['status']}")
@@ -307,8 +362,10 @@ def render_rerun_drift(result: dict) -> None:
         print("drift:")
         for entry in drift:
             print(f"  {entry['field']}{_drift_check_label(entry)}:")
-            print(f"      committed: {entry['committed']!r}")
-            print(f"      fresh:     {entry['fresh']!r}")
+            # ``repr()`` keeps printable non-ASCII (also nested in a list or
+            # mapping), so each value is fitted to stdout (issue #9706).
+            print(f"      committed: {_encodable_on_stdout(repr(entry['committed']))}")
+            print(f"      fresh:     {_encodable_on_stdout(repr(entry['fresh']))}")
     not_compared = result.get("not_compared") or []
     if not_compared:
         print()
