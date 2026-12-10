@@ -93,8 +93,8 @@ def run(args: argparse.Namespace) -> int:
 def _run_check(args: argparse.Namespace) -> int:
     """``--check <report>`` (and ``--rerun``): verify committed evidence
     (issues #2224 + #2280) instead of running a fresh proof. Cheap mode
-    re-hashes the request's sources against the report's recorded
-    ``provenance.input.content_hash`` with no engine run; full mode
+    re-hashes the request's sources and liberty against the report's
+    recorded input hashes with no engine run; full mode
     (``--rerun``) re-runs the proof and diffs verdict-bearing fields. The
     same wiring ``synthesize_cmd._run_check`` established, mirrored rather
     than reinvented."""

@@ -81,6 +81,7 @@ from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonica
     _build_report,
     _build_resume_block,
     _canonicalize_equiv_report_for_rerun_diff,
+    _equiv_aux_hash,
     _equiv_input_hash,
     _resolve_side,
     check_equiv_report_with,

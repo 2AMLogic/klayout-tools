@@ -22,7 +22,7 @@ import needed here.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._provenance import (
@@ -149,10 +149,13 @@ def _build_report(
     # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
     # gate-level designs), never a layout stream -- see
     # `docs/json-contract.md`'s `provenance.input.role`.
-    provenance["input"] = {
+    input_block: dict[str, Any] = {
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
+    if _equiv_aux_files(gold, gate):
+        input_block[_AUX_HASH_KEY] = _equiv_aux_hash(gold, gate)
+    provenance["input"] = input_block
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -283,6 +286,47 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return combined_content_hash(all_sources)
 
 
+_AUX_FILE_KEYS: tuple[str, ...] = ("liberty",)
+_AUX_HASH_KEY = "aux_content_hash"
+_AUX_HASH_FIELD = f"provenance.input.{_AUX_HASH_KEY}"
+_AUX_UNRECORDED_REASON = (
+    "committed report predates the field (issue #9665); gold/gate liberty "
+    "inputs are unverified -- rerun klt equiv to record their digest"
+)
+
+
+def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
+    """Every input file of the two resolved sides other than ``sources`` --
+    the paths :data:`_AUX_FILE_KEYS` name, gold's before gate's. Empty for a
+    request that declares none."""
+    candidates: list[Any] = []
+    for side in (gold, gate):
+        for key in _AUX_FILE_KEYS:
+            value = side.get(key)
+            candidates.extend(value if isinstance(value, list) else [value])
+    return [path for path in candidates if path]
+
+
+def _equiv_aux_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
+    """The ``provenance.input.aux_content_hash`` of a report, or ``None``
+    when the request declares no aux input file.
+
+    A gate-level verdict is a function of the liberty's ``function``
+    strings as much as of the sources, and :func:`_equiv_input_hash` sees
+    only the latter (issue #9665). That recipe is deliberately not widened
+    -- every committed report re-hashes under it -- so the aux files get a
+    digest of their own, built the same way: one file is its own content
+    hash, several the combined, order-independent digest.
+    :func:`_build_report` writes the key only when the request has such a
+    file, so a request without one is byte-identical to before."""
+    files = _equiv_aux_files(gold, gate)
+    if not files:
+        return None
+    if len(files) == 1:
+        return content_hash(files[0])
+    return combined_content_hash(files)
+
+
 def check_equiv_report_with(
     report_path: str,
     request: str,
@@ -297,14 +341,25 @@ def check_equiv_report_with(
     :func:`_resolve_side` a real run uses, so an unreadable source is the
     same clean :class:`EquivError` a run would raise) and re-hashes them
     (:func:`_equiv_input_hash`), comparing against the committed report's
-    ``provenance.input.content_hash``. Returns the shared ``--check``
-    payload built by
+    ``provenance.input.content_hash``. The side-level input files beside
+    ``sources`` (:data:`_AUX_FILE_KEYS`, i.e. a side's liberty) are compared
+    the same way on ``provenance.input.aux_content_hash`` (issue #9665).
+    Returns the shared ``--check`` payload built by
     :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when the hash agrees, ``"drifted"`` otherwise -- the same
+    "match"`` when every hash agrees, ``"drifted"`` otherwise -- the same
     contract every other ``--check`` verb shares. A recorded hash that is
     itself ``None`` never counts as a match (see
     :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
     never a pass" rule).
+
+    A committed report that carries ``aux_content_hash`` is compared against
+    the request as it stands now, so one that has since dropped its liberty
+    drifts (``actual: null``): the proof no longer reproduces from it. A
+    report that predates the field records nothing to compare the liberty
+    against -- not drift, since nothing is known to have changed, but not a
+    full ``"match"`` either. The payload then carries a ``skipped`` entry
+    naming the field, and a consumer must read its ``status`` as a partial
+    verification (``docs/json-contract.md``).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -332,7 +387,19 @@ def check_equiv_report_with(
             _equiv_input_hash(gold, gate),
         )
     ]
-    return build_check_result(report_path=report_path, checks=checks)
+    committed_input = get_path(committed, ("provenance", "input"))
+    skipped = None
+    if isinstance(committed_input, Mapping) and _AUX_HASH_KEY in committed_input:
+        checks.append(
+            hash_check(
+                _AUX_HASH_FIELD,
+                committed_input[_AUX_HASH_KEY],
+                _equiv_aux_hash(gold, gate),
+            )
+        )
+    elif _equiv_aux_files(gold, gate):
+        skipped = [{"field": _AUX_HASH_FIELD, "reason": _AUX_UNRECORDED_REASON}]
+    return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 
 def rerun_equiv_report_with(
