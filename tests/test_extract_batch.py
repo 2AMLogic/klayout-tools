@@ -177,7 +177,7 @@ def test_batch_writes_the_netlist_and_reports_the_job(
     report = json.loads(capsys.readouterr().out)
     assert report["environment"]["remote"]["job_id"].startswith("klt-extract-")
     assert report["netlist_path"] == {"path": None, "scope": "external"}  # #9595
-    assert report["schema_version"] == extract.SCHEMA_VERSION
+    assert report["schema_version"] == 7  # Collector upgrades the older runner report.
     assert report["file"] == {"path": "layout/top.gds", "scope": "repo"}
     assert no_local_extract == []
 

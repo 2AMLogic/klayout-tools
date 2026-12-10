@@ -2516,6 +2516,14 @@ schema-6 runner's plain string): `scope_batch_report` scopes it to the
 envelope and reports the runner's `schema_version` if that is newer than 7,
 else 7.
 
+**Extract runset input (issue #9677).** Version 8 records the resolved
+`--deck-file` in both `deck_file` and `provenance.runset.deck_file` as a
+`{path, scope}` envelope. A deck in the layout checkout has a repo-relative
+path. An external or git-ignored deck has `{"path": null, "scope": "external"}`.
+In either case, `provenance.runset.content_hash` identifies the deck bytes.
+`klt extract --check` resolves a repo path from the saved report's checkout.
+Reports through version 7 carry a string, which keeps its original meaning.
+
 **Which checkout is "the checkout containing the request file" (issues
 #9454, #9460).** The nearest `.git` ancestor of the request is the root, and
 whether a path is `scope: "repo"` under it is decided **per path**, by git's
@@ -2620,6 +2628,7 @@ its handle in an ordinary checkout.
 | `extract` | `spef_path` (the SPEF `--spef` wrote; `null` without it, `{path: null, scope: "external"}` outside the checkout containing the input layout), with additive `spef_content_hash` (`sha256:<hex>`, `null` without `--spef`; the same digest of the same bytes as `spef_sha256`, which is the bare-hex form `--backend batch` verifies against, while this prefixed form matches `klt sta`: a deliberate dual encoding, #9611) | 5 | #9586 (an output path moved to the envelope, as #9226 did for `sim` `outdir`; schema-4 evidence carries absolute strings) |
 | `extract` | `netlist_path` (the written SPICE netlist; bare `null` under `--no-netlist`, `{path: null, scope: "external"}` outside the checkout containing the input layout), `abstracted_cells[].lef_path` (bare `null` when no LEF supplied the cell's pins). Scoped where the report is emitted; `run_extract` itself returns the real paths | 6 | #9595 (the remaining extract output paths moved to the envelope after #9586; schema-5 evidence carries absolute strings) |
 | `extract` | `subcircuit.path` (the deck `--subcircuit` wrote; the `subcircuit` block is `null` without the flag, and the path is `{path: null, scope: "external"}` outside the checkout containing the input layout or in a git-ignored directory, #9460). Scoped where the report is emitted; `run_extract` itself returns the real path. Slicing is local-only (`--backend batch` refuses `subcircuit`, #9676): under batch the scoping is compatibility handling of an already-collected runner report that carries the block. Its sibling `subcircuit.sha256` is not a path and binds the report to the written bytes whatever the scope | 7 | #9639 (an output path #9595 did not cover, moved to the envelope after it; schema-6 evidence carries absolute strings) |
+| `extract` | `deck_file`, `provenance.runset.deck_file` (the input deck used by `klayout-runset`, relative to the layout checkout or `{path: null, scope: "external"}`) | 8 | #9677 |
 | `lvs` | `layout` (the hashed layout side, `schema_version` 2, #2659); `reference` (the resolved reference netlist, `schema_version` 3, #4984; the `klayout-runset` engine keeps both as plain strings) | 3 | #2659, #4984 |
 | `erc` | `file` (the hashed input layout; `spec` stays a plain string) | 2 | #2703 |
 | `lef-abstract` | `file` (the hashed input layout; `socket` and `output` stay plain strings; `{path: null, scope: "absent"}` under `--no-layout`, #5714) | 2 | #2703 |

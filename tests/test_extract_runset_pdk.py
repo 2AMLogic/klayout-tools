@@ -315,10 +315,12 @@ def test_cli_json_report(tmp_path, capsys):
     from klayout_tools.cli import main
 
     deck, gds = _pnpmpa_inputs()
+    (tmp_path / ".git").mkdir()
+    layout = shutil.copy(gds, tmp_path)
     rc = main(
         [
             "extract",
-            gds,
+            layout,
             "--engine",
             "klayout-runset",
             "--deck-file",
@@ -335,7 +337,7 @@ def test_cli_json_report(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["engine"] == "klayout-runset"
     assert report["device_count"] == 2
-    assert report["deck_file"] == deck
+    assert report["deck_file"] == {"scope": "external", "path": None}
 
 
 def test_cli_refuses_batch_backend(tmp_path, capsys):
