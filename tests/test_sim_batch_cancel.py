@@ -175,16 +175,17 @@ def test_cancel_warning_output(tmp_path, monkeypatch, capsys, warnings, instance
 
     assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    if instance_ids:
-        guidance = lines.pop()
-        assert f"could not terminate {', '.join(instance_ids)}" in guidance
-        assert "klt sim --list-jobs" in guidance
-        assert "manually terminate" in guidance
-    assert lines == [
+    guidance = lines[2 + len(warnings) :]
+    assert lines[: 2 + len(warnings)] == [
         f"cancelled: {JOB}",
         f"job: s3://{FAKE_BUCKET}/jobs/{JOB}  (s3 prefix left in place)",
         *(f"warning: {line}" for line in warnings),
     ]
+    if instance_ids:
+        assert f"could not terminate {', '.join(instance_ids)}" in guidance[0]
+        assert "fleet captain or administrator" in guidance[-1]
+    else:
+        assert guidance == []
 
 
 def test_cancel_nothing_to_cancel_is_a_distinct_code(tmp_path, monkeypatch, capsys):
