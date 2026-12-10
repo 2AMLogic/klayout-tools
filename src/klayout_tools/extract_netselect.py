@@ -52,6 +52,18 @@ class NetSelectors:
     def has_critical(self) -> bool:
         return bool(self.critical_patterns) or self.critical_all
 
+    def matches_parasitics_pattern(self, net_name: str) -> bool:
+        """Whether a ``--parasitics-net-pattern`` glob selects ``net_name``
+        (the escaped ``parasitics.nets[].net`` spelling) -- the same rule
+        :meth:`_select` applies, so an anonymous ``\\$<n>`` net matches only a
+        glob that itself starts with ``\\$``."""
+        anonymous = net_name.startswith("\\$")
+        return any(
+            fnmatchcase(net_name, pattern)
+            for pattern in self.parasitics_patterns
+            if pattern.startswith("\\$") or not anonymous
+        )
+
     def resolve(
         self,
         circuit: kdb.Circuit,

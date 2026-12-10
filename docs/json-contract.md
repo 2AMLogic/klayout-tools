@@ -516,6 +516,17 @@ sees a member appear or disappear. The concrete precedent: issue #1704's
 number when it is. See `docs/cli/extract.md`'s "Top-cell-only hierarchy
 split" section for the full derivation.
 
+**Report-only derived fields are additive too.** Issue #9674's `klt extract
+--parasitics-delay DEVICE.TERMINAL` adds `delay_ps`, `delay_model` and
+`delay_driver` to each `parasitics.nets[]` entry, `delay_ps` to each of its
+`terminals[]`, and a `parasitics.delay` object plus a `parasitics.model.delay`
+entry — all absent without the flag. Independently, `parasitics.set_statistics`
+appears whenever `--parasitics-net-pattern` selects more than one net. No
+existing field changes and `schema_version` is not bumped; the delay is a
+first-order Elmore **estimate** (`parasitics.delay.estimate: true`), not a field
+solve. See `docs/cli/extract.md`'s "Driver-to-sink delay and matched-set
+statistics" section.
+
 **An opt-in flag may also add a whole new object key to an already-shipped
 per-entry shape, absent unless asked for.** Issue #2982's `klt extract
 --resistance-graph` adds `resistance_graph` (`status`, `terminals`,
