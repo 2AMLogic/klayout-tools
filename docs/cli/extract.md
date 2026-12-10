@@ -480,6 +480,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `critical_net_excludes` | array\<string\> \| string | repeatable `--critical-net-exclude` |
 | `parasitic_variants` | array\<string\> \| string | repeatable `--parasitic-variant` |
 | `parasitics_top_cell_only` | bool | `--parasitics-top-cell-only` |
+| `parasitics_delay` | array\<string\> \| string | repeatable `--parasitics-delay DEVICE.TERMINAL` (issue #9674); requires `parasitics` |
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
@@ -9025,6 +9026,9 @@ Each `nets[]` entry:
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
+| `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
+| `delay_model` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. `"elmore_star"` or `"elmore_ladder"` — the emitted topology the delay was taken on; `null` when `delay_ps` is. |
+| `delay_driver` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. The requested `DEVICE.TERMINAL` found on this net; `null` when `delay_ps` is. |
 
 **Recognised MiM capacitors are not double-counted (issue #3021).** For the two plate nets of a recognised `CapacitorDevice`, the plate overlap lying under that capacitor's top-plate marker is excluded from `coupled[]`: the device's own `C` already is the capacitance there, and the excluded area stays on both nets' ground term (no charge is dropped). Only overlap outside the marker (unit gaps, plate margins) remains as parallel parasitic coupling. Layouts without a recognised capacitor are unchanged; no JSON field is added.
 
@@ -9402,6 +9406,119 @@ tuple; pair index 0 is between the bottom two levels), sorted by
 `defaultoverlap` coefficient per adjacent pair its stack declares — and
 trivially empty for a deck with fewer than two metal levels. A non-empty list
 is mirrored into top-level `warnings[]` the same way.
+
+### Driver-to-sink delay and matched-set statistics (`--parasitics-delay`, `parasitics.set_statistics`, issue #9674)
+
+`parasitics.nets[]` reports a net's lumped C and its per-terminal star-leg R,
+but nothing that says how *late* a sink sees an edge, and nothing that compares
+nets with each other — a matched bus could only be graded on "the Cs are
+equal". Both gaps are closed by **report-only post-processing** of the numbers
+above: no extraction value, existing field or written SPICE card changes (the
+netlist hash is identical with and without the flag).
+
+```
+klt extract bus.gds --deck sky130 --parasitics \
+    --parasitics-net-pattern 'bus*' \
+    --parasitics-delay XI0.M1.D --parasitics-delay XI1.M1.D --format json
+```
+
+**`--parasitics-delay DEVICE.TERMINAL`** (repeatable; requires `--parasitics`;
+request field `parasitics_delay`) names the driving terminal in the same
+spelling `parasitics.nets[].terminals[]` carries — `device` is the device's
+`expanded_name()`, `terminal` its terminal name, split on the **last** `.` (so
+`XI0.M1.D` is device `XI0.M1`, terminal `D`). A bus usually has one driver per
+bit, so give one value per net; a net takes whichever requested driver is one
+of its terminals. **A driver is never inferred.** A net the delay cannot be
+taken on gets `delay_ps: null` and one `warnings[]` entry per reason. The warning
+lists affected nets in sorted order, using device-terminal attachments to
+identify anonymous nets when available. The possible reasons are:
+
+- none of the requested drivers is a terminal of the net;
+- more than one requested driver sits on the net (ambiguous);
+- the driver is the net's only terminal (no sink);
+- the net's network is neither the star nor the `--distributed-rc` ladder (the
+  `klt pex --resistance-network` reduced network), or carries a
+  `--mom-rlc-inductance-nh` series inductor an RC estimate does not describe.
+
+**The model.** First-order **Elmore** delay — the first moment of the impulse
+response, `T(sink) = Σₖ R(shared path to k and sink) · Cₖ` on the RC tree the
+netlist actually carries, with the driving terminal as an ideal source (its own
+capacitance is not charged through any resistor). Units: `ohm · fF = 10⁻³ ps`.
+It is an **estimate**, flagged `parasitics.delay.estimate: true`, and inherits
+this section's lumped-RC disclosure ("Engine: a first-order lumped reduction"
+above): it is **not a field solve and not a SPICE transient**, there is no slew,
+skew, higher moment or SDF output, and `0.69 · T` is the usual single-pole 50 %
+step delay if you need one. `klt pex` is the tool for simulated deltas.
+
+| `delay_model` | Applies to | Tree |
+|---|---|---|
+| `elmore_star` | `rc_model: "lumped"` nets | driver leg R → hub; hub carries the ground C plus coupling; one leg R to each sink. A star leg carries **no capacitance**, so **every sink of a star sees the same delay**, `R(driver leg) · C(hub)`. A hub-only terminal (`drop-r`, `drop-r-body`) *is* the hub. |
+| `elmore_ladder` | `rc_model: "distributed"` nets (`--distributed-rc`) | the `segments[]` resistors between adjacent legs, one ground C per leg (`terminals[].capacitance_ff`), coupling on the middle leg (`pin_order`, the net's own hub). Sinks differ with their distance from the driver. |
+
+Coupling to other nets counts as **grounded** at this net's hub — the neighbour
+is held quiet (Miller factor 1); there is no switching-aggressor derating.
+`--parasitic-variant drop-c-ground` and `drop-c-coupling` remove the capacitance
+they did not emit, so the estimate describes the written network.
+
+Additive fields, all **absent without the flag** (`docs/json-contract.md`):
+
+| Field | Description |
+|---|---|
+| `parasitics.nets[].delay_ps` / `.delay_model` / `.delay_driver` | See the `nets[]` table above. |
+| `parasitics.nets[].terminals[].delay_ps` | Each terminal's delay from the driver, picoseconds, in `terminals[]` order: `0.0` at the driver itself, `null` on a net the delay is `null` for. |
+| `parasitics.delay` | `{"model": "elmore", "estimate": true, "unit": "ps", "drivers": [...]}` — the requested `DEVICE.TERMINAL` list, deduplicated, in the order given. |
+| `parasitics.model.delay` | The model, named in words (`elmore_star` / `elmore_ladder`, an estimate, not a field solve), beside the other `parasitics.model` scope entries. |
+
+**`parasitics.set_statistics`** is added whenever `--parasitics-net-pattern`
+selected **more than one** net (with or without `--parasitics-delay`); it is
+absent for a single matched net, for `--parasitics-net` exact names alone and
+for a run with no pattern. It summarises the nets the patterns **matched in the
+layout** (`net_count` of them), each in the same escaped spelling `nets[].net`
+uses. Membership is by net, not by spelling: a matched net that emitted no
+`nets[]` row (no ground-eligible geometry, e.g. a tie-off `VPB`, or a
+same-labelled island beside a measured one) still counts once. It has no
+measured value, so it is listed in every `excluded_nets` rather than silently
+left out of `net_count`. A name given only with `--parasitics-net` is never a
+member, even when a glob would match its spelling, and neither is a requested
+name that no layout net carries:
+
+```json
+"set_statistics": {
+  "net_count": 8,
+  "adjacency": "natural-sorted net name (anonymous nets by attachment)",
+  "c_ff":     {"min": 10.0, "max": 14.0, "spread": 4.0,
+               "worst_adjacent_pair": {"nets": ["bus2", "bus10"], "net_ids": [4, 9], "delta": 3.2},
+               "excluded_nets": []},
+  "r_ohm":    { "...": "same shape" },
+  "delay_ps": { "...": "same shape, or null without --parasitics-delay" }
+}
+```
+
+- `c_ff` and `r_ohm` are each net's existing `capacitance_ff` (**ground** C, no
+  coupling) and `resistance_ohm`; `delay_ps` is the worst-sink `nets[].delay_ps`
+  above (which **does** include coupling as grounded C — they are different
+  questions, so compare like with like).
+- `spread` is `max − min`. `worst_adjacent_pair` is the neighbouring pair whose
+  values differ most (`delta` is that difference, `net_ids` disambiguate
+  same-labelled islands, a tie keeps the first). **Adjacent means neighbours in
+  natural-sorted net-name order** — digit runs compare as numbers of any length
+  (by significant digits, then spelling; never converted to an integer), so
+  `bus2` precedes `bus10` — which is a naming convention, not a layout
+  adjacency; it does not know which nets run side by side. An anonymous
+  `\$<n>` net is ordered by the counter-free `$anon<…>` name built from its
+  `<device>.<terminal>` attachments (the name the canonical view reports for
+  it), not by its counter; a net with no device terminal keeps its raw name.
+  Nets that share one label tie-break on their terminals and then their
+  measured values, never on `net_id`, so a renumbering of islands or of
+  anonymous nets cannot change which pair is reported.
+- The canonical comparison view (`klt evidence canonicalize`, `--check --rerun`)
+  drops the extraction IDs in each `worst_adjacent_pair.net_ids` and sorts
+  `excluded_nets` by canonical name. The raw report keeps the IDs for lookup.
+- A quantity a net does not have (`delay_ps` is `null`, or the net emitted no
+  row) is left out: the statistics are over the nets that **do** have it,
+  `excluded_nets` lists the rest, and adjacency pairs neighbours among the nets
+  that remain. One measured value gives `spread: 0.0` and a `null`
+  `worst_adjacent_pair`; a quantity no selected net has is `null`.
 
 ### Parasitic network integrity (`parasitics.integrity`, `nets[].integrity`, issue #2764)
 
@@ -10219,7 +10336,7 @@ Every field in this report falls into exactly one of four classes:
 
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
-| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
+| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
 | **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name` (issue #9314 — a deck spelling, so it carries the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |

@@ -32,6 +32,22 @@ not `klt --version`, if you need to detect this kind of drift. See
   label. This retires the "check labels ... are not escaped" clause of the
   #9706 entry below: drift `field` names and the report path stay unescaped.
 
+- **`klt signoff --attest --format text` prints a report whose description or
+  check name is not ASCII on an ASCII stdout, instead of a traceback**
+  (#9708, 2026-12-10): on the C-locale stdout of #9706 (`LC_ALL=C
+  PYTHONUTF8=0`, ASCII with the `surrogateescape` handler) the attestation's
+  own text report still died with `UnicodeEncodeError` and exit 1 -- a
+  *passing* inventory whose `description` was `café` at its `description:`
+  line, after the envelope was written, where exit 0 was owed, and an audit
+  check named `café` at its check line, where exit 3 was owed. Every content
+  line of the two `--attest` text renders now goes through the shared
+  encoder: the input disclosure, the check lines with their output tails,
+  the notes, the skipped `local_only` checks and the pin remedy. Only the
+  characters the stream's own handler cannot encode are escaped (`caf\xe9`);
+  the UTF-8 report, a caller-selected `replace` handler (`caf?`), the exit
+  statuses, the JSON report and the `-o` envelope are unchanged. The shared
+  drift report fits its heading's check label separately (#9718).
+
 - **`--check --format text` prints a drift report whose value is not ASCII on
   an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
   locale with UTF-8 mode off (`LC_ALL=C PYTHONUTF8=0`) Python's stdout is

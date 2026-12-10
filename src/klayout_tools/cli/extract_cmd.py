@@ -406,11 +406,11 @@ def run(args: argparse.Namespace) -> int:
             # injection time. `None` when the flag was never given,
             # unchanged from every call site that predates it.
             parasitic_variants=args.parasitic_variants,
-            # `--parasitics-top-cell-only` (issue #1704): additionally
-            # splits each net's ground R/C into a top-cell-drawn/instance-
-            # drawn share. `False` when the flag was never given, unchanged
-            # from every call site that predates it.
+            # `--parasitics-top-cell-only` (issue #1704) splits each net's ground
+            # R/C into a top-cell/instance share; `--parasitics-delay` (issue
+            # #9674) adds a report-only Elmore delay. Unset: `False` / `None`.
             parasitics_top_cell_only=args.parasitics_top_cell_only,
+            parasitics_delay=args.parasitics_delay,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
