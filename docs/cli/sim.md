@@ -1825,7 +1825,10 @@ flag-only policy; see "Requiring a PDK revision match", issue
 
 `--job-status JOB_ID` makes one `status.json` read and exits `0` whatever
 the *job's* state — the exit code describes the read, `state` describes the
-job. The positional request is optional
+job. An old `running` / `executing` record adds one bounded, best-effort read
+of the job's `job.json` to bound its `stale` verdict (see `stale` below,
+[#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The
+positional request is optional
 ([#5810](https://github.com/2AMLogic/klayout-tools/issues/5810)): given, it
 supplies the bucket/region/profile; omitted, they resolve from the
 `$KLT_BATCH_*` environment and the fleet `batch-fleet.env` (see "Batch
@@ -1836,11 +1839,30 @@ backend" for the resolution order and the no-bucket error):
 | `state` | `pending` (no `status.json` yet — the instance has not booted; not an error), `running`, `interrupted`, `done`, `failed`, `timeout` or `cancelled` |
 | `terminal` | `true` for `done`/`failed`/`timeout`/`cancelled` |
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
-| `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is more than 900 s old (`STALE_AFTER_S`, three heartbeat periods): `stale: true` and the age of `updated_at` in seconds. A job that old is far likelier lost with its instance (e.g. a Spot reclaim) than slow. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
+| `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and the same "never started" message `--attach` prints. Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332)) |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
+
+**An absent `stale` is not proof that the job is alive.** `stale` describes
+the *record*, and `status.json` is written at state transitions only: during
+execution `updated_at`, `elapsed_seconds` and `detail` stay frozen whether
+the flag is set or not, and `progress` appears only when the runner publishes
+one. A job inside its budget whose instance was lost without writing a
+terminal state reads exactly like a healthy one. Two things widen that
+window further. `job.json`'s `timeout_seconds` is the job's whole-job bound —
+the serial worst case `options.timeout_s × units + 120`, or a stated
+`batch.job_timeout_s` — so on a multi-unit job a lost instance is not flagged
+until that bound has passed, not after 900 s. And the harness clamps a
+submitted timeout above the fleet's whole-job ceiling
+(`batch.max_job_seconds`) down to it, so a job killed at the ceiling is not
+flagged until the *submitted* timeout has passed. The flag also says nothing
+about artifact upload: the harness uploads `outputs/` before it publishes the
+terminal state, so the record stays frozen for that upload after the command
+has ended. To call a job lost, read `stale` together with the live instances
+`klt sim --list-jobs` reports. (Harness behaviour as of 2am `0a4d0f9c1`,
+2026-12-10.)
 
 An unknown job id (no `job.json` under the prefix) is an error envelope with
 `error.code: "batch_job_not_found"`; a malformed id is
@@ -1900,7 +1922,9 @@ the job can still come back: while its only instances are terminated ones
 (`batch_cancel_nothing_to_cancel`), so keep polling and cancel again once an
 instance reappears. On a job that is back to `running`, `stale: true` /
 `stale_seconds` is the wedge signal: `state` says `running` whether the job
-is working or wedged, and only the age of `updated_at` tells them apart.
+is working or wedged, and only the age of `updated_at` tells them apart. A
+job still inside its own `timeout_seconds` budget is deliberately not
+flagged, though, so keep polling past it (see `stale` above).
 
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
