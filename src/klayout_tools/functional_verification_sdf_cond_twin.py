@@ -17,6 +17,12 @@ normalization :func:`_sdf_iopath_arc` applies to the dropped entry (input edge
 qualifier and bit-select removed). Simple ``COND D`` / ``COND D==1'b1`` and
 ``CONDELSE`` entries are neither dropped nor twins: Icarus binds them to the
 ``specify`` ``if`` by textual match.
+
+A bare ``IOPATH`` with no delay operands is not a twin either (issue #9644):
+the empty-delay drop (:func:`_drop_sdf_empty_delay_iopaths`, issue #7481)
+removes it right after the ``COND`` one, so an arc left with only that entry
+ends up with nothing the same way. What counts as empty is decided by that
+pass's own matcher, :func:`_empty_iopath_arc`, so the two cannot disagree.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from .functional_verification_sdf import (
 from .functional_verification_sdf_steps import (
     SDF_COND_EXPRESSION_DROPPED_CLASS,
     SDF_IOPATH_SYNTAX_REASONS,
+    _empty_iopath_arc,
     _sdf_cond_iopath_arc,
 )
 
@@ -53,11 +60,22 @@ def _sdf_cell_entry_texts(text: str, cell_start: int) -> list[str]:
     ]
 
 
+def _sdf_twin_arc(entry: str) -> tuple[str, str] | None:
+    """``(input port, output port)`` of a bare ``IOPATH`` entry that can be a
+    twin -- one that carries delay operands -- or ``None`` for any other
+    entry: not a bare ``IOPATH``, or a bare one with no delay operands, which
+    :func:`_drop_sdf_empty_delay_iopaths` removes (issue #9644)."""
+    if _empty_iopath_arc(entry) is not None:
+        return None
+    return _sdf_iopath_arc(entry)
+
+
 def _sdf_cond_expression_twinless(text: str) -> tuple[int, list[dict[str, str]]]:
     """``(entries, arcs)`` for the ``COND``-expression ``IOPATH`` entries of
-    ``text`` that have no bare ``IOPATH`` on the same arc in the same cell:
-    how many entries, and the distinct ``{celltype, from, to}`` arcs, sorted.
-    ``(0, [])`` when every such entry has a twin, or there are none."""
+    ``text`` that have no delay-bearing bare ``IOPATH`` on the same arc in the
+    same cell: how many entries, and the distinct ``{celltype, from, to}``
+    arcs, sorted. ``(0, [])`` when every such entry has a twin, or there are
+    none."""
     count = 0
     arcs: set[tuple[str, str, str]] = set()
     for cell in re.finditer(r"\(CELL\b", text):
@@ -65,7 +83,7 @@ def _sdf_cond_expression_twinless(text: str) -> tuple[int, list[dict[str, str]]]
         conditional = [arc for e in entries if (arc := _sdf_cond_iopath_arc(e))]
         if not conditional:
             continue
-        twins = {arc for e in entries if (arc := _sdf_iopath_arc(e)) is not None}
+        twins = {arc for e in entries if (arc := _sdf_twin_arc(e)) is not None}
         celltype = _sdf_cell_celltype(text, cell.start()) or ""
         for arc in conditional:
             if arc not in twins:
@@ -82,7 +100,9 @@ def _reject_twinless_cond_arcs(
     when it has no ``COND`` at all.
 
     Call it on the SDF the drop step is about to read, before the drop
-    runs: the dropped entries are the evidence. ``dropped_report`` is the
+    runs: the dropped entries are the evidence. A bare ``IOPATH`` with no
+    delay operands is no evidence of a delay -- the empty-delay drop removes
+    it too (issue #9644) -- so it is not a twin. ``dropped_report`` is the
     ``environment.sdf.dropped``-shaped accounting of the earlier steps
     (built by the pipeline, which this module cannot import), so the refusal
     carries it as ``details`` like the transcript refusals do (issue #5854;
@@ -100,13 +120,16 @@ def _reject_twinless_cond_arcs(
     error = FunctionalVerificationError(
         f"SDF back-annotation refused before the build: {len(arcs)} cell "
         "arc(s) carry a COND-expression IOPATH but no unconditional IOPATH "
-        f"on the same from/to in the same CELL -- {shown}{more}. Icarus "
+        f"with delay operands on the same from/to in the same CELL -- {shown}"
+        f"{more}. Icarus "
         "rejects an operator-expression COND ('Invalid/malformed COND'), so "
         "those entries are removed before annotation, and nothing else "
         "would supply those arcs' delay: they would simulate at zero delay "
         "in a run reported as SDF-annotated. Add an unconditional IOPATH "
-        "for each listed arc to the SDF. Simple 'COND D' and CONDELSE "
-        "entries do not count as unconditional."
+        "with delay operands for each listed arc to the SDF. An "
+        "unconditional IOPATH with no delay operands does not count (an "
+        "empty-delay entry): it is removed before annotation too. Simple "
+        "'COND D' and CONDELSE entries do not count as unconditional."
     )
     cond_class = SDF_COND_EXPRESSION_DROPPED_CLASS
     dropped = {
