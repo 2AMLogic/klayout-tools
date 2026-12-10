@@ -5604,6 +5604,42 @@ not a declared one, so a "slack ≥ 0" rule against it would fail almost every
 real block for corners nobody claimed. A `place-and-route` envelope still
 raises "unrecognized shape", exactly as before.
 
+**Per-corner clock targets are set on `klt sta`, and signoff echoes them
+(issue #9645).** A spec that ratifies a different target frequency for each
+corner, or for only some corners, is expressed in the `klt sta` request, not
+in `klt signoff`, which takes no per-corner period, target, scope or waiver
+input:
+
+- Give the clock a per-corner period map: `constraints.clocks[].period_ns` (or
+  the `clock_period_ns` shorthand) set to `{"<corner>": <ns>, ...}`, with keys
+  exactly the `pdk.corners` names ([`sta.md`](sta.md), Request table). Each
+  corner's session is then timed at its own period.
+- To claim a subset of corners, run `klt sta` with only those corners (see
+  "Corner scoping" above).
+- `klt signoff` grades each corner's reported slack, which was measured at that
+  corner's own period. It cannot re-derive slack at a period the run did not
+  use. A run made with one scalar `period_ns` was timed at that one period at
+  every corner. A spec with per-corner targets cannot be shown met by such a
+  run, however the spec is amended. Re-run `klt sta` with a period map.
+
+So that a reviewer can see which period each corner was graded at, the `sta`
+check `detail` (envelope-aggregation mode) and every `sta` citation's `detail`
+(manifest / tier-verdict mode, including item 5's citation) carry two additive
+fields, copied from the cited envelope:
+
+| Field | Value |
+|---|---|
+| `clock_targets` | The envelope's top-level `clock_targets` object, `{clocks, clock_groups}`. When a `period_ns` is a per-corner map the entry keeps the map form (`{"port": "clk", "period_ns": {"ss_100C_1v60": 5.0, "tt_025C_1v80": 2.0}}`). |
+| `corner_clock_targets` | `{<corner>: <that corner's clock_targets>}` with the periods resolved for the corner (`{"port": "clk", "period_ns": 5.0}`), for each `corners[]` entry that carries its own `clock_targets`. `klt sta` adds that entry only when a period map is in use, so a scalar-period run has no `corner_clock_targets`. |
+
+Both are **disclosed, never graded**: the verdict is unchanged by their
+presence, value or absence. A key is omitted when the envelope has nothing for
+it (an envelope written before `klt sta` echoed `clock_targets`, or a field
+that is not a JSON object), so existing evidence renders exactly as before and
+`schema_version` is unchanged. Signoff does not compare the echoed periods
+with the target frequencies a spec ratified; that check is the reviewer's, made
+against the echoed values.
+
 **`klt functional-verification`** ([`functional-verification.md`](functional-verification.md))
 — the bit-exact functional regression half of item 5's Digital column, and
 (SDF-annotated) the whole of item 7's. Recognised structurally by a
