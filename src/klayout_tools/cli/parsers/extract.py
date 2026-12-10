@@ -408,6 +408,24 @@ def add_extract_parser(
             "docs/cli/extract.md's '--parasitics-top-cell-only' section."
         ),
     )
+    extract_parser.add_argument(
+        "--parasitics-delay",
+        dest="parasitics_delay",
+        action="append",
+        default=None,
+        metavar="DEVICE.TERMINAL",
+        help=(
+            "name the driving device terminal (the `terminals[].device` and "
+            "`terminals[].terminal` spelling, e.g. M1.D) and add a first-order "
+            "Elmore driver->sink delay estimate to each `parasitics.nets[]` "
+            "entry: `terminals[].delay_ps`, the worst-sink `delay_ps`, "
+            "`delay_model` and `delay_driver`. Repeatable -- give one driver "
+            "per net of a bus. A net with no such driver gets `delay_ps: "
+            "null` and a warning, never a guessed driver (issue #9674). "
+            "Report-only: the netlist is unchanged. Requires --parasitics. "
+            "See docs/cli/extract.md's '--parasitics-delay' section."
+        ),
+    )
     add_shared_arg(
         extract_parser,
         "--resistance-graph",

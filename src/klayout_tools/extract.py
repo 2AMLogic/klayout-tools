@@ -332,6 +332,7 @@ from .extract_parasitics import (
 )
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
+from .extract_parasitics_delay import attach_delays, parse_delay_drivers
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
 # module (issue #2419, split out of this one at ~10,000 lines). The
@@ -780,6 +781,7 @@ def run_extract(
     runset_timeout: float | None = None,
     klayout_binary: str | None = None,
     lvs_report: str | None = None,
+    parasitics_delay: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -832,6 +834,8 @@ def run_extract(
     contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
     the additive ``net_names_from_lvs`` block. ``None`` (the default) is byte-identical
     to before this parameter existed; refused by name under the runset engine.
+
+    ``parasitics_delay`` (#9674): driver terminals for ``--parasitics-delay``.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``). ``output`` overrides the written
@@ -2188,13 +2192,7 @@ def run_extract(
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
             raise ExtractError(str(exc)) from exc
 
-    # `--mom-net` (issue #798) requires `--parasitics`: it cross-checks (and
-    # replaces) one net's lumped-RC ground capacitance, so there is nothing
-    # to cross-check against without the lumped-RC pass this flag piggybacks
-    # on. An explicit error here, before the (potentially expensive) real
-    # extraction runs, matches this module's existing "a flag naming
-    # something invalid is an error, not a silent no-op" convention (e.g.
-    # `--abstract-cell-lef` without `--abstract-cells` above).
+    # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
         substrate_tie_requested,
         critical_nets_set,
@@ -2251,6 +2249,7 @@ def run_extract(
     _validate_safe_spice_names_flags(
         safe_spice_names, no_netlist, subcircuit_cell, subcircuit_output
     )
+    delay_drivers = parse_delay_drivers(parasitics_delay, parasitics=parasitics)
     hierarchical_names = _normalize_hierarchical_cells(
         hierarchical_cells,
         parasitics=parasitics,
@@ -2461,6 +2460,7 @@ def run_extract(
         variants=variants,
         warnings=warnings,
     )
+    attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
         circuit=circuit,
