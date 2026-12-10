@@ -122,7 +122,7 @@ from .remote_launcher import (
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE,
-    _read_poll_status,
+    _poll_status_reader,
     classify_collected_report,
     read_stderr_envelope,
 )
@@ -1474,11 +1474,8 @@ def poll_status(
     line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
     otherwise (state, elapsed, the instance id when ``status.json`` has one).
 
-    ``on_state`` is called once per *change* of observed state (including a
-    flip back, e.g. ``interrupted`` -> ``running``); unchanged and unreadable
-    polls do not call it. In a batch set, ``failed_receipt_path`` enables
-    recovery from a matching failed receipt or structured runner error when
-    the status file cannot be read.
+    ``on_state`` receives each observed state change. With ``failed_receipt_path``,
+    unreadable polls check the local receipt every time and remote errors periodically.
 
     ``unstarted_grace_s`` (issue #4291; ``--attach`` sets it) prints one
     stderr diagnostic once that many seconds pass with no ``status.json``
@@ -1510,9 +1507,12 @@ def poll_status(
     interrupted_since: float | None = None
     polls = 0
     unstarted_reported = False
+    read_status = _poll_status_reader(
+        config, job_id, run, failed_receipt_path, monotonic
+    )
     while True:
         polls += 1
-        status = _read_poll_status(config, job_id, run, failed_receipt_path)
+        status = read_status()
         now = monotonic()
         unstarted_reported = _report_if_unstarted(
             unstarted_grace_s,
