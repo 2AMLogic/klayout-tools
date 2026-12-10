@@ -26,10 +26,15 @@ not `klt --version`, if you need to detect this kind of drift. See
   characters the stream's own handler cannot encode (`\xe9`, `リ`), also
   inside a list or mapping; everything the stream can write, an explicitly
   chosen `replace` handler and the UTF-8 rendering are unchanged, and the JSON
-  report keeps the original strings. The renderer is shared by
-  `klt signoff --check`/`--attest --check` and the `--rerun` text of `klt drc`,
-  `erc`, `equiv`, `extract`, `lvs`, `place-and-route`, `sta` and `synthesize`.
-  Drift `field` names, check labels and the report path are not escaped.
+  report keeps the original strings. The escape follows the spans the encoder
+  reports for the whole value, so a sequence the codec writes only as a unit
+  (`shift_jis_2004`, `euc_jis_2004` and `iso2022_jp_2004` write `か` + `゚` as
+  one code) stays intact next to an escaped emoji, and only `surrogateescape`
+  is fitted: a handler the caller registered still runs once per value. The
+  renderer is shared by `klt signoff --check`/`--attest --check` and the
+  `--rerun` text of `klt drc`, `erc`, `equiv`, `extract`, `lvs`,
+  `place-and-route`, `sta` and `synthesize`. Drift `field` names, check labels
+  and the report path are not escaped.
 
 - **`klt functional-verification` refuses an SDF whose dropped `COND`-expression
   arc has no unconditional `IOPATH`** (#9513, 2026-12-09): the

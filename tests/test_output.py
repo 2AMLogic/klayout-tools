@@ -1,5 +1,6 @@
 """Unit tests for the shared `klayout_tools.cli.output` envelope helper."""
 
+import codecs
 import collections.abc
 import io
 import json
@@ -195,6 +196,61 @@ def test_encodable_on_stdout_leaves_what_the_handler_can_encode(monkeypatch):
 
     assert encodable_on_stdout("a\udc80é\U0001f600") == "a\udc80\\xe9\\U0001f600"
     assert encodable_on_stdout("plain ascii") == "plain ascii"
+
+
+@pytest.mark.parametrize(
+    "encoding", ["shift_jis_2004", "euc_jis_2004", "iso2022_jp_2004"]
+)
+def test_rerun_drift_keeps_a_sequence_the_codec_encodes_as_a_unit(
+    monkeypatch, encoding
+):
+    """Issue #9706: ``か`` + combining ``゚`` is one code (``82 f5`` on
+    ``shift_jis_2004``) only when written together. Next to an emoji the stream
+    cannot hold, the pair stays whole and only the emoji is escaped."""
+    raw = _stdout_of(monkeypatch, encoding, "surrogateescape")
+
+    emit_success(
+        _drift("\u304b\u309a\U0001f600", "ok"), "text", text_renderer=render_rerun_drift
+    )
+
+    assert raw.getvalue().decode(encoding) == _drift_text(
+        "'\u304b\u309a\\U0001f600'", "'ok'"
+    )
+
+
+def test_rerun_drift_runs_a_caller_registered_handler_once_per_value(monkeypatch):
+    """Issue #9706: only ``surrogateescape`` is fitted. A handler the caller
+    registered answers the stream's own encode, once per value -- the fallback
+    must not call it a second time on a probe it then discards."""
+    calls = []
+
+    def count(exc):
+        calls.append(exc.object[exc.start : exc.end])
+        return str(len(calls)), exc.end
+
+    codecs.register_error("klt-test-9706-count", count)
+    raw = _stdout_of(monkeypatch, "ascii", "klt-test-9706-count")
+
+    emit_success(_drift("é", "é"), "text", text_renderer=render_rerun_drift)
+
+    assert calls == ["é", "é"]
+    assert raw.getvalue() == _drift_text("'1'", "'2'").encode("ascii")
+
+
+@pytest.mark.parametrize("errors", ["replace", "backslashreplace", "ignore"])
+def test_encodable_on_stdout_leaves_any_other_handler_to_print(monkeypatch, errors):
+    _stdout_of(monkeypatch, "ascii", errors)
+
+    assert encodable_on_stdout("é\U0001f600") == "é\U0001f600"
+
+
+def test_encodable_on_stdout_keeps_a_surrogate_inside_an_unencodable_run(monkeypatch):
+    """The encoder reports ``é`` and the byte-surrogate after it as one failing
+    span; the surrogate is still something ``surrogateescape`` writes."""
+    _stdout_of(monkeypatch, "ascii", "surrogateescape")
+
+    assert encodable_on_stdout("é\udc80") == "\\xe9\udc80"
+    assert encodable_on_stdout("\udc80é\udc81😀") == "\udc80\\xe9\udc81\\U0001f600"
 
 
 def test_encodable_on_stdout_ignores_a_stream_without_an_encoding(monkeypatch):
