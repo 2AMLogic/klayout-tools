@@ -95,11 +95,8 @@ arbitrary boolean/derived expression):
   NWell, and the thick-gate-oxide marker) and ``Gat.g`` (45-degree bent
   GatPoly width) -- ``Act.a``/``Gat.a`` above already cover the
   layer-general minimum-width floor these refine.
-- ``Cnt.c.digibnd``/``Cnt.c.SRAM``/``Cnt.e``/``Cnt.g1``/``Cnt.g2``
-  -- each scoped to a compound derivation (SRAM/DigiBnd-region carve-outs,
-  pSD-vs-nSD Activ splits) this curated deck does not otherwise model;
-  ``Cnt.c``/``Cnt.d`` transcribe the Activ/GatPoly enclosure-of-Cont floor
-  the first three refine (``Cnt.g2``: ``UNCHECKED_RULES``). ``Cnt.c`` itself
+- ``Cnt.c.digibnd`` and ``Cnt.c.SRAM`` are regional exceptions to ``Cnt.c`` (Activ
+  enclosure of Cont). ``Cnt.d`` covers GatPoly enclosure of Cont. ``Cnt.c`` itself
   (``activ.enclosing.cont.1``) is a *corrected subset* since issue #2688: its
   ``.join(activ_mask)`` enclosing-region term and square-contact
   (``cont_sq``) selection are modelled, but its ``.not(digibnd_drw)``,
@@ -113,6 +110,9 @@ arbitrary boolean/derived expression):
   correct geometry (here, every HBT contact in IHP's own ``npn13G2`` PCell)
   reports as violating. Model ``join`` terms (``DerivedLayer(mode="union")``)
   rather than dropping them.
+- ``Cnt.e`` requires at least 0.14 µm spacing from square contacts on GatPoly
+  (excluding ``svaricap``) to Activ (``feol/5_14_cont.drc``).
+- ``Cnt.g1``/``Cnt.g2`` use pSD-vs-nSD Activ splits (``Cnt.g2``: ``UNCHECKED_RULES``).
 - ``M1.e``/``M1.f``/``M1.g``/``M1.i`` and their per-metal-level ``Mn.*``
   analogues (wide-line/45-degree-bend spacing refinements, ``Metal2``
   through ``Metal5``) and ``TopMetal2``'s own ``TM2.bR`` (a
