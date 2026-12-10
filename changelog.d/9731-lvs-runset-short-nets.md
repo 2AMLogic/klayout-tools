@@ -5,7 +5,9 @@
   rewritten to `canonical` in every `.subckt` and at top level of the
   reference *text* before the runset reads it, where `reference.source_cards:
   "open"` already acts. `R`/`C`/`L` cards are read as IHP's own reader reads
-  them, including a poly resistor whose substrate rides a `SUB=` parameter. `reference` and `environment.reference_sha256` keep
+  them, including a poly resistor whose substrate rides a `SUB=` parameter,
+  and a parameter written with spaces (`w={ 1u + 2u }`, `w = 1u`) is one
+  token that never moves where a card's nodes end. `reference` and `environment.reference_sha256` keep
   naming the schematic flow's own file; until now the only route was a
   hand-derived copy, whose report then bound the copy with no record of the
   source or the edit. The request's groups are echoed verbatim as a new

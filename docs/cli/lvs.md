@@ -419,7 +419,12 @@ between the instance and the subcircuit name; `M`/`Q`: three or four; `D`/
 `R<n> A B SUB rppd ...`, read as IHP's own reader reads it (a poly resistor
 that carries a value takes its substrate from a `SUB=` parameter, and that
 value is its node) — never another parameter, a model name, a `.subckt`
-header or a directive. Three things are application errors (exit 1) rather
+header or a directive. A parameter written with spaces (`w={ 1u + 2u }`,
+`w='a * b'`, `w = 1u`, over a continuation line or not) is one token, so it
+never shifts where a card's nodes end and a name inside it is not a node; an
+IHP native passive model (`rppd`, `cap_cmim`, `inductor`) is looked for from
+a card's third token on, the first two being terminals whatever they are
+named. Three things are application errors (exit 1) rather
 than a silent no-op, each raised before the runset is launched: a replaced
 member that a `.subckt` declares as a port (naming net, group and subcircuit
 — renaming an interface net would leave that port dangling; write the port

@@ -38,15 +38,11 @@ from typing import Any, NamedTuple
 
 from ._spice_text import strip_spice_inline_comment
 from .lvs_base import LvsError
+from .lvs_runset_net_tie_tokens import Span, token_spans
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import promoted_wrapper_name
 from .netlist_block_wrapper import uncomment_xschem_wrapper
 from .netlist_normalize import split_params
-
-#: One token of a card: its text and its ``[start, end)`` in the card's own
-#: text, so a node is replaced in place and every other byte -- spacing,
-#: comments, the line breaks of a continuation -- is kept.
-Span = tuple[str, int, int]
 
 #: A ``.subckt`` name as the reference spells it, or ``None`` at top level.
 Scope = str | None
@@ -55,7 +51,7 @@ Scope = str | None
 _SEPARATORS = frozenset({"/", "\\"})
 
 #: A poly resistor's substrate riding a parameter, as IHP's CDL writes it.
-_SUB_PARAM = re.compile(r"\$?SUB=", re.IGNORECASE)
+_SUB_PARAM = re.compile(r"\$?SUB\s*=", re.IGNORECASE)
 
 
 class NetTies(NamedTuple):
@@ -286,7 +282,7 @@ def _port_owners(
         text = uncomment_xschem_wrapper(text, require_complete=True)[0]
     owners: dict[str, str] = {}
     for _, raw in _cards(text.split("\n")):
-        tokens = [token for token, _, _ in _token_spans(raw)]
+        tokens = [token for token, _, _ in token_spans(raw)]
         if len(tokens) < 2 or tokens[0].lower() != ".subckt":
             continue
         positional, _ = split_params(tokens[2:])
@@ -337,7 +333,7 @@ def _join_card(
     its canonical, and the lower-cased names renamed; records what was seen."""
     edits: list[tuple[int, int, str]] = []
     renamed: list[str] = []
-    for token, begin, end in _node_spans(_token_spans(raw)):
+    for token, begin, end in _node_spans(token_spans(raw)):
         key = token.lower()
         if key not in members:
             continue
@@ -353,7 +349,7 @@ def _join_card(
 def _track(scope: list[str], order: list[Scope], seen: set[str], raw: str) -> None:
     """Follow one directive: ``.subckt``/``.ends`` move the scope a card
     belongs to, ``.global`` declares nodes."""
-    tokens = [token for token, _, _ in _token_spans(raw)]
+    tokens = [token for token, _, _ in token_spans(raw)]
     keyword = tokens[0].lower()
     if keyword == ".subckt":
         name = tokens[1] if len(tokens) > 1 else ""
@@ -386,35 +382,6 @@ def _cards(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
         start = end
 
 
-def _token_spans(raw: str) -> list[Span]:
-    """``(token, start, end)`` for each whitespace-separated token of a card's
-    ``raw`` text, one physical line of it at a time.
-
-    Whitespace-delimited, which is all node positions ever need: a node name
-    carries no space. The package's shared inline-comment rule ends a line's
-    tokens (a standalone ``$`` is a comment, a ``$`` glued to its neighbours
-    is a name such as ``$1``), and the ``+`` opening a continuation line is
-    not one of them.
-    """
-    tokens: list[Span] = []
-    offset = 0
-    for index, line in enumerate(raw.split("\n")):
-        kept = strip_spice_inline_comment(line)
-        words = kept.split()
-        cursor = 0
-        if index and words:
-            # A continuation line: its leading `+` opens it and is no token,
-            # glued to the first word or standing alone.
-            cursor = len(kept) - len(kept.lstrip()) + 1
-            words = ([words[0][1:]] if words[0][1:] else []) + words[1:]
-        for word in words:
-            begin = line.index(word, cursor)
-            tokens.append((word, offset + begin, offset + begin + len(word)))
-            cursor = begin + len(word)
-        offset += len(line) + 1
-    return tokens
-
-
 def _node_count(letter: str, positional: Sequence[str]) -> int:
     """How many leading ``positional`` tokens of an element card are node names.
 
@@ -436,7 +403,9 @@ def _node_count(letter: str, positional: Sequence[str]) -> int:
 def _passive_nodes(spans: list[Span], letter: str) -> list[Span]:
     """The nodes of an ``R``/``C``/``L`` card: two, or -- where one of IHP's
     native models is named -- that model's own count, taken from the front of
-    the tokens before it (a two-terminal card may carry its value there).
+    the tokens before it (a two-terminal card may carry its value there). The
+    model is looked for from the third token on: the first two are terminals
+    whatever they are named (``R1 rppd body 1k``).
     Every native ``R`` model is a poly resistor, and a poly resistor whose
     card carries a value takes its substrate from a ``SUB=`` parameter instead:
     that parameter's value is its third node, as IHP's ``CustomReader`` reads
@@ -444,8 +413,8 @@ def _passive_nodes(spans: list[Span], letter: str) -> list[Span]:
     """
     body = [span for span in spans[1:] if span[0] not in _SEPARATORS]
     plain = [span for span in body if "=" not in span[0]]
-    for index, (token, _, _) in enumerate(plain):
-        shape = PASSIVE_CARD_SHAPES.get(sg13g2_model_name(token, letter))
+    for index in range(2, len(plain)):
+        shape = PASSIVE_CARD_SHAPES.get(sg13g2_model_name(plain[index][0], letter))
         if shape is None or shape[0] != letter:
             continue
         substrate = next((s for s in body if _SUB_PARAM.match(s[0])), None)
@@ -456,9 +425,9 @@ def _passive_nodes(spans: list[Span], letter: str) -> list[Span]:
 
 
 def _value(span: Span) -> Span:
-    """The part of a ``KEY=value`` token after the ``=``."""
+    """The part of a ``KEY=value`` token after the ``=`` and its spaces."""
     token, begin, end = span
-    cut = token.index("=") + 1
+    cut = len(token) - len(token.partition("=")[2].lstrip())
     return token[cut:], begin + cut, end
 
 
