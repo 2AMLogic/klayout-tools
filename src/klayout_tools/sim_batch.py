@@ -3309,7 +3309,7 @@ class _BatchFleetRun:
         self.attach_only = attach_only
         self.collect_partial = collect_partial
         self.unfinished: dict[int, dict[str, Any]] = {}
-        self.job_observer = sim_batch_observer.current_job_observer()
+        self.job_observer = sim_batch_observer.retry_observer(config.capacity_retries)
         # Issue #8518: a capped run's shards get the short interrupted grace.
         self.config = _capped_config(config, request, attach_only)
         self.manifest = manifest
@@ -3360,7 +3360,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            self.watch.phase(index, state)
+            self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
             self.manifest.mark(index, state)

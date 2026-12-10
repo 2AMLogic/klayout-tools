@@ -14,9 +14,17 @@
   splices them in by shard index, so the report is that of a run that never
   lost them. Shards lost for any other reason are never retried, a run with
   no refusal makes no extra pass, and an unsharded single job is unchanged.
-  A run whose shards stay refused now reports up to 35 s of backoff plus
-  three more `capacity_wait_s` budgets later; `--capacity-retries 0` or
-  `batch.capacity_retries: 0` restores the single-pass behaviour. The
-  `--batch-set` member-level re-submit (a request that raises a capacity
-  code) keeps its default of `0`. `klt sim --help` and `docs/cli/sim.md`
-  state the new default.
+  A run whose shards stay refused now reports them lost up to 35 s of
+  backoff plus one `capacity_wait_s` budget per wave of refused shards in each
+  pass later -- three budgets in all, but under a `max_concurrent_jobs` cap
+  below the shard count a pass re-launches `max_concurrent_jobs` shards at a
+  time (three shards refused for good, cap 1, `capacity_wait_s` 10: 30 s
+  becomes 155 s); `--capacity-retries 0` or `batch.capacity_retries: 0`
+  restores the single-pass behaviour, and on `--batch-set` an explicit
+  `--capacity-retries N` (`0` included) now also sets each sharded member's
+  pass count. A `--batch-set` member whose shard is waiting on such a pass is
+  no longer ended as `not_launched` when its `--wait-for-capacity` budget
+  runs out; it keeps running to its recovered report. The `--batch-set`
+  member-level re-submit (a request that raises a capacity code) keeps its
+  default of `0`. `klt sim --help` and `docs/cli/sim.md` state the new
+  default.

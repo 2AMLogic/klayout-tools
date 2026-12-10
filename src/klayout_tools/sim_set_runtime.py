@@ -180,6 +180,20 @@ class _ShardTracker:
             if job is not None and job["last_state"] == "failed":
                 job["error"] = {"message": error["message"], "code": error.get("code")}
 
+    def on_awaiting_retry(self, job_id: str, awaiting: bool) -> None:
+        """Issue #9725: the fleet refused this job's launch for capacity and a
+        capacity-retry pass can still re-launch it (``awaiting``), or it has
+        launched. Such a job is waiting on that pass, not stalled, so
+        :meth:`stalled_job` skips it; its pending window restarts once it
+        launches."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.get("awaiting_retry", False) == awaiting:
+                return
+            job["awaiting_retry"] = awaiting
+            if not awaiting:
+                job["since"] = self._clock()
+
     def failed_job(self) -> tuple[str, dict[str, Any]] | None:
         """An observed failed shard, preferring one with a runner error."""
         first_failed = None
@@ -208,7 +222,11 @@ class _ShardTracker:
                 since = job["since"]
                 if since_floor is not None and since_floor > since:
                     since = since_floor
-                if job["last_state"] == "pending" and now - since > budget_s:
+                if (
+                    job["last_state"] == "pending"
+                    and not job.get("awaiting_retry")
+                    and now - since > budget_s
+                ):
                     return job_id
         return None
 
@@ -227,7 +245,7 @@ class _ShardTracker:
         ``--collect-partial`` read left unfinished carry the state it read."""
         with self._lock:
             jobs = {
-                k: {x: y for x, y in v.items() if x != "since"}
+                k: {x: y for x, y in v.items() if x not in ("since", "awaiting_retry")}
                 for k, v in self._jobs.items()
             }
         remote = ((report or {}).get("environment") or {}).get("remote") or {}

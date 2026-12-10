@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
 
+from .sim_batch_observer import report_awaiting_retry
+
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
     from .sim_batch_contract import BatchError
@@ -80,12 +82,18 @@ class _CapacityWatch:
             with self._lock:
                 self._states[index] = str(state)
 
-    def phase(self, index: int, state: str) -> None:
+    def phase(self, index: int, state: str, job_id: str | None = None) -> None:
         """Fold one shard lifecycle event into the launch-progress line
         (issue #4349): per-state counts and a launch-rate ETA on stderr,
         printed when the counts change, at most once per
         :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`, and once more when the last shard
-        has launched. Single-shard runs print nothing."""
+        has launched. Single-shard runs print nothing.
+
+        ``job_id`` (issue #9725) also tells a ``--batch-set`` observer that a
+        shard whose launch was refused awaits its capacity retry, and that it
+        no longer does once it launched."""
+        if job_id is not None and state in ("launch_refused", "launched"):
+            report_awaiting_retry(job_id, state == "launch_refused")
         with self._lock:
             if state == "launch_refused":
                 state = "submitted"

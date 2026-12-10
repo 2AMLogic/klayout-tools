@@ -2297,10 +2297,22 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   capacity-refused shards in up to three further passes: a refusal often
   comes from the run's own earlier shards holding the shared vCPU budget,
   which frees as they finish -- the condition a retry pass waits for. A run
-  whose shards stay refused therefore reports them `lost_shard` up to 35 s of
-  backoff plus three more `capacity_wait_s` budgets later than a single pass
-  would. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
-  single-pass behaviour; an explicit `N` is still the number of passes.
+  whose shards stay refused therefore reports them `lost_shard` later than a
+  single pass would: up to 35 s of backoff (5 + 10 + 20) plus one
+  `capacity_wait_s` budget per wave of refused shards in each of the three
+  passes. Without a `max_concurrent_jobs` cap below the shard count, a pass's
+  shards share one run-wide deadline, so a pass is one wave (three more
+  budgets in all). Under such a cap each shard has its own budget and a pass
+  re-launches the refused shards `max_concurrent_jobs` at a time, so a pass is
+  `ceil(refused / max_concurrent_jobs)` waves: with three shards refused for
+  good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a single pass gives
+  up after 30 s and the default after 155 s -- 35 s of backoff plus nine 10 s
+  waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
+  single-pass behaviour; an explicit `N` is still the number of passes. On
+  `--batch-set` an explicit `--capacity-retries N` (`0` included) is also each
+  sharded member's own pass count for that invocation, on top of the set's
+  re-submit above; left out, a member keeps its request's
+  `batch.capacity_retries` or the default.
 - **Interrupted members (`--retry-interrupted`,
   [#9310](https://github.com/2AMLogic/klayout-tools/issues/9310)).** When the
   fleet reclaims a member's Spot instance mid-run, that member's poll gives up
@@ -2368,6 +2380,14 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   cannot be cancelled from the client — `--cancel` refuses it, see
   [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
   "`--cancel JOB_ID`". Finished members keep their results.
+  A shard whose launch the fleet refused for capacity (`batch_no_capacity` /
+  `batch_concurrency_cap`) while a capacity-retry pass can still re-launch it
+  ([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); the default
+  `capacity_retries` of `3`) is waiting on that pass, not stuck: it does not
+  count against this budget, which starts again once the shard launches, and
+  the member keeps running to its recovered report. With
+  `--capacity-retries 0` a refused shard is an ordinary pending job and counts
+  as before.
   If `status.json` is unreadable, a matching failed receipt or a structured
   runner error identifies the shard as `failed`. If another shard of that
   member exceeds its launch budget, the member error names the failed shard
