@@ -66,6 +66,7 @@ from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
+from .equiv_opaque import opaque_cell_diagnostic
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
@@ -394,10 +395,14 @@ def _run_combinational(
             }
         ]
     elif run.returncode != 0:
-        message = _sequential_error_message(run.stdout, run.stderr)
-        if message is None:
-            message = yosys_error_message(run.stdout, run.stderr, run.returncode)
-        raise EquivError(message)
+        # Issue #9652: stopped at a declared opaque instance -> "inconclusive".
+        opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
+        if opaque is None:
+            message = _sequential_error_message(run.stdout, run.stderr)
+            if message is None:
+                message = yosys_error_message(run.stdout, run.stderr, run.returncode)
+            raise EquivError(message)
+        diagnostics = [opaque]
     else:
         status, diagnostics = _classify_sat_result(run.stdout)
 
