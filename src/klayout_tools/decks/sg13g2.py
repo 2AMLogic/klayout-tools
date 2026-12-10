@@ -98,8 +98,8 @@ arbitrary boolean/derived expression):
 - ``Cnt.c.digibnd``/``Cnt.c.SRAM``/``Cnt.e``/``Cnt.g1``/``Cnt.g2``
   -- each scoped to a compound derivation (SRAM/DigiBnd-region carve-outs,
   pSD-vs-nSD Activ splits) this curated deck does not otherwise model;
-  ``Cnt.c``/``Cnt.d`` below transcribe the *general-case* Activ/GatPoly
-  enclosure-of-Cont floor each of those refines. ``Cnt.c`` itself
+  ``Cnt.c``/``Cnt.d`` transcribe the Activ/GatPoly enclosure-of-Cont floor
+  the first three refine (``Cnt.g2``: ``UNCHECKED_RULES``). ``Cnt.c`` itself
   (``activ.enclosing.cont.1``) is a *corrected subset* since issue #2688: its
   ``.join(activ_mask)`` enclosing-region term and square-contact
   (``cont_sq``) selection are modelled, but its ``.not(digibnd_drw)``,
@@ -1556,9 +1556,8 @@ DRC_RULE_SOURCES = ("sg13g2_cont_grid", "sg13g2_svaricap", "sg13g2_runset_notes"
 for _hook in DRC_RULE_SOURCES:
     __import__(f"{__package__}.{_hook}", fromlist=["x"]).apply(DECK)
 # Known but unevaluated rules (#3571): `{rule id: (layer, description)}`.
-# DRC reports each under `coverage.unchecked_rules` whenever its layer is
-# present in the stream, so a `clean` verdict cannot be read as "this rule
-# was checked".
+# DRC lists each under `coverage.unchecked_rules` when its layer is in the
+# stream, so a `clean` verdict cannot be read as "this rule was checked".
 UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
     "NW.b1": (
         (31, 0),
@@ -1567,11 +1566,12 @@ UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
         "check; wells on different nets closer than 1.80 um are not "
         "flagged. Only the geometric nwell.space.1 (0.62 um) ran.",
     ),
-    # sg13g2_maximal.drc (c, d, d1) and feol/5_10_psd.drc (c1).
+    # sg13g2_maximal.drc (c, d, d1), feol/5_10_psd.drc (c1), 5_14_cont.drc (Cnt.g2).
     "pSD.c": ((14, 0), "Minimum pSD enclosure of P+ Activ in NWell is 0.18 um."),
     "pSD.c1": ((14, 0), "Minimum pSD enclosure of P+ Activ in PWell is 0.03 um."),
     "pSD.d": ((14, 0), "Minimum pSD space to unrelated N+ Activ in PWell is 0.18 um."),
     "pSD.d1": ((14, 0), "Minimum pSD spacing to N+ Activ in NWell is 0.03 um."),
+    "Cnt.g2": ((14, 0), "Minimum pSD overlap of Cont on pSD-Activ is 0.09 um."),
 }
 
 LAYER_NAMES: dict[tuple[int, int], str] = {
