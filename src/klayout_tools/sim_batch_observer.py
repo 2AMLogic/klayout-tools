@@ -27,6 +27,8 @@ class JobObserver:
     #: (issue #5014: lets ``--batch-set`` summarise per-shard history).
     on_state: Callable[[str, str], None] | None = None
     on_failure: Callable[[str, dict[str, Any]], None] | None = None
+    #: Time the set scheduler allows a submitted shard to stay pending.
+    launch_budget_s: float | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
