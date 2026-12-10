@@ -1088,7 +1088,17 @@ the site came from an asserted region (lowest index when several boxes
 overlap it). A tap that physically sits inside a *drawn* well taps that well,
 not the substrate, so a substrate assertion (or complement) never claims
 another tie's well taps — an asserted `well_boxes` region reaching over a
-different net's drawn well cannot fabricate a merge (issue #5745). An entry
+different net's drawn well cannot fabricate a merge (issue #5745). The same
+holds for the tie's own connectivity (issue #9659): the diffusion inside a
+drawn well never becomes a `well_boxes` assertion's tap conductor, so a
+transistor's source/drain strip in that well cannot short its own two terminals
+and weld the supplies together, and a severed supply drop is still reported as
+`erc.missing_tie` rather than masked. The `well_boxes` and `well_complement_of`
+spellings of the same substrate therefore grade alike. A `well_boxes` region
+that covers no tap outside the drawn wells has no substrate tap to find, and is
+reported as `erc.missing_tie`. A tap polygon that straddles a drawn well's edge
+joins through its substrate-side part only, so its `bbox` in `body.joins` stops
+at the well edge. An entry
 also carries `declared_net` — the net its `tie` declares in `ties[].net` —
 exactly when `net` is a different name (issue #9117): a tap of that tie
 physically landed on another net's rail, such as a substrate tap drawn on the
