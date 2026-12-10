@@ -95,8 +95,8 @@ arbitrary boolean/derived expression):
   NWell, and the thick-gate-oxide marker) and ``Gat.g`` (45-degree bent
   GatPoly width) -- ``Act.a``/``Gat.a`` above already cover the
   layer-general minimum-width floor these refine.
-- ``Cnt.c.digibnd`` and ``Cnt.c.SRAM`` are regional exceptions to ``Cnt.c`` (Activ
-  enclosure of Cont). ``Cnt.d`` covers GatPoly enclosure of Cont. ``Cnt.c`` itself
+- ``Cnt.c.digibnd``/``Cnt.c.SRAM`` are regional exceptions to ``Cnt.c`` (Activ enclosure
+  of Cont); ``Cnt.g1``/``Cnt.g2`` are disclosed (``UNCHECKED_RULES``). ``Cnt.c`` itself
   (``activ.enclosing.cont.1``) is a *corrected subset* since issue #2688: its
   ``.join(activ_mask)`` enclosing-region term and square-contact
   (``cont_sq``) selection are modelled, but its ``.not(digibnd_drw)``,
@@ -112,7 +112,6 @@ arbitrary boolean/derived expression):
   rather than dropping them.
 - ``Cnt.e`` requires at least 0.14 µm spacing from square contacts on GatPoly
   (excluding ``svaricap``) to Activ (``feol/5_14_cont.drc``).
-- ``Cnt.g1``/``Cnt.g2`` use pSD-vs-nSD Activ splits (``Cnt.g2``: ``UNCHECKED_RULES``).
 - ``M1.e``/``M1.f``/``M1.g``/``M1.i`` and their per-metal-level ``Mn.*``
   analogues (wide-line/45-degree-bend spacing refinements, ``Metal2``
   through ``Metal5``) and ``TopMetal2``'s own ``TM2.bR`` (a
@@ -1566,11 +1565,12 @@ UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
         "check; wells on different nets closer than 1.80 um are not "
         "flagged. Only the geometric nwell.space.1 (0.62 um) ran.",
     ),
-    # sg13g2_maximal.drc (c, d, d1), feol/5_10_psd.drc (c1), 5_14_cont.drc (Cnt.g2).
+    # sg13g2_maximal.drc (c, d, d1), feol/5_10_psd.drc (c1), 5_14_cont.drc (g1, g2).
     "pSD.c": ((14, 0), "Minimum pSD enclosure of P+ Activ in NWell is 0.18 um."),
     "pSD.c1": ((14, 0), "Minimum pSD enclosure of P+ Activ in PWell is 0.03 um."),
     "pSD.d": ((14, 0), "Minimum pSD space to unrelated N+ Activ in PWell is 0.18 um."),
     "pSD.d1": ((14, 0), "Minimum pSD spacing to N+ Activ in NWell is 0.03 um."),
+    "Cnt.g1": ((14, 0), "Minimum pSD space to Cont on nSD-Activ is 0.09 um."),
     "Cnt.g2": ((14, 0), "Minimum pSD overlap of Cont on pSD-Activ is 0.09 um."),
 }
 

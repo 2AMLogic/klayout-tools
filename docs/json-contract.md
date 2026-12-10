@@ -131,6 +131,11 @@ request is unchanged — byte-identical deck, byte-identical response — and th
 `corners[].measurements[]` entry. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Measurements that are not `.meas` cards (`measurements[].expr`)".
 
+`klt lvs` rejects unknown request fields at the top level and directly
+inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
+using a field introduced in a newer release receives an application error
+(exit 1) from a build with this validation that predates the field.
+
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
 the numeric bounds for that corner. The aggregate measurement retains the
@@ -3569,6 +3574,15 @@ that member, present only when at least one was used (a recovered member reads
 after the budget reads `status: "error"`, `exit_code: 4` and the budget's
 count). Without the flag (or with `N = 0`) no entry carries `interrupted_retries`
 and the payload is unchanged.
+
+A matching failed receipt or a structured runner error can establish that a
+shard failed when its `status.json` is unreadable. The shard row then has
+`last_state: "failed"`. When the client recovers a structured runner error,
+`shards[].error` contains its `message` and `code` (possibly null). If a
+pending sibling exhausts the member's launch budget, the member's
+`error.code` is the failed shard's runner code when available or
+`batch_job_failed`. A shard still pending past the launch budget triggers
+`not_launched` when the member has no observed failure.
 
 `klt sim-merge` (issue #3045) emits a single `klt sim` report over the union of
 several per-request reports, plus an additive `merge` block; it defines the

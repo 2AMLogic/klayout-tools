@@ -1360,6 +1360,7 @@
         "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
+        "klayout_tools.sim_batch_failure",
         "klayout_tools.sim_batch_fleet_status",
         "klayout_tools.sim_batch_pdk",
         "klayout_tools.sim_batch_corner_libs",
