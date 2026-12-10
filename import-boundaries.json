@@ -274,6 +274,7 @@
       "modules": [
         "klayout_tools.cli.equiv_cmd",
         "klayout_tools.equiv",
+        "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_opaque",

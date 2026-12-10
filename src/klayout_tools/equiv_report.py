@@ -22,7 +22,7 @@ import needed here.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from ._provenance import (
@@ -40,6 +40,7 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -223,8 +224,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
-    if _equiv_aux_files(gold, gate):
-        provenance["input"][_AUX_HASH_KEY] = _equiv_aux_hash(gold, gate)
+    provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -355,38 +355,35 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return combined_content_hash(all_sources)
 
 
-_AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
-_AUX_HASH_KEY = "aux_content_hash"
-_AUX_HASH_FIELD = f"provenance.input.{_AUX_HASH_KEY}"
-_AUX_UNRECORDED_REASON = (
-    "committed report predates the field (issue #9665); the gold/gate liberty, "
-    "fallback and blackbox inputs are unverified -- rerun klt equiv to pin them"
-)
+#: The per-side request values a run echoes into its ``gold``/``gate`` block
+#: and cheap mode compares directly (issue #9668): unlike ``sources`` and
+#: ``liberty`` they are values, not files, so no content hash covers them.
+_SIDE_VALUE_FIELDS: tuple[str, ...] = ("defines", "parameters")
 
 
-def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
-    """The paths :data:`_AUX_FILE_KEYS` name on the two sides, gold's first --
-    every input file other than ``sources``; empty if the request has none."""
-    candidates: list[Any] = []
-    for side in (gold, gate):
-        for key in _AUX_FILE_KEYS:
-            value = side.get(key)
-            candidates.extend(value if isinstance(value, list) else [value])
-    return [path for path in candidates if path]
+def _side_value_check(
+    committed: dict[str, Any],
+    label: str,
+    field: str,
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """One cheap-mode comparison entry for a per-side request value (issue
+    #9668): ``<label>.<field>`` as the committed report's ``gold``/``gate``
+    echo recorded it, against the value this request resolves to.
 
-
-def _equiv_aux_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
-    """The report's ``provenance.input.aux_content_hash`` (issue #9665), or
-    ``None`` when the request has no aux input file.
-
-    A verdict depends on the liberty, fallback and blackbox files as much as
-    on the sources, but :func:`_equiv_input_hash` is not widened -- every
-    committed report re-hashes under it -- so the aux files get a digest of
-    their own: one file is its own content hash, several the combined digest."""
-    files = _equiv_aux_files(gold, gate)
-    if not files:
-        return None
-    return content_hash(files[0]) if len(files) == 1 else combined_content_hash(files)
+    A recorded value that is absent -- a report predating the echo, or a
+    side that gave no override -- counts as ``{}``, the rule
+    ``synthesize``'s ``_defines_check``/``_parameters_check`` set: no
+    override on either side is a match, and an override the report never
+    recorded is ``drifted`` naming ``<label>.<field>``."""
+    recorded = get_path(committed, (label, field))
+    expected = {} if recorded is None else recorded
+    return {
+        "field": f"{label}.{field}",
+        "expected": expected,
+        "actual": current,
+        "match": expected == current,
+    }
 
 
 def check_equiv_report_with(
@@ -405,16 +402,23 @@ def check_equiv_report_with(
     (:func:`_equiv_input_hash`), comparing against the committed report's
     ``provenance.input.content_hash``. Returns the shared ``--check`` payload built by
     :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when every hash agrees, ``"drifted"`` otherwise -- the same
+    "match"`` when every check agrees, ``"drifted"`` otherwise -- the same
     contract every other ``--check`` verb shares. A recorded hash that is
     itself ``None`` never counts as a match (see
     :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
     never a pass" rule).
 
-    A side's liberty, fallback and blackbox files (:data:`_AUX_FILE_KEYS`) are
-    compared on ``provenance.input.aux_content_hash`` too (issue #9665): a
-    report carrying it drifts once one is gone (``actual: null``); one that
-    predates it gets a ``skipped`` entry, partial not drift (``docs/json-contract.md``).
+    A side's ``defines`` and ``parameters`` are request values, not files,
+    so the content hash does not cover them (issue #9668): each is compared
+    directly (:func:`_side_value_check`) as four more ``checks[]`` entries
+    appended after the content hash, so no earlier position moves --
+    ``gold.defines``, ``gate.defines``, ``gold.parameters``,
+    ``gate.parameters``. A dropped, added or changed value reports
+    ``drifted`` naming ``<side>.<field>``.
+
+    A side's liberty, fallback and blackbox files are compared on
+    ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
+    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -442,13 +446,11 @@ def check_equiv_report_with(
             _equiv_input_hash(gold, gate),
         )
     ]
-    committed_input = get_path(committed, ("provenance", "input"))
-    skipped = None
-    if isinstance(committed_input, Mapping) and _AUX_HASH_KEY in committed_input:
-        recorded, actual = committed_input[_AUX_HASH_KEY], _equiv_aux_hash(gold, gate)
-        checks.append(hash_check(_AUX_HASH_FIELD, recorded, actual))
-    elif _equiv_aux_files(gold, gate):
-        skipped = [{"field": _AUX_HASH_FIELD, "reason": _AUX_UNRECORDED_REASON}]
+    for field in _SIDE_VALUE_FIELDS:
+        for label, side in (("gold", gold), ("gate", gate)):
+            checks.append(_side_value_check(committed, label, field, side[field]))
+    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
+    checks.extend(aux_checks)
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

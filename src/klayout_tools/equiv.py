@@ -65,6 +65,7 @@ from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
+from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
 from .equiv_opaque import opaque_cell_diagnostic
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
@@ -82,7 +83,6 @@ from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonica
     _build_report,
     _build_resume_block,
     _canonicalize_equiv_report_for_rerun_diff,
-    _equiv_aux_hash,
     _equiv_input_hash,
     _resolve_side,
     check_equiv_report_with,

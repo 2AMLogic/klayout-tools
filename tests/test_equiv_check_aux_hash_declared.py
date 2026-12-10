@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools import equiv as equiv_module
-from klayout_tools import equiv_report
+from klayout_tools import equiv_aux
 from klayout_tools._digest import content_hash
 from klayout_tools.equiv import check_equiv_report, run_equiv
 from test_equiv_check_aux_hash import (
@@ -28,6 +28,7 @@ from test_equiv_check_aux_hash import (
     _GATE_NETLIST,
     _INVERTER_LIB,
     AUX_FIELD,
+    SIDE_VALUE_FIELDS,
     SOURCES_FIELD,
     _bare_name_yosys_resolution,  # autouse: the stub runs on a host with no Yosys
     _commit,
@@ -136,7 +137,10 @@ def test_check_of_a_report_predating_the_field_flags_the_declared_file(
     result = check_equiv_report(committed, request_path)
 
     assert result["status"] == "match"
-    assert [check["field"] for check in result["checks"]] == [SOURCES_FIELD]
+    assert [check["field"] for check in result["checks"]] == [
+        SOURCES_FIELD,
+        *SIDE_VALUE_FIELDS,
+    ]
     assert [entry["field"] for entry in result["skipped"]] == [AUX_FIELD]
     assert "unverified" in result["skipped"][0]["reason"]
 
@@ -202,7 +206,7 @@ def test_every_input_file_a_resolved_side_carries_is_hashed(tmp_path):
     )
 
     non_file_keys = {"top", "sources", "parameters", "defines"}
-    assert set(side) - non_file_keys == set(equiv_report._AUX_FILE_KEYS)
+    assert set(side) - non_file_keys == set(equiv_aux._AUX_FILE_KEYS)
 
 
 def test_one_digest_covers_a_liberty_and_every_declared_file(tmp_path):

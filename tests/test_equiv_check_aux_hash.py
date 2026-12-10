@@ -44,6 +44,15 @@ HAVE_YOSYS = shutil.which("yosys") is not None
 
 SOURCES_FIELD = "provenance.input.content_hash"
 AUX_FIELD = "provenance.input.aux_content_hash"
+#: The per-side value checks (issue #9668), always present and placed right
+#: after the content hash; the aux entry (issue #9665) is appended after them
+#: so that no position an earlier contract fixed moves.
+SIDE_VALUE_FIELDS = [
+    "gold.defines",
+    "gate.defines",
+    "gold.parameters",
+    "gate.parameters",
+]
 
 _RTL = "module top(input a, output y);\n  assign y = ~a;\nendmodule\n"
 
@@ -250,7 +259,7 @@ def test_check_matches_on_an_unchanged_liberty(tmp_path):
 
     assert result["status"] == "match"
     assert [(check["field"], check["match"]) for check in result["checks"]] == [
-        (SOURCES_FIELD, True),
+        *[(field, True) for field in (SOURCES_FIELD, *SIDE_VALUE_FIELDS)],
         (AUX_FIELD, True),
     ]
     assert "skipped" not in result
@@ -286,20 +295,18 @@ def test_check_of_a_request_without_a_liberty_is_unchanged(tmp_path):
 
     result = check_equiv_report(committed, request_path)
 
-    assert result == {
-        "schema_version": 1,
-        "mode": "check",
-        "report": committed,
-        "status": "match",
-        "checks": [
-            {
-                "field": SOURCES_FIELD,
-                "expected": sources_hash,
-                "actual": sources_hash,
-                "match": True,
-            }
-        ],
+    assert result["status"] == "match"
+    assert [check["field"] for check in result["checks"]] == [
+        SOURCES_FIELD,
+        *SIDE_VALUE_FIELDS,
+    ]
+    assert result["checks"][0] == {
+        "field": SOURCES_FIELD,
+        "expected": sources_hash,
+        "actual": sources_hash,
+        "match": True,
     }
+    assert "skipped" not in result
 
 
 def test_check_of_a_report_predating_the_field_is_a_partial_match(tmp_path):
@@ -315,7 +322,10 @@ def test_check_of_a_report_predating_the_field_is_a_partial_match(tmp_path):
     result = check_equiv_report(committed, request_path)
 
     assert result["status"] == "match"
-    assert [check["field"] for check in result["checks"]] == [SOURCES_FIELD]
+    assert [check["field"] for check in result["checks"]] == [
+        SOURCES_FIELD,
+        *SIDE_VALUE_FIELDS,
+    ]
     assert [entry["field"] for entry in result["skipped"]] == [AUX_FIELD]
     assert "unverified" in result["skipped"][0]["reason"]
 
