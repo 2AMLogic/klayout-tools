@@ -23,7 +23,6 @@ from typing import Any
 
 from . import runset_launch
 from ._c_stdout import read_netlist
-from ._provenance import build_provenance
 from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
@@ -461,7 +460,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 category_error_counts.get(m["category"], 0) + 1
             )
 
-    provenance = build_provenance(input_path=layout)
+    application_version = runset_launch.application_version(binary)
+    provenance = runset_launch.runset_provenance(layout, application_version)
     provenance["deck"] = {
         "name": os.path.basename(deck_file),
         "content_hash": runset_launch.sha_prefixed(deck_file),
@@ -472,7 +472,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "deck_file": deck_file_echo,
         "deck_vars": deck_vars,
         "content_hash": runset_launch.sha_prefixed(deck_file),
-        "klayout_application_version": runset_launch.application_version(binary),
+        "klayout_application_version": application_version,
         "exit_status": completed.returncode,
         "engine_error_lines": runset_launch.error_lines(runset_output),
         # Issue #6903: the strict-port answer and the xref's own log.

@@ -68,7 +68,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import env_provenance, env_provenance_repo, runset_launch
-from ._provenance import build_provenance
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
@@ -320,6 +319,7 @@ def run_extract_klayout_runset(
             circuit,
             runset_label_ids=numbered_label_net_ids(lvsdb, circuit, labels),
         )
+        application_version = runset_launch.application_version(binary)
         repo_root = env_provenance_repo.checkout_root_for(path)
         runset_block = {
             "deck_file": env_provenance.repo_relative_path(
@@ -327,7 +327,7 @@ def run_extract_klayout_runset(
             ),
             "deck_vars": vars_,
             "content_hash": runset_launch.sha_prefixed(resolved_deck),
-            "klayout_application_version": runset_launch.application_version(binary),
+            "klayout_application_version": application_version,
             "exit_status": completed.returncode,
             "engine_error_lines": runset_launch.error_lines(
                 (completed.stdout or "") + (completed.stderr or "")
@@ -356,7 +356,7 @@ def run_extract_klayout_runset(
             "PDK and that --top names the cell the devices are drawn in"
         )
 
-    provenance = build_provenance(input_path=path)
+    provenance = runset_launch.runset_provenance(path, application_version)
     provenance["deck"] = {
         "name": os.path.basename(resolved_deck),
         "content_hash": runset_launch.sha_prefixed(resolved_deck),
