@@ -416,6 +416,36 @@ carries, so a satisfiable pin no longer fails the submit after it has
 launched the job ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
 the pre-submit manifest check above still refuses both.
 
+**Reading `the batch runner's report reported no ngspice version`
+([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700)).** That
+top-level `engine_version_unmet` means the submit-side check had no
+`environment.engine_version` to compare. This can happen when the engine
+cannot report its version or when a runner refusal or crash prevents a normal
+report. If recovery finds a runner error envelope, each unit's
+`batch_job_failed` includes the message and exposes the envelope's
+`error.code` as `runner_code` when present. Look for the envelope in the
+job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds no
+envelope, check the exit code in the `batch_job_failed` diagnostic and read
+`harness.log` under the job's S3 prefix.
+
+On 2026-12-10, 46 shards across four requests failed within about 90 seconds
+of launch ([#9649](https://github.com/2AMLogic/klayout-tools/issues/9649)).
+The three inspected jobs used a `klayout-tools` 0.9.2 client against a runner
+image carrying `klt` 0.10.0. They exited 87 with
+`batch_runner_version_mismatch` after 9, 13 and 18 seconds, and all three
+runner probes reported ngspice 47. A 0.9.2 client
+reads no S3 image pointer and has no pre-submit pin check (that check first
+ships in 0.10.0), so it launched every shard. A client that reads the pointer
+refuses once, before any upload or launch: under the default
+`runner_version_check: enforce` the `klt` skew gate runs first, then the pin
+check, so a skewed client sees `batch_runner_version_mismatch` whatever its
+pin says. An image whose pointer record has no readable `tools.ngspice`, and
+an unreadable pointer, still defer to the runner. In a `--batch-set`, these
+pointer-based gates run per member at its own submit, not in the preflight,
+which stays a local check that never contacts the fleet: a refused member is
+an `error` entry carrying its own `engine_version_unmet`, counted under
+`refused` and `refused_codes`, with nothing uploaded for it.
+
 **Pinning the PDK install root from the CLI (`--pdk-root`, issue #4758).**
 `klt sim --pdk-root DIR request.json` behaves as if the request had
 `models.pdk_root = DIR`: the flag wins over the request field, a relative `DIR`
