@@ -84,9 +84,22 @@ def _merge_library_views(
             ) from exc
 
     merge_view(cell_gds, "standard-cell")
+    # Every placement of a shared hard-macro master may declare the same GDS.
+    # KLayout merges same-named cells on read, so importing one file once per
+    # placement piles its geometry into the shared master again each time
+    # (issue #9682). Key on the canonical path so a relative, absolute or
+    # symlinked spelling of one file counts once; the first declaration's own
+    # path is the one imported, and views stay in declaration order.
+    imported: set[str] = set()
     for macro in macros:
-        if macro["gds"] is not None:
-            merge_view(macro["gds"], "macro")
+        gds = macro["gds"]
+        if gds is None:
+            continue
+        canonical = os.path.realpath(gds)
+        if canonical in imported:
+            continue
+        imported.add(canonical)
+        merge_view(gds, "macro")
 
 
 def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -195,7 +208,8 @@ def _merge_def_to_gds(
 
     ``macros`` (issue #438) additionally merges each hard macro's own GDS
     view (when its request entry declared one via ``gds``) alongside the
-    standard-cell GDS view, keyed by the macro's own LEF ``MACRO`` name
+    standard-cell GDS view -- once per distinct file, however many placements
+    declare it (issue #9682) -- keyed by the macro's own LEF ``MACRO`` name
     (``macro["cell_name"]``, resolved once at request-validation time via
     :func:`klayout_tools.lef_header.read_lef_header` -- the DEF reader
     creates one cell per distinct macro reference, named after its LEF

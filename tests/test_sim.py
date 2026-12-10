@@ -44,6 +44,7 @@ from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import _paths as paths_module
 from klayout_tools import pdk, remote_transport, sim, sim_batch, sim_remote, sim_steps
 from klayout_tools import remote_launcher as rl
+from klayout_tools import sim_batch_failure as sbf
 from klayout_tools import sim_batch_hints as sbh
 from klayout_tools import sim_echo_checks as echo_checks
 from klayout_tools import sim_expr_hint as expr_hint
@@ -10733,7 +10734,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
-_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks)
+_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -10757,26 +10758,28 @@ _EXPECTED_INDIRECT_CODE_SITES = {
 }
 
 
-def _resolve_string_expr(expr: ast.AST) -> set[str] | None:
+def _resolve_string_expr(expr: ast.AST, names: dict[str, str]) -> set[str] | None:
     """The set of `str` values `expr` can statically evaluate to, or `None`
     when it cannot be resolved without running the program.
 
-    Deliberately strict: only literals and literal-only `IfExp`/sequence
-    shapes resolve. A `Subscript`/`Call`/`Attribute` returns `None` so the
-    site is reported as a fan-in instead of silently contributing whatever
-    unrelated string literals happen to appear inside it (e.g.
-    `probe_abort["code"]` must not contribute the key `"code"`).
+    Deliberately strict: only literals, `names` (module `str` constants) and
+    literal-only `IfExp`/sequence shapes resolve. A `Subscript`/`Call`/
+    `Attribute` returns `None` so the site is reported as a fan-in instead of
+    silently contributing whatever unrelated string literals appear inside it
+    (e.g. `probe_abort["code"]` must not contribute the key `"code"`).
     """
     if isinstance(expr, ast.Constant):
         return {expr.value} if isinstance(expr.value, str) else None
+    if isinstance(expr, ast.Name):
+        return {names[expr.id]} if expr.id in names else None
     if isinstance(expr, ast.IfExp):
-        body = _resolve_string_expr(expr.body)
-        orelse = _resolve_string_expr(expr.orelse)
+        body = _resolve_string_expr(expr.body, names)
+        orelse = _resolve_string_expr(expr.orelse, names)
         return None if body is None or orelse is None else body | orelse
     if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
         resolved: set[str] = set()
         for element in expr.elts:
-            part = _resolve_string_expr(element)
+            part = _resolve_string_expr(element, names)
             if part is None:
                 return None
             resolved |= part
@@ -10832,7 +10835,7 @@ def _code_expression_sites(mod) -> list[tuple[str, ast.AST]]:
     return sites
 
 
-def _local_string_assignments(mod) -> dict[str, set[str] | None]:
+def _local_string_assignments(mod, names: dict[str, str]) -> dict[str, set[str] | None]:
     """`"<enclosing function>.<local name>" -> the strings assigned to it`,
     or `None` for a local with at least one statically unresolvable
     assignment."""
@@ -10848,7 +10851,7 @@ def _local_string_assignments(mod) -> dict[str, set[str] | None]:
             targets = (
                 assign.targets if isinstance(assign, ast.Assign) else [assign.target]
             )
-            resolved = _resolve_string_expr(assign.value)
+            resolved = _resolve_string_expr(assign.value, names)
             for target in targets:
                 if not isinstance(target, ast.Name):
                     continue
@@ -10871,13 +10874,11 @@ def _resolve_code_site(
     """The codes one code-slot expression can carry: a literal directly, a
     module-level `str` constant by name, or a local variable through the
     strings assigned to it in the same function. `None` for a fan-in."""
-    resolved = _resolve_string_expr(expr)
+    resolved = _resolve_string_expr(expr, module_strings)
     if resolved is not None:
         return resolved
     if not isinstance(expr, ast.Name):
         return None
-    if expr.id in module_strings:
-        return {module_strings[expr.id]}
     return local_strings.get(f"{func}.{expr.id}") or None
 
 
@@ -10891,9 +10892,8 @@ def _emittable_diagnostic_codes() -> set[str]:
     2. `sim_remote._UNRUN_MESSAGES`, the never-ran-corner message table;
     3. an AST scan of every `"code": <expr>` dict entry and every
        `_unrun_corner_report(..., code=<expr>)` argument in the emitting
-       modules -- see `_resolve_code_site` for what it can resolve (which is
-       how the batch paths' one
-       `"batch_job_timeout" if ... else "batch_job_failed"` resolves).
+       modules -- see `_resolve_code_site` (it resolves the batch paths'
+       `"batch_job_timeout" if ... else BATCH_JOB_FAILED_CODE`).
 
     Anything rule 3 cannot reduce to a literal must be a declared fan-in
     (`_EXPECTED_INDIRECT_CODE_SITES`); an unexpected one fails, so a new
@@ -10908,7 +10908,7 @@ def _emittable_diagnostic_codes() -> set[str]:
         module_strings = {
             name: value for name, value in vars(mod).items() if isinstance(value, str)
         }
-        local_strings = _local_string_assignments(mod)
+        local_strings = _local_string_assignments(mod, module_strings)
         for func, expr in _code_expression_sites(mod):
             resolved = _resolve_code_site(expr, func, module_strings, local_strings)
             if resolved is None:

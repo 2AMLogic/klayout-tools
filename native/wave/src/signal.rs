@@ -4,11 +4,13 @@
 // Copyright (c) the boldaxolotl/booley contributors.
 // Licensed under the Apache License, Version 2.0; see /NOTICE.
 //
-// Modifications from upstream: none at port time -- this module is small
-// and self-contained (no CLI coupling), ported as-is including its own
-// unit tests.
+// Modifications from upstream: this module is small and self-contained (no
+// CLI coupling), ported as-is including its own unit tests, except that the
+// three scope helpers upstream carries -- `signals_in_scope`,
+// `common_scope_prefix` and `top_scopes` -- and their unit tests were removed
+// (#9270): nothing in `klt wave` calls them.
 
-//! Signal metadata, glob matching, and scope prefix utilities.
+//! Signal metadata and glob matching.
 
 use globset::{Glob, GlobMatcher};
 
@@ -125,64 +127,6 @@ pub fn compile_patterns(patterns: &[String]) -> Result<Vec<(GlobMatcher, GlobMat
         .collect()
 }
 
-/// Filter signals to those within a hierarchical scope.
-/// Auto-appends `.` if missing to prevent "tb.dut" matching "tb.dut_extra.x".
-#[allow(dead_code)]
-pub fn signals_in_scope(signals: &[SignalMeta], scope: &str) -> Vec<SignalMeta> {
-    let scope_dot = if scope.ends_with('.') {
-        scope.to_string()
-    } else {
-        format!("{scope}.")
-    };
-    signals
-        .iter()
-        .filter(|s| s.name.starts_with(&scope_dot))
-        .cloned()
-        .collect()
-}
-
-/// Find the deepest common hierarchical prefix shared by all signal names.
-/// Returns prefix with trailing dot (e.g. "tb.dut.") or empty string.
-/// Truncated to dot boundary so partial leaf names are never split.
-#[allow(dead_code)]
-pub fn common_scope_prefix(names: &[String]) -> String {
-    if names.is_empty() {
-        return String::new();
-    }
-    if names.len() == 1 {
-        return match names[0].rfind('.') {
-            Some(dot) if dot > 0 => names[0][..=dot].to_string(),
-            _ => String::new(),
-        };
-    }
-    let first = names.iter().min().unwrap();
-    let last = names.iter().max().unwrap();
-    let common_len = first
-        .bytes()
-        .zip(last.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let prefix = &first[..common_len];
-    match prefix.rfind('.') {
-        Some(dot) if dot > 0 => prefix[..=dot].to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Distinct first-level scopes represented by the signal set.
-#[allow(dead_code)]
-pub fn top_scopes(names: &[String]) -> Vec<String> {
-    let mut scopes = std::collections::BTreeSet::new();
-    for name in names {
-        if let Some((scope, _leaf)) = name.split_once('.') {
-            if !scope.is_empty() {
-                scopes.insert(scope.to_string());
-            }
-        }
-    }
-    scopes.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,31 +136,6 @@ mod tests {
         assert_eq!(strip_bit_select("dut.data[7:0]"), "dut.data");
         assert_eq!(strip_bit_select("clk"), "clk");
         assert_eq!(strip_bit_select("a[0]"), "a");
-    }
-
-    #[test]
-    fn test_common_scope_prefix() {
-        let names = vec!["tb.dut.a".into(), "tb.dut.b".into()];
-        assert_eq!(common_scope_prefix(&names), "tb.dut.");
-
-        let names = vec!["tb.dut.sub.flag".into()];
-        assert_eq!(common_scope_prefix(&names), "tb.dut.sub.");
-
-        let names: Vec<String> = vec![];
-        assert_eq!(common_scope_prefix(&names), "");
-
-        let names = vec!["a".into(), "b".into()];
-        assert_eq!(common_scope_prefix(&names), "");
-    }
-
-    #[test]
-    fn test_top_scopes_preserves_multiple_roots() {
-        let names = vec![
-            "$rootio.clk".into(),
-            "uart16550.rx_state".into(),
-            "uart16550.rx_data".into(),
-        ];
-        assert_eq!(top_scopes(&names), vec!["$rootio", "uart16550"]);
     }
 
     #[test]
@@ -272,46 +191,6 @@ mod tests {
         let pats = compile_patterns(&["*dmem_addr".into()]).unwrap();
         assert!(match_signal("tb.dut.dmem_addr", &pats));
         assert!(!match_signal("tb.dut.dmem_addr_next", &pats));
-    }
-
-    #[test]
-    fn test_signals_in_scope() {
-        let sigs = vec![
-            SignalMeta {
-                name: "tb.dut.a".into(),
-                id: "!".into(),
-                width: 1,
-                var_type: "wire".into(),
-            },
-            SignalMeta {
-                name: "tb.dut.b[7:0]".into(),
-                id: "#".into(),
-                width: 8,
-                var_type: "reg".into(),
-            },
-            SignalMeta {
-                name: "tb.dut_extra.c".into(),
-                id: "$".into(),
-                width: 1,
-                var_type: "wire".into(),
-            },
-            SignalMeta {
-                name: "tb.clk".into(),
-                id: "%".into(),
-                width: 1,
-                var_type: "wire".into(),
-            },
-        ];
-        let filtered = signals_in_scope(&sigs, "tb.dut");
-        assert_eq!(filtered.len(), 2);
-        assert_eq!(filtered[0].name, "tb.dut.a");
-        assert_eq!(filtered[1].name, "tb.dut.b[7:0]");
-
-        let filtered2 = signals_in_scope(&sigs, "tb.dut.");
-        assert_eq!(filtered2.len(), 2);
-
-        let filtered3 = signals_in_scope(&sigs, "tb.nonexistent");
-        assert!(filtered3.is_empty());
     }
 
     #[test]
