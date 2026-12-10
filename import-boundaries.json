@@ -1425,6 +1425,7 @@
         "klayout_tools.sim_injected",
         "klayout_tools.sim_list_report",
         "klayout_tools.sim_local_closure",
+        "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_declarations",
