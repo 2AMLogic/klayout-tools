@@ -413,22 +413,23 @@ connects to a same-named port there or becomes a local node of that name, and
 a scope naming no replaced member is untouched. Matching is case-insensitive.
 The rewrite is lexical, like the other reference pre-passes: only the
 top-level file's own text is read (never what its `.include` lines pull in),
-and only node positions of element cards change (`X` cards: the tokens
+and only node positions of element cards change — `X` cards: the tokens
 between the instance and the subcircuit name; `M`/`Q`: three or four; `D`/
 `V`/`I`: two; `R`/`C`/`L`: two, or the three- or four-terminal IHP card
-`R<n> A B SUB rppd ...`) — never parameters, model names, `.subckt` headers
-or directives. Three things are application errors (exit 1) rather than a
-silent no-op, each raised before the runset is launched: a replaced member
-that a `.subckt` declares as a port (naming net, group and subcircuit —
-renaming an interface net would leave that port dangling; write the port
+`R<n> A B SUB rppd ...`, read as IHP's own reader reads it (a poly resistor
+that carries a value takes its substrate from a `SUB=` parameter, and that
+value is its node) — never another parameter, a model name, a `.subckt`
+header or a directive. Three things are application errors (exit 1) rather
+than a silent no-op, each raised before the runset is launched: a replaced
+member that a `.subckt` declares as a port (naming net, group and subcircuit
+— renaming an interface net would leave that port dangling; write the port
 first in its group instead), a member naming no node of the reference (a
-card's node position, a `.subckt` port or a `.global`; it also names a
-member that appears only as a model or a parameter), and a malformed group or
-one that repeats a net across groups. The request's groups are echoed
-verbatim as the report's top-level `hints`, which `--check --rerun` replays;
-the renames actually applied are evidence under
-`reference_conversion.net_ties` and are recomputed by the rerun, which
-compares them.
+card's node position, a `.subckt` port or a `.global`; a name that appears
+only as a model or a parameter is unknown), and a malformed group or one that
+repeats a net across groups. The request's groups are echoed verbatim as the
+report's top-level `hints`, which `--check --rerun` replays; the renames
+actually applied are evidence under `reference_conversion.net_ties` and are
+recomputed by the rerun, which compares them.
 
 The application runs with its working directory set to klt's temporary work
 dir, so runset side files (e.g. `<top>_extracted.cir`) never land in the

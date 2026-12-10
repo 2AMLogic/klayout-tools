@@ -179,10 +179,31 @@ M1 RAIL g RAIL b nmos W=body L=1
         ("R1 a body 1k", "R1 a RAIL 1k"),
         ("C1 a body 1f", "C1 a RAIL 1f"),
         ("L1 a body 1n", "L1 a RAIL 1n"),
-        # IHP's native model-last cards carry a third or fourth node.
+        # IHP's native model-last cards carry a third or fourth node, and a
+        # positional value may follow the model.
         ("R1 A B body rppd w=1u l=1u m=1", "R1 A B RAIL rppd w=1u l=1u m=1"),
+        (
+            "Rs1 net1 net2 body rsil 3.1583k w=1 l=1",
+            "Rs1 net1 net2 RAIL rsil 3.1583k w=1 l=1",
+        ),
+        (
+            "Rp2 net3 net4 520 $SUB=body $[rppd] m=1 l=1u w=0.5u",
+            "Rp2 net3 net4 520 $SUB=RAIL $[rppd] m=1 l=1u w=0.5u",
+        ),
+        (
+            "RR1 net8 net9 3.1583k $SUB=body $rhigh w=0.5 l=0.96 b=0",
+            "RR1 net8 net9 3.1583k $SUB=RAIL $rhigh w=0.5 l=0.96 b=0",
+        ),
+        (
+            "Rm1 net1 net2 20k $[res_metal1] l=1u w=5u",
+            "Rm1 net1 net2 20k $[res_metal1] l=1u w=5u",
+        ),
         ("L1 A B body inductor w=1 l=1", "L1 A B RAIL inductor w=1 l=1"),
         ("C1 a b c body sg13_hv_svaricap", "C1 a b c RAIL sg13_hv_svaricap"),
+        (
+            "C1 a b 74.620f $[cap_cmim] w=6.99u l=6.99u m=1",
+            "C1 a b 74.620f $[cap_cmim] w=6.99u l=6.99u m=1",
+        ),
         # A model after a value, and an instance name, are not nodes.
         ("R1 a b 1k body", "R1 a b 1k body"),
         ("Rbody a body 1k", "Rbody a RAIL 1k"),
@@ -190,6 +211,31 @@ M1 RAIL g RAIL b nmos W=body L=1
 )
 def test_node_positions_of_each_card_type(card, expected):
     assert _card_after_tie(card) == expected
+
+
+def test_a_poly_resistor_substrate_riding_a_sub_parameter_is_a_node():
+    """IHP's reader takes a poly resistor's substrate from a ``SUB=``
+    parameter when the card carries a value (``rewrite_poly_with_sub_param``);
+    the value token before the model is not a node."""
+    for card in (
+        "Rp1 net1 net2 260 $SUB=body $[rppd] m=1 l=0.5u w=0.5u",
+        "RR1 net8 net9 3.1583k SUB=body $rhigh w=0.5e-6 l=0.96e-6 b=0",
+    ):
+        assert _card_after_tie(card) == card.replace("SUB=body", "SUB=RAIL")
+
+
+@pytest.mark.parametrize(
+    ("card", "node", "value"),
+    [
+        ("C1 a b 74.620f $[cap_cmim] w=6.99u l=6.99u m=1", "a", "74.620f"),
+        ("Rm1 net1 net2 20k $[res_metal1] l=1u w=5u", "net1", "20k"),
+    ],
+)
+def test_a_value_before_a_two_terminal_model_is_not_a_node(card, node, value):
+    scope = f".subckt S RAIL\n{card}\n.ends\n"
+    assert _tie(scope, [["RAIL", node]]).text == scope.replace(f" {node} ", " RAIL ", 1)
+    with pytest.raises(LvsError, match=f"'{value}'.*names no node"):
+        _tie(scope, [["RAIL", value]])
 
 
 def test_the_cdl_separators_are_not_terminals():

@@ -9,7 +9,9 @@ has no counterpart in the reference -- and the route that remained was a
 hand-derived reference whose report then bound the copy. The join is pinned
 here end to end, against the fake-runset rig of ``test_lvs_klayout_runset``
 and, where the standalone binary exists, against the application itself.
-The join as a function of the reference text is ``tests/test_lvs_runset_net_ties.py``.
+The join as a function of the reference text is ``tests/test_lvs_runset_net_ties.py``;
+the same reproducer on the pinned IHP runset is
+``tests/test_lvs_runset_net_ties_sg13cmos5l.py``.
 """
 
 from __future__ import annotations

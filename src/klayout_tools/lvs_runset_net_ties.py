@@ -19,8 +19,9 @@ replaced member is left alone.
 
 The join is lexical, like the package's other SPICE pre-passes: only the
 top-level file's own text is read, never what its ``.include`` lines pull in,
-and only node positions of element cards change -- never parameters, model
-names, ``.subckt`` headers or directives. Two rules keep a typo or a wrong
+and only node positions of element cards change -- never parameters (but for
+the ``SUB=`` value that is a poly resistor's substrate), model names,
+``.subckt`` headers or directives. Two rules keep a typo or a wrong
 group order visible rather than silent: a member naming no node of the
 reference, and a replaced member that a ``.subckt`` declares as a port (the
 port of a renamed interface net would be left dangling), are request errors.
@@ -31,6 +32,7 @@ file-size ceiling. Imports nothing from it or from :mod:`klayout_tools.lvs`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -51,6 +53,9 @@ Scope = str | None
 
 #: The CDL pin/model separators, which are not terminals of the card.
 _SEPARATORS = frozenset({"/", "\\"})
+
+#: A poly resistor's substrate riding a parameter, as IHP's CDL writes it.
+_SUB_PARAM = re.compile(r"\$?SUB=", re.IGNORECASE)
 
 
 class NetTies(NamedTuple):
@@ -410,20 +415,14 @@ def _token_spans(raw: str) -> list[Span]:
 def _node_count(letter: str, positional: Sequence[str]) -> int:
     """How many leading ``positional`` tokens of an element card are node names.
 
-    ``X``: every token between the name and the subcircuit name. ``R``/``C``/
-    ``L``: the three- or four-terminal IHP card when its last positional token
-    names a native model (``R<n> A B SUB rppd ...``), else two. ``D``/``V``/
+    ``X``: every token between the name and the subcircuit name. ``D``/``V``/
     ``I``: two. ``M``/``Q``: three or four, ``J``/``Z``: three, the model name
-    being the last positional token. A letter this does not know has no node
-    rewritten rather than a guess.
+    being the last positional token. ``R``/``C``/``L`` are
+    :func:`_passive_nodes`. A letter this does not know has no node rewritten
+    rather than a guess.
     """
     if letter == "X":
         return max(len(positional) - 1, 0)
-    if letter in "RCL":
-        shape = PASSIVE_CARD_SHAPES.get(sg13g2_model_name(positional[-1], letter))
-        if shape and shape[0] == letter and len(positional) == shape[1] + 1:
-            return shape[1]
-        return 2
     if letter in "DVI":
         return 2
     if letter in "MQJZ":
@@ -431,8 +430,40 @@ def _node_count(letter: str, positional: Sequence[str]) -> int:
     return 0
 
 
+def _passive_nodes(spans: list[Span], letter: str) -> list[Span]:
+    """The nodes of an ``R``/``C``/``L`` card: two, or -- where one of IHP's
+    native models is named -- that model's own count, taken from the front of
+    the tokens before it (a two-terminal card may carry its value there).
+    Every native ``R`` model is a poly resistor, and a poly resistor whose
+    card carries a value takes its substrate from a ``SUB=`` parameter instead:
+    that parameter's value is its third node, as IHP's ``CustomReader`` reads
+    it (``rewrite_poly_with_sub_param``).
+    """
+    body = [span for span in spans[1:] if span[0] not in _SEPARATORS]
+    plain = [span for span in body if "=" not in span[0]]
+    for index, (token, _, _) in enumerate(plain):
+        shape = PASSIVE_CARD_SHAPES.get(sg13g2_model_name(token, letter))
+        if shape is None or shape[0] != letter:
+            continue
+        substrate = next((s for s in body if _SUB_PARAM.match(s[0])), None)
+        if letter == "R" and substrate is not None:
+            return [*plain[:2], _value(substrate)]
+        return plain[: min(index, shape[1])]
+    return plain[:2]
+
+
+def _value(span: Span) -> Span:
+    """The part of a ``KEY=value`` token after the ``=``."""
+    token, begin, end = span
+    cut = token.index("=") + 1
+    return token[cut:], begin + cut, end
+
+
 def _node_spans(spans: list[Span]) -> list[Span]:
     """The node-name tokens of the element card ``spans`` describes."""
+    letter = spans[0][0][0].upper()
+    if letter in "RCL":
+        return _passive_nodes(spans, letter)
     positional = [span for span in spans[1:] if span[0] not in _SEPARATORS]
     names, _ = split_params([token for token, _, _ in positional])
-    return positional[: _node_count(spans[0][0][0].upper(), names)]
+    return positional[: _node_count(letter, names)]

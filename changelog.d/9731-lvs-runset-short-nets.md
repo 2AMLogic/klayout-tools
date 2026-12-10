@@ -4,7 +4,8 @@
   Each group is `[canonical, net2, ...]`, and a node naming `net2..` is
   rewritten to `canonical` in every `.subckt` and at top level of the
   reference *text* before the runset reads it, where `reference.source_cards:
-  "open"` already acts. `reference` and `environment.reference_sha256` keep
+  "open"` already acts. `R`/`C`/`L` cards are read as IHP's own reader reads
+  them, including a poly resistor whose substrate rides a `SUB=` parameter. `reference` and `environment.reference_sha256` keep
   naming the schematic flow's own file; until now the only route was a
   hand-derived copy, whose report then bound the copy with no record of the
   source or the edit. The request's groups are echoed verbatim as a new
