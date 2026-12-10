@@ -72,6 +72,18 @@ def _net_attachment_key(
     return ",".join(attachments)
 
 
+def structural_net_name(name: str, attachment_key: str) -> str:
+    """The counter-free name the canonical view gives ``name``: an anonymous
+    ``\\$<n>`` net with a non-empty ``attachment_key`` (its sorted
+    ``<device>.<terminal>`` list) becomes ``$anon<attachment_key>``; every
+    other name is returned unchanged. Shared with
+    ``parasitics.set_statistics``, which orders nets by it so the pair it picks
+    does not depend on the ``\\$<n>`` counters."""
+    if attachment_key and _ANONYMOUS_NET_NAME_RE.match(name):
+        return f"$anon<{attachment_key}>"
+    return name
+
+
 def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
     """Build the ``{raw \\$<n> spelling: canonical structural name}`` map
     this report's own ``nets[]``/``devices[]`` arrays imply -- every
@@ -92,9 +104,9 @@ def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
         name = entry.get("name")
         if not isinstance(name, str) or not _ANONYMOUS_NET_NAME_RE.match(name):
             continue
-        attachment_key = _net_attachment_key(name, devices, index)
-        if attachment_key:
-            name_map[name] = f"$anon<{attachment_key}>"
+        canonical = structural_net_name(name, _net_attachment_key(name, devices, index))
+        if canonical != name:
+            name_map[name] = canonical
     return name_map
 
 

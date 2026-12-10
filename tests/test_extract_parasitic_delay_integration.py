@@ -157,7 +157,9 @@ def test_set_statistics_follow_a_pattern_that_matches_several_nets(inverter, tmp
         if n["net"].startswith("V")
     }
     assert stats["net_count"] == len(caps) == 3
-    assert stats["adjacency"] == "natural-sorted net name"
+    assert stats["adjacency"] == (
+        "natural-sorted net name (anonymous nets by attachment)"
+    )
     assert stats["c_ff"]["min"] == min(caps.values())
     assert stats["c_ff"]["max"] == max(caps.values())
     assert stats["c_ff"]["spread"] == pytest.approx(

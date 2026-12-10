@@ -10,6 +10,8 @@ comment beside it -- not a number copied from the code under test. Units:
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
+
 import pytest
 
 from klayout_tools.extract_base import ExtractError
@@ -95,6 +97,17 @@ def _ladder_net(name: str, *, node_c_ff: list[float], seg_r_ohm: list[float]) ->
 
 def _report(*nets: dict) -> dict:
     return {"nets": list(nets), "model": {"capacitance": "..."}}
+
+
+def _resolved(report: dict, *patterns: str) -> NetSelectors:
+    """Selectors as `NetSelectors.resolve` leaves them for a layout whose every
+    net has a `report` row: each row a pattern matches, keyed by its `net_id`."""
+    matched = {
+        n["net_id"]: n["net"]
+        for n in report["nets"]
+        if any(fnmatchcase(n["net"], p) for p in patterns)
+    }
+    return NetSelectors(parasitics_patterns=patterns, parasitics_pattern_nets=matched)
 
 
 def _attach(report, drivers, *, selectors=None, variants=None):
@@ -260,11 +273,7 @@ def test_two_nets_of_known_r_and_c_give_the_hand_computed_delays_and_spread():
         legs=[("D1", "Y", 2000.0), ("L1", "A", 600.0)],
     )  # fmt: skip
     report = _report(a, b)
-    _attach(
-        report,
-        ["D0.Y", "D1.Y"],
-        selectors=NetSelectors(parasitics_patterns=("bus*",)),
-    )
+    _attach(report, ["D0.Y", "D1.Y"], selectors=_resolved(report, "bus*"))
     # T(bus0) = 1000 * 100 = 100 ps ; T(bus1) = 2000 * 150 = 300 ps.
     assert (a["delay_ps"], b["delay_ps"]) == pytest.approx((100.0, 300.0))
     stats = report["set_statistics"]
@@ -411,7 +420,7 @@ def _bus(*specs: tuple[str, float, float]) -> dict:
 
 def test_set_statistics_needs_more_than_one_pattern_matched_net():
     report = _bus(("bus0", 10.0, 1.0), ("other", 99.0, 9.0))
-    _attach(report, None, selectors=NetSelectors(parasitics_patterns=("bus*",)))
+    _attach(report, None, selectors=_resolved(report, "bus*"))
     assert "set_statistics" not in report  # only bus0 matches
 
 
@@ -425,7 +434,7 @@ def test_set_statistics_is_absent_without_a_pattern_selector():
 
 def test_set_statistics_covers_only_the_pattern_matched_nets():
     report = _bus(("bus0", 10.0, 1.0), ("bus1", 14.0, 3.0), ("other", 999.0, 99.0))
-    _attach(report, None, selectors=NetSelectors(parasitics_patterns=("bus*",)))
+    _attach(report, None, selectors=_resolved(report, "bus*"))
     stats = report["set_statistics"]
     assert stats["net_count"] == 2
     assert stats["c_ff"]["min"] == 10.0
@@ -439,7 +448,7 @@ def test_adjacency_is_natural_sorted_name_order_not_lexicographic():
     # the 5 -> 90 jump; natural order is bus1, bus2, bus10 and the biggest
     # step is bus2 -> bus10 (|90 - 20| = 70), against bus1 -> bus2 (|20 - 10|).
     report = _bus(("bus10", 90.0, 1.0), ("bus2", 20.0, 1.0), ("bus1", 10.0, 1.0))
-    _attach(report, None, selectors=NetSelectors(parasitics_patterns=("bus*",)))
+    _attach(report, None, selectors=_resolved(report, "bus*"))
     pair = report["set_statistics"]["c_ff"]["worst_adjacent_pair"]
     assert pair["nets"] == ["bus2", "bus10"]
     assert pair["delta"] == pytest.approx(70.0)
@@ -455,11 +464,7 @@ def test_a_quantity_missing_on_some_nets_is_computed_over_the_rest_and_listed():
         "bus2", c_ff=1.0, net_id=3, legs=[("D2", "Y", 3000.0), ("L", "A", 1.0)]
     )
     report = _report(a, b, c)
-    _attach(
-        report,
-        ["D0.Y", "D2.Y"],
-        selectors=NetSelectors(parasitics_patterns=("bus*",)),
-    )
+    _attach(report, ["D0.Y", "D2.Y"], selectors=_resolved(report, "bus*"))
     delay = report["set_statistics"]["delay_ps"]
     # bus0: 1000 * 1 = 1 ps; bus2: 3000 * 1 = 3 ps; bus1 has no driver.
     assert delay["min"] == pytest.approx(1.0)
@@ -473,7 +478,7 @@ def test_a_quantity_missing_on_some_nets_is_computed_over_the_rest_and_listed():
 
 def test_delay_statistics_are_null_when_no_delay_was_requested():
     report = _bus(("bus0", 10.0, 1.0), ("bus1", 14.0, 3.0))
-    _attach(report, None, selectors=NetSelectors(parasitics_patterns=("bus*",)))
+    _attach(report, None, selectors=_resolved(report, "bus*"))
     assert report["set_statistics"]["delay_ps"] is None
     assert report["set_statistics"]["c_ff"] is not None
 
@@ -484,7 +489,7 @@ def test_a_single_available_value_has_a_spread_of_zero_and_no_adjacent_pair():
     )
     b = _star_net("bus1", c_ff=1.0, net_id=2, legs=[("L", "A", 1.0)])
     report = _report(a, b)
-    _attach(report, ["D0.Y"], selectors=NetSelectors(parasitics_patterns=("bus*",)))
+    _attach(report, ["D0.Y"], selectors=_resolved(report, "bus*"))
     delay = report["set_statistics"]["delay_ps"]
     assert delay["spread"] == 0.0
     assert delay["worst_adjacent_pair"] is None

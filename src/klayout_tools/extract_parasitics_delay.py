@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import ExtractError
+from .extract_report_canonicalize import structural_net_name
 
 if TYPE_CHECKING:
     from .extract_netselect import NetSelectors
@@ -69,7 +70,7 @@ LADDER_MODEL = "elmore_ladder"
 
 #: How ``set_statistics[].worst_adjacent_pair`` orders nets before pairing
 #: neighbours, echoed as ``set_statistics.adjacency``.
-ADJACENCY_ORDER = "natural-sorted net name"
+ADJACENCY_ORDER = "natural-sorted net name (anonymous nets by attachment)"
 
 #: ``parasitics.model.delay`` -- present only under ``--parasitics-delay``, so
 #: a run without the flag keeps ``model`` byte-identical.
@@ -384,15 +385,18 @@ def _attachments(net: Mapping[str, Any]) -> str:
 def _natural_key(net: Mapping[str, Any]) -> tuple[Any, ...]:
     """``bus2`` before ``bus10``. ``re.split`` with a capture group alternates
     text (even index) and digit runs (odd), so parts compare like with like.
-    Nets sharing one label (un-strapped islands) tie-break on terminals, then
-    measured values -- never ``net_id``, an extraction counter whose renumbering
-    would change the reported pair."""
+    An anonymous ``\\$<n>`` net is ordered by its attachment-derived name (the
+    one the canonical view reports), not its counter. Nets sharing one label
+    (un-strapped islands) tie-break on terminals, then measured values --
+    never ``net_id``: a renumbering must not change the reported pair."""
+    attachments = _attachments(net)
+    name = structural_net_name(net["net"], attachments)
     parts = [
         _digit_run_key(part) if index % 2 else part
-        for index, part in enumerate(re.split(r"(\d+)", net["net"]))
+        for index, part in enumerate(re.split(r"(\d+)", name))
     ]
     values = [(net.get(f) is None, net.get(f) or 0.0) for _, f in _QUANTITIES]
-    return (parts, net["net"], _attachments(net), values)
+    return (parts, name, attachments, values)
 
 
 def _worst_adjacent_pair(
@@ -437,18 +441,16 @@ def _quantity_statistics(
 def _pattern_members(
     nets: Iterable[Mapping[str, Any]], net_selectors: NetSelectors
 ) -> list[Mapping[str, Any]]:
-    """The nets ``--parasitics-net-pattern`` selected: each emitted row it
-    matches, plus a bare ``{"net": name}`` per selected net with no row (no
-    ground-eligible geometry). It has no quantity, so it is counted and listed
-    in each ``excluded_nets`` rather than dropped."""
-    members = [n for n in nets if net_selectors.matches_parasitics_pattern(n["net"])]
-    emitted = {n["net"] for n in members}
-    members.extend(
-        {"net": name}
-        for name in sorted(net_selectors.parasitics_nets or ())
-        if name not in emitted and net_selectors.matches_parasitics_pattern(name)
-    )
-    return members
+    """The nets ``--parasitics-net-pattern`` matched in the layout, one per net
+    (not per spelling): each resolved match joined to its emitted row by
+    ``net_id``, or a bare ``{"net": name}`` when it has no row (no
+    ground-eligible geometry). That has no quantity, so it is counted and
+    listed in each ``excluded_nets`` rather than dropped."""
+    rows = {n.get("net_id"): n for n in nets}
+    return [
+        rows.get(net_id, {"net": name})
+        for net_id, name in net_selectors.parasitics_pattern_nets.items()
+    ]
 
 
 def _set_statistics(

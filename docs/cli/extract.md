@@ -9451,16 +9451,20 @@ Additive fields, all **absent without the flag** (`docs/json-contract.md`):
 **`parasitics.set_statistics`** is added whenever `--parasitics-net-pattern`
 selected **more than one** net (with or without `--parasitics-delay`); it is
 absent for a single matched net, for `--parasitics-net` exact names alone and
-for a run with no pattern. It summarises the **pattern-selected** nets only
-(`net_count` of them), each in the same escaped spelling `nets[].net` uses. A
-selected net that emitted no `nets[]` row (no ground-eligible geometry, e.g. a
-tie-off `VPB`) still counts: it has no measured value, so it is listed in every
-`excluded_nets` rather than silently left out of `net_count`:
+for a run with no pattern. It summarises the nets the patterns **matched in the
+layout** (`net_count` of them), each in the same escaped spelling `nets[].net`
+uses. Membership is by net, not by spelling: a matched net that emitted no
+`nets[]` row (no ground-eligible geometry, e.g. a tie-off `VPB`, or a
+same-labelled island beside a measured one) still counts once. It has no
+measured value, so it is listed in every `excluded_nets` rather than silently
+left out of `net_count`. A name given only with `--parasitics-net` is never a
+member, even when a glob would match its spelling, and neither is a requested
+name that no layout net carries:
 
 ```json
 "set_statistics": {
   "net_count": 8,
-  "adjacency": "natural-sorted net name",
+  "adjacency": "natural-sorted net name (anonymous nets by attachment)",
   "c_ff":     {"min": 10.0, "max": 14.0, "spread": 4.0,
                "worst_adjacent_pair": {"nets": ["bus2", "bus10"], "net_ids": [4, 9], "delta": 3.2},
                "excluded_nets": []},
@@ -9479,9 +9483,13 @@ tie-off `VPB`) still counts: it has no measured value, so it is listed in every
   natural-sorted net-name order** — digit runs compare as numbers of any length
   (by significant digits, then spelling; never converted to an integer), so
   `bus2` precedes `bus10` — which is a naming convention, not a layout
-  adjacency; it does not know which nets run side by side. Nets that share one
-  label tie-break on their terminals and then their measured values, never on
-  `net_id`, so a renumbering cannot change which pair is reported.
+  adjacency; it does not know which nets run side by side. An anonymous
+  `\$<n>` net is ordered by the counter-free `$anon<…>` name built from its
+  `<device>.<terminal>` attachments (the name the canonical view reports for
+  it), not by its counter; a net with no device terminal keeps its raw name.
+  Nets that share one label tie-break on their terminals and then their
+  measured values, never on `net_id`, so a renumbering of islands or of
+  anonymous nets cannot change which pair is reported.
 - `net_ids` are extraction bookkeeping like `net_id`: the raw report keeps them,
   and the canonical comparison view (`klt evidence canonicalize`, `--check --rerun`) drops
   them with every other `net_id`.
