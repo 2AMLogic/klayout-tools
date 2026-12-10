@@ -1806,7 +1806,12 @@ curated deck's name and `extraction.model` identifies the curated model.
 `extraction.parasitic_integrity` is `null` because the merged network has no
 integrity assessment. `provenance.runset` carries the
 runset's `deck_file`, `content_hash` and `klayout_application_version`
-either way, and `provenance.deck` is likewise the **runset's**
+either way — and `provenance.klayout_version` is that same application
+version, with the pip wheel in `provenance.klayout_module_version` (issue #9670:
+the extraction's block is copied through, and `klt extract --engine
+klayout-runset` follows the #5660 rule `klt drc --engine klayout` does; a
+report written earlier recorded the wheel in `klayout_version`) — and
+`provenance.deck` is likewise the **runset's**
 `{name, content_hash, released}` block — its `name` is the runset file's
 basename and its hash equals `provenance.runset.content_hash`. On a merged
 leg only, `provenance.curated_deck` pins the curated deck the R/C cards came

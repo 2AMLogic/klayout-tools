@@ -1751,7 +1751,17 @@ stability statement, concrete precedents, and drift-detection guidance, and
   the additive `klayout_module_version` (`--engine klayout` only); the
   `--with "klayout==<klayout_version>"` pin (issue #5884) reproduces the
   *wheel* axis of a recording, not that engine — see
-  [`docs/cli/drc.md`](cli/drc.md), 'Engine' -> 'klayout'. For every other
+  [`docs/cli/drc.md`](cli/drc.md), 'Engine' -> 'klayout'. The
+  `klayout-runset` engines of `klt lvs` and `klt extract` (and so the runset
+  legs of `klt pex`) follow the same rule since issue #9670: the runset runs
+  under the standalone application, so `klayout_version` is that
+  application's own `-v` — the one value
+  `provenance.runset.klayout_application_version` and (for `klt lvs`)
+  `environment.engine_version` also carry, probed once per run and `null`
+  when the probe fails — and the wheel moves to `klayout_module_version`.
+  **A report written by an earlier build recorded the wheel in
+  `klayout_version` for these engines; the field's meaning changed with this
+  release.** For every other
   engine (`--engine curated`, `klt lvs`, `klt extract`, ...) this is the
   KLayout Python engine build (`klayout.__version__`), or `null` if
   unresolvable — the wheel genuinely is the engine there, and reproducing a
@@ -1759,11 +1769,14 @@ stability statement, concrete precedents, and drift-detection guidance, and
   `--with "klayout==<klayout_version>"` next to `klt_reinstall_spec`
   (issue #5884) — see [`docs/cli/version.md`](cli/version.md)'s
   "Reproducing a recorded pin".
-- `klayout_module_version` (issue #5660, additive, `--engine klayout` only)
-  — `klayout.__version__`, the pip `klayout` wheel in klt's own environment,
-  recorded next to `klayout_version` so the wheel's version is not lost
-  without presenting it as the engine that ran the deck. Absent for every
-  other engine, so their provenance is byte-identical to before.
+- `klayout_module_version` (issue #5660, additive, `klt drc --engine klayout`
+  and, since issue #9670, the `klayout-runset` engines of `klt lvs`/`klt
+  extract`) — `klayout.__version__`, the pip `klayout` wheel in klt's own
+  environment, recorded next to `klayout_version` so the wheel's version is
+  not lost without presenting it as the engine that ran the deck. Its
+  presence is what marks a report *binary-backed* for `--check`'s version
+  advisory and `klt env-provenance check-engine`. Absent for every other
+  engine, so their provenance is byte-identical to before.
 - `klayout_version_mismatch` (issue #1490, `klt drc`/`klt lvs`/`klt extract`
   — see below) — `true` when this run's `klayout_version` differs from
   `klayout_version_expected` (`klt version --format json`, next section):
@@ -2827,6 +2840,7 @@ a test keeps this table equal to it). Dotted paths:
 | `provenance.klt_git_commit` | tool build (issue #4412) |
 | `provenance.klt_reinstall_spec` | tool build (issue #4412) |
 | `provenance.klayout_version` | KLayout build |
+| `provenance.klayout_module_version` | pip `klayout` wheel on a binary-backed report (issues #5660, #9670) |
 | `provenance.pdk.version` | PDK release stamp |
 | `provenance.pdk.commit` | PDK upstream commit (issue #3786) |
 | `provenance.pdk.linked_trees` | host PDK install layout |
