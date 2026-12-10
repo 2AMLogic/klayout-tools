@@ -372,7 +372,15 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   runner's `netlist_sha256`) and the runner's report becomes the JSON report,
   with runner scratch paths rewritten to your checkout and
   `environment.remote` added (`job_id`, `state`, instance, `timeout_s`,
-  `job_ceiling`, and `stderr_tail`).
+  `job_ceiling`, and `stderr_tail`). The client upgrades older path fields to
+  the schema-7 envelopes and reports the upgraded schema version (a newer
+  runner's own version is kept). Deck slicing stays local-only (see above): no
+  batch request can ask for a `subcircuit` slice. The upgrade covers a
+  `subcircuit.path` only as compatibility handling of an already-collected
+  runner report that carries the block, such as a schema-6 runner's plain
+  string, which becomes the `{path, scope}` envelope. A schema-1 report with
+  parasitics cannot be upgraded because it lacks the per-terminal resistor
+  topology.
 - **A SPEF comes back too.** A request document carrying `spef` (which, as
   locally, requires `parasitics`) has the runner write the SPEF to a fixed
   name beside the netlist; it is copied to the job's outputs and written to
@@ -5517,7 +5525,7 @@ appears in both files, but no single simulation ever reads both.
 {
   "subcircuit": {
     "cell": "delaywin_hv",
-    "path": "build/routed.delaywin_hv.spice",
+    "path": { "path": "build/routed.delaywin_hv.spice", "scope": "repo" },
     "sha256": "…",
     "pins": [
       {"name": "A", "role": "boundary"},
@@ -5544,6 +5552,17 @@ parasitic R/C/L included — unlike the top-level `device_count`/`net_count`,
 which stay the schematic-equivalent counts for the whole flat extraction.
 `subcircuit.warnings[]` entries are also appended to the top-level
 `warnings[]`, so a caller that only reads `warnings[]` still sees them.
+
+`subcircuit.path` is a `{"path", "scope"}` envelope since `schema_version` 7
+(issue #9639), the same shape as `netlist_path` and for the same reason: a
+committed `--subcircuit` report must not carry its producing checkout's
+absolute path. Inside the checkout containing the input layout it is
+`{"path": "<repo-relative>", "scope": "repo"}`; a deck written outside it (or
+in a git-ignored directory) is `{"path": null, "scope": "external"}`, with
+`sha256` binding the report to the written bytes. A testbench that
+`.include`s the deck takes the path it passed as `--subcircuit-output`, or
+the default derived from `--output` — and the Python `run_extract` return
+still carries the real path.
 
 ### Errors and limitations
 
@@ -10086,7 +10105,7 @@ numbering described in
 
 ```json
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "file": { "path": "design.gds", "scope": "repo" },
   "deck": "sky130",
   "top": "ota_5t",
@@ -10166,7 +10185,7 @@ numbering described in
 
 | Field              | Type                       | Description                                                                                          |
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `schema_version`   | integer                    | Version of this command's JSON shape (`6`; per-command, per `docs/json-contract.md`). `4` retyped `file` to the `{path, scope}` envelope (issue #2659); `5` did the same for `spef_path` (issue #9586); `6` did the same for `netlist_path` and `abstracted_cells[].lef_path` (issue #9595). |
+| `schema_version`   | integer                    | Version of this command's JSON shape (`7`; per-command, per `docs/json-contract.md`). `4` retyped `file` to the `{path, scope}` envelope (issue #2659); `5` did the same for `spef_path` (issue #9586); `6` did the same for `netlist_path` and `abstracted_cells[].lef_path` (issue #9595); `7` did the same for `subcircuit.path` (issue #9639). |
 | `file`             | object                     | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 4 — it was the raw input path string through `schema_version` 3): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt extract` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `deck`             | string                     | Extraction deck used (`"sky130"` / `"gf180mcu"`).                                                      |
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
@@ -10219,7 +10238,7 @@ numbering described in
 | `spef_path`        | object \| `null`           | Additive field (issue #948). The written SPEF file as a `{"path", "scope"}` envelope when `--spef` was given (`schema_version` 5, issue #9586; a plain absolute path string in `schema_version` 4 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it. `null` when `--spef` was omitted. See "SPEF export".                       |
 | `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts (the SPEF's `*DATE` is fixed, issue #1627), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
 | `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds. `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
-| `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. See "Sub-circuit isolation". |
+| `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. `path` is the written deck as a `{"path", "scope"}` envelope since `schema_version` 7 (issue #9639; a plain absolute path string in `schema_version` <= 6 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory — so a `--subcircuit` report passes `klt env-provenance lint-envelope`. **A caller chaining on the written deck** takes the path it passed as `--subcircuit-output` (or the default derived from its `-o`), or `subcircuit.path.path` resolved against the layout's checkout; `subcircuit.sha256` binds the report to the written bytes whatever the scope, and the Python `run_extract` return keeps the real path. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 
 The `devices[]`/`nets[]` report is a *convenience view* for agents that want
@@ -10373,7 +10392,7 @@ the committed report recorded it in — the `{path, scope}` envelope of
 `schema_version` 6 (issue #9595), the plain string of a <= 5 report, or `null`
 — is carried into the embedded `fresh` report unchanged and is never itself
 reported as drift. Re-running a committed `schema_version` 5 report is
-`drifted` on `schema_version` (`5` → `6`) alone. A report predating #2659, whose `file` is a
+`drifted` on `schema_version` (`5` → `7`) alone. A report predating #2659, whose `file` is a
 bare path string, keeps resolving exactly as it always did — verbatim if absolute, against the current working
 directory if relative.
 

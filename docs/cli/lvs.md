@@ -289,6 +289,16 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 | `options.abstract_cell_name_binding` | Opt-in, issue #8560. `true` runs the foundry runset behind klt's name-binding wrapper for `layout.abstract_cells` (below). Must be `true` or `false`, and requires a non-empty `layout.abstract_cells`. Default `false`: the unmodified-runset verdict. Echoed in `options` and replayed by `--check --rerun`. |
 | `options.power_connectivity` | Issues #9021, #9022. `false`, `true`, `{"expected_nets": {"<PIN>": "<NET>", ...}}` or `{"domains": [...]}` — the same shapes, parser and error messages as the `klayout` engine's `options.power_connectivity` (in the request table below), graded on the runset's own extracted netlist (see `power_connectivity` below). `domains` (issue #8996) declares each further supply domain per instance, with the entry shape and the precedence against `expected_nets` of "Several power domains" below: an entry's net grades the instances it claims, the rest are graded as before, a finding about a declared domain carries its `domain_index`, and the block adds `unmatched_domains`. Default: omitted, the cross-instance consistency check. A wrong-shaped value is an application error (exit 1) before the runset is launched. Echoed verbatim in `options` (absent when omitted) and replayed by `--check --rerun`. |
 
+`options.runset_timeout_s`, `options.klayout_binary` and
+`options.abstract_cell_name_binding` are read only by this engine (issue #9697).
+Under `engine: "klayout"` (explicit or the default) or `"netgen"` a request that
+carries any of them is an application error (exit 1), `options.<key> is not
+supported by engine '<engine>' (it only applies to engine 'klayout-runset')`,
+raised before any extraction, compare or tool launch rather than ignored. Key
+presence decides, so a neutral value such as
+`abstract_cell_name_binding: false` is refused too. `options.power_connectivity`
+is shared with the `klayout` engine and is not affected.
+
 For `gf180mcu.lvs`, `layout.abstract_cells` accepts one case-sensitive cell-name
 glob or an array of globs. The layout top stays visible. Each matched pad is
 replaced in temporary layout and reference inputs by one GF180 NMOS anchor

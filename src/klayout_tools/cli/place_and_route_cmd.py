@@ -40,6 +40,7 @@ from ..place_and_route import (
     run_place_and_route,
 )
 from ..place_and_route_merge_only import run_merge_from_def
+from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .sta_cmd import FMAX_CAVEAT
 
@@ -69,8 +70,9 @@ RERUN_HELP_EXTRA = (
 def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     """Register ``klt place-and-route``'s non-positional run flags.
 
-    ``--threads`` (engine threads) and ``--from-def`` (issue #7721: run only
-    the DEF->GDS merge on a committed routed DEF) -- the flags this verb's
+    ``--threads`` (engine threads), ``--from-def`` (issue #7721: run only
+    the DEF->GDS merge on a committed routed DEF) and ``--wait-for-capacity``
+    (issue #9692: the shared batch capacity wait) -- the flags this verb's
     own module owns, registered in one place so ``parser.py``'s verb wiring
     stays a single call.
     """
@@ -106,9 +108,35 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
             "(--from-def)'"
         ),
     )
+    add_wait_for_capacity_arg(
+        parser,
+        "The budget applies to each unit's launch (one per "
+        "`pdk.rebuild_corners` corner). Refused for a local run, and with "
+        "--check unless --rerun (issue #9692).",
+    )
+
+
+def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
+    """Why ``--wait-for-capacity`` would be accepted and ignored here (issue
+    #9692): the invocations that launch no fleet job. A local backend is
+    refused later, once the run has resolved which backend it uses."""
+    if getattr(args, "wait_for_capacity", None) is None:
+        return None
+    if args.from_def is not None:
+        return "--wait-for-capacity cannot be combined with --from-def"
+    if args.check is not None and not args.rerun:
+        return (
+            "--wait-for-capacity needs --rerun with --check: a cheap --check "
+            "launches nothing, so there is no capacity to wait for"
+        )
+    return None
 
 
 def run(args: argparse.Namespace) -> int:
+    conflict = _capacity_wait_conflict(args)
+    if conflict is not None:
+        return emit_error("place-and-route", conflict, args.format)
+
     if args.from_def is not None:
         return _run_from_def(args)
 
@@ -134,6 +162,7 @@ def run(args: argparse.Namespace) -> int:
             pdk_root=args.pdk_root,
             backend=args.backend,
             resume=args.resume,
+            capacity_wait_s=getattr(args, "wait_for_capacity", None),
         )
     except PlaceAndRouteError as exc:
         return _emit_flow_error(exc, args.format)
@@ -247,6 +276,7 @@ def _run_check(args: argparse.Namespace) -> int:
                 pdk_variant=args.pdk,
                 pdk_root=args.pdk_root,
                 backend=args.backend,
+                capacity_wait_s=getattr(args, "wait_for_capacity", None),
             )
         else:
             result = check_place_and_route_report(

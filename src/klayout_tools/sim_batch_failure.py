@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import remote_transport, sim_batch_receipt
@@ -17,12 +18,14 @@ from .sim_batch_contract import (
     BATCH_STDERR_FILENAME,
     BatchError,
 )
+from .sim_batch_observer import current_job_observer
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
 
 
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
+_FAILURE_PROBE_INTERVAL_S = 120.0
 
 
 def classify_collected_report(
@@ -120,30 +123,56 @@ def _fetch_failure_output(
         return False
 
 
-def _read_poll_status(
+def _poll_status_reader(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
     failed_receipt_path: str | None,
-) -> dict[str, Any] | None:
+    monotonic: Callable[[], float],
+) -> Callable[[], dict[str, Any] | None]:
+    """Build one job's reader. Only reads of remote failure outputs are throttled."""
     from .sim_batch import _read_status
 
-    status = _read_status(config, job_id, run)
-    if status is None and failed_receipt_path is not None:
-        return _failure_without_status(config, job_id, run, failed_receipt_path)
-    return status
+    def read_status() -> dict[str, Any] | None:
+        return _read_status(config, job_id, run)
+
+    if failed_receipt_path is None:
+        return read_status
+
+    # Leave time for another probe even when the set abandons pending shards
+    # before their worker's poll timeout expires.
+    budget = config.poll_timeout_s
+    observer = current_job_observer()
+    if observer is not None and observer.launch_budget_s is not None:
+        budget = min(budget, observer.launch_budget_s)
+    if config.unstarted_limit_s is not None:
+        budget = min(budget, config.unstarted_limit_s)
+    interval = min(_FAILURE_PROBE_INTERVAL_S, budget / 2)
+    last_probe: float | None = None
+
+    def read_with_failure_evidence() -> dict[str, Any] | None:
+        nonlocal last_probe
+        status = read_status()
+        if status is not None:
+            return status
+        if sim_batch_receipt.receipt_records_failure(failed_receipt_path, job_id):
+            return {"state": "failed"}
+        now = monotonic()
+        if last_probe is not None and now - last_probe < interval:
+            return None
+        last_probe = now
+        return _read_failure_outputs(config, job_id, run)
+
+    return read_with_failure_evidence
 
 
-def _failure_without_status(
+def _read_failure_outputs(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
-    receipt_path: str,
 ) -> dict[str, Any] | None:
     from .sim_batch import read_collected_report
 
-    if sim_batch_receipt.receipt_records_failure(receipt_path, job_id):
-        return {"state": "failed"}
     # A structured runner error establishes failure while the status is absent.
     with tempfile.TemporaryDirectory(prefix="klt-batch-failure-") as directory:
         report = os.path.join(directory, BATCH_REPORT_FILENAME)

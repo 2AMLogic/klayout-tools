@@ -55,7 +55,8 @@ if TYPE_CHECKING:
 #: where the file is. Schema-4 reports keep the string (#2073).
 #: 6 (issue #9595): `netlist_path`/`abstracted_cells[].lef_path` followed it,
 #: scoped on emission (`extract_output_paths`); schema 5 keeps the strings.
-SCHEMA_VERSION = 6
+#: 7 (issue #9639): `subcircuit.path` followed them; schema 6 keeps the string.
+SCHEMA_VERSION = 7
 
 
 _METRIC_NAME_BY_FIELD = {

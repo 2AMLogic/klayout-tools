@@ -387,12 +387,14 @@ def _print_hierarchy_text(hierarchy: dict | None) -> None:
 
 def _print_subcircuit_text(subcircuit: dict | None) -> None:
     """Render the `subcircuit` block (issue #2245) -- nothing at all when
-    `--subcircuit` was never given."""
+    `--subcircuit` was never given. Its `path` is an output path rendered
+    like `netlist_path` (issue #9639); `render_path_field` also accepts the
+    plain string a schema-6 report carries."""
     if subcircuit is None:
         return
     print()
     print(f"subcircuit ({subcircuit['cell']}):")
-    print(f"  path: {subcircuit['path']}")
+    print(f"  path: {render_path_field(subcircuit['path'])}")
     print(
         f"  devices: {subcircuit['device_count']}  "
         f"nets: {subcircuit['net_count']}  "
@@ -414,8 +416,9 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
 
 def emit_scoped_report(report: dict, layout: str, format: str) -> None:
     """``emit_success`` for the report ``run_extract`` returned for ``layout``
-    (issue #9595): its output paths (``netlist_path``,
-    ``abstracted_cells[].lef_path``) are scoped to ``{path, scope}`` against the
-    checkout containing ``layout`` first, for ``--format json`` and ``text``
-    alike. ``run_extract`` itself keeps the real paths for in-process callers."""
+    (issues #9595, #9639): its output paths (``netlist_path``,
+    ``abstracted_cells[].lef_path``, ``subcircuit.path``) are scoped to
+    ``{path, scope}`` against the checkout containing ``layout`` first, for
+    ``--format json`` and ``text`` alike. ``run_extract`` itself keeps the real
+    paths for in-process callers."""
     emit_success(scope_output_paths(report, layout), format, _print_text)

@@ -1422,7 +1422,7 @@ def run_extract(
     section 2a)::
 
         {
-            "schema_version": 6,
+            "schema_version": 7,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
             "top": <top cell name>,
@@ -1650,9 +1650,9 @@ def run_extract(
     is cited verbatim in committed `klt signoff` evidence, and an absolute
     path there is re-verifiable only on the machine that wrote it. Same
     shape `klt sim`'s ``netlist`` and `klt pex`'s ``layout`` carry (issue
-    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586). The other
-    output paths (``netlist_path``, ``abstracted_cells[].lef_path``) stay the real
-    paths here, for ``klt pex``; ``extract_output_paths`` scopes them on emission.
+    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586). The output
+    paths ``netlist_path``, ``abstracted_cells[].lef_path`` and ``subcircuit.path``
+    stay real here for ``klt pex``; ``extract_output_paths`` scopes them on emission.
 
     ``devices``/``nets`` are sorted by name for deterministic, diff-clean
     output (same discipline as ``drc.py``'s ``violations`` sort).

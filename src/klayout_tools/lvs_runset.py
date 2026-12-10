@@ -70,14 +70,12 @@ RUNSET_ENGINE = "klayout-runset"
 #: block can run for minutes); override via ``options.runset_timeout_s``.
 RUNSET_DEFAULT_TIMEOUT_S = 600.0
 
+#: Options only this engine reads; other engines refuse them (#9697).
+RUNSET_ONLY_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
+
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = (
-    "runset_timeout_s",
-    "klayout_binary",
-    NAME_BINDING_OPTION,
-    "power_connectivity",
-)
+_ALLOWED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"

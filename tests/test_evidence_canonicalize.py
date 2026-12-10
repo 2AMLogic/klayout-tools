@@ -37,7 +37,7 @@ _VERB_MODULES = {
     "erc": "erc.py",
     "extract": "extract.py",
     "synthesize": "synthesize.py",
-    "place-and-route": "place_and_route.py",
+    "place-and-route": "place_and_route_rerun.py",  # owns its call (#9692)
     "equiv": "equiv_report.py",  # `rerun_equiv_report_with` (#8630) owns equiv's call
 }
 
