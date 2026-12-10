@@ -71,8 +71,10 @@ def _unparsed_diagnostics(readable: int, unparsed: list[str]) -> dict[str, Any]:
 def _electrical_check_lines() -> list[str]:
     """Marker-delimited max-transition / max-capacitance / min-pulse-width /
     min-period violator reports (issues #3005, #5241), run in the same
-    session that already did ``read_spef`` so the numbers are against the
-    extracted parasitics when a ``spef`` was given.
+    session as the timing numbers once its parasitics are set up: against
+    the extracted parasitics when a ``spef`` was given, otherwise the
+    LEF/DEF-only wire models or a netlist session's wire-load estimate
+    (issue #9740).
 
     Units are pinned with ``set_cmd_units`` (``ns`` / ``pF``) so the report
     is in the units the response states regardless of the Liberty's own.
@@ -296,8 +298,11 @@ def _parse_electrical_check(
 
 def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
     """The per-corner ``electrical_checks`` response block (issue #3005).
-    ``parasitics_source`` says whether the numbers are against the
-    caller-supplied extracted SPEF or LEF/DEF-only wire models."""
+
+    ``parasitics_source`` is ``"spef"`` when the numbers are against the
+    caller-supplied extracted SPEF, and ``"none"`` for LEF/DEF-only wire
+    models or a netlist session's wire-load estimate (issue #9740), whose
+    effective model the ``wire_load`` block reports."""
     return {
         "parasitics_source": "spef" if has_spef else "none",
         "max_transition": _parse_electrical_check(
