@@ -205,9 +205,11 @@ jobs:
         # checkout): PRs use the merge-base with their ACTUAL target
         # branch -- the pull_request checkout is GitHub's merge result, so
         # concurrent main changes are represented. Merge groups use the
-        # base SHA the combined tree was built on. Pushes to main use the
-        # push's before SHA, which covers multi-commit pushes where a
-        # merge-base with main itself would compare the push against
+        # base SHA the combined tree was built on. Scheduled and manual runs
+        # on main have no diff or push 'before' SHA and validate the
+        # checked-out tree's committed baseline against HEAD (#8483). Pushes
+        # to main use the push's before SHA, which covers multi-commit pushes
+        # where a merge-base with main itself would compare the push against
         # itself. A missing ref fails the step with fetch instructions
         # rather than silently comparing against nothing. When the
         # comparison revision predates this checker (this gate's own
@@ -225,6 +227,8 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
             compare_rev="${MERGE_GROUP_BASE_SHA:?missing merge-group base SHA}"
             git fetch --no-tags origin "$compare_rev"
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            compare_rev="HEAD"
           else
             if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
               echo "::error::push event has no usable 'before' SHA ('$PUSH_BEFORE'); cannot determine the comparison revision" >&2
