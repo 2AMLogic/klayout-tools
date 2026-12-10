@@ -319,11 +319,12 @@ def run_extract_klayout_runset(
             circuit,
             runset_label_ids=numbered_label_net_ids(lvsdb, circuit, labels),
         )
+        application_version = runset_launch.application_version(binary)
         runset_block = {
             "deck_file": deck_file,
             "deck_vars": vars_,
             "content_hash": runset_launch.sha_prefixed(resolved_deck),
-            "klayout_application_version": runset_launch.application_version(binary),
+            "klayout_application_version": application_version,
             "exit_status": completed.returncode,
             "engine_error_lines": runset_launch.error_lines(
                 (completed.stdout or "") + (completed.stderr or "")
@@ -352,9 +353,7 @@ def run_extract_klayout_runset(
             "PDK and that --top names the cell the devices are drawn in"
         )
 
-    provenance = runset_launch.runset_provenance(
-        path, runset_block["klayout_application_version"]
-    )
+    provenance = runset_launch.runset_provenance(path, application_version)
     provenance["deck"] = {
         "name": os.path.basename(resolved_deck),
         "content_hash": runset_launch.sha_prefixed(resolved_deck),
