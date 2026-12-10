@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
+from ..extract_output_paths import scope_output_paths
+from .output import emit_success
 
 
 def _print_resistance_paths(parasitics: dict) -> None:
@@ -128,7 +130,8 @@ def _print_text(report: dict) -> None:
     # defines (issue #2659) -- rendered through the same courtesy helper
     # `klt sim`/`klt pex` use, so the absolute path is never printed even in
     # text mode (`<outside repo>`/`<unresolved>` instead). `netlist_path`
-    # below is an output path, still a plain string, and prints as-is.
+    # below is an output path rendered the same way since `schema_version` 6
+    # (issue #9595); `render_path_field` also accepts a plain string.
     print(f"file: {render_path_field(report['file'])}")
     _print_engine(report)
     print(f"deck: {report['deck']}")
@@ -165,8 +168,11 @@ def _print_text(report: dict) -> None:
     print(f"top: {report['top']}")
     print(f"dbu_um: {report['dbu_um']}")
     print(f"status: {report['status']}")
-    # Both are None under `--no-netlist` (issue #2850).
-    print(f"netlist_path: {report['netlist_path']}")
+    # Both are None under `--no-netlist` (issue #2850), which stays `None`
+    # here rather than rendering as `<unresolved>`.
+    netlist_path = report["netlist_path"]
+    rendered_netlist = None if netlist_path is None else render_path_field(netlist_path)
+    print(f"netlist_path: {rendered_netlist}")
     print(f"netlist_sha256: {report['netlist_sha256']}")
     print(f"netlist_normalized_sha256: {report['netlist_normalized_sha256']}")
     print(
@@ -404,3 +410,12 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
             f"{excluded['capacitance_ff']} fF  "
             f"{excluded['resistance_ohm']} ohm"
         )
+
+
+def emit_scoped_report(report: dict, layout: str, format: str) -> None:
+    """``emit_success`` for the report ``run_extract`` returned for ``layout``
+    (issue #9595): its output paths (``netlist_path``,
+    ``abstracted_cells[].lef_path``) are scoped to ``{path, scope}`` against the
+    checkout containing ``layout`` first, for ``--format json`` and ``text``
+    alike. ``run_extract`` itself keeps the real paths for in-process callers."""
+    emit_success(scope_output_paths(report, layout), format, _print_text)

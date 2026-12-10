@@ -176,7 +176,7 @@ def test_batch_writes_the_netlist_and_reports_the_job(
     assert out.read_text(encoding="utf-8") == NETLIST
     report = json.loads(capsys.readouterr().out)
     assert report["environment"]["remote"]["job_id"].startswith("klt-extract-")
-    assert report["netlist_path"] == str(out)
+    assert report["netlist_path"] == {"path": None, "scope": "external"}  # #9595
     # Runner scratch paths are rewritten to the caller's root.
     assert report["file"] == f"{repo.resolve()}/layout/top.gds"
     assert no_local_extract == []

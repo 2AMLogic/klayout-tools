@@ -323,6 +323,7 @@ from .extract_netlist_write import PIN_TIE_RESISTANCE as PIN_TIE_RESISTANCE
 from .extract_netlist_write import write_flat_netlist, write_spice_netlist
 from .extract_netselect import NetSelectors
 from .extract_orient import orient_asymmetric_mos
+from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
     SPICE_HIERARCHY_SEPARATOR,
     SPICE_SAFE_HIERARCHY_JOIN,
@@ -1417,12 +1418,12 @@ def run_extract(
     section 2a)::
 
         {
-            "schema_version": 5,
+            "schema_version": 6,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
             "top": <top cell name>,
             "dbu_um": <database unit in micrometres, float>,
-            "netlist_path": <resolved output path>,
+            "netlist_path": <resolved output path>,  # emitted as {path, scope}
             "netlist_sha256": <hex digest of the written netlist file>,
             "netlist_normalized_sha256": <hex digest of the devices[]/nets[]
                 connectivity with anonymous-net numbering normalized away>,
@@ -1516,7 +1517,7 @@ def run_extract(
                 {
                     "cell": str, "instance_count": int, "pin_count": int,
                     "resolution_source": "in_cell_labels" | "lef_abstract",
-                    "lef_path": str | None,
+                    "lef_path": str | None,  # emitted as {path, scope} | None
                     "nwell_body_pins": [str, ...],  # only when non-empty
                 },
                 ...
@@ -1645,9 +1646,9 @@ def run_extract(
     is cited verbatim in committed `klt signoff` evidence, and an absolute
     path there is re-verifiable only on the machine that wrote it. Same
     shape `klt sim`'s ``netlist`` and `klt pex`'s ``layout`` carry (issue
-    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586); the other
-    *output* paths -- ``netlist_path``, ``abstracted_cells[].lef_path`` -- stay plain
-    strings (see ``SCHEMA_VERSION``), so a caller chaining on the netlist is unchanged.
+    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586). The other
+    output paths (``netlist_path``, ``abstracted_cells[].lef_path``) stay the real
+    paths here, for ``klt pex``; ``extract_output_paths`` scopes them on emission.
 
     ``devices``/``nets`` are sorted by name for deterministic, diff-clean
     output (same discipline as ``drc.py``'s ``violations`` sort).
@@ -3054,9 +3055,9 @@ def rerun_extract_report(
     exactly as before. A ``scope: "external"``/``"absent"`` entry names no
     path at all by construction, so there is nothing to re-run from: that is
     reported as the same clean "no 'file' field to rerun" error a report
-    missing the field entirely gets. ``committed["netlist_path"]`` is
-    untouched by #2659 -- still the plain output path the committed report
-    recorded, replayed as this rerun's own ``-o``.
+    missing the field entirely gets. ``committed["netlist_path"]`` is read only
+    for ``null`` (census-only); the re-run's netlist is scratch and the committed
+    value, in any shape, stands in for it (:func:`scope_rerun_fresh`, #9595).
 
     Raises :class:`ExtractError` for a missing/unparseable committed report,
     a report missing (or carrying an unresolvable) ``file``, a report
@@ -3160,8 +3161,7 @@ def rerun_extract_report(
     finally:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-    if scratch_dir is not None and fresh.get("netlist_path") is not None:
-        fresh["netlist_path"] = committed_netlist_path
+    fresh = scope_rerun_fresh(fresh, file_path, committed_netlist_path)
     return rerun_result_for("extract", report_path, committed=committed, fresh=fresh)
 
 
