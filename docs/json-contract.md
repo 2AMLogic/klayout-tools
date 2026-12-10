@@ -3746,24 +3746,29 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
-### `klt signoff` `citation.deck_drift` (issue #9550)
+### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 
-A `drc` citation in the tier-verdict report (`--manifest`) gains
-`deck_drift`: `{state, cited_deck_content_hash, running_deck_content_hash,
-cited_klt_version}`, the cited report's own `provenance.deck.content_hash`
-against what the running klt records for the deck it names. A cross-check
-(`--engine both`) citation adds `engines`, one such entry per embedded side.
-`state` is `"current"`, `"stale"` (both hashes known and different — the
-`klt drc --check` `provenance.deck.content_hash` row, `DRIFTED`) or
-`"unverifiable"` (a side missing; never `"stale"`). Item 3 cited as a list of
-per-cell reports carries the key on every member of `items[].citations[]`
-(and on `items[].citation`, the first member). This is an **additive**
-change to the signoff output, so no `schema_version` changes; the key is
-absent on every other kind. It is report-only: a stale deck never changes an
-item's `status` or `reason`, and `--check` leaves the key out of its record
-comparison at each of those places. No `klt drc` report field is added or re-typed, and
-`provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
-it. See [`cli/signoff.md`](cli/signoff.md).
+Every `drc`, `lvs`, and `erc` citation in a tier report (`--manifest`)
+carries `deck_drift` with `state`, `cited_deck_content_hash`,
+`running_deck_content_hash`, and `cited_klt_version`. The rendered state
+compares the cited report's `provenance.deck.content_hash` with the hash the
+running klt derives for that deck. `"current"` means both hashes match.
+`"stale"` means both are known and differ, matching the cited verb's
+`provenance.deck.content_hash` row when it reports `DRIFTED`.
+`"unverifiable"` means the comparison lacks a hash or a resolvable deck.
+LVS runset citations also report `"unverifiable"`. Their `--check` compares
+the runset under `provenance.runset.content_hash`.
+
+A DRC cross-check (`--engine both`) citation adds one such entry per side
+under `engines`. Per-cell lists carry the field on each member in
+`items[].citations[]`, and compound power-delivery citations carry it on
+their LVS and ERC parts. The field is report-only. The cited evidence
+determines `status`, `reason`, and `tier`, and `signoff --check` excludes
+the field wherever it appears on a citation or compound part.
+
+The field is additive under the existing `schema_version`. Every other
+citation kind, including `extract`, `sim`, and `pex`, omits it. Only an
+explicit `state: "current"` confirms a deck match. See [`cli/signoff.md`](cli/signoff.md).
 
 ### `klt signoff` `citation.reference_drift` (issue #9684)
 

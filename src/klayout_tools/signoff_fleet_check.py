@@ -195,14 +195,10 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 
 #: The tier-report paths ``--check`` drops from **both** the verdict diff and
 #: the ``doc_drift`` diff because they are a comparison against the *running
-#: install*, not a fact about the evidence (issue #9550): a ``drc`` citation's
-#: report-only ``deck_drift`` -- on ``citation`` for a ``met`` item, on
-#: ``detail.cited_evidence`` for an ``unmet`` one, and on every member of
-#: ``citations[]`` for a ``met`` item 3 graded from a list of per-cell reports
-#: (issue #5031) -- the three places a full citation is embedded in a tier
-#: report. A site missed here reads ``drifted`` on the added key alone, so
-#: ``test_check_exclusion_covers_every_deck_drift_in_a_built_report`` derives
-#: the sites from built reports instead of restating this list.
+#: install*: DRC, LVS and ERC citations' report-only ``deck_drift`` (#9550,
+#: #9650). It appears on ``citation``, ``detail.cited_evidence`` and members of
+#: ``citations[]``. Compound and grouped power-delivery citations also carry
+#: the disclosure on each part.
 #:
 #: ``deck_drift.state`` and ``running_deck_content_hash`` are functions of
 #: the deck the verifying klt ships, so they move on a klt upgrade that
@@ -216,13 +212,14 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: Nothing is hidden by dropping it: unlike ``build``, the block already *is*
 #: a comparison -- the cited deck hash against the running one -- so the
 #: embedded ``fresh`` report states the drift outright, whatever the
-#: committed record said. ``klt drc --check`` stays the gate that fails on
-#: it.
+#: committed record said. Each cited verb's ``--check`` can gate on it.
 DECK_DRIFT_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("items", LIST_ITEM, "citation", "deck_drift"),
+        ("items", LIST_ITEM, "citation", "parts", LIST_ITEM, "deck_drift"),
         ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
         ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "parts", LIST_ITEM, "deck_drift"),
     }
 )
 
