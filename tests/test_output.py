@@ -8,10 +8,10 @@ import typing
 
 import pytest
 
+from klayout_tools.cli._stdout_encoding import encodable_on_stdout
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
     EXIT_USAGE_ERROR,
-    _encodable_on_stdout,
     emit_error,
     emit_success,
     render_check_text,
@@ -193,15 +193,15 @@ def test_encodable_on_stdout_leaves_what_the_handler_can_encode(monkeypatch):
     (the caller's handler decides); ``é`` it cannot encode, so it is."""
     _stdout_of(monkeypatch, "ascii", "surrogateescape")
 
-    assert _encodable_on_stdout("a\udc80é\U0001f600") == "a\udc80\\xe9\\U0001f600"
-    assert _encodable_on_stdout("plain ascii") == "plain ascii"
+    assert encodable_on_stdout("a\udc80é\U0001f600") == "a\udc80\\xe9\\U0001f600"
+    assert encodable_on_stdout("plain ascii") == "plain ascii"
 
 
 def test_encodable_on_stdout_ignores_a_stream_without_an_encoding(monkeypatch):
     """``StringIO`` has no encoding: nothing to fit the text to."""
     monkeypatch.setattr(sys, "stdout", io.StringIO())
 
-    assert _encodable_on_stdout("é") == "é"
+    assert encodable_on_stdout("é") == "é"
 
 
 def test_emit_error_json_shape_and_exit_code(capsys):
