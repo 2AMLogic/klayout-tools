@@ -3765,6 +3765,27 @@ comparison at each of those places. No `klt drc` report field is added or re-typ
 `provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
 it. See [`cli/signoff.md`](cli/signoff.md).
 
+### `klt signoff` `citation.reference_drift` (issue #9684)
+
+An `lvs` citation in the tier-verdict report (`--manifest`) gains
+`reference_drift`: `{state, reference, cited_reference_sha256,
+current_reference_sha256}`, the cited report's own
+`environment.reference_sha256` against the hash of the reference netlist now
+placed from the grading context (`reference` is the path the report recorded).
+`state` is `"current"` (a placed reference matches), `"stale"` (reference files
+were read and none matches — the `klt lvs --check`
+`environment.reference_sha256` row, `DRIFTED`) or `"unverifiable"` (no recorded
+hash, or no readable, git-tracked reference can be placed; never `"stale"`).
+This is an **additive** change to the signoff output, so no `schema_version`
+changes; the key is absent on every other kind, and item 11's `lvs` part
+carries it in `citation.parts[]`. Unlike `citation.deck_drift` it **is
+graded**: a `"stale"` reference makes the item `unmet` with `reason:
+"stale_evidence"`, `detail.reference_drift` (the same entry), a `detail.hint`
+and a `detail.artifact_binding.members[]` row naming the reference, because the verdict then describes a netlist no longer in the tree;
+`"current"` and `"unverifiable"` leave `status` and `reason` as they were.
+`--check` leaves the disclosure out of its record comparison. No `klt lvs`
+report field is added or re-typed. See [`cli/signoff.md`](cli/signoff.md).
+
 ### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
 
 A `klt sim` closure entry left to the executing host
