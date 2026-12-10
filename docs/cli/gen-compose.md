@@ -1339,6 +1339,38 @@ into the circuit.)
   spacing rule ..."`. Reach the net at a port outside the array, or route on
   the block's own metal plane so no via is needed. Like the checks above this
   is advisory — see "Geometry is advisory".
+- **A via drop whose cut breaks a deck rule against a plate layer is now
+  rejected (#9658, fixed).** Every check above compares metal against metal,
+  or a cut against a same-layer spacing rule, so none consulted a rule that
+  relates a *cut* to a *plate*. sky130's MiM capacitor is the case: its
+  bottom plate is `met3` and its top plate `capm` (`89/44`), and
+  `capm.enclosing.via3.1` / `capm.separation.via3.1` hold a `via3` cut
+  (`70/44`, the met3↔met4 cut) at least 0.14 µm from a `capm` edge or at least
+  0.14 µm inside it. A leg on `routing.layer_role` / `connectivity[].layer_role`
+  `"metal5"` (met4) that lands on a port on the narrow `met3` strip the top
+  plate leaves uncovered drew its cut on that strip and composed `routed:
+  true` with an empty `warnings[]`; `klt drc` on the output was the first to
+  report it. Each drop's cut is now evaluated against every such rule the
+  resolved deck holds — plain `enclosing` / `separation` rules whose
+  `other_layer` is the cut and whose `layer` is a *non-conductor* (the same
+  `klt drc` measurements, including a cut that straddles the plate's edge) —
+  read against the plate geometry the drop's own block draws, never a literal.
+  A rule naming a metal, poly or active layer is a conductor's enclosure of
+  the cut and stays the landing pad's business. A cut that breaks one reports
+  the net in `unrouted_nets[]` (`partial`, exit code `3`) with a
+  `legs[].reason` / `drc_hints.notes[]` entry of the form `"draws a via cut on
+  layer (70, 44) at (x, y) that comes within 0.1um of block 'cap''s own (89,
+  44) plate -- closer than the resolved deck's own 'capm.separation.via3.1'
+  minimum separation rule (0.14um) ..."`. **Land the net from below:** a port
+  on a plate that lies under another plate is reached by a route on a *lower*
+  plane (`connectivity[].layer_role`), whose ladder needs a cut — met2↔met3's
+  `69/44` — that no `capm` rule names; or reach the net at a port outside the
+  plate. The cause is the plate rule: a cut that close to a `capm` edge is a
+  real violation whichever way it is drawn, and no landing pad can enlarge
+  the plate. A properly enclosed cut, a distant one, and a cut on a layer no
+  plate rule names compose exactly as before. Own block only, as above:
+  another block's plates, and nets already routed, are not read. Like the
+  checks above this is advisory — see "Geometry is advisory".
 - **A route-vs-route collision now retries onto `routing.cross_block_layer_role`
   instead of failing the net outright (#1680, fixed).** #1057/#1386 above only
   ever *rejected* a leg that collided with a different net's already-accepted
