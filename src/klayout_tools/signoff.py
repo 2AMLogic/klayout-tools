@@ -44,6 +44,7 @@ from . import _report_verify_hints as hints
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
+from . import signoff_reference_drift as reference_drift
 from ._jsonnum import is_finite_number, is_int, is_number
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
@@ -106,16 +107,10 @@ from .signoff_base import (
     _read_envelope,
     _reject_json_constant,
 )
-from .signoff_base import (
-    FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION,
-)
+from .signoff_base import FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION
 from .signoff_base import EnvelopeVersionSkewError as EnvelopeVersionSkewError
-from .signoff_base import (
-    _read_json_source as _read_json_source,
-)
-from .signoff_base import (
-    input_set_digest as input_set_digest,
-)
+from .signoff_base import _read_json_source as _read_json_source
+from .signoff_base import input_set_digest as input_set_digest
 
 # Item 8's `citation.attestation` disclosure block, split out for the
 # size-ratchet ceiling like `signoff_attest_binding` above.
@@ -4387,7 +4382,7 @@ def _bind_anchored_citation(
     """For a ``"generic"`` citation of an artifact-anchored item (issue
     #2718), require the bound artifact to re-hash to the recorded hash and
     attach ``citation["artifact_binding"]`` -- or return the refusing
-    reason. A no-op (``None``) for every other kind/item.
+    reason. For ``lvs``: ``stale_evidence`` when its reference drifted (#9684).
 
     By the time this runs the manifest pin has matched the envelope's own
     claim; for an anchored item that claim must also hold against the
@@ -4396,6 +4391,8 @@ def _bind_anchored_citation(
     :data:`_REASON_STALE_EVIDENCE`; ``None`` (nothing could be re-hashed
     from here) is :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
     """
+    if check_kind == "lvs":
+        return reference_drift.refusal(resolution, execution_detail)
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
@@ -5054,7 +5051,8 @@ def _resolve_evidence(
         "pex_inputs": pex_inputs,
         "input_members": input_members,
     }
-    return with_sim_closure(resolution, local_file, repo_root), None  # issue #7860
+    resolution = with_sim_closure(resolution, local_file, repo_root)  # issue #7860
+    return reference_drift.with_entry(resolution, repo_root), None  # issue #9684
 
 
 def _citation(
@@ -5110,6 +5108,7 @@ def _citation(
     # Issue #9550: report-only, like `coverage` -- whether the deck the cited
     # report ran against is the one this klt ships. Never changes the verdict.
     citation.update(deck_drift_disclosure(resolution["kind"], resolution["envelope"]))
+    citation.update(reference_drift.disclosure(resolution))  # issue #9684
     # Issue #5815: a cross-check (`--engine both`) citation discloses what
     # was actually graded -- each engine's own status, the comparison
     # state, each side's coverage fields. Disclosure only, like every other

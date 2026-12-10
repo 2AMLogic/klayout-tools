@@ -47,7 +47,6 @@ from ._provenance import content_hash
 from .signoff_artifact import report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
-from .signoff_malformed_coverage import power_delivery_part_refusal
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -65,6 +64,7 @@ from .signoff_power_delivery_tie_coverage import (
     _erc_missing_tie_skipped,
     _erc_ties_checked_by_well_assertion,
 )
+from .signoff_reference_drift import power_delivery_part_refusal
 from .signoff_runset import check_runset, runset_disclosure
 from .signoff_store_pin import _companion_candidates
 from .signoff_unmet_reasons import (
