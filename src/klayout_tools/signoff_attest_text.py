@@ -116,6 +116,8 @@ def _what_unmeasured_metric(c: dict) -> str:
 
 
 def _what_pin(c: dict) -> str:
+    if c["role"] == "unrecognized":
+        return f"pin {c['key']}: not interpreted by klt"
     if c["role"] == "tool_version":
         what = f"pin {c['tool']} {c['value']}"
         if c.get("unverifiable"):
@@ -154,8 +156,20 @@ def note_lines(result: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _marker(check: Mapping[str, Any]) -> str:
+    """``SKIP`` for a carried ``local_only`` check, ``NOTE`` for a passing
+    check klt reports without grading (``ignored``: an uninterpreted ``pins``
+    key, issue #9694 -- a green line would read as klt having checked it),
+    else ``PASS`` / ``FAIL``."""
+    if check.get("skipped"):
+        return "SKIP"
+    if not check["passed"]:
+        return "FAIL"
+    return "NOTE" if check.get("ignored") else "PASS"
+
+
 def attestation_check_line(check: dict) -> str:
-    marker = "SKIP" if check.get("skipped") else ("PASS" if check["passed"] else "FAIL")
+    marker = _marker(check)
     renderer = _WHAT_RENDERERS.get(check["check"])
     if renderer is None:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")
