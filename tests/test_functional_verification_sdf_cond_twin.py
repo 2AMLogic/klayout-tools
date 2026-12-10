@@ -5,6 +5,9 @@ entries before annotation (#5296). The cell's bare `IOPATH` on the same
 `(from, to)` is what then supplies that arc's delay; an arc with none would
 simulate at zero delay in a run reported as SDF-annotated, so the run refuses
 before it builds (decision `r33-q15`, option a).
+
+A bare `IOPATH` with no delay operands is not a twin (issue #9644): the
+empty-delay drop (#7481) removes it right after the `COND` one.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from klayout_tools.functional_verification import (
 _D = "(0.1:0.1:0.1) (0.1:0.1:0.1)"
 _COND = f"(COND ~CLK&~D&SETN (IOPATH (posedge CLK) Q {_D}))"
 _BARE = f"(IOPATH (posedge CLK) Q {_D})"
+_EMPTY = "(IOPATH (posedge CLK) Q)"
+_EMPTY_CLASS = "iopath_empty_delay"
 _CLASS = "iopath_cond_expression"
 
 
@@ -65,6 +70,25 @@ def test_twin_may_precede_the_conditional_entry():
     assert twin._sdf_cond_expression_twinless(_sdf(_cell("u", _BARE, _COND))) == (0, [])
 
 
+def test_bare_iopath_with_no_delay_operands_is_not_a_twin():
+    assert twin._sdf_cond_expression_twinless(_sdf(_cell("u", _COND, _EMPTY))) == (
+        1,
+        [_arc("CLK", "Q")],
+    )
+
+
+def test_empty_delay_entry_preceding_the_conditional_one_is_no_twin_either():
+    assert twin._sdf_cond_expression_twinless(_sdf(_cell("u", _EMPTY, _COND))) == (
+        1,
+        [_arc("CLK", "Q")],
+    )
+
+
+@pytest.mark.parametrize("entries", [(_EMPTY, _BARE, _COND), (_COND, _EMPTY, _BARE)])
+def test_valued_bare_twin_beside_an_empty_delay_entry_still_covers_the_arc(entries):
+    assert twin._sdf_cond_expression_twinless(_sdf(_cell("u", *entries))) == (0, [])
+
+
 def test_cond_only_arc_is_twinless_and_named():
     assert twin._sdf_cond_expression_twinless(_sdf(_cell("u", _COND))) == (
         1,
@@ -80,6 +104,11 @@ def test_every_entry_on_a_twinless_arc_is_counted_but_the_arc_is_named_once():
 
 def test_twin_in_a_different_instance_of_the_same_celltype_does_not_count():
     sdf = _sdf(_cell("u1", _COND, _BARE), _cell("u2", _COND))
+    assert twin._sdf_cond_expression_twinless(sdf) == (1, [_arc("CLK", "Q")])
+
+
+def test_valued_twin_in_another_instance_does_not_cover_an_empty_delay_twin():
+    sdf = _sdf(_cell("u1", _COND, _EMPTY), _cell("u2", _COND, _BARE))
     assert twin._sdf_cond_expression_twinless(sdf) == (1, [_arc("CLK", "Q")])
 
 
@@ -125,6 +154,26 @@ def test_twin_matches_under_the_drop_steps_own_normalization(conditional, bare):
         0,
         [],
     )
+
+
+@pytest.mark.parametrize(
+    ("bare", "kept_by_empty_delay_pass"),
+    [
+        ("(IOPATH (posedge CLK) Q)", False),
+        ("(IOPATH CLK Q)", False),
+        ("(IOPATH (posedge CLK) Q (0))", True),
+        ("(IOPATH (posedge CLK) Q () ())", True),
+    ],
+)
+def test_a_bare_entry_twins_exactly_when_the_empty_delay_pass_keeps_it(
+    tmp_path, bare, kept_by_empty_delay_pass
+):
+    path = tmp_path / "t.sdf"
+    path.write_text(_sdf(_cell("u", bare)))
+    kept = steps._drop_sdf_empty_delay_iopaths(str(path)) is None
+    _, arcs = twin._sdf_cond_expression_twinless(_sdf(_cell("u", _COND, bare)))
+    assert kept is kept_by_empty_delay_pass
+    assert (arcs == []) is kept_by_empty_delay_pass
 
 
 @pytest.mark.parametrize(
@@ -190,6 +239,25 @@ def test_refusal_names_the_twinless_arcs_in_message_and_details(tmp_path):
     assert dropped[_CLASS]["arcs"] == [_arc("CLK", "Q")]
     assert dropped[_CLASS]["reason"] == steps.SDF_IOPATH_SYNTAX_REASONS[_CLASS]
     assert earlier == {"timingcheck": {"count": 4, "reason": "r"}}  # not mutated
+
+
+def test_refusal_of_an_empty_delay_only_twin_names_the_arc_and_the_entry(tmp_path):
+    path = tmp_path / "t.sdf"
+    path.write_text(_sdf(_cell("u", _COND, _EMPTY)))
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        twin._reject_twinless_cond_arcs(str(path), {})
+
+    message = str(excinfo.value)
+    assert "cellx CLK -> Q" in message
+    assert "no delay operands" in message
+    assert excinfo.value.details["sdf"]["dropped"] == {
+        _CLASS: {
+            "count": 1,
+            "reason": steps.SDF_IOPATH_SYNTAX_REASONS[_CLASS],
+            "arcs": [_arc("CLK", "Q")],
+        }
+    }
 
 
 def test_refusal_message_shows_five_arcs_and_the_remainder(tmp_path):
@@ -267,6 +335,39 @@ def test_twinless_run_refuses_before_building(tmp_path, monkeypatch):
 
     assert runner.build_kwargs is None
     assert runner.test_kwargs is None
+
+
+def test_run_whose_only_twin_is_an_empty_delay_entry_refuses_before_building(
+    tmp_path, monkeypatch
+):
+    runner = FakeCocotbRunner(_RESULTS_XML)
+    _stub_runner(monkeypatch, runner)
+    request = _request(tmp_path, _sdf(_cell("u", _COND, _EMPTY)))
+
+    with pytest.raises(FunctionalVerificationError, match="before the build"):
+        run_functional_verification(request)
+
+    assert runner.build_kwargs is None
+    assert runner.test_kwargs is None
+
+
+def test_run_with_an_empty_delay_and_a_valued_twin_builds_and_counts_both_classes(
+    tmp_path, monkeypatch
+):
+    runner = FakeCocotbRunner(_RESULTS_XML)
+    _stub_runner(monkeypatch, runner)
+    request = _request(tmp_path, _sdf(_cell("u", _COND, _EMPTY, _BARE)))
+
+    report = run_functional_verification(request)
+
+    assert runner.build_kwargs is not None
+    sdf = report["environment"]["sdf"]
+    assert sdf["annotated"] is True
+    assert sdf["partial"] is True
+    assert set(sdf["dropped"]) == {_CLASS, _EMPTY_CLASS}
+    for drop in sdf["dropped"].values():
+        assert drop["count"] == 1
+        assert drop["arcs"] == [_arc("CLK", "Q")]
 
 
 def test_twinned_run_still_builds_and_counts_the_class(tmp_path, monkeypatch):
