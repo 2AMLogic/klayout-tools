@@ -72,6 +72,30 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
     is already self-contained RTL (the common case for two independent RTL
     implementations, or two synthesised netlists sharing the same
     already-resolved liberty on the *other* side).
+
+    Three more optional fields declare modules ``sources`` leave undefined
+    (issue #9652) -- the ones ``klt synthesize`` itself loads before
+    ``hierarchy``, so its ``--verify-equivalence`` gate sees the same design.
+    Each is carried into the resolved side **only when given**, so a request
+    that does not use them resolves, hashes and reports exactly as before:
+
+    - ``liberty_fallback`` (a path): a standard-cell liberty read **after**
+      ``sources``, expanded into real logic exactly like ``liberty``, but with
+      ``-ignore_redef`` -- a cell the RTL itself defines (a legacy stub) keeps
+      the RTL's definition, every other cell resolves from the liberty. This
+      is what lets RTL instantiate a library cell by name with no stub. It is
+      a separate field from ``liberty`` because ``liberty`` is read *first*,
+      where a stub for the same cell fails as a module re-definition.
+    - ``blackbox_verilog`` (an array of paths): opaque module declarations
+      (e.g. a hard macro's ``(* blackbox *)`` stub), each read with
+      ``read_verilog -lib``.
+    - ``blackbox_liberty`` (an array of paths): liberty files whose cells are
+      opaque (a macro's own timing liberty), each read with
+      ``read_liberty -lib``.
+
+    The blackbox lists must be given for **both** sides when the design
+    instantiates the macro on both: a side that instantiates a module nothing
+    declares fails ``hierarchy -check``.
     """
     if not isinstance(spec, dict):
         raise EquivError(f"request.{label} must be a JSON object")
@@ -115,13 +139,48 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
     defines = validate_defines(
         spec.get("defines"), EquivError, f"request.{label}.defines"
     )
-    return {
+    side: dict[str, Any] = {
         "top": top,
         "sources": resolved,
         "liberty": resolved_liberty,
         "parameters": parameters,
         "defines": defines,
     }
+    # Issue #9652: only present when given, so an unchanged request's report
+    # (and every consumer that iterates a side's keys) is byte-identical.
+    fallback = spec.get("liberty_fallback")
+    if fallback is not None:
+        side["liberty_fallback"] = _resolve_declared_file(
+            fallback, request_dir, label, "liberty_fallback"
+        )
+    for key in ("blackbox_verilog", "blackbox_liberty"):
+        entries = spec.get(key)
+        if entries is None:
+            continue
+        if not isinstance(entries, list) or not entries:
+            raise EquivError(
+                f"request.{label}.{key} must be a non-empty array of paths when given"
+            )
+        side[key] = [
+            _resolve_declared_file(entry, request_dir, label, key, index=index)
+            for index, entry in enumerate(entries)
+        ]
+    return side
+
+
+def _resolve_declared_file(
+    value: Any, request_dir: str, label: str, key: str, *, index: int | None = None
+) -> str:
+    """The absolute path of one declaration file (``liberty_fallback`` or one
+    ``blackbox_*`` entry), raising :class:`EquivError` naming the field for a
+    non-string, empty, or missing file."""
+    field = f"request.{label}.{key}" + ("" if index is None else f"[{index}]")
+    if not isinstance(value, str) or not value:
+        raise EquivError(f"{field} must be a non-empty string path")
+    path = _rpath(value, request_dir, field)
+    if not os.path.isfile(path):
+        raise EquivError(f"{field} not found: {value}")
+    return os.path.abspath(path)
 
 
 def _build_report(

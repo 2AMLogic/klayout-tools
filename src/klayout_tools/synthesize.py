@@ -327,6 +327,7 @@ from .synthesize_driving_cell import (
 from .synthesize_driving_cell import (
     liberty_cell_names as _liberty_cell_names,
 )
+from .synthesize_equiv_declarations import equiv_declarations
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
 )
@@ -1305,6 +1306,7 @@ def run_synthesize(
             engine=equiv_engine,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     sta, sta_unavailable_reason = _read_sta_timing(
@@ -1326,6 +1328,7 @@ def run_synthesize(
             repo_root=out_root,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     response: dict[str, Any] = {
@@ -1643,6 +1646,7 @@ def _verify_synthesis_equivalence(
     request_filename: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any]:
     """The ``verify_equivalence`` gate :func:`run_synthesize` calls after a
     successful synthesis: reuses :func:`klayout_tools.equiv.run_equiv`'s
@@ -1687,6 +1691,13 @@ def _verify_synthesis_equivalence(
             "liberty": liberty_path,
         },
     }
+    # Issue #9652: the library cells and hard macros the synthesis script
+    # declared before `hierarchy` -- see `synthesize_equiv_declarations`.
+    gold_extra, gate_extra = equiv_declarations(
+        sources=resolved_sources, liberty_path=liberty_path, macro_inputs=macro_inputs
+    )
+    equiv_request["gold"].update(gold_extra)
+    equiv_request["gate"].update(gate_extra)
     if engine is not None:
         equiv_request["engine"] = engine
     if parameters:
@@ -1734,6 +1745,7 @@ def _run_timing_restructuring(
     repo_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any]:
     """The ``restructure_timing`` gate :func:`run_synthesize` calls after the
     ``sta`` stage: runs
@@ -1817,6 +1829,7 @@ def _run_timing_restructuring(
             request_filename=f"equiv_request_{hdl_toplevel}_restructured.json",
             parameters=parameters,
             defines=defines,
+            macro_inputs=macro_inputs,
         )
 
     # Issue #1844: `restructured_netlist_path` is `restructure_for_timing`'s
