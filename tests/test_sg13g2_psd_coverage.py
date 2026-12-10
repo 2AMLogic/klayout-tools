@@ -1,4 +1,4 @@
-"""Coverage for SG13G2 implant-to-active rules on the #7640 layout."""
+"""Coverage for SG13G2 implant-to-active rules on the #7640 and #9667 layouts."""
 
 from pathlib import Path
 
@@ -28,5 +28,38 @@ def test_psd_coverage_tracks_drawn_implant(tmp_path: Path, psd_margin_nm: int | 
         for item in report["coverage"]["unchecked_rules"]
         if item["layer"] == "14/0"
     }
-    expected = {"pSD.c", "pSD.c1", "pSD.d", "pSD.d1"}
+    expected = {"Cnt.g2", "pSD.c", "pSD.c1", "pSD.d", "pSD.d1"}
     assert unchecked == (expected if psd_margin_nm is not None else set())
+
+
+def _substrate_tie(psd_margin_nm: int | None) -> kdb.Layout:
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    tie = layout.create_cell("tie")
+    active = kdb.Box(0, 0, 1500, 2500)
+    tie.shapes(layout.layer(1, 0)).insert(active)
+    if psd_margin_nm is not None:
+        tie.shapes(layout.layer(14, 0)).insert(active.enlarged(psd_margin_nm))
+    tie.shapes(layout.layer(8, 0)).insert(active.enlarged(50, 50))
+    for y in (160, 2340):
+        tie.shapes(layout.layer(6, 0)).insert(kdb.Box(670, y - 80, 830, y + 80))
+    return layout
+
+
+@pytest.mark.parametrize("psd_margin_nm", [None, 0, 35])
+def test_cnt_g2_disclosed_on_substrate_tie(tmp_path: Path, psd_margin_nm: int | None):
+    """Issue #9667: a Cont 0.08 um inside a pSD-coincident Activ clears
+    `activ.enclosing.cont.1` (0.07 um) but has less pSD under it than
+    `Cnt.g2`'s 0.09 um, so the tie reads clean and the rule is disclosed."""
+    path = tmp_path / "tie.gds"
+    _substrate_tie(psd_margin_nm).write(str(path))
+
+    report = run_drc(str(path), "sg13g2")
+    assert report["status"] == "clean"
+    assert "Cnt.g2" not in report["coverage"]["rules_checked"]
+    unchecked = {item["rule"]: item for item in report["coverage"]["unchecked_rules"]}
+    if psd_margin_nm is None:
+        assert "Cnt.g2" not in unchecked
+    else:
+        assert unchecked["Cnt.g2"]["layer"] == "14/0"
+        assert "0.09 um" in unchecked["Cnt.g2"]["description"]
