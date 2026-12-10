@@ -365,8 +365,9 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   `--parasitics`, `--no-netlist`, `--deck-option` and `-o` are forwarded; any
   other flag is refused (exit `1`) — put the run in a request document, which
   is how a batch run asks for a SPEF (`spef`, below).
-  `pdk_root` and `subcircuit_output` name host paths whose content does not
-  come back, and are refused.
+  The batch backend refuses `pdk_root` because the runner uses its own PDK.
+  It also refuses `subcircuit` and `subcircuit_output` because the runner
+  does not return the sliced deck. Use `--backend local` for these fields.
 - **What comes back.** The netlist is written to `-o` (checked against the
   runner's `netlist_sha256`) and the runner's report becomes the JSON report,
   with runner scratch paths rewritten to your checkout and

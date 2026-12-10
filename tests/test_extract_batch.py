@@ -238,6 +238,7 @@ def test_request_document_is_forwarded_with_root_relative_inputs(repo, fake, tmp
                 "pdk": "sky130A",
                 "def_pins": "pins.def",
                 "net_names_from_lvs": "lvs.json",
+                "subcircuit": None,
                 "output": str(tmp_path / "o.spice"),
             }
         ),
@@ -302,18 +303,17 @@ def _run_doc(doc: Path) -> int:
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("pdk_root", "pdk"), ("subcircuit_output", "sub.spice")],
+    [("pdk_root", "pdk"), ("subcircuit", "STAGE"), ("subcircuit_output", "sub.spice")],
 )
-def test_host_path_outputs_that_do_not_come_back_are_refused(
+def test_local_only_fields_are_refused_before_any_runner_call(
     repo, fake, tmp_path, capsys, field, value
 ):
-    """The request also carries a SPEF, which is accepted: the refusal names
-    only the field whose content never comes back."""
-    doc = _request_doc(repo, tmp_path, **{field: str(tmp_path / value)})
+    fake.outputs = _runner_outputs(spef=True)
+    doc = _request_doc(repo, tmp_path, **{field: value})
     assert _run_doc(doc) == 1
     message = _error(capsys)["message"]
     assert message.startswith(f"{field} cannot apply to --backend batch")
-    assert fake.aws_calls() == []
+    assert fake.calls == []
 
 
 def test_check_with_explicit_batch_is_refused(tmp_path, capsys):

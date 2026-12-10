@@ -131,6 +131,11 @@ request is unchanged — byte-identical deck, byte-identical response — and th
 `corners[].measurements[]` entry. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Measurements that are not `.meas` cards (`measurements[].expr`)".
 
+`klt lvs` rejects unknown request fields at the top level and directly
+inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
+using a field introduced in a newer release receives an application error
+(exit 1) from a build with this validation that predates the field.
+
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
 the numeric bounds for that corner. The aggregate measurement retains the
@@ -1037,7 +1042,11 @@ The HDL-flow verbs `synthesize`, `equiv`, and `functional-verification` (issue
 #5550), and `klt sta`, emit the same block with `pdk`/`deck` as their run
 resolved them — for those, `input.content_hash` (role `source`) pins the
 design *sources* the run checked, binding a committed report to the RTL it
-was built from rather than to its own bytes.
+was built from rather than to its own bytes. `klt equiv` (issue #9665) adds
+`input.aux_content_hash` beside it when a side of its request declares an
+input file besides `sources` (a `liberty`, `liberty_fallback`,
+`blackbox_verilog` or `blackbox_liberty`) — the file kinds that hash is
+defined not to cover; see `aux_content_hash` under `input` below.
 
 **Build drift in `klt signoff` (issue #4223).** `klt signoff` compares each
 cited check's `provenance.klt_version` with the running build and reports an
@@ -2087,6 +2096,21 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `klt signoff` check kind for waveform evidence is ever added, that is
     the trigger to revisit this decision, add the vocabulary, and update
     this note — not a reason to add it speculatively today.
+  - `aux_content_hash` (issue #9665, `klt equiv` only) — present **only**
+    when a side of the request declares an input file besides `sources`
+    (a side's `liberty`, `liberty_fallback`, `blackbox_verilog` or
+    `blackbox_liberty`), and absent otherwise, so a request
+    without one keeps a byte-identical block. A `sha256:`-prefixed digest of
+    those files, built the way `content_hash` is built for sources — a
+    single file's own hash, several files' combined order-independent one —
+    over content and never paths, so a remote-run envelope verifies from a
+    local copy. It exists because `klt equiv`'s `content_hash` is defined
+    over `sources` alone and that recipe is frozen: every committed report
+    re-hashes under it in `klt equiv --check`. That check compares this
+    digest whenever the committed report carries it, and names it under
+    `skipped[]` when the report predates it (the `skipped[]` paragraph
+    below). Additive; no `schema_version` bump. See
+    [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in
@@ -2116,7 +2140,11 @@ silent mismatch.
 optional top-level `skipped[]` (`{field, reason}` entries) to the cheap-mode
 payload, naming checks deliberately not run; the key is absent otherwise. It is
 an additive field — no `schema_version` bump. A consumer must treat a `match`
-with a non-empty `skipped` as a partial verification.
+with a non-empty `skipped` as a partial verification. `klt equiv <request>
+--check <report>` (issue #9665) emits the same list when the request declares
+a liberty, fallback or blackbox file and the committed report predates
+`provenance.input.aux_content_hash` — the sources verified, those files could
+not — and the same reading applies.
 
 `klt extract --check <report.json> --rerun` additionally normalizes every
 **bookkeeping** field (issue #1559 — see `docs/cli/extract.md`'s "Field
@@ -3588,6 +3616,15 @@ after the budget reads `status: "error"`, `exit_code: 4` and the budget's
 count). Without the flag (or with `N = 0`) no entry carries `interrupted_retries`
 and the payload is unchanged.
 
+A matching failed receipt or a structured runner error can establish that a
+shard failed when its `status.json` is unreadable. The shard row then has
+`last_state: "failed"`. When the client recovers a structured runner error,
+`shards[].error` contains its `message` and `code` (possibly null). If a
+pending sibling exhausts the member's launch budget, the member's
+`error.code` is the failed shard's runner code when available or
+`batch_job_failed`. A shard still pending past the launch budget triggers
+`not_launched` when the member has no observed failure.
+
 `klt sim-merge` (issue #3045) emits a single `klt sim` report over the union of
 several per-request reports, plus an additive `merge` block; it defines the
 refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout carries a
@@ -3764,24 +3801,29 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
-### `klt signoff` `citation.deck_drift` (issue #9550)
+### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 
-A `drc` citation in the tier-verdict report (`--manifest`) gains
-`deck_drift`: `{state, cited_deck_content_hash, running_deck_content_hash,
-cited_klt_version}`, the cited report's own `provenance.deck.content_hash`
-against what the running klt records for the deck it names. A cross-check
-(`--engine both`) citation adds `engines`, one such entry per embedded side.
-`state` is `"current"`, `"stale"` (both hashes known and different — the
-`klt drc --check` `provenance.deck.content_hash` row, `DRIFTED`) or
-`"unverifiable"` (a side missing; never `"stale"`). Item 3 cited as a list of
-per-cell reports carries the key on every member of `items[].citations[]`
-(and on `items[].citation`, the first member). This is an **additive**
-change to the signoff output, so no `schema_version` changes; the key is
-absent on every other kind. It is report-only: a stale deck never changes an
-item's `status` or `reason`, and `--check` leaves the key out of its record
-comparison at each of those places. No `klt drc` report field is added or re-typed, and
-`provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
-it. See [`cli/signoff.md`](cli/signoff.md).
+Every `drc`, `lvs`, and `erc` citation in a tier report (`--manifest`)
+carries `deck_drift` with `state`, `cited_deck_content_hash`,
+`running_deck_content_hash`, and `cited_klt_version`. The rendered state
+compares the cited report's `provenance.deck.content_hash` with the hash the
+running klt derives for that deck. `"current"` means both hashes match.
+`"stale"` means both are known and differ, matching the cited verb's
+`provenance.deck.content_hash` row when it reports `DRIFTED`.
+`"unverifiable"` means the comparison lacks a hash or a resolvable deck.
+LVS runset citations also report `"unverifiable"`. Their `--check` compares
+the runset under `provenance.runset.content_hash`.
+
+A DRC cross-check (`--engine both`) citation adds one such entry per side
+under `engines`. Per-cell lists carry the field on each member in
+`items[].citations[]`, and compound power-delivery citations carry it on
+their LVS and ERC parts. The field is report-only. The cited evidence
+determines `status`, `reason`, and `tier`, and `signoff --check` excludes
+the field wherever it appears on a citation or compound part.
+
+The field is additive under the existing `schema_version`. Every other
+citation kind, including `extract`, `sim`, and `pex`, omits it. Only an
+explicit `state: "current"` confirms a deck match. See [`cli/signoff.md`](cli/signoff.md).
 
 ### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
 
