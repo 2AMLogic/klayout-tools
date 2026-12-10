@@ -1,5 +1,6 @@
 """Unit tests for the shared `klayout_tools.cli.output` envelope helper."""
 
+import codecs
 import collections.abc
 import io
 import json
@@ -8,12 +9,14 @@ import typing
 
 import pytest
 
+from klayout_tools.cli._stdout_encoding import encodable_on_stdout
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
     EXIT_USAGE_ERROR,
     emit_error,
     emit_success,
     render_check_text,
+    render_rerun_drift,
     render_table,
 )
 
@@ -113,6 +116,148 @@ def test_emit_success_json_keeps_the_original_string_on_a_legacy_stdout(monkeypa
     emit_success(payload, "json", text_renderer=lambda p: None)
 
     assert json.loads(raw.getvalue().decode("cp1252")) == payload
+
+
+def _stdout_of(monkeypatch, encoding, errors):
+    """Swap in a stdout of ``encoding`` with the given handler; return the bytes."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding=encoding, errors=errors, write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    return raw
+
+
+def _drift(committed, fresh):
+    return {
+        "report": "env.json",
+        "status": "drifted",
+        "drift": [{"field": "attestation.x", "committed": committed, "fresh": fresh}],
+    }
+
+
+def _drift_text(committed_repr, fresh_repr):
+    return (
+        "report: env.json\nstatus: drifted\n\ndrift:\n  attestation.x:\n"
+        f"      committed: {committed_repr}\n      fresh:     {fresh_repr}\n"
+    )
+
+
+def test_rerun_drift_escapes_only_what_an_ascii_surrogateescape_stdout_cannot_encode(
+    monkeypatch,
+):
+    """Issue #9706: a C locale with UTF-8 mode off gives ASCII + ``surrogateescape``,
+    which ``_printable_stdout`` leaves alone and which cannot encode ``é``. The
+    drift values still print, in full, with only those characters escaped (also
+    nested in a list or mapping) and the stream's handler untouched."""
+    raw = _stdout_of(monkeypatch, "ascii", "surrogateescape")
+    stream = sys.stdout
+    result = _drift("café ok", {"k": ["ï", _UNENCODABLE, "plain"]})
+    before = json.dumps(result)
+
+    emit_success(result, "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue().decode("ascii") == _drift_text(
+        "'caf\\xe9 ok'", f"{{'k': ['\\xef', '{_ESCAPED}', 'plain']}}"
+    )
+    assert stream.errors == "surrogateescape"
+    assert json.dumps(result) == before  # the payload is rendered, never rewritten
+
+
+def test_rerun_drift_keeps_readable_unicode_on_a_utf8_stdout(monkeypatch):
+    raw = _stdout_of(monkeypatch, "utf-8", "surrogateescape")
+
+    emit_success(_drift("café", _UNENCODABLE), "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue().decode("utf-8") == _drift_text("'café'", f"'{_UNENCODABLE}'")
+
+
+def test_rerun_drift_keeps_a_handler_the_caller_chose(monkeypatch):
+    """``ascii:replace`` is the caller's explicit choice: its ``?`` stays."""
+    raw = _stdout_of(monkeypatch, "ascii", "replace")
+
+    emit_success(_drift("é", "ok"), "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue() == _drift_text("'?'", "'ok'").encode("ascii")
+
+
+def test_rerun_drift_on_a_strict_legacy_stdout_still_escapes(monkeypatch):
+    """The strict-stream fallback (issue #5573) is unchanged by the value helper."""
+    raw, stream = _legacy_stdout(monkeypatch)
+
+    emit_success(_drift("é", _UNENCODABLE), "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue().decode("cp1252") == _drift_text("'é'", f"'{_ESCAPED}'")
+    assert stream.errors == "strict"
+
+
+def test_encodable_on_stdout_leaves_what_the_handler_can_encode(monkeypatch):
+    """``surrogateescape`` encodes a lone surrogate byte, so it is not escaped
+    (the caller's handler decides); ``é`` it cannot encode, so it is."""
+    _stdout_of(monkeypatch, "ascii", "surrogateescape")
+
+    assert encodable_on_stdout("a\udc80é\U0001f600") == "a\udc80\\xe9\\U0001f600"
+    assert encodable_on_stdout("plain ascii") == "plain ascii"
+
+
+@pytest.mark.parametrize(
+    "encoding", ["shift_jis_2004", "euc_jis_2004", "iso2022_jp_2004"]
+)
+def test_rerun_drift_keeps_a_sequence_the_codec_encodes_as_a_unit(
+    monkeypatch, encoding
+):
+    """Issue #9706: ``か`` + combining ``゚`` is one code (``82 f5`` on
+    ``shift_jis_2004``) only when written together. Next to an emoji the stream
+    cannot hold, the pair stays whole and only the emoji is escaped."""
+    raw = _stdout_of(monkeypatch, encoding, "surrogateescape")
+
+    emit_success(
+        _drift("\u304b\u309a\U0001f600", "ok"), "text", text_renderer=render_rerun_drift
+    )
+
+    assert raw.getvalue().decode(encoding) == _drift_text(
+        "'\u304b\u309a\\U0001f600'", "'ok'"
+    )
+
+
+def test_rerun_drift_runs_a_caller_registered_handler_once_per_value(monkeypatch):
+    """Issue #9706: only ``surrogateescape`` is fitted. A handler the caller
+    registered answers the stream's own encode, once per value -- the fallback
+    must not call it a second time on a probe it then discards."""
+    calls = []
+
+    def count(exc):
+        calls.append(exc.object[exc.start : exc.end])
+        return str(len(calls)), exc.end
+
+    codecs.register_error("klt-test-9706-count", count)
+    raw = _stdout_of(monkeypatch, "ascii", "klt-test-9706-count")
+
+    emit_success(_drift("é", "é"), "text", text_renderer=render_rerun_drift)
+
+    assert calls == ["é", "é"]
+    assert raw.getvalue() == _drift_text("'1'", "'2'").encode("ascii")
+
+
+@pytest.mark.parametrize("errors", ["replace", "backslashreplace", "ignore"])
+def test_encodable_on_stdout_leaves_any_other_handler_to_print(monkeypatch, errors):
+    _stdout_of(monkeypatch, "ascii", errors)
+
+    assert encodable_on_stdout("é\U0001f600") == "é\U0001f600"
+
+
+def test_encodable_on_stdout_keeps_a_surrogate_inside_an_unencodable_run(monkeypatch):
+    """The encoder reports ``é`` and the byte-surrogate after it as one failing
+    span; the surrogate is still something ``surrogateescape`` writes."""
+    _stdout_of(monkeypatch, "ascii", "surrogateescape")
+
+    assert encodable_on_stdout("é\udc80") == "\\xe9\udc80"
+    assert encodable_on_stdout("\udc80é\udc81😀") == "\udc80\\xe9\udc81\\U0001f600"
+
+
+def test_encodable_on_stdout_ignores_a_stream_without_an_encoding(monkeypatch):
+    """``StringIO`` has no encoding: nothing to fit the text to."""
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+
+    assert encodable_on_stdout("é") == "é"
 
 
 def test_emit_error_json_shape_and_exit_code(capsys):
