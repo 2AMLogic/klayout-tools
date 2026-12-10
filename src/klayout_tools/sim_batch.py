@@ -119,6 +119,8 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
+from .sim_batch_capacity import CapacityWait, CapacityWaitObserved, capacity_wait_field
+from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE,
@@ -344,6 +346,8 @@ class BatchConfig:
     #: ``batch_no_capacity`` / ``batch_concurrency_cap`` refusal
     #: (``request.batch.capacity_wait_s``, issue #2721; ``0`` = one try).
     capacity_wait_s: float = 0.0
+    #: The budget as configured, and where it came from (issue #9729).
+    capacity_wait: CapacityWait = CapacityWait()
     #: Extra passes over capacity-refused shards of a sharded run
     #: (``--capacity-retries``, issue #5567). ``0`` -- the default -- is off.
     capacity_retries: int = 0
@@ -665,6 +669,7 @@ def resolve_batch_config(
     timeout_s: float,
     check_runner: bool = True,
     image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
+    capacity_wait_flag: float | None = None,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
@@ -685,6 +690,8 @@ def resolve_batch_config(
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
     (#5851). Read-only callers skip both with ``check_runner=False``.
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` as the CLI gave it
+    (``None`` when not passed): once folded, the request cannot say (#9729).
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -709,6 +716,7 @@ def resolve_batch_config(
             f"{FLEET_CONFIG_FILENAME} beside the provision script"
         )
     capacity_wait_s = resolve_capacity_wait_s(batch_spec)
+    wait = CapacityWait.resolve(batch_spec, capacity_wait_s, capacity_wait_flag)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -746,6 +754,7 @@ def resolve_batch_config(
         poll_interval_s=resolve_poll_interval_s(batch_spec),
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=capacity_wait_s,
+        capacity_wait=wait,
         max_launch_attempts=max_launch_attempts,
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
@@ -1142,15 +1151,6 @@ def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
     return argv + list(args)
 
 
-def _capacity_backoff_s(retry_index: int, jitter: Callable[[], float]) -> float:
-    """The jittered, capped delay before capacity re-launch ``retry_index``
-    (``0`` = the first re-launch). ``jitter`` returns a float in ``[0, 1)``."""
-    nominal = min(
-        _CAPACITY_BACKOFF_CAP_S, _CAPACITY_BACKOFF_BASE_S * (2.0**retry_index)
-    )
-    return nominal * (0.5 + 0.5 * jitter())
-
-
 def submit_job(
     config: BatchConfig,
     job_id: str,
@@ -1233,7 +1233,7 @@ def launch_job(
     jitter: Callable[[], float] | None = None,
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = _ignore_phase,
-) -> None:
+) -> CapacityWaitObserved:
     """Shell out to 2am's ``batch-fleet-provision.sh launch --job <id>
     --apply --profile <profile>``. For a capped job the report-only form must
     confirm the uploaded limit first. Capacity refusals can retry below.
@@ -1275,6 +1275,10 @@ def launch_job(
     reports "waiting for capacity" across all its shards.
     ``on_phase`` records ``launching`` immediately before each paid command
     and ``launch_refused`` when the fleet confirms a capacity refusal.
+
+    Returns what the wait cost (:class:`CapacityWaitObserved`, issue #9729):
+    the backoff sleep elapsed on ``monotonic`` and the re-launches that
+    followed it -- the sleeps alone, never upload or the provisioner's own run.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1288,6 +1292,7 @@ def launch_job(
     argv = [*launch, "--apply", *options]
     started = monotonic()
     attempts = 0
+    waited_s = 0.0
     while True:
         attempts += 1
         try:
@@ -1303,7 +1308,7 @@ def launch_job(
                 classify=_classify_launch_failure,
                 redact=config.bucket,
             )
-            return
+            return CapacityWaitObserved(waited_s, attempts - 1)
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
@@ -1319,7 +1324,9 @@ def launch_job(
                 ) from exc
             if on_refusal is not None:
                 on_refusal(exc, attempts)
+            before = monotonic()
             sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
+            waited_s += monotonic() - before
 
 
 def _read_status(
@@ -2727,6 +2734,8 @@ def _run_batch_job(
     timestamps (``client_submitted_at``, ``client_launched_at``,
     ``client_status_terminal_at``, ``client_collected_at``; ``now`` is the
     clock seam). A phase that was not reached is ``None``, never fabricated.
+    A job this client launched also reports its ``capacity_wait`` (issue
+    #9729); one it only collected does not.
     """
     notify = on_phase if on_phase is not None else _ignore_phase
     receipt_path = os.path.join(
@@ -2748,10 +2757,11 @@ def _run_batch_job(
             "client_status_terminal_at": None,
             "client_collected_at": None,
         }
+        observed: CapacityWaitObserved | None = None
         if launch_if_unlaunched:
             # A paid relaunch must still verify the caller's requested ceiling,
             # even when the existing job was uploaded by an uncapped legacy client.
-            attach_timestamps["client_launched_at"] = _launch_attached_if_unlaunched(
+            launched = _launch_attached_if_unlaunched(
                 config if config.max_launch_attempts is not None else submitted,
                 job_id,
                 runner=runner,
@@ -2760,6 +2770,7 @@ def _run_batch_job(
                 admit_dispatch=admit_dispatch,
                 launch_kwargs=launch_kwargs,
             )
+            attach_timestamps["client_launched_at"], observed = launched
         return _poll_and_collect(
             config=submitted,
             job_id=job_id,
@@ -2776,6 +2787,7 @@ def _run_batch_job(
             now=now,
             attach=True,
             on_state=on_state,
+            capacity_wait=observed,
         )
     spec = _prepare_batch_job_spec(
         request,
@@ -2805,7 +2817,9 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
+    observed = launch_job(
+        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
+    )
     timestamps["client_launched_at"] = now()
     notify("launched")
     # Emit the job id before polling so an interrupted client can attach.
@@ -2839,6 +2853,7 @@ def _run_batch_job(
         receipt_path=receipt_path,
         receipt=receipt,
         on_state=on_state,
+        capacity_wait=observed,
     )
 
 
@@ -2860,6 +2875,7 @@ def _poll_and_collect(
     receipt: dict[str, Any] | None = None,
     attach: bool = False,
     on_state: Callable[[str], None] | None = None,
+    capacity_wait: CapacityWaitObserved | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
 
@@ -2870,7 +2886,8 @@ def _poll_and_collect(
     ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
     submit wrote; ``--attach`` can read the path and writes no receipt.
     ``on_state`` is called on each observed state change, before the progress
-    line."""
+    line. ``capacity_wait`` (issue #9729) is what the submitting launch
+    waited through; ``None`` (a job this client only collected) omits the key."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2905,6 +2922,7 @@ def _poll_and_collect(
                 ),
                 **_read_job_identity(None),
                 **timestamps,
+                **capacity_wait_field(config, capacity_wait),
             },
         )
 
@@ -2919,6 +2937,7 @@ def _poll_and_collect(
             },
         )
     environment = {**batch_environment(config, job_id, status), **timestamps}
+    environment.update(capacity_wait_field(config, capacity_wait))
     if status.get("state") != "done" and (
         status_exit_code(status) not in _BATCH_SIM_SUCCESS_EXIT_CODES
     ):
@@ -3017,6 +3036,7 @@ def _run_batch(
     netlist_sha256: str | None = None,
     batch_netlist: BatchNetlist | None = None,
     explicit_points: list[CornerPoint] | None = None,
+    capacity_wait_flag: float | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend: submit the whole corner matrix to 2am's EDA
     batch fleet as one job and collect its report back out of S3.
@@ -3040,7 +3060,9 @@ def _run_batch(
     ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
     instead of submitting a new one: no job-ceiling assessment, no upload, no
     launch. The request supplies the corner list and measurement grading, so
-    it must be the request the job was submitted from.
+    it must be the request the job was submitted from. ``capacity_wait_flag``
+    is ``--wait-for-capacity`` as the CLI gave it, kept apart from the folded
+    ``request`` so a report can name where the wait budget came from (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -3048,7 +3070,10 @@ def _run_batch(
     del deadline, initial_ppid, probe_abort  # not honored
 
     config = resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
+        request,
+        corner_count=len(corner_points),
+        timeout_s=timeout_s,
+        capacity_wait_flag=capacity_wait_flag,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(

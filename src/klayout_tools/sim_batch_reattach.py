@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_receipt
+from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BatchClientInterrupted,
     BatchError,
@@ -148,21 +149,24 @@ def _launch_attached_if_unlaunched(
     notify: Callable[[str], None],
     admit_dispatch: Callable[[], None] | None = None,
     launch_kwargs: dict[str, Any] | None = None,
-) -> str | None:
+) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896), but only while the fleet has published no ``status.json`` -- one
     that exists means a launch already happened, and a second would
-    double-bill. Returns the launch timestamp, or ``None`` when no launch was
-    needed."""
+    double-bill. Returns the launch timestamp and what the launch waited
+    through for capacity (issue #9729), or ``(None, None)`` when no launch
+    was needed."""
     from .sim_batch import _read_status, _run_subprocess, launch_job
 
     run = runner if runner is not None else _run_subprocess
     if _read_status(config, job_id, run) is not None:
         notify("launched")
-        return None
+        return None, None
     if admit_dispatch is not None:
         admit_dispatch()
-    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
+    observed = launch_job(
+        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
+    )
     launched_at = now()
     notify("launched")
     sys.stderr.write(
@@ -170,7 +174,7 @@ def _launch_attached_if_unlaunched(
         "launched; launched it\n"
     )
     sys.stderr.flush()
-    return launched_at
+    return launched_at, observed
 
 
 def _try_reattach_job(
