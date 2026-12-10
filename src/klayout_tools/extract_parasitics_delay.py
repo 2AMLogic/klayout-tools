@@ -368,13 +368,31 @@ def _attach_delays(
 # ---------------------------------------------------------------------------
 
 
+def _digit_run_key(run: str) -> tuple[int, str]:
+    """A digit run's key without ``int()`` (it refuses over 4300 digits, which a
+    label can have): fewer significant digits is smaller, then by spelling."""
+    significant = run.lstrip("0")
+    return len(significant), significant
+
+
+def _attachments(net: Mapping[str, Any]) -> str:
+    """The net's sorted ``<device>.<terminal>`` list: structure, not a counter."""
+    terminals = net.get("terminals") or ()
+    return ",".join(sorted(f"{t.get('device')}.{t.get('terminal')}" for t in terminals))
+
+
 def _natural_key(net: Mapping[str, Any]) -> tuple[Any, ...]:
     """``bus2`` before ``bus10``. ``re.split`` with a capture group alternates
-    text and digits, so the parts of two names always compare like with like."""
+    text (even index) and digit runs (odd), so parts compare like with like.
+    Nets sharing one label (un-strapped islands) tie-break on terminals, then
+    measured values -- never ``net_id``, an extraction counter whose renumbering
+    would change the reported pair."""
     parts = [
-        int(part) if part.isdigit() else part for part in re.split(r"(\d+)", net["net"])
+        _digit_run_key(part) if index % 2 else part
+        for index, part in enumerate(re.split(r"(\d+)", net["net"]))
     ]
-    return (parts, net["net"], net.get("net_id") or 0)
+    values = [(net.get(f) is None, net.get(f) or 0.0) for _, f in _QUANTITIES]
+    return (parts, net["net"], _attachments(net), values)
 
 
 def _worst_adjacent_pair(
@@ -416,17 +434,31 @@ def _quantity_statistics(
     }
 
 
+def _pattern_members(
+    nets: Iterable[Mapping[str, Any]], net_selectors: NetSelectors
+) -> list[Mapping[str, Any]]:
+    """The nets ``--parasitics-net-pattern`` selected: each emitted row it
+    matches, plus a bare ``{"net": name}`` per selected net with no row (no
+    ground-eligible geometry). It has no quantity, so it is counted and listed
+    in each ``excluded_nets`` rather than dropped."""
+    members = [n for n in nets if net_selectors.matches_parasitics_pattern(n["net"])]
+    emitted = {n["net"] for n in members}
+    members.extend(
+        {"net": name}
+        for name in sorted(net_selectors.parasitics_nets or ())
+        if name not in emitted and net_selectors.matches_parasitics_pattern(name)
+    )
+    return members
+
+
 def _set_statistics(
     nets: Iterable[Mapping[str, Any]], net_selectors: NetSelectors | None
 ) -> dict[str, Any] | None:
-    """Statistics over the nets ``--parasitics-net-pattern`` matched; ``None``
-    unless that flag was given and matched more than one net."""
+    """Statistics over the nets ``--parasitics-net-pattern`` selected; ``None``
+    unless that flag was given and selected more than one net."""
     if net_selectors is None or not net_selectors.parasitics_patterns:
         return None
-    matched = sorted(
-        (n for n in nets if net_selectors.matches_parasitics_pattern(n["net"])),
-        key=_natural_key,
-    )
+    matched = sorted(_pattern_members(nets, net_selectors), key=_natural_key)
     if len(matched) < 2:
         return None
     statistics: dict[str, Any] = {

@@ -199,7 +199,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     ``klt extract --check <report> --rerun`` stops reporting bookkeeping-only
     differences as ``status: "drifted"``:
 
-    - strip every ``net_id`` recursively. Within one run,
+    - strip every ``net_id`` (and ``net_ids`` list) recursively. Within one run,
       :func:`~klayout_tools.extract_parasitics._inject_parasitics` indexes nets by
       cluster ID in ``nets_by_id``.
       :func:`~klayout_tools.extract._mom_ground_entry_for_crosscheck`
@@ -320,14 +320,16 @@ def _parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
 def _strip_net_id_and_rewrite_names(
     value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
 ) -> Any:
-    """Walk the entire report, dropping every ``net_id`` and rewriting anonymous
-    names in string leaves. New fields carrying either need no registration.
-    The caller separately handles ``structural_id`` on top-level net rows."""
+    """Walk the entire report, dropping every ``net_id`` (and the ``net_ids``
+    list of them, e.g. ``parasitics.set_statistics``' ``worst_adjacent_pair``)
+    and rewriting anonymous names in string leaves. New fields carrying either
+    need no registration. The caller separately handles ``structural_id`` on
+    top-level net rows."""
     if isinstance(value, dict):
         return {
             key: _strip_net_id_and_rewrite_names(val, name_map, spice_map)
             for key, val in value.items()
-            if key != "net_id"
+            if key not in ("net_id", "net_ids")
         }
     if isinstance(value, list):
         return [

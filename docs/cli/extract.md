@@ -9451,8 +9451,11 @@ Additive fields, all **absent without the flag** (`docs/json-contract.md`):
 **`parasitics.set_statistics`** is added whenever `--parasitics-net-pattern`
 selected **more than one** net (with or without `--parasitics-delay`); it is
 absent for a single matched net, for `--parasitics-net` exact names alone and
-for a run with no pattern. It summarises the **pattern-matched** nets only
-(`net_count` of them), each in the same escaped spelling `nets[].net` uses:
+for a run with no pattern. It summarises the **pattern-selected** nets only
+(`net_count` of them), each in the same escaped spelling `nets[].net` uses. A
+selected net that emitted no `nets[]` row (no ground-eligible geometry, e.g. a
+tie-off `VPB`) still counts: it has no measured value, so it is listed in every
+`excluded_nets` rather than silently left out of `net_count`:
 
 ```json
 "set_statistics": {
@@ -9473,13 +9476,20 @@ for a run with no pattern. It summarises the **pattern-matched** nets only
 - `spread` is `max − min`. `worst_adjacent_pair` is the neighbouring pair whose
   values differ most (`delta` is that difference, `net_ids` disambiguate
   same-labelled islands, a tie keeps the first). **Adjacent means neighbours in
-  natural-sorted net-name order** — digit runs compare as numbers, so `bus2`
-  precedes `bus10` — which is a naming convention, not a layout adjacency; it
-  does not know which nets run side by side.
-- A quantity a net does not have (`delay_ps` is `null`) is left out: the
-  statistics are over the nets that **do** have it, `excluded_nets` lists the
-  rest, and adjacency pairs neighbours among the nets that remain. A quantity no
-  matched net has is `null`.
+  natural-sorted net-name order** — digit runs compare as numbers of any length
+  (by significant digits, then spelling; never converted to an integer), so
+  `bus2` precedes `bus10` — which is a naming convention, not a layout
+  adjacency; it does not know which nets run side by side. Nets that share one
+  label tie-break on their terminals and then their measured values, never on
+  `net_id`, so a renumbering cannot change which pair is reported.
+- `net_ids` are extraction bookkeeping like `net_id`: the raw report keeps them,
+  and the canonical comparison view (`klt evidence canonicalize`, `--check --rerun`) drops
+  them with every other `net_id`.
+- A quantity a net does not have (`delay_ps` is `null`, or the net emitted no
+  row) is left out: the statistics are over the nets that **do** have it,
+  `excluded_nets` lists the rest, and adjacency pairs neighbours among the nets
+  that remain. One measured value gives `spread: 0.0` and a `null`
+  `worst_adjacent_pair`; a quantity no selected net has is `null`.
 
 ### Parasitic network integrity (`parasitics.integrity`, `nets[].integrity`, issue #2764)
 
