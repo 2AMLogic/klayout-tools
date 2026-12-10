@@ -144,22 +144,32 @@ class DriverRun:
         )
         return cls(driver, cwd)
 
-    def wait_for_wrapper(self, container_id: str, *, recorded: bool) -> int:
+    def wait_for_wrapper(
+        self,
+        container_id: str,
+        *,
+        recorded: bool,
+        timeout_s: float = _HANDSHAKE_TIMEOUT_S,
+    ) -> int:
         """Wait for the stub's running marker and the driver's container ID
         and return the wrapper's pid. ``recorded`` waits for the ID the driver
         polled at launch, covering a recorded launch ID; otherwise for the
-        cidfile a cold pull populates after that poll expired."""
+        cidfile a cold pull populates after that poll expired.
+
+        The pid is kept the moment the marker supplies it, not once the ID
+        also appears: the wrapper leads its own session, so a handshake that
+        times out still leaves it for :meth:`reap` to find.
+        """
         named = "invocation.json" if recorded else "container.cid"
-        deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_S
+        deadline = time.monotonic() + timeout_s
         while True:
             if self.running.exists():
-                wrapper_pid = int(self.running.read_text())
+                self.wrapper_pid = int(self.running.read_text())
                 if any(
                     container_id in p.read_text()
                     for p in self.cwd.glob(f"openroad-logs/*/{named}")
                 ):
-                    self.wrapper_pid = wrapper_pid
-                    return wrapper_pid
+                    return self.wrapper_pid
             assert time.monotonic() < deadline, "wrapper never reported the container"
             time.sleep(0.02)
 
@@ -224,12 +234,19 @@ class DriverRun:
         return "\n".join(lines)
 
     def reap(self) -> None:
-        """Emergency teardown: leave no driver, wrapper or stub behind."""
+        """Emergency teardown: leave no driver, wrapper or stub behind.
+
+        The wrapper's group is signalled whether or not the stub's running
+        marker is still there -- the marker says what the stub last did, not
+        whether anything under the wrapper survives. The group id is the
+        wrapper's pid, which the kernel does not hand out again while any
+        member lives, so an empty group is a harmless ``ProcessLookupError``.
+        """
         if self.driver.poll() is None:
             with suppress(ProcessLookupError):
                 os.killpg(self.driver.pid, signal.SIGKILL)
-        if alive(self.wrapper_pid) and self.running.exists():
-            with suppress(ProcessLookupError):
+        if self.wrapper_pid is not None:
+            with suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.wrapper_pid, signal.SIGKILL)
         self.driver.kill()
         self.driver.wait(timeout=5)
