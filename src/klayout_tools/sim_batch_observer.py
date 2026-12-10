@@ -26,6 +26,7 @@ class JobObserver:
     #: Called as ``on_state(job_id, state)`` on each observed state change
     #: (issue #5014: lets ``--batch-set`` summarise per-shard history).
     on_state: Callable[[str, str], None] | None = None
+    on_failure: Callable[[str, dict[str, Any]], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -62,6 +63,13 @@ def report_submitted(job_id: str) -> None:
     if observer is not None and observer.on_job is not None:
         observer.on_job(job_id)
     report_progress(job_id, "submitted", observer)
+
+
+def report_failure(job_id: str, error: dict[str, Any] | None) -> None:
+    """Forward the runner's structured error to the batch set."""
+    observer = current_job_observer()
+    if error is not None and observer is not None and observer.on_failure is not None:
+        observer.on_failure(job_id, error)
 
 
 def state_hook(
