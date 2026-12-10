@@ -109,6 +109,12 @@ def stage_fingerprint(
     for label, side in (("gold", gold), ("gate", gate)):
         if side.get("parameters"):
             payload[label]["parameters"] = side["parameters"]
+        # Issue #9652: the declared-module files change what elaborates, so a
+        # stage record made without (or with other) ones must not resume.
+        for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
+            if side.get(key):
+                files = side[key] if isinstance(side[key], list) else [side[key]]
+                payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
