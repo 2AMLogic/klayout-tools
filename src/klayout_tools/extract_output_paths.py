@@ -67,6 +67,23 @@ def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]
     return scoped
 
 
+def scope_batch_report(report: Mapping[str, Any], layout: str) -> dict[str, Any]:
+    """Scope the collected runner report and version the shape the client emits."""
+    scoped = scope_output_paths(report, layout)
+    # Before schema 4 the runner also returned input paths as strings.
+    if report["schema_version"] < 4:
+        root = env_provenance_repo.checkout_root_for(layout)
+        if "file" in scoped:
+            scoped["file"] = _scope(scoped["file"], root)
+        pdk = scoped.get("pdk")
+        if isinstance(pdk, dict) and isinstance(pdk.get("root"), str):
+            scoped["pdk"] = {**pdk, "root": _scope(pdk["root"], root)}
+    # These conversions implement schema 7. A later schema bump needs its own
+    # migration, and a newer runner keeps its own version.
+    scoped["schema_version"] = max(report["schema_version"], 7)
+    return scoped
+
+
 def scope_rerun_fresh(
     fresh: Mapping[str, Any], layout: str, committed_netlist_path: Any
 ) -> dict[str, Any]:

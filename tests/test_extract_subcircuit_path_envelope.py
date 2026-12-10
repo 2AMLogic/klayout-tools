@@ -250,21 +250,78 @@ def test_cheap_check_of_a_committed_subcircuit_report_still_verifies(tmp_path, c
 # --------------------------------------------------------------------------- #
 
 
-def test_batch_scopes_a_runner_report_deck_path(repo, fake, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("runner_version", "runner_path", "emitted_version"),
+    [
+        (6, f"{teb.RUNNER_TREE}/netlist.STAGE.spice", 7),
+        (7, {"path": "netlist.STAGE.spice", "scope": "repo"}, 7),
+        (8, {"path": "netlist.STAGE.spice", "scope": "repo"}, 8),
+    ],
+)
+def test_batch_scopes_a_runner_report_deck_path(
+    repo, fake, tmp_path, capsys, runner_version, runner_path, emitted_version
+):
+    request = teb._request_doc(
+        repo, tmp_path, subcircuit=_CELL, parasitics=False, spef=None
+    )
     report_json = json.loads(fake.outputs["report.json"])
+    report_json["schema_version"] = runner_version
+    report_json["file"] = {"path": "layout/top.gds", "scope": "repo"}
+    report_json["netlist_path"] = {"path": "netlist.spice", "scope": "repo"}
     report_json["subcircuit"] = {
-        "cell": "top",
-        "path": f"{teb.RUNNER_TREE}/layout/top.STAGE.spice",
+        "cell": _CELL,
+        "path": runner_path,
         "sha256": "0" * 64,
     }
     fake.outputs["report.json"] = json.dumps(report_json)
 
-    assert main(teb._argv(repo, repo / "layout" / "o.spice")) == 0
+    assert teb._run_doc(request) == 0
 
     report = json.loads(capsys.readouterr().out)
-    # The runner's scratch root is rewritten to the caller's, then scoped.
+    assert report["schema_version"] == emitted_version
     assert report["subcircuit"]["path"] == {
-        "path": "layout/top.STAGE.spice",
+        "path": "netlist.STAGE.spice",
         "scope": "repo",
     }
     assert str(repo) not in json.dumps(report["subcircuit"])
+
+
+def test_batch_scopes_legacy_input_paths_before_upgrading_the_report(
+    repo, fake, capsys
+):
+    runner = json.loads(fake.outputs["report.json"])
+    runner["schema_version"] = 2
+    runner["pdk"] = {"variant": "sky130A", "root": "/opt/pdk/sky130A"}
+    fake.outputs["report.json"] = json.dumps(runner)
+
+    assert main(teb._argv(repo, repo / "out.spice")) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["schema_version"] == 7
+    assert report["file"] == {"path": "layout/top.gds", "scope": "repo"}
+    assert report["pdk"] == {
+        "variant": "sky130A",
+        "root": {"path": None, "scope": "external"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (
+            {"schema_version": 1, "parasitics": {"nets": [{"internal_node": "n"}]}},
+            "schema-1 parasitics",
+        ),
+        ({"schema_version": None}, "missing or invalid extract schema_version"),
+    ],
+)
+def test_batch_refuses_unversionable_reports_before_writing_the_netlist(
+    repo, fake, capsys, fields, message
+):
+    runner = json.loads(fake.outputs["report.json"])
+    fake.outputs["report.json"] = json.dumps({**runner, **fields})
+    out = repo / "out.spice"
+
+    assert main(teb._argv(repo, out)) == 1
+    assert message in teb._error(capsys)["message"]
+    assert not out.exists()

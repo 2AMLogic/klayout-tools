@@ -371,7 +371,10 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   runner's `netlist_sha256`) and the runner's report becomes the JSON report,
   with runner scratch paths rewritten to your checkout and
   `environment.remote` added (`job_id`, `state`, instance, `timeout_s`,
-  `job_ceiling`, and `stderr_tail`).
+  `job_ceiling`, and `stderr_tail`). The client upgrades older path fields to
+  the schema-7 envelopes, including a schema-6 runner's string `subcircuit.path`,
+  and reports the upgraded schema version. A schema-1 report with parasitics
+  cannot be upgraded because it lacks the per-terminal resistor topology.
 - **A SPEF comes back too.** A request document carrying `spef` (which, as
   locally, requires `parasitics`) has the runner write the SPEF to a fixed
   name beside the netlist; it is copied to the job's outputs and written to
