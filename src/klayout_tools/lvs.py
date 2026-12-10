@@ -1300,7 +1300,10 @@ def run_lvs(
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
+    from .lvs_run_options import _validate_portable_paths, _validate_request_fields
+
     loaded, request_dir = load_request_arg(request)
+    _validate_request_fields(loaded)
     request = loaded
 
     engine = request.get("engine", "klayout")
@@ -1310,13 +1313,9 @@ def run_lvs(
         )
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
-    from .lvs_run_options import _validate_portable_paths
 
     portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
-    # Issue #5610: the request key is validated even when the CLI flag won,
-    # so a malformed value stays visible; the flag (a `store_true`, so it can
-    # only raise the value to `True`) takes precedence over the request
-    # field.
+    # Issue #5610: validate the request value even when the CLI flag wins.
     request_omit_mismatches = _validate_omit_mismatches(loaded.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
 

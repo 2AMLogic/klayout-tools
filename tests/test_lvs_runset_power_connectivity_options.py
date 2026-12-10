@@ -287,11 +287,11 @@ def test_malformed_option_is_refused_before_extraction(
     assert str(refused.value) == str(shared.value), "one parser, one error text"
 
 
-def test_unknown_option_error_names_power_connectivity(tmp_path, fake_klayout):
+def test_unsupported_option_error_names_power_connectivity(tmp_path, fake_klayout):
     with pytest.raises(LvsError) as refused:
-        run_lvs(_request(tmp_path, 1, options={"bogus": 1}))
+        run_lvs(_request(tmp_path, 1, options={"combine_devices": True}))
     assert str(refused.value) == (
-        "options.bogus is not supported by engine 'klayout-runset' "
+        "options.combine_devices is not supported by engine 'klayout-runset' "
         "(supported: runset_timeout_s, klayout_binary, "
         "abstract_cell_name_binding, power_connectivity)"
     )
