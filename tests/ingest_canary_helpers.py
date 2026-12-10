@@ -10,12 +10,17 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 
-# Backoff before the second and third visibility read of the live pointer
-# tests (issue #9723).
+# Backoff before the second and third visibility read of the live tests
+# (issue #9723).
 VISIBILITY_RETRY_DELAYS_S = (0.25, 0.5)
 
 # How `gh api` ends a failure whose response body carried a message.
 _TRANSIENT_VISIBILITY_RE = re.compile(r"\(HTTP 50[34]\)\s*$")
+
+# The stderr `gh api` printed for the exit-1 failure a `Tests (Python 3.12)`
+# leg of the live GF180 ingest recorded (issue #9728): a JSON decoder's
+# complaint about the response body, not a `(HTTP nnn)` line.
+_GH_DECODE_FAILURE_STDERR = "invalid character 'o' in literal null (expecting 'u')"
 
 
 def _load_ingest_canary():
@@ -41,6 +46,19 @@ def _entry(name, ref=None):
     return {"repo": f"2AMLogic/{name}", "slug": name, "pdk": "sky130", "ref": ref}
 
 
+def _is_transient_visibility_error(exc: Exception, repo: str) -> bool:
+    """Whether a failed visibility read of `repo` is worth reading again:
+    `gh api`'s `(HTTP 503)` / `(HTTP 504)`, or -- and only -- the recorded
+    decoder diagnostic from an exit-1 read of `repo` itself."""
+    message = str(exc)
+    if _TRANSIENT_VISIBILITY_RE.search(message):
+        return True
+    return message == (
+        f"could not determine visibility of {repo} via `gh api` "
+        f"(exit 1): {_GH_DECODE_FAILURE_STDERR}"
+    )
+
+
 def retry_transient_visibility(
     probe: Callable[[str], str],
 ) -> Callable[[str], str]:
@@ -52,9 +70,11 @@ def retry_transient_visibility(
     anything it cannot confirm. A test that only needs the answer wraps the
     probe in this: up to three reads, sleeping `VISIBILITY_RETRY_DELAYS_S`
     between them, for as long as the failure is the CLI's `(HTTP 503)` /
-    `(HTTP 504)` diagnostic. Any other `IngestError` (no login, a rejected
-    token, a 404, no output) propagates from its first read, and so does the
-    last one when every read was refused.
+    `(HTTP 504)` diagnostic, or its exit-1 decoder failure carrying exactly
+    the diagnostic one CI leg recorded (issue #9728) for the repository being
+    read. Any other `IngestError` (no login, a rejected token, a 404, no
+    output, a look-alike decoder message) propagates from its first read, and
+    so does the last one when every read was refused.
     """
 
     def repo_visibility(repo: str) -> str:
@@ -62,7 +82,7 @@ def retry_transient_visibility(
             try:
                 return probe(repo)
             except ic.IngestError as exc:
-                if not _TRANSIENT_VISIBILITY_RE.search(str(exc)):
+                if not _is_transient_visibility_error(exc, repo):
                     raise
             ic._sleep(delay)
         return probe(repo)

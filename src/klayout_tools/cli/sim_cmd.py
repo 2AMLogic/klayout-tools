@@ -295,6 +295,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             aggregate_path=getattr(args, "report_out", None),
             max_in_flight=limit,
             capacity_retries=args.capacity_retries or 0,
+            member_capacity_retries=args.capacity_retries,
             retry_interrupted=getattr(args, "retry_interrupted", None) or 0,
             max_workers=args.max_workers,
             hosts=args.hosts,

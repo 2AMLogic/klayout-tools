@@ -18,7 +18,11 @@
 #   (h) a root that already carries a decision => no second ask;
 #   (i) a failed label write or `gh pr ready` => the decision;
 #   (j) the sweep skips silently when the resolver cannot answer, and acts
-#       on each stranded chain exactly once.
+#       on each stranded chain exactly once;
+#   (k) a resolver that did not run at all (any exit but 0 or 5 — a worker
+#       binary without `pr-stack` exits 2) says so in one line and acts on
+#       nothing; an empty exit-0 answer is a quiet "no stranded roots"
+#       (#16814).
 # Every operator ask is a `operator-decision apply` with valid decision JSON
 # (label-state-machine.md: never a bare loom:operator).
 #
@@ -65,7 +69,10 @@ assert_lacks "$SWEEP_BODY" 'add-label "loom:operator"' "never adds loom:operator
 assert_contains "$SWEEP_BODY" 'operator-decision apply' "the ask is a ranked decision"
 assert_contains "$SWEEP_BODY" 'loom:operator-decision:start' "one hold per decision: an existing decision is left alone"
 
-WORK=$(mktemp -d)
+# Canonical: on macOS mktemp answers under /var, a symlink to /private/var, and
+# the hermetic check below compares against what `readlink -f` resolves to.
+WORK=$(mktemp -d) || exit 1
+WORK=$(cd "$WORK" && pwd -P) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/.loom/scripts"
 cat >"$WORK/.loom/scripts/post-comment.sh" <<'EOF'
@@ -146,6 +153,7 @@ act() {
 }
 posts() { grep -c "^post-comment " "$CALLS" 2>/dev/null || true; }
 decisions() { grep -c "^loom-daemon operator-decision apply " "$CALLS" 2>/dev/null || true; }
+other_calls() { grep -cvE '^loom-daemon forge pr-stack' "$CALLS" 2>/dev/null || true; }
 
 echo "Test 3: a draft, unlabelled, conflicting root => ready, then Doctor with the conflict pair"
 act "$ROOT12"
@@ -265,6 +273,38 @@ if [[ -z "$(grep -vE '^loom-daemon forge pr-stack' "$CALLS")" && -z "$SWEEP_OUT"
 else
     fail "the sweep must skip on exit 5: $(cat "$CALLS") $SWEEP_OUT"
 fi
+
+echo "Test 12b: a resolver that did not run says so, and acts on nothing (#16814)"
+: >"$ROOTS"
+ROOTS_RC=2
+: >"$CALLS"
+SWEEP_OUT=$(cd "$WORK" && guide_stack_roots)
+assert_contains "$SWEEP_OUT" "Guide: stack-root check unavailable (loom-daemon forge pr-stack --roots exited 2)" "names the check that did not run and its exit status"
+if [[ "$(other_calls)" -eq 0 ]]; then
+    pass "no gh or post call on an unavailable check"
+else
+    fail "an unavailable check must act on nothing: $(cat "$CALLS")"
+fi
+line 95 0 0 MERGEABLE unowned - unlabelled >"$ROOTS"
+: >"$CALLS"
+SWEEP_OUT=$(cd "$WORK" && guide_stack_roots)
+assert_contains "$SWEEP_OUT" "stack-root check unavailable" "rows printed under a non-zero exit are not an answer"
+if [[ "$(other_calls)" -eq 0 ]]; then
+    pass "rows under a non-zero exit are not acted on"
+else
+    fail "acted on rows the resolver did not vouch for: $(cat "$CALLS")"
+fi
+: >"$ROOTS"
+ROOTS_RC=0
+: >"$CALLS"
+SWEEP_OUT=$(cd "$WORK" && guide_stack_roots)
+assert_lacks "$SWEEP_OUT" "stack-root check unavailable" "an empty exit-0 answer is a quiet no-stranded-roots"
+if [[ "$(other_calls)" -eq 0 && -z "$SWEEP_OUT" ]]; then
+    pass "nothing to act on, nothing said"
+else
+    fail "an empty answer must read as quiet: $(cat "$CALLS") $SWEEP_OUT"
+fi
+ROOTS_RC=
 
 echo "Test 14: the shipped cycle driver reaches guide_stack_roots (judge #15994 finding 1)"
 for f in "$GUIDE_MD" "$PROMPT_DIR/../../../.agents/skills/loom-guide/SKILL.md"; do

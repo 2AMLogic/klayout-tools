@@ -239,15 +239,24 @@ def resolve_capacity_wait_s(batch_spec: dict[str, Any]) -> float:
     return float(value)
 
 
+#: Default for ``request.batch.capacity_retries`` (issue #9725): the extra
+#: passes a sharded run makes over its capacity-refused shards. On unless the
+#: request opts out with ``0``: a refusal often comes from the run's own
+#: earlier shards holding the shared vCPU budget, which frees as they finish
+#: -- the condition a retry pass waits for.
+DEFAULT_CAPACITY_RETRIES = 3
+
+
 def resolve_capacity_retries(batch_spec: dict[str, Any]) -> int:
     """The ``--capacity-retries`` value for a sharded request (issue #5567):
-    a non-negative integer (default ``0``, off), else
+    a non-negative integer (default :data:`DEFAULT_CAPACITY_RETRIES`, on
+    since issue #9725; ``0`` is off), else
     :class:`~klayout_tools.sim.SimError`. A ``bool`` is refused.
 
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
     by the move apart from the module-level ``SimError`` import."""
-    value = batch_spec.get("capacity_retries", 0)
+    value = batch_spec.get("capacity_retries", DEFAULT_CAPACITY_RETRIES)
     if not is_int(value) or value < 0:
         raise SimError(f"--capacity-retries must be >= 0 (got {value!r})")
     return value

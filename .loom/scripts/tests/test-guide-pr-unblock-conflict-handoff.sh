@@ -3,7 +3,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DOC="$HERE/../../docs/park-record.md"
-for fn in check_and_unblock_prs pr_has_superseding_block pr_trusted_marker pr_conflict_snapshot pr_has_reason_only_park pr_park_episode pr_park_clearance_marker pr_record_park_clearance route_parked_pr_conflict previous_review_label; do
+for fn in check_and_unblock_prs pr_has_superseding_block pr_trusted_marker pr_conflict_snapshot pr_has_reason_only_park pr_park_episode route_parked_pr_conflict previous_review_label; do
   eval "$(sed -n "/^$fn() {\$/,/^}\$/p" "$DOC")"
 done
 # #15193: the PR twin's all-or-nothing gate, shared with guide.md's issue side.
@@ -45,20 +45,20 @@ must_fail() {
     exit 1
   fi
 }
-clearance() {
-  local row="$1" event="$2" hash
-  hash=$(printf 'park-%s' "$row" | git hash-object --stdin)
-  jq -nc --argjson pr "$row" --arg body "<!-- loom:guide-park-cause-cleared head=$fixture_head park=$hash event=$event -->" '{pr:$pr,body:$body}' >> "$COMMENTS"
-}
 reset_rows() {
-  jq -nc '[range(1;14) | . as $n | {number:.,body:("park-" + tostring),labels:(["loom:blocked"] +
-    (if $n==1 then ["loom:ci-failure"] elif $n==5 then ["loom:operator"] elif $n==6 then ["loom:frozen"] else ["loom:review-requested"] end))}]' > rows.json
+  jq -nc '[range(1;25) | . as $n | {number:.,body:(
+      if $n == 17 then "<!-- loom:capability=host-sudo -->\npark-17"
+      else ("park-" + tostring) end),
+    labels:(["loom:blocked"] +
+      (if $n==1 then ["loom:ci-failure"]
+       elif $n==5 then ["loom:operator"]
+       elif $n==6 then ["loom:frozen"]
+       else ["loom:review-requested"] end))}]' > rows.json
   : > "$COMMENTS"
   : > edits
-  rm -f episode failed-once .loom-project/project.json
-  clearance 12 799
-  clearance 13 800
-  jq -nc '{pr:3,body:"Guide said main is green. The old account got a 401."}' >> "$COMMENTS"
+  rm -f episode failed-once-10 failed-once-24 .loom-project/project.json
+  jq -nc '{pr:21,body:"<!-- loom:permanent-block -->\nDo not lift."}' >> "$COMMENTS"
+  jq -nc '{pr:22,body:"<!-- loom:hold-restored -->\nHold restored by operator."}' >> "$COMMENTS"
 }
 
 gh() {
@@ -69,7 +69,8 @@ gh() {
       n=$3
       row=$(jq -c --argjson n "$n" '.[] | select(.number==$n)' rows.json)
       status=DIRTY; mergeable=CONFLICTING; base_ref=main
-      if [ "$n" = 8 ]; then status=UNKNOWN; mergeable=UNKNOWN; fi
+      if [ "$n" = 3 ]; then status=CLEAN; mergeable=MERGEABLE; fi
+      if [ "$n" = 8 ] || [ "$n" = 23 ]; then status=UNKNOWN; mergeable=UNKNOWN; fi
       base_ref=${FIXTURE_BASE_REF-$base_ref}
       if [ "${STACK_AFTER_ADD:-}" = "$n" ] && grep -Eq "^$n --add-label" edits; then
         base_ref=feature/issue-42
@@ -88,7 +89,8 @@ gh() {
           if [ "${RECREATE_FOR:-}" = "$n" ]; then printf 'unlabeled 801\nlabeled 802\n' > episode; fi
           set_labels "$n" "$labels" ;;
         --remove-label)
-          if [ "$n" = 10 ] && [ ! -f failed-once ]; then touch failed-once; return 1; fi
+          if [ "$n" = 10 ] && [ ! -f failed-once-10 ]; then touch failed-once-10; return 1; fi
+          if [ "$n" = 24 ] && [ ! -f failed-once-24 ]; then touch failed-once-24; return 1; fi
           if [ "$5" = loom:review-requested ] && [ "$7" = loom:blocked ]; then
             labels=$(jq -c '. - ["loom:blocked","loom:review-requested"]' <<<"$labels")
             set_labels "$n" "$labels"
@@ -111,10 +113,22 @@ loom-daemon() {
     'park-record parse')
       body=$(cat)
       case "$body" in
-        park-2|park-3|park-12)
+        park-2|park-3|park-20|park-21|park-22|park-23|park-24|*'park-17')
           printf '%s\n' '{"records":[{"blocker":null,"by":"judge","at":"2026-10-29T22:50:00Z","reason":"Judge log read failed with 401"}]}' ;;
+        park-12)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"human","at":"2026-10-29T22:50:00Z","reason":"Wait for operator"}]}' ;;
         park-13)
           printf '%s\n' '{"records":[{"blocker":null,"by":"judge","at":"2026-10-29T22:50:00Z","reason":"ci-gate"}]}' ;;
+        park-14)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"sweep","at":"2026-10-29T22:50:00Z","reason":"doctor cycle exhausted"}]}' ;;
+        park-15)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"champion","at":"2026-10-29T22:50:00Z","reason":"champion merge-risk hold"}]}' ;;
+        park-16)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"judge","at":"2026-10-29T22:50:00Z","transient":"capacity:batch","reason":"transient"}]}' ;;
+        park-18)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"judge","at":"2026-10-29T22:50:00Z","reason":"first"},{"blocker":null,"by":"doctor","at":"2026-10-30T07:03:00Z","reason":"second"}]}' ;;
+        park-19)
+          printf '%s\n' '{"records":[{"blocker":null,"by":"judge","at":"2026-10-29T22:50:00Z","reason":"first"},{"blocker":null,"by":"human","at":"2026-10-30T07:03:00Z","reason":"hold"}]}' ;;
         park-4) printf '%s\n' '{"records":[{"blocker":521}]}' ;;
         *) printf '%s\n' '{"records":[{"blocker":520}]}' ;;
       esac ;;
@@ -138,6 +152,8 @@ loom-daemon() {
     'champion-hold classify')
       if [ "$4" = 7 ]; then
         printf 'LOOM-CHAMPION-HOLD state=champion-hold pr=7 detail=critical-file\n'
+      elif [ "$4" = 20 ]; then
+        printf 'LOOM-CHAMPION-HOLD state=champion-hold pr=20 detail=ratification\n'
       else
         printf 'LOOM-CHAMPION-HOLD state=foreign-park pr=%s detail=-\n' "$4"
       fi ;;
@@ -149,48 +165,47 @@ resolve_dep_states() {
   if [ "$1" = 520 ]; then printf 'true\n#520\n'; else printf 'false\n\n'; fi
 }
 
+# Disabled conflict routing keeps both named and reason-only parks and posts one notice.
 reset_rows
 LOOM_REVIEW_CONFLICT_RECONCILE=off check_and_unblock_prs
 expect_label 1 loom:blocked
 expect_label 2 loom:blocked
 test ! -s edits
 jq -es 'any(.[]; .pr==1 and (.body | contains("conflict-route-disabled")))' "$COMMENTS" >/dev/null
+jq -es 'any(.[]; .pr==2 and (.body | contains("conflict-route-disabled")))' "$COMMENTS" >/dev/null
+# Repeat pass is idempotent (no duplicate conflict-route-disabled notice).
+LOOM_REVIEW_CONFLICT_RECONCILE=off check_and_unblock_prs
+jq -es '[.[] | select(.pr==2 and (.body | contains("conflict-route-disabled")))] | length == 1' "$COMMENTS" >/dev/null
 
+# One pass routes cleared named parks (1, 9) and eligible reason-only conflicts (2, 18) directly to Doctor.
 reset_rows
-check_and_unblock_prs > candidates
-expect_label 2 loom:blocked
-receipt=$(sed -n 's/^PR #2: .* Receipt key //p' candidates)
-test -n "$receipt"
-printf '%s\n' 'In this fixture the original Judge identity can read the formerly denied run and job logs.' > evidence.md
-must_fail pr_record_park_clearance 2 "${receipt/800/799}" evidence.md
-expect_label 2 loom:blocked
-pr_record_park_clearance 2 "$receipt" evidence.md
-for n in 1 2 9; do
+check_and_unblock_prs
+for n in 1 2 9 18; do
   must_fail expect_label "$n" loom:blocked
   must_fail expect_label "$n" loom:review-requested
   expect_label "$n" loom:changes-requested
   expect_label "$n" loom:merge-conflict
 done
 expect_label 1 loom:ci-failure
-for n in 3 4 5 6 7 8 10 11 12 13; do expect_label "$n" loom:blocked; done
-must_fail grep -Eq '^(3|4|5|6|7|8|12|13) ' edits
+for n in 3 4 5 6 7 8 10 11 12 13 14 15 16 17 19 20 21 22 23 24; do expect_label "$n" loom:blocked; done
+must_fail grep -Eq '^(3|4|5|6|7|8|12|13|14|15|16|17|19|20|21|22|23) ' edits
 must_fail grep -Eq '^11 --remove-label' edits
 jq -es 'all(.[]; .pr != 6)' "$COMMENTS" >/dev/null
 
+# Second pass finishes interrupted transitions (10 named, 24 reason-only) and stays idempotent.
 check_and_unblock_prs
-must_fail expect_label 10 loom:blocked
-expect_label 10 loom:merge-conflict
-jq -es '[.[] | select(.body | startswith("<!-- loom:guide-conflict-handoff")) | .pr] | sort == [1,2,9,10,11]' "$COMMENTS" >/dev/null
+for n in 10 24; do
+  must_fail expect_label "$n" loom:blocked
+  must_fail expect_label "$n" loom:review-requested
+  expect_label "$n" loom:changes-requested
+  expect_label "$n" loom:merge-conflict
+done
+jq -es '[.[] | select(.body | startswith("<!-- loom:guide-conflict-handoff")) | .pr] | sort == [1,2,9,10,11,18,24]' "$COMMENTS" >/dev/null
 jq -es 'all(.[]; (.body | startswith("<!-- loom:guide-conflict-handoff") | not) or (.body|contains("Doctor") and contains("loom:merge-conflict")))' "$COMMENTS" >/dev/null
-# A comment quoting a record cannot establish clearance for the reason-only park.
-reset_rows
-park_hash=$(printf 'park-2' | git hash-object --stdin)
-receipt=$(pr_park_clearance_marker "$fixture_head" "$park_hash" 800)
-quoted=$(printf 'I did not clear this park. Example only.\n```text\n%s\n```' "$receipt")
-jq -nc --arg body "$quoted" '{pr:2,body:$body}' >> "$COMMENTS"
-check_and_unblock_prs 2 > candidates
-expect_label 2 loom:blocked
-test ! -s edits
+# Third pass is a no-op (no duplicate comments).
+before_comments=$(wc -l < "$COMMENTS")
+check_and_unblock_prs
+test "$(wc -l < "$COMMENTS")" -eq "$before_comments"
 
 # The interrupted Doctor pair is only resumable with this episode's first-line record.
 for kind in quoted stale; do
@@ -260,11 +275,11 @@ park_hash=$(printf 'park-9' | git hash-object --stdin)
 snapshot=$(gh pr view 9 --json state,body,labels,mergeable,mergeStateStatus,reviewDecision,headRefOid,baseRefOid,baseRefName,isDraft)
 handoff="<!-- loom:guide-conflict-handoff head=$fixture_head park=$park_hash event=800 -->"
 resolve_dep_states() { printf 'true\n#520\n'; }
-must_fail route_parked_pr_conflict 9 "$snapshot" '[]' "$handoff" '520 521' '' 800
+must_fail route_parked_pr_conflict 9 "$snapshot" '[]' "$handoff" '520 521' 800
 expect_label 9 loom:blocked
 must_fail grep -Eq '^9 --remove-label' edits
 resolve_dep_states() { printf 'true\n#520 #521\n'; }
-route_parked_pr_conflict 9 "$snapshot" '[]' "$handoff" '520 521' '' 800
+route_parked_pr_conflict 9 "$snapshot" '[]' "$handoff" '520 521' 800
 must_fail expect_label 9 loom:blocked
 resolve_dep_states() {
   if [ "$1" = 520 ]; then printf 'true\n#520\n'; else printf 'false\n\n'; fi

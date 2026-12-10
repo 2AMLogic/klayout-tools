@@ -310,6 +310,7 @@ from .sim_batch_job_timeout import (
     resolve_poll_timeout_s,
 )
 from .sim_batch_knobs import (
+    DEFAULT_CAPACITY_RETRIES,
     _read_fleet_config,
     _resolve_image_profile,
     _resolve_interrupted_grace_s,
@@ -343,9 +344,8 @@ class BatchConfig:
     #: ``batch_no_capacity`` / ``batch_concurrency_cap`` refusal
     #: (``request.batch.capacity_wait_s``, issue #2721; ``0`` = one try).
     capacity_wait_s: float = 0.0
-    #: Extra passes over capacity-refused shards of a sharded run
-    #: (``--capacity-retries``, issue #5567). ``0`` -- the default -- is off.
-    capacity_retries: int = 0
+    #: Extra ``--capacity-retries`` passes over capacity-refused shards (#5567).
+    capacity_retries: int = DEFAULT_CAPACITY_RETRIES
     #: ``request.batch.runner_version_check`` (issue #2719).
     runner_version_check: str = "enforce"
     #: The fleet's whole-job ceiling in seconds and where it came from
@@ -3309,7 +3309,7 @@ class _BatchFleetRun:
         self.attach_only = attach_only
         self.collect_partial = collect_partial
         self.unfinished: dict[int, dict[str, Any]] = {}
-        self.job_observer = sim_batch_observer.current_job_observer()
+        self.job_observer = sim_batch_observer.retry_observer(config.capacity_retries)
         # Issue #8518: a capped run's shards get the short interrupted grace.
         self.config = _capped_config(config, request, attach_only)
         self.manifest = manifest
@@ -3360,7 +3360,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            self.watch.phase(index, state)
+            self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
             self.manifest.mark(index, state)

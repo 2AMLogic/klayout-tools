@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.1 (2026-12-10)
+
 - **`--check --format text` prints a drifted check's identity label on an
   ASCII stdout, instead of a traceback** (#9718, 2026-12-10): the
   `--attest ... --check` text report labels a drifted check's entry with its
