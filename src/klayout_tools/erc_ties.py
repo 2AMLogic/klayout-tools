@@ -131,14 +131,15 @@ def _register_tie_join(
     pass path -- no tap site interacts with the target role's conductor
     region anywhere in the stream. Always ``False`` for a ``through``
     tie, whose join is contact-qualified and out of scope. Measured once
-    here, where both regions exist; read by
+    here on the tie's declared ``tap_region``, not on ``tap_sites``, which
+    a substrate assertion may narrow (issue #9659); read by
     :func:`_degenerate_tie_reasons`.
     """
     tap_index = l2n.register(tap_sites, f"{tie['name']}__tap")
     l2n.connect(tap_sites)
     target = regions[tie["connect_to"]]
     connect_target_disjoint = (
-        tie["through"] is None and tap_sites.interacting(target).is_empty()
+        tie["through"] is None and tie["tap_region"].interacting(target).is_empty()
     )
     if tie["through"] is None:
         l2n.connect(tap_sites, target)
