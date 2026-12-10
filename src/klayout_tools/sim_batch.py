@@ -145,6 +145,7 @@ from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
+from .sim_batch_progress import _format_progress, _heartbeat, _progress
 from .sim_batch_reattach import (
     _RESUME_INTERRUPTED_GRACE_S,
     _advance_interrupted_clock,
@@ -1150,12 +1151,6 @@ def _capacity_backoff_s(retry_index: int, jitter: Callable[[], float]) -> float:
     return nominal * (0.5 + 0.5 * jitter())
 
 
-def _progress(line: str) -> None:
-    """One progress line on stderr (never stdout: that carries the JSON
-    envelope). Resolves ``sys.stderr`` at call time so it can be captured."""
-    print(line, file=sys.stderr, flush=True)
-
-
 def submit_job(
     config: BatchConfig,
     job_id: str,
@@ -1383,16 +1378,6 @@ BATCH_SHARD_MANIFEST_CODE = "resume_fingerprint_mismatch"
 BATCH_SHARD_FILENAME_CODE = "batch_shard_manifest_filename"
 
 
-def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
-    """One progress line on stderr (never stdout: ``--format json`` stdout
-    must stay byte-identical, issue #2978)."""
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} state={state or 'no status.json yet'} "
-        f"elapsed={elapsed_s:.0f}s\n"
-    )
-    sys.stderr.flush()
-
-
 def job_exists(
     config: BatchConfig,
     job_id: str,
@@ -1432,16 +1417,6 @@ def _submitted_job_config(
         # This job still exists. A contract read error must not invite a paid resubmit.
         raise SimError(f"cannot read launch limit from job {job_id!r}: {exc}") from exc
     return replace(config, max_launch_attempts=limit)
-
-
-def _format_progress(
-    job_id: str, status: dict[str, Any], state: str, elapsed_s: float
-) -> str:
-    """The stderr progress line for one observed ``status.json``."""
-    instance = status.get("instance_id")
-    return f"klt: batch job {job_id} state={state} elapsed={elapsed_s:.0f}s" + (
-        f" instance={instance}" if instance else ""
-    )
 
 
 def poll_status(
