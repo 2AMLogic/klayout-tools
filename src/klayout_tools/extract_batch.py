@@ -68,7 +68,7 @@ from .extract_batch_files import (
     write_collected,
 )
 from .extract_netlist_target import default_output_path
-from .extract_output_paths import scope_output_paths
+from .extract_output_paths import scope_batch_report
 from .extract_spef import ExtractError
 
 #: ``--backend`` > ``$KLT_EXTRACT_BACKEND`` > ``local``. A dedicated variable,
@@ -328,13 +328,27 @@ def _collect(
 
 
 def _read_report(collected: str, job_id: str) -> dict[str, Any]:
-    return _batch_collect.read_collected_unit_report(
+    report = _batch_collect.read_collected_unit_report(
         collected,
         job_id,
         err_cls=ExtractError,
         no_fallback=_NO_FALLBACK,
         validate=lambda report: "netlist_path" in report,
         what="a `klt extract` report",
+    )
+    version = report.get("schema_version")
+    if type(version) is not int or version < 1:
+        reason = "missing or invalid extract schema_version"
+    elif version == 1 and report.get("parasitics") is not None:
+        reason = (
+            "schema-1 parasitics cannot be converted to the current resistor topology"
+        )
+    else:
+        return report
+    raise ExtractError(
+        f"batch job {job_id}: {reason} {_NO_FALLBACK}",
+        code=_batch_common.BATCH_JOB_FAILED_CODE,
+        job_id=job_id,
     )
 
 
@@ -423,12 +437,14 @@ def run_extract_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         report["netlist_path"] = None if no_netlist else output
-        # Issue #9595: scope it, and any LEF an abstracted cell names, to the
-        # `{path, scope}` a local run emits -- on this host, against the
-        # checkout containing the input layout, so the shape and the
-        # no-absolute-path guarantee do not depend on the runner's version
-        # (an envelope the runner already built passes through unchanged).
-        report = scope_output_paths(report, _abs(request["file"], base_dir))
+        # Issues #9595/#9639: scope it, any LEF an abstracted cell names and
+        # a `subcircuit` deck an already-collected runner report carries (a
+        # request cannot ask for one, #9676) to the `{path, scope}` a local
+        # run emits -- on this host, against the checkout containing the input
+        # layout, so the shape and the no-absolute-path guarantee do not
+        # depend on the runner's version (an envelope the runner already built
+        # passes through unchanged).
+        report = scope_batch_report(report, _abs(request["file"], base_dir))
         # The report documents `netlist_sha256: string | null`; a runner report
         # that omits the digest must still carry the key. `setdefault`, so a
         # digest the runner did supply is never overwritten.

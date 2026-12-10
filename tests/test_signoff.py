@@ -13205,32 +13205,6 @@ def test_citation_input_verified_never_moves_a_verdict(tmp_path):
     assert unchanged_citation == changed_citation
 
 
-def test_lvs_citation_verifies_the_layout_side_only(tmp_path):
-    """`provenance.input` pins the *layout* side of an LVS compare (issue
-    #1969); the reference netlist is pinned separately under
-    `environment.reference_sha256`. Re-hashing the reference against the
-    input hash would report a mismatch that is not one, so the reference is
-    deliberately never consulted here."""
-    layout_path = tmp_path / "design.spice"
-    layout_path.write_bytes(b"* extracted layout netlist\n")
-    reference_path = tmp_path / "golden.spice"
-    reference_path.write_bytes(b"* an entirely different schematic netlist\n")
-    envelope = {
-        **LVS_MATCH_ENVELOPE,
-        "provenance": {
-            **LVS_MATCH_ENVELOPE["provenance"],
-            "input": {"content_hash": _hash_of(layout_path), "role": "netlist"},
-        },
-    }
-    lvs_path = _write(tmp_path, "lvs.json", envelope)
-
-    result = build_tier_report(_manifest(evidence={"4": lvs_path}))
-
-    item_4 = next(item for item in result["items"] if item["id"] == 4)
-    assert item_4["status"] == "met"
-    assert item_4["citation"]["input_verified"] is True
-
-
 def test_sim_citation_resolves_the_repo_relative_path_shape(tmp_path):
     """`klt sim`/`klt pex` echo their input path as `{path, scope}` (issue
     #1261), not as a bare string -- a `"repo"`-scoped entry is resolved

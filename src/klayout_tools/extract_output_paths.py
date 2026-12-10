@@ -1,12 +1,14 @@
-"""Scope a ``klt extract`` report's output paths for emission (issue #9595).
+"""Scope a ``klt extract`` report's output paths for emission (issues #9595,
+#9639).
 
 ``run_extract`` returns the report with the *real* path of the netlist it wrote
-(``netlist_path``) and of each LEF an abstracted cell's pins came from
-(``abstracted_cells[].lef_path``): ``klt pex`` and the other in-process callers
-open that file, and ``--check --rerun`` compares against it. An emitted
-``--format json`` report is committed as evidence, where an absolute host path
-is the leak ``{path, scope}`` exists to avoid (``docs/json-contract.md``,
-"Path fields: envelope vs. plain string").
+(``netlist_path``), of each LEF an abstracted cell's pins came from
+(``abstracted_cells[].lef_path``) and of the deck ``--subcircuit`` sliced out
+(``subcircuit.path``): ``klt pex`` and the other in-process callers open that
+file, and ``--check --rerun`` compares against it. An emitted ``--format json``
+report is committed as evidence, where an absolute host path is the leak
+``{path, scope}`` exists to avoid (``docs/json-contract.md``, "Path fields:
+envelope vs. plain string").
 
 :func:`scope_output_paths` is the one place that difference is closed, applied
 at every point a report leaves the process (``klt extract``'s JSON and text
@@ -29,8 +31,9 @@ from . import env_provenance, env_provenance_repo
 
 
 def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]:
-    """``report`` with ``netlist_path`` and ``abstracted_cells[].lef_path``
-    as ``{path, scope}`` envelopes against the checkout containing ``layout``.
+    """``report`` with ``netlist_path``, ``abstracted_cells[].lef_path`` and
+    ``subcircuit.path`` as ``{path, scope}`` envelopes against the checkout
+    containing ``layout``.
 
     A path becomes :func:`env_provenance.repo_relative_path`'s answer:
     ``{"path": <repo-relative>, "scope": "repo"}`` inside the checkout,
@@ -40,8 +43,11 @@ def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]
     ``{"path": None, "scope": "absent"}``. A value that is already an envelope
     is left alone. Every other key is shared with ``report``, not copied.
 
-    ``netlist_sha256`` and ``netlist_normalized_sha256`` are untouched: they
-    bind the report to the written bytes whatever the scope.
+    ``subcircuit`` is ``None`` without ``--subcircuit`` and stays so; its block
+    is copied rather than rewritten in place (issue #9639).
+
+    ``netlist_sha256``, ``netlist_normalized_sha256`` and ``subcircuit.sha256``
+    are untouched: they bind the report to the written bytes whatever the scope.
     """
     repo_root = env_provenance_repo.checkout_root_for(layout)
     scoped = dict(report)
@@ -52,6 +58,29 @@ def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]
         scoped["abstracted_cells"] = [
             _scope_lef_path(entry, repo_root) for entry in cells
         ]
+    subcircuit = scoped.get("subcircuit")
+    if isinstance(subcircuit, Mapping) and "path" in subcircuit:
+        scoped["subcircuit"] = {
+            **subcircuit,
+            "path": _scope(subcircuit["path"], repo_root),
+        }
+    return scoped
+
+
+def scope_batch_report(report: Mapping[str, Any], layout: str) -> dict[str, Any]:
+    """Scope the collected runner report and version the shape the client emits."""
+    scoped = scope_output_paths(report, layout)
+    # Before schema 4 the runner also returned input paths as strings.
+    if report["schema_version"] < 4:
+        root = env_provenance_repo.checkout_root_for(layout)
+        if "file" in scoped:
+            scoped["file"] = _scope(scoped["file"], root)
+        pdk = scoped.get("pdk")
+        if isinstance(pdk, dict) and isinstance(pdk.get("root"), str):
+            scoped["pdk"] = {**pdk, "root": _scope(pdk["root"], root)}
+    # These conversions implement schema 7. A later schema bump needs its own
+    # migration, and a newer runner keeps its own version.
+    scoped["schema_version"] = max(report["schema_version"], 7)
     return scoped
 
 
