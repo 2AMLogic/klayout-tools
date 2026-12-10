@@ -24,6 +24,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_image import other_calls, pointer_record, serve_pointer
 
 
 def _pinned_request(tmp_path: Path, **overrides) -> dict:
@@ -157,6 +158,47 @@ def test_run_sim_refuses_before_any_submit_or_launch(tmp_path, monkeypatch):
         sim.run_sim(str(path))
     assert raised.value.code == sim.ENGINE_VERSION_UNMET_CODE
     assert runner.argvs_matching("launch", "--apply") == []
+
+
+def _incident_run(tmp_path):
+    """A 3-corner ``ihp-sg13g2`` request pinning ``"47"``: it would shard."""
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, corners={"temperature_c": [-40, 27, 125]})
+    request["engine_version"] = "47"
+    request["models"] = {"pdk": "ihp-sg13g2"}
+    return sim.run_sim(str(_write_request(tmp_path, request)))
+
+
+def test_run_sim_refuses_a_pin_the_published_pointer_excludes_before_any_submit(
+    tmp_path, monkeypatch
+):
+    """Issue #9700, through the real ``eda-batch-image/1`` parser: the one
+    command the refused run makes is the pointer read -- no upload, no launch."""
+    record = pointer_record()
+    record["tools"]["ngspice"] = "ngspice-46"
+    calls = serve_pointer(monkeypatch, record)
+    with pytest.raises(sim.SimError) as raised:
+        _incident_run(tmp_path)
+    assert raised.value.code == sim.ENGINE_VERSION_UNMET_CODE
+    assert "requires ngspice 47" in str(raised.value)
+    assert len(calls) == 1 and other_calls(calls) == []
+
+
+def test_run_sim_stops_a_skewed_client_at_the_skew_gate_before_any_submit(
+    tmp_path, monkeypatch
+):
+    """The 2026-12-10 shard failures (#9649): klt 0.9.2 against a 0.10.0 runner
+    image that reports ngspice 47. Each shard died on the runner (exit 87,
+    ``batch_runner_version_mismatch``) and the submit-side report check then
+    called the error envelope "no ngspice version". A client that reads the
+    pointer refuses once, with the skew."""
+    record = pointer_record()
+    record["tools"].update(klt_build="0.10.0", klt="0.10.0", ngspice="ngspice-47")
+    calls = serve_pointer(monkeypatch, record, client="0.9.2")
+    with pytest.raises(sim.SimError) as raised:
+        _incident_run(tmp_path)
+    assert raised.value.code == sb.BATCH_RUNNER_MISMATCH_CODE
+    assert len(calls) == 1 and other_calls(calls) == []
 
 
 def test_published_runner_identities_carry_engine_identity(tmp_path):
