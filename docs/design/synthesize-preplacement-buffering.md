@@ -169,6 +169,7 @@ pin of every flop of every ``u_bank*`` instance through the bank's ``en``
 module port, so the fanout crosses a module boundary as in #9737.  ``en_lo``
 is the low-fanout control: the same driver cell and the same flop sink.
 """
+
 import argparse
 
 FLOP = "sky130_fd_sc_hd__edfxtp_1"
@@ -191,7 +192,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sinks", type=int, required=True, help="flops on en")
     ap.add_argument("--banks", type=int, default=4, help="modules the en flops sit in")
-    ap.add_argument("--ctrl-sinks", type=int, default=8, help="flops on control net en_lo")
+    ap.add_argument(
+        "--ctrl-sinks", type=int, default=8, help="flops on control net en_lo"
+    )
     args = ap.parse_args()
     if args.sinks <= 0 or args.sinks % args.banks:
         ap.error("--sinks must be a positive multiple of --banks")
