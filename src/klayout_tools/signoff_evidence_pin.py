@@ -1,9 +1,10 @@
 """The ``provenance.input`` readers for :mod:`.signoff`: the grader's own
 re-hash of a file-backed ``functional-verification`` citation and the
 unverifiable-pin note (issues #3063, #3747, #4893), the shape-checked read of
-a cited envelope's ``provenance`` block (issue #9553), and the
+a cited envelope's ``provenance`` block (issue #9553), the
 ``citation.artifact_binding`` disclosure of a met artifact-anchored generic
-citation (issue #2718); extracted for the file-size ratchet."""
+citation (issue #2718), and the refusal of an item 4 ``lvs`` citation whose
+layout drifted (issue #9705); extracted for the file-size ratchet."""
 
 from __future__ import annotations
 
@@ -15,11 +16,19 @@ from ._provenance import sha256_file
 from .signoff_attest_binding import attestation_record
 from .signoff_base import SignoffError
 from .signoff_git_source import git_scoped
-from .signoff_unmet_reasons import _REASON_UNANCHORED_EVIDENCE, _REASON_WRONG_ITEM
+from .signoff_unmet_reasons import (
+    _REASON_STALE_EVIDENCE,
+    _REASON_UNANCHORED_EVIDENCE,
+    _REASON_WRONG_ITEM,
+)
 
 #: ``citation.content_hash_basis`` when the live hash is the grader's own
 #: re-hash of the cited evidence file (``functional-verification``).
 CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
+
+#: T1 item 4 ("LVS clean"), whose ``lvs`` citation is refused on a drifted
+#: layout by :func:`lvs_layout_refusal` (issue #9705).
+LVS_ITEM_ID = 4
 
 
 PIN_VERIFIED = "verified"
@@ -460,3 +469,27 @@ def unanchored_detail(
             "content_hash": live_hash,
         }
     return detail
+
+
+def lvs_layout_refusal(
+    check_kind: str, item_id: int | None, resolution: Mapping[str, Any]
+) -> str | None:
+    """:data:`_REASON_STALE_EVIDENCE` when item 4's ``lvs`` citation names a
+    layout that no longer re-hashes to what the compare ran on, else ``None``
+    (issue #9705).
+
+    ``input_verified`` is the existing layout re-hash (issue #2196). Only an
+    explicit ``False`` -- a named layout was read and differs -- refuses.
+    ``True`` and ``None`` (unverifiable: the layout is missing, unreadable or
+    one the git index does not track) keep the grade they always had, unlike
+    the artifact-anchored ``generic`` items, which also refuse ``None``. A
+    per-citation verdict, so a list-form item names the stale member under
+    ``detail.failed_citations`` through the ordinary aggregation.
+    """
+    if (
+        check_kind == "lvs"
+        and item_id == LVS_ITEM_ID
+        and resolution.get("input_verified") is False
+    ):
+        return _REASON_STALE_EVIDENCE
+    return None

@@ -106,9 +106,7 @@ from .signoff_base import (
     _read_envelope,
     _reject_json_constant,
 )
-from .signoff_base import (
-    FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION,
-)
+from .signoff_base import FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION
 from .signoff_base import EnvelopeVersionSkewError as EnvelopeVersionSkewError
 from .signoff_base import (
     _read_json_source as _read_json_source,
@@ -190,6 +188,7 @@ from .signoff_evidence_pin import (
     declared_hash_unbound_disclosure,
     generic_artifact_binding,
     generic_binding_check,
+    lvs_layout_refusal,
     pin_disclosure,
     provenance_input_block,
     rehash_evidence_file,
@@ -4387,7 +4386,7 @@ def _bind_anchored_citation(
     """For a ``"generic"`` citation of an artifact-anchored item (issue
     #2718), require the bound artifact to re-hash to the recorded hash and
     attach ``citation["artifact_binding"]`` -- or return the refusing
-    reason. A no-op (``None``) for every other kind/item.
+    reason. Item 4's ``lvs`` citation: :func:`lvs_layout_refusal` (#9705).
 
     By the time this runs the manifest pin has matched the envelope's own
     claim; for an anchored item that claim must also hold against the
@@ -4399,7 +4398,7 @@ def _bind_anchored_citation(
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return None
+        return lvs_layout_refusal(check_kind, item_id, resolution)
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
