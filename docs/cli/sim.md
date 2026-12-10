@@ -2323,6 +2323,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   cannot be cancelled from the client — `--cancel` refuses it, see
   [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
   "`--cancel JOB_ID`". Finished members keep their results.
+  If `status.json` is unreadable, a matching failed receipt or a structured
+  runner error identifies the shard as `failed`. If another shard of that
+  member exceeds its launch budget, the member error names the failed shard
+  and uses its runner error code when available, or `batch_job_failed`.
   Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)):
   a replacement member is admitted only while no abandoned member still holds a
   `pending` job, so the set never holds more fleet capacity than
@@ -2393,7 +2397,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `--collect-partial` read found) and `interrupted_observations` (how many times
   this client saw the job enter `interrupted`; observed only -- fleet relaunches
   are never inferred). Empty when this client observed no job. The text output
-  prints one `shard ...` line per row.
+  prints one `shard ...` line per row. When a failed shard has a structured
+  runner error, `shards[].error` carries its `message` and `code` (null if
+  the runner supplied no code). The text line includes the message.
 - **Resuming a set (`--resume`).** `--resume` is forwarded to every request and
   each one resumes from its own directory, `<outdir>/<stem>/` (see "Member
   directories" above). Re-run

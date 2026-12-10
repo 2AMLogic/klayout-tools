@@ -40,6 +40,7 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -223,6 +224,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
+    provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -398,8 +400,7 @@ def check_equiv_report_with(
     :func:`_resolve_side` a real run uses, so an unreadable source is the
     same clean :class:`EquivError` a run would raise) and re-hashes them
     (:func:`_equiv_input_hash`), comparing against the committed report's
-    ``provenance.input.content_hash``. Returns the shared ``--check``
-    payload built by
+    ``provenance.input.content_hash``. Returns the shared ``--check`` payload built by
     :func:`klayout_tools._report_verify.build_check_result` -- ``status:
     "match"`` when every check agrees, ``"drifted"`` otherwise -- the same
     contract every other ``--check`` verb shares. A recorded hash that is
@@ -414,6 +415,10 @@ def check_equiv_report_with(
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
     ``gate.parameters``. A dropped, added or changed value reports
     ``drifted`` naming ``<side>.<field>``.
+
+    A side's liberty, fallback and blackbox files are compared on
+    ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
+    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -444,7 +449,9 @@ def check_equiv_report_with(
     for field in _SIDE_VALUE_FIELDS:
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
-    return build_check_result(report_path=report_path, checks=checks)
+    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
+    checks.extend(aux_checks)
+    return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 
 def rerun_equiv_report_with(
