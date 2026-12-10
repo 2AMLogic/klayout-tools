@@ -15,9 +15,9 @@ extract-specific:
    ``request.json`` -- a ``klt.extract.request/1`` document the runner executes
    verbatim. The layout and every input-file field (``def_pins``,
    ``def_net_connections``, ``net_names_from_lvs``, ``abstract_cell_lef``)
-   must be tracked files under
-   the root; host-path outputs that do not come back (``pdk_root``,
-   ``subcircuit_output``) are refused. ``spef`` is accepted: the runner writes
+   must be tracked files under the root. A caller-supplied ``pdk_root`` and
+   subcircuit slicing (``subcircuit``, ``subcircuit_output``) require the
+   local backend. ``spef`` is accepted: the runner writes
    it to a fixed name beside the netlist and the client writes it to the
    caller's path.
 2. **What runs.** ``klt extract request.json`` on the runner, wrapped in
@@ -89,8 +89,8 @@ BATCH_JOB_TOOL = "klayout"
 #: Request fields that name an input file: must be git-tracked under the root.
 _INPUT_FILE_FIELDS = ("def_net_connections", "def_pins", "net_names_from_lvs")
 _INPUT_FILE_LIST_FIELDS = ("abstract_cell_lef",)
-#: Request fields that name a host path whose content never comes back.
-_REFUSED_PATH_FIELDS = ("pdk_root", "subcircuit_output")
+#: Request fields that require the local backend.
+_LOCAL_ONLY_FIELDS = ("pdk_root", "subcircuit", "subcircuit_output")
 #: Argv-form flags the batch backend forwards. Anything else set on the argv
 #: form is refused: put it in a request document, which is forwarded whole.
 ARGV_FORWARDED = ("file", "deck", "top", "pdk", "parasitics", "no_netlist")
@@ -129,14 +129,13 @@ def _abs(path: str, base_dir: str) -> str:
 
 
 def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
-    """The request's layout as an absolute path, after refusing host-path
-    outputs and a missing input."""
-    refused = [key for key in _REFUSED_PATH_FIELDS if request.get(key) is not None]
+    """Reject local-only fields and return the absolute path to the input layout."""
+    refused = [key for key in _LOCAL_ONLY_FIELDS if request.get(key) is not None]
     if refused:
         raise ExtractError(
-            f"{', '.join(refused)} cannot apply to --backend batch: it names a "
-            "path on this host, and only the netlist, SPEF and report come "
-            "back from the runner; drop it, or use --backend local"
+            f"{', '.join(refused)} cannot apply to --backend batch: the runner "
+            "uses its own PDK and does not return a subcircuit deck. "
+            "Omit the listed fields or use --backend local"
         )
     layout = request.get("file")
     if not isinstance(layout, str) or not layout:
