@@ -3722,6 +3722,40 @@ build you will use and regenerate its committed envelope to include the new
 check. The other tool versions and the PDK name and revision are checked for
 non-empty strings.
 
+**Only `pins.pdk` and `pins.tools` are interpreted (issue #9694).** Any other
+key under `pins` -- `exceptions[]`, say -- is passthrough: klt does not define
+it, does not validate it, and never compares it with the toolchain recorded in
+the cited evidence envelopes. A misspelling, whether of a key inside it or of
+the name of the key itself, therefore leaves the pin grade unchanged: the
+attestation still passes, and a renamed top-level key shows under its new name
+in its own note. It is not invisible to `--check`, though: editing the
+inventory changes its content hash, so `--check` against an envelope minted
+before the edit reports `drifted` (exit 3) at `provenance.input.content_hash`
+and, for a renamed top-level key, at that note's `attestation.checks.N.key`.
+`--check` re-hashes content; it does not compare a pin to evidence. A green
+`[PASS] pin ...` block therefore says nothing about such a key, so each one
+emits exactly one check, sorted by key and never failing the attestation:
+
+```json
+{"check": "pin", "role": "unrecognized", "key": "exceptions", "passed": true, "ignored": true}
+```
+
+`--format text` prints it as `[NOTE] pin exceptions: not interpreted by klt`,
+not as `[PASS]`. The key is the inventory author's own string, so the text line
+shows it as one ASCII line whatever the stdout encoding: a non-ASCII or control
+character prints as a Python escape (`r\xe9vision`, `vendor\nmetadata`) and a
+literal backslash is doubled. The JSON `key` keeps the original string. The
+key's value is deliberately not echoed into the envelope.
+An inventory whose `pins` has only `pdk` and `tools` emits no such check, so
+its envelope is unchanged.
+
+An envelope committed by an earlier `klt` from an inventory that already
+carried such a key has no `unrecognized` check. `--check` against it reports
+`drifted` (exit 3, `fresh_status: pass`) with the single whole-list
+`attestation.checks` entry an inventory that gained a check always produces,
+until you re-attest (`klt signoff --attest 9 --inventory INV -o ENVELOPE`
+under the current `klt`) and commit the result.
+
 **When a pinned `klt` cannot be installed (issue #9158).** A failed
 `tool_version` check says the pin differs from the running build; it does not
 say which move is right. A pin that merely differs may still be installable

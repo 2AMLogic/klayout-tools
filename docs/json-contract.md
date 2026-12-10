@@ -1513,6 +1513,19 @@ string. A literal-only check omits `resolved_from`. This field is additive
 and requires no `schema_version` bump. See
 [A pin declared by the file that owns it (issue #5563)](cli/signoff.md#examples).
 
+Issue #9694 adds an additive `pin` check with `role: "unrecognized"` to an
+item-9 `attestation.checks[]`: one per key under `pins` other than `pdk` and
+`tools` (so `exceptions` included), sorted by `key`, shaped
+`{"check": "pin", "role": "unrecognized", "key": "<name>", "passed": true,
+"ignored": true}`; `key` is the inventory's original string (only the
+`--format text` line escapes it). It states that klt does not read the key -- it is not
+validated and not compared with cited evidence -- and never fails the
+attestation; `ignored: true` marks a check that was reported, not graded. The
+key's value is not echoed. An inventory whose `pins` has only `pdk` and `tools`
+emits none, so its envelope is unchanged; no `schema_version` bump. An envelope
+committed before this check existed re-checks as `drifted` (the whole-list
+`attestation.checks` entry) until re-attested.
+
 Issue #5963 adds two additive, optional keys to a **file-backed**
 `evidence[]` entry of the `klt signoff --manifest` request (no
 `schema_version` bump; absent they change nothing): `artifact_manifest`
