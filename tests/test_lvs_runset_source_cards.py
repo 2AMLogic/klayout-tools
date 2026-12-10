@@ -333,6 +333,27 @@ def test_disclosure_coordinates_survive_top_handling(tmp_path, fake_klayout):
     )
 
 
+@pytest.mark.parametrize("comment", ["$ a comment line", "; a comment line"])
+def test_full_line_comments_are_not_cards(tmp_path, fake_klayout, comment):
+    """Issue #9747: ``tokenize`` reads a full-line ``$`` comment as no tokens
+    and the filter indexed that empty list -- an ``IndexError`` out of the
+    reference pre-pass, so no report and no error envelope. The ``;`` form
+    only survived because ``;`` is no policy letter. Neither is a card: each
+    stays in the staged text, inside the circuit and after ``.ends``, and the
+    ``V`` card is removed and disclosed once, at the caller's line."""
+    spice = SOURCE_FREE_SPICE.replace(
+        ".ends TOP", f"V1 e a 1.2\n{comment}\n.ends TOP\n{comment}"
+    )
+    report, seen = _capture(_request(tmp_path, spice, policy={"V": "open"}))
+    control, _ = _capture(_request(tmp_path, SOURCE_FREE_SPICE, name="b.sp"))
+
+    assert seen["text"].split("\n")[7:] == ["", comment, ".ends TOP", comment, ""]
+    assert _disclosures(report) == _curated(
+        SourceCard("V", "V1", ("e", "a"), "TOP", 8, "open")
+    )
+    _assert_verdict_is_the_controls(report, control, 1)
+
+
 # --------------------------------------------------------------------------- #
 # Absent and no-hit policies keep the existing behaviour
 # --------------------------------------------------------------------------- #
