@@ -309,8 +309,8 @@ def render_rerun_drift(result: dict) -> None:
         print()
         print("drift:")
         for entry in drift:
-            print(f"  {entry['field']}{_drift_check_label(entry)}:")
-            # repr() keeps printable non-ASCII: fit it to stdout (issue #9706)
+            label = encodable_on_stdout(_drift_check_label(entry))
+            print(f"  {entry['field']}{label}:")
             print(f"      committed: {encodable_on_stdout(repr(entry['committed']))}")
             print(f"      fresh:     {encodable_on_stdout(repr(entry['fresh']))}")
     not_compared = result.get("not_compared") or []

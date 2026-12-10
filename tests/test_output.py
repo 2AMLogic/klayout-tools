@@ -189,6 +189,69 @@ def test_rerun_drift_on_a_strict_legacy_stdout_still_escapes(monkeypatch):
     assert stream.errors == "strict"
 
 
+def _labeled_drift(name):
+    """A drift entry annotated with the identity of the ``--attest`` check it
+    names (issue #5460), whose ``name`` is the drifted value."""
+    return {
+        "report": "env.json",
+        "status": "drifted",
+        "drift": [
+            {
+                "field": "attestation.checks.2.name",
+                "committed": "ci",
+                "fresh": name,
+                "check": {"role": "audit", "check": "command", "name": name},
+            }
+        ],
+    }
+
+
+def _labeled_drift_text(label, fresh_repr):
+    return (
+        "report: env.json\nstatus: drifted\n\ndrift:\n"
+        f"  attestation.checks.2.name  [audit command {label}]:\n"
+        f"      committed: 'ci'\n      fresh:     {fresh_repr}\n"
+    )
+
+
+def test_rerun_drift_escapes_the_check_label_on_an_ascii_surrogateescape_stdout(
+    monkeypatch,
+):
+    """Issue #9718: the ``[role kind identity...]`` label names the drifted
+    check, and a check's ``name`` is claimant text too. Printed raw it killed
+    the report with ``UnicodeEncodeError`` ahead of the already fitted value
+    lines; it is fitted like them, and the field name before it is left
+    alone."""
+    raw = _stdout_of(monkeypatch, "ascii", "surrogateescape")
+    stream = sys.stdout
+    result = _labeled_drift("café")
+    before = json.dumps(result)
+
+    emit_success(result, "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue().decode("ascii") == _labeled_drift_text(
+        "caf\\xe9", "'caf\\xe9'"
+    )
+    assert stream.errors == "surrogateescape"
+    assert json.dumps(result) == before
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors", "shown"),
+    [("utf-8", "surrogateescape", "café"), ("ascii", "replace", "caf?")],
+)
+def test_rerun_drift_check_label_follows_the_stdout_handler(
+    monkeypatch, encoding, errors, shown
+):
+    """As for the values: the label stays readable on a UTF-8 stdout and is
+    left to a handler the caller chose (``ascii:replace`` prints ``?``)."""
+    raw = _stdout_of(monkeypatch, encoding, errors)
+
+    emit_success(_labeled_drift("café"), "text", text_renderer=render_rerun_drift)
+
+    assert raw.getvalue().decode(encoding) == _labeled_drift_text(shown, f"'{shown}'")
+
+
 def test_encodable_on_stdout_leaves_what_the_handler_can_encode(monkeypatch):
     """``surrogateescape`` encodes a lone surrogate byte, so it is not escaped
     (the caller's handler decides); ``é`` it cannot encode, so it is."""
