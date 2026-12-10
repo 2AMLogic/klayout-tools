@@ -1554,6 +1554,31 @@ like every other file this command writes. The outcome:
   `"inconclusive"` verdict (timeout) is never treated as a pass, mirroring
   `klt equiv`'s own "timeout is never equivalent" discipline one level up.
 
+**Library cells and macros (issue #9652).** The gate loads what synthesis
+loads before `hierarchy`, so a design `klt synthesize` accepts gets a verdict
+instead of failing to elaborate (`Module ... is not part of the design`):
+
+- **A `pdk.cell_library` cell the RTL instantiates by name** (the #4205 case)
+  resolves from the resolved liberty as real logic — on the gold side through
+  `gold.liberty_fallback`, on the gate side through `gate.liberty` as always —
+  so both sides expand it identically and the proof is a real one. The
+  fallback only supplies modules the RTL leaves undefined: a stub for the
+  same cell in the RTL still wins. Whether the RTL names a cell is a text scan
+  of `sources` (comments ignored); a cell instantiated only from an `` `include ``d
+  file is not seen and that design keeps the previous failure.
+- **A hard macro** declared by `macros[]` — a `verilog_blackbox` with no `lef`
+  (#5612), a LEF-derived stub, or a macro liberty — is declared to **both**
+  sides as an opaque module (`blackbox_verilog` / `blackbox_liberty`, see
+  [`klt equiv`](equiv.md)'s request table). Neither engine can prove anything
+  through the macro instance, so such a run ends `"inconclusive"` and — like
+  every inconclusive verdict — a `SynthesizeError` (exit `1`), but one whose
+  message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
+  'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
+  A macro the RTL never instantiates is declared too and changes nothing.
+
+A request with neither a library cell named in its RTL nor a `macros[]` entry
+produces the same equivalence request and scripts as before.
+
 **Combinational by default; `--equiv-engine yosys-sequential` for sequential
 designs.** The default `yosys` engine is combinational-only; a design
 containing flip-flops, latches, or memories (e.g. the GCD worked example
