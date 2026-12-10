@@ -2974,7 +2974,7 @@ def check_extract_report(
             ),
         ),
         extract_runset.provenance_hash_check(
-            committed, deck_content_hash=deck_content_hash
+            committed, deck_content_hash=deck_content_hash, report_path=report_path
         ),
     ]
     return build_input_check_result(report_path=report_path, checks=checks)
