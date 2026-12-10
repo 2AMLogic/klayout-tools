@@ -20,9 +20,8 @@ from __future__ import annotations
 import argparse
 import shlex
 
-from .. import sim_batch
 from ..sim import SimError, load_request
-from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job
+from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_profile
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_PASS = 0
@@ -63,8 +62,7 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
         )
     try:
         request = load_request(args.request) if args.request is not None else {}
-        result = cancel_job(request, args.cancel)
-        profile = _fleet_profile(request)
+        result, profile = cancel_job_with_profile(request, args.cancel)
     except BatchCancelNothingToCancel as exc:
         return emit_error(
             "sim",
@@ -81,16 +79,6 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
         lambda payload: _print_job_cancel_text(payload, args.request, profile),
     )
     return EXIT_PASS
-
-
-def _fleet_profile(request: dict) -> str:
-    """The fleet profile ``cancel_job`` resolved for ``request``, for the
-    text handoff: the cancel envelope carries the region but not the
-    profile, and an authorized cancel needs both. Read once the cancel has
-    succeeded, so it is the same resolution and adds no refusal before it."""
-    return sim_batch.resolve_batch_config(
-        request, corner_count=0, timeout_s=0.0, check_runner=False
-    ).profile
 
 
 def _print_job_cancel_text(payload: dict, request: str | None, profile: str) -> None:

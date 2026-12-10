@@ -137,6 +137,17 @@ def cancel_job(
     fleet reports nothing live to cancel (its ``hint`` set when one status
     read then sees the job ``pending``, issue #8359), and the script's
     bucket-redacted stderr for any other failure."""
+    payload, _ = cancel_job_with_profile(request, job_id, runner=runner)
+    return payload
+
+
+def cancel_job_with_profile(
+    request: dict[str, Any],
+    job_id: str,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Return the cancel envelope and the fleet profile passed to the provisioner."""
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -202,7 +213,7 @@ def cancel_job(
     instance_ids = _FAILED_TERMINATION.findall(stderr)
     if instance_ids:
         payload["unterminated_instances"] = list(dict.fromkeys(instance_ids))
-    return payload
+    return payload, config.profile
 
 
 def _status_object_missing(stderr: str, uri: str) -> bool:

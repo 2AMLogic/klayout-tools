@@ -38,6 +38,7 @@ _CANCELLED_STDOUT = (
     f"s3://{FAKE_BUCKET}/jobs/{JOB}/ left in place\n"
 )
 _UNTERMINATED = [f"WARNING: could not terminate {i}" for i in INSTANCES]
+_JOB_STORE = f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
 _HEADER = [
     f"cancelled: {JOB}",
     f"job: s3://{FAKE_BUCKET}/jobs/{JOB}  (s3 prefix left in place)",
@@ -48,9 +49,7 @@ _IDS = ", ".join(INSTANCES)
 
 @pytest.fixture(autouse=True)
 def fleet_job_store(tmp_path):
-    (tmp_path / "batch-fleet.env").write_text(
-        f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
-    )
+    (tmp_path / "batch-fleet.env").write_text(_JOB_STORE)
 
 
 def _unterminated(runner: _FakeRunner) -> _FakeRunner:
@@ -158,6 +157,66 @@ def test_cancel_warning_guidance_is_requestless_and_json_neutral(
     assert payload["warnings"] == _UNTERMINATED
     assert payload["unterminated_instances"] == list(INSTANCES)
     assert len(runner.calls) == 2
+
+
+def _stub_fleet_config_change(tmp_path, monkeypatch, next_config, warnings):
+    _requestless_batch_env(tmp_path, monkeypatch, bucket=None)
+    monkeypatch.delenv(sb.PROFILE_ENV, raising=False)
+    config = tmp_path / "batch-fleet.env"
+    config.write_text(_JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-a\n")
+
+    def cancel(argv, timeout_s):
+        assert argv[1:] == [
+            "cancel",
+            JOB,
+            "--apply",
+            "--profile",
+            "fleet-a",
+            "--region",
+            "us-east-1",
+        ]
+        config.write_text(next_config)
+        return fake_completed(_CANCELLED_STDOUT, stderr="\n".join(warnings))
+
+    monkeypatch.setattr(sb, "_run_subprocess", cancel)
+
+
+def test_cancel_handoff_uses_invoked_profile_after_config_change(
+    tmp_path, monkeypatch, capsys
+):
+    _stub_fleet_config_change(
+        tmp_path,
+        monkeypatch,
+        _JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-b\n",
+        _UNTERMINATED,
+    )
+
+    assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == _inventory_line(
+        "klt sim --list-jobs", "fleet profile fleet-a, region us-east-1"
+    )
+
+
+@pytest.mark.parametrize("warnings", [[], _UNTERMINATED], ids=["clean", "warning"])
+def test_cancel_json_succeeds_when_fleet_loses_bucket(
+    tmp_path, monkeypatch, capsys, warnings
+):
+    _stub_fleet_config_change(
+        tmp_path, monkeypatch, "BATCH_JOBS_PREFIX=jobs\n", warnings
+    )
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 0
+    expected = {
+        "schema_version": 1,
+        "job_id": JOB,
+        "state": "cancelled",
+        "bucket": FAKE_BUCKET,
+        "region": "us-east-1",
+        "job_uri": f"s3://{FAKE_BUCKET}/jobs/{JOB}",
+    }
+    if warnings:
+        expected.update(warnings=warnings, unterminated_instances=list(INSTANCES))
+    assert json.loads(capsys.readouterr().out) == expected
 
 
 def test_cancel_nothing_to_cancel_text_stays_the_plain_refusal(
