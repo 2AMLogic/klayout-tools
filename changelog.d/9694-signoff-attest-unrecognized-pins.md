@@ -5,7 +5,10 @@
   `{"check": "pin", "role": "unrecognized", "key": "<name>", "passed": true,
   "ignored": true}`, sorted by key, rendered as
   `[NOTE] pin exceptions: not interpreted by klt` and never failing the
-  attestation. The value is not echoed; no `schema_version` bump. Inventories
+  attestation. The text line shows the key as one ASCII line (a non-ASCII or
+  control character prints as an escape, so an ASCII stdout still exits 0);
+  the JSON `key` keeps the original string. The value is not echoed; no
+  `schema_version` bump. Inventories
   with only `pdk`/`tools` produce an unchanged envelope; an envelope committed
   earlier from an inventory with an extra key reports `drifted` on `--check`
   (the whole-list `attestation.checks` entry) until re-attested. Validating

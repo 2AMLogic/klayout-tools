@@ -1496,7 +1496,8 @@ Issue #9694 adds an additive `pin` check with `role: "unrecognized"` to an
 item-9 `attestation.checks[]`: one per key under `pins` other than `pdk` and
 `tools` (so `exceptions` included), sorted by `key`, shaped
 `{"check": "pin", "role": "unrecognized", "key": "<name>", "passed": true,
-"ignored": true}`. It states that klt does not read the key -- it is not
+"ignored": true}`; `key` is the inventory's original string (only the
+`--format text` line escapes it). It states that klt does not read the key -- it is not
 validated and not compared with cited evidence -- and never fails the
 attestation; `ignored: true` marks a check that was reported, not graded. The
 key's value is not echoed. An inventory whose `pins` has only `pdk` and `tools`

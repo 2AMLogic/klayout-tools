@@ -3640,19 +3640,28 @@ non-empty strings.
 
 **Only `pins.pdk` and `pins.tools` are interpreted (issue #9694).** Any other
 key under `pins` -- `exceptions[]`, say -- is passthrough: klt does not define
-it, does not validate it (a misspelled key inside it, or a misspelled name for
-the key itself, changes nothing), and never compares it with the toolchain
-recorded in the cited evidence envelopes. `--check` re-hashes content; it does
-not compare a pin to evidence. A green `[PASS] pin ...` block therefore says
-nothing about such a key, so each one emits exactly one check, sorted by key
-and never failing the attestation:
+it, does not validate it, and never compares it with the toolchain recorded in
+the cited evidence envelopes. A misspelling, whether of a key inside it or of
+the name of the key itself, therefore leaves the pin grade unchanged: the
+attestation still passes, and a renamed top-level key shows under its new name
+in its own note. It is not invisible to `--check`, though: editing the
+inventory changes its content hash, so `--check` against an envelope minted
+before the edit reports `drifted` (exit 3) at `provenance.input.content_hash`
+and, for a renamed top-level key, at that note's `attestation.checks.N.key`.
+`--check` re-hashes content; it does not compare a pin to evidence. A green
+`[PASS] pin ...` block therefore says nothing about such a key, so each one
+emits exactly one check, sorted by key and never failing the attestation:
 
 ```json
 {"check": "pin", "role": "unrecognized", "key": "exceptions", "passed": true, "ignored": true}
 ```
 
 `--format text` prints it as `[NOTE] pin exceptions: not interpreted by klt`,
-not as `[PASS]`. The key's value is deliberately not echoed into the envelope.
+not as `[PASS]`. The key is the inventory author's own string, so the text line
+shows it as one ASCII line whatever the stdout encoding: a non-ASCII or control
+character prints as a Python escape (`r\xe9vision`, `vendor\nmetadata`) and a
+literal backslash is doubled. The JSON `key` keeps the original string. The
+key's value is deliberately not echoed into the envelope.
 An inventory whose `pins` has only `pdk` and `tools` emits no such check, so
 its envelope is unchanged.
 

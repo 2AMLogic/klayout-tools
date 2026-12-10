@@ -10,7 +10,12 @@ object klt had never looked at.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from helpers.signoff_item9 import OK_ARGV, PINS, make_inventory, make_repo
 from klayout_tools.cli import main
@@ -275,3 +280,118 @@ def test_check_of_an_envelope_minted_before_the_change_reports_drift(tmp_path, c
     )
     assert code == 0
     assert json.loads(capsys.readouterr().out)["status"] == "match"
+
+
+#: Keys a text line must not print raw, and how it shows them. A non-ASCII key
+#: crashed the render on an ASCII stdout (UnicodeEncodeError, exit 1 for an
+#: inventory that exits 0 on the merge base); a newline turned one check into
+#: two physical lines. The JSON keeps the original string either way.
+_ODD_KEYS = {
+    "r\u00e9vision": "r\\xe9vision",
+    "vendor\nmetadata": "vendor\\nmetadata",
+    "\u30ec\u30d3\u30e5\u30fc": "\\u30ec\\u30d3\\u30e5\\u30fc",
+    "back\\slash": "back\\\\slash",
+}
+
+
+@pytest.mark.parametrize(("key", "shown"), _ODD_KEYS.items())
+def test_text_line_shows_the_key_as_one_ascii_line(key, shown):
+    check = {
+        "check": "pin",
+        "role": "unrecognized",
+        "key": key,
+        "passed": True,
+        "ignored": True,
+    }
+
+    line = attestation_check_line(check)
+
+    assert line == f"[NOTE] pin {shown}: not interpreted by klt"
+    assert line.isascii()
+    assert len(line.splitlines()) == 1
+
+
+def _klt_ascii(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """``klt signoff ARGS`` from ``repo`` under a C-locale, non-UTF-8-mode
+    interpreter: stdout is ASCII with the ``surrogateescape`` handler, which
+    ``_printable_stdout`` leaves alone (the caller or runtime chose it)."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    return subprocess.run(
+        [sys.executable, "-m", "klayout_tools.cli", "signoff", *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(("key", "shown"), _ODD_KEYS.items())
+def test_odd_key_text_report_is_complete_on_an_ascii_stdout(tmp_path, key, shown):
+    repo, inventory = _inventory(tmp_path, **{key: _EXCEPTIONS})
+    envelope_path = repo / "evidence" / "item9.json"
+    envelope_path.parent.mkdir()
+
+    run = _klt_ascii(
+        repo, "--attest", "9", "--inventory", inventory, "-o", str(envelope_path)
+    )
+
+    assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
+    assert b"Traceback" not in run.stderr
+    out = run.stdout.decode("ascii")  # strict: every byte the stream got is ASCII
+    notes = [line for line in out.splitlines() if "not interpreted by klt" in line]
+    assert notes == [f"[NOTE] pin {shown}: not interpreted by klt"]
+    # Complete: the summary and the checks after the note were still printed.
+    passed, total = out.split("checks: ")[1].split(" passed")[0].split("/")
+    assert passed == total
+    assert "[PASS] pin tools" in out
+    # The committed envelope keeps the original key.
+    written = json.loads(envelope_path.read_text(encoding="utf-8"))
+    assert [c["key"] for c in _unrecognized(written)] == [key]
+
+
+@pytest.mark.parametrize("key", _ODD_KEYS)
+def test_odd_key_json_report_keeps_the_original_key_on_an_ascii_stdout(tmp_path, key):
+    repo, inventory = _inventory(tmp_path, **{key: _EXCEPTIONS})
+
+    run = _klt_ascii(
+        repo, "--attest", "9", "--inventory", inventory, "--format", "json"
+    )
+
+    assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
+    assert [c["key"] for c in _unrecognized(json.loads(run.stdout))] == [key]
+
+
+def test_a_misspelled_key_keeps_the_pin_grade_but_is_drift_for_check(tmp_path, capsys):
+    # What docs/cli/signoff.md promises about a typo (issue #9694 review): the
+    # grade is unchanged and the attestation passes, yet renaming a key edits
+    # the inventory, so ``--check`` against the envelope minted before the
+    # edit reports drift at the inventory's hash and at the renamed key.
+    repo, inventory = _inventory(tmp_path, exceptions=_EXCEPTIONS)
+    committed = repo / "evidence" / "item9.json"
+    committed.parent.mkdir()
+    committed.write_text(render_envelope(build_attestation(9, inventory)))
+    renamed = make_inventory(
+        repo,
+        pins={**PINS, "exceptoins": _EXCEPTIONS},
+        testbenches=["tb/a.spice"],
+        cold_start={"argv": OK_ARGV},
+    )
+    assert renamed == inventory  # the same file, edited in place
+    capsys.readouterr()
+
+    code = main(
+        ["signoff", "--attest", "9", "--inventory", inventory]
+        + ["--check", str(committed), "--format", "json"]
+    )
+
+    report = json.loads(capsys.readouterr().out)
+    fields = {entry["field"] for entry in report["drift"]}
+    assert code == 3
+    assert report["status"] == "drifted"
+    assert report["fresh_status"] == "pass"  # the pin grade did not change
+    assert "provenance.input.content_hash" in fields
+    assert any(
+        f.startswith("attestation.checks.") and f.endswith(".key") for f in fields
+    )
+    assert [c["key"] for c in _unrecognized(report["fresh"])] == ["exceptoins"]
