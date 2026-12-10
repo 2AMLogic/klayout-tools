@@ -782,6 +782,8 @@
         "klayout_tools.lvs_runset_environment",
         "klayout_tools.lvs_runset_findings",
         "klayout_tools.lvs_runset_label_layers",
+        "klayout_tools.lvs_runset_net_tie_tokens",
+        "klayout_tools.lvs_runset_net_ties",
         "klayout_tools.lvs_runset_ports",
         "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_same_nets",
