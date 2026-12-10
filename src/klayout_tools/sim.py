@@ -116,6 +116,7 @@ from . import (
     sim_homotopy,
     sim_injected,
     sim_list_report,
+    sim_mc_frozen_stat,
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
@@ -622,8 +623,9 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Report-level (top-level `diagnostics[]`, issue #5486): a selected
         # `*_mismatch` section whose family `mismatch_scale` did not reach.
         "mismatch_scale_unreached_family",
-        # Report-level (top-level `diagnostics[]`, issue #9441); a warning.
+        # Report-level (top-level `diagnostics[]`, #9441 and #9655); warnings.
         "mc_no_spread",
+        sim_mc_frozen_stat.FROZEN_STAT_CODE,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
         # Report-level (top-level `diagnostics[]`): a `corners.supply_v` key
@@ -2183,11 +2185,10 @@ def _prepare_sim_request(
     portable_artifacts = sim_portable.portable_artifacts_option(options)
     want_waveforms = bool(options.get("waveforms", False))
     if plot_dir is not None:
-        # A waveform SVG can only be rendered from a waveform artifact that
-        # was actually captured and persisted to disk -- see run_sim's own
-        # docstring on `plot_dir`. Forced on unconditionally (not just when
-        # unset) so `--plot` behaves identically regardless of what the
-        # request document itself declared.
+        # A waveform SVG can only be rendered from a waveform artifact that was actually
+        # captured and persisted to disk -- see run_sim's own docstring on `plot_dir`.
+        # Forced on unconditionally (not just when unset) so `--plot` behaves
+        # identically regardless of what the request document itself declared.
         keep_artifacts = True
         want_waveforms = True
     # Issue #2482: a step sequence runs several analyses per corner, which the
@@ -2256,10 +2257,9 @@ def _prepare_sim_request(
     # this is a per-request compatibility-mode declaration, not a runtime
     # dial an operator would reach for per invocation.
     ngspice_init_lines = _validate_ngspice_init(options.get("ngspice_init"))
-    # Issue #2973: opt-in per-unit retry on a `nonconvergence` failure.
-    # Validated up front like every option; an off-host worker re-reads it
-    # from the forwarded request document, so only the local backends
-    # receive the resolved value below.
+    # Issue #2973: opt-in per-unit retry on a `nonconvergence` failure. Validated up
+    # front like every option; an off-host worker re-reads it from the forwarded request
+    # document, so only the local backends receive the resolved value below.
     convergence_retry = _resolve_convergence_retry(options, engine)
     # Issue #2732: validated up front, before any corner, probe or off-host
     # job is launched. An off-host worker re-reads it from the forwarded
@@ -2310,13 +2310,12 @@ def _prepare_sim_request(
         artifacts_dir = os.path.join(request_dir, ".klt", "sim")
     artifacts_dir = os.path.abspath(artifacts_dir)
 
-    # Orphan safety (issue #473): capture the sweep's own parent PID once, up
-    # front. `os.getppid()` changes the moment the launching process exits --
-    # the kernel reparents this process to its new parent (init/systemd on
-    # Linux) -- so a dispatch loop that re-checks this between corners
-    # detects "my launcher is gone" without any external supervisor,
-    # heartbeat file, or IPC. Always on (no opt-in): unlike the budget, there
-    # is no legitimate reason to want a sweep that keeps running after the
+    # Orphan safety (issue #473): capture the sweep's own parent PID once, up front.
+    # `os.getppid()` changes the moment the launching process exits -- the kernel
+    # reparents this process to its new parent (init/systemd on Linux) -- so a dispatch
+    # loop that re-checks this between corners detects "my launcher is gone" without any
+    # external supervisor, heartbeat file, or IPC. Always on (no opt-in): unlike the
+    # budget, there is no legitimate reason to want a sweep that keeps running after the
     # process that asked for it has exited.
     initial_ppid = os.getppid()
     sweep_started = time.monotonic()
@@ -2464,6 +2463,10 @@ def _prepare_sim_request(
     # Issue #9463: a near-miss key over an unresolved include closure is
     # accepted and reported at the report level instead.
     supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
+    # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
+    supply_warnings += sim_mc_frozen_stat.warnings_for(
+        request, request_dir, corner_points, provenance_pdk, repo_root
+    )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
@@ -3321,13 +3324,12 @@ def _run_sim_corners(
         measurements_spec, corners, monte_carlo_stats
     )
     if plot_dir is not None:
-        # Additive: attach the plot for a measurement's own signal at its
-        # worst-case corner, so the miss report itself names the SVG to look
-        # at next -- see run_sim's `plot_dir` docstring and issue #1723's
-        # "on a measurement miss, the text summary names the SVG path"
-        # acceptance criterion. `None` when no worst-case corner exists (an
-        # empty corner matrix) or that measurement's `.meas` card names no
-        # recognisable signal/has no matching rendered plot.
+        # Additive: attach the plot for a measurement's own signal at its worst-case
+        # corner, so the miss report itself names the SVG to look at next -- see
+        # run_sim's `plot_dir` docstring and issue #1723's "on a measurement miss, the
+        # text summary names the SVG path" acceptance criterion. `None` when no
+        # worst-case corner exists (an empty corner matrix) or that measurement's
+        # `.meas` card names no recognisable signal/has no matching rendered plot.
         for entry in measurements_rollup:
             entry["plot"] = sim_plot.measurement_plot_path(
                 entry, signals_by_name.get(entry["name"]), plots_by_corner
@@ -6648,20 +6650,18 @@ XYCE_BINARY = "Xyce"
 #    breaking measurement extraction for the overwhelming majority of real
 #    (non-timeout) sweeps, which is unacceptable.
 #
-# Both are real, reproducible findings (not merely "harder than expected"),
-# so a prior Builder pass shipped only the parts of the issue's acceptance
-# criteria that were safe at the time -- the coarse pre-grid preflight
-# heuristic below -- and filed issue #1694 for the harder,
-# deck-architecture-level question that `reached_s` recovery actually
-# raises. Issue #1694 -- see docs/design/sim-corner-reached-s.md for the
-# design decision -- ships the dispatch-time fail-fast half of that
-# acceptance criterion via a *different* mechanism than the blocked
-# per-corner `reached_s` recovery: a two-pass calibration probe (this
-# section's "Two-pass fail-fast probe" below), run once per grid rather
-# than instrumenting every corner. A corner actually dispatched and then
-# killed by its own `options.timeout_s` still reports `reached_s: null`
-# in its `timeout` diagnostic -- that per-corner recovery gap is
-# unchanged by #1694 and remains exactly as described above.
+# Both are real, reproducible findings (not merely "harder than expected"), so a prior
+# Builder pass shipped only the parts of the issue's acceptance criteria that were safe
+# at the time -- the coarse pre-grid preflight heuristic below -- and filed issue #1694
+# for the harder, deck-architecture-level question that `reached_s` recovery actually
+# raises. Issue #1694 -- see docs/design/sim-corner-reached-s.md for the design decision
+# -- ships the dispatch-time fail-fast half of that acceptance criterion via a
+# *different* mechanism than the blocked per-corner `reached_s` recovery: a two-pass
+# calibration probe (this section's "Two-pass fail-fast probe" below), run once per grid
+# rather than instrumenting every corner. A corner actually dispatched and then killed
+# by its own `options.timeout_s` still reports `reached_s: null` in its `timeout`
+# diagnostic -- that per-corner recovery gap is unchanged by #1694 and remains exactly
+# as described above.
 # --------------------------------------------------------------------------- #
 
 
