@@ -119,7 +119,7 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
-from .sim_batch_capacity import CapacityWait, CapacityWaitObserved, capacity_wait_field
+from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_failure import (
@@ -197,6 +197,7 @@ from .sim_remote import (
 )
 
 if TYPE_CHECKING:
+    from .sim_batch_capacity import CapacityWaitObserved
     from .sim_checkpoint import _Checkpoint
     from .sim_corner_point import CornerPoint
 
@@ -1233,6 +1234,7 @@ def launch_job(
     jitter: Callable[[], float] | None = None,
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = _ignore_phase,
+    history: CapacityWaitLedger | None = None,
 ) -> CapacityWaitObserved:
     """Shell out to 2am's ``batch-fleet-provision.sh launch --job <id>
     --apply --profile <profile>``. For a capped job the report-only form must
@@ -1277,8 +1279,9 @@ def launch_job(
     and ``launch_refused`` when the fleet confirms a capacity refusal.
 
     Returns what the wait cost (:class:`CapacityWaitObserved`, issue #9729):
-    the backoff sleep elapsed on ``monotonic`` and the re-launches that
-    followed it -- the sleeps alone, never upload or the provisioner's own run.
+    the backoff sleeps elapsed on ``monotonic`` and the re-launches that
+    followed them, never upload or the provisioner's own run. Calls sharing a
+    ``history`` ledger return the job's whole wait (an exhausted call raises).
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1290,9 +1293,9 @@ def launch_job(
         options += ["--region", config.region]
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
+    tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
     started = monotonic()
     attempts = 0
-    waited_s = 0.0
     while True:
         attempts += 1
         try:
@@ -1308,7 +1311,7 @@ def launch_job(
                 classify=_classify_launch_failure,
                 redact=config.bucket,
             )
-            return CapacityWaitObserved(waited_s, attempts - 1)
+            return tally.observed()
         except BatchError as exc:
             if exc.code not in _RETRYABLE_LAUNCH_CODES:
                 raise
@@ -1326,7 +1329,7 @@ def launch_job(
                 on_refusal(exc, attempts)
             before = monotonic()
             sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
-            waited_s += monotonic() - before
+            tally.slept(monotonic() - before)
 
 
 def _read_status(
@@ -2734,8 +2737,7 @@ def _run_batch_job(
     timestamps (``client_submitted_at``, ``client_launched_at``,
     ``client_status_terminal_at``, ``client_collected_at``; ``now`` is the
     clock seam). A phase that was not reached is ``None``, never fabricated.
-    A job this client launched also reports its ``capacity_wait`` (issue
-    #9729); one it only collected does not.
+    A job this client launched also reports its ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else _ignore_phase
     receipt_path = os.path.join(
@@ -3061,8 +3063,7 @@ def _run_batch(
     instead of submitting a new one: no job-ceiling assessment, no upload, no
     launch. The request supplies the corner list and measurement grading, so
     it must be the request the job was submitted from. ``capacity_wait_flag``
-    is ``--wait-for-capacity`` as the CLI gave it, kept apart from the folded
-    ``request`` so a report can name where the wait budget came from (#9729).
+    is ``--wait-for-capacity`` as the CLI gave it, before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -3330,6 +3331,7 @@ class _BatchFleetRun:
         #: Shards whose last attempt was refused for fleet capacity
         #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
         self.capacity_refused: set[int] = set()
+        self.capacity_history = CapacityWaitLedger()
         self.watch = _CapacityWatch(len(self.shard_indexes))
         if manifest is not None:
             for index in self.shard_indexes.values():
@@ -3371,16 +3373,14 @@ class _BatchFleetRun:
 
     def _launch_kwargs(
         self, shard_config: BatchConfig, index: int | None
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"history": self.capacity_history}
         # Sleep and refusal hooks only matter when a refusal is waited out.
-        if shard_config.capacity_wait_s <= 0:
-            return None
-        on_refusal = (
-            None
-            if index is None
-            else lambda exc, _attempts: self.watch.refused(index, exc)
-        )
-        return {"sleep": self.abortable_sleep, "on_refusal": on_refusal}
+        if shard_config.capacity_wait_s > 0:
+            kwargs["sleep"] = self.abortable_sleep
+            if index is not None:
+                kwargs["on_refusal"] = lambda exc, _n: self.watch.refused(index, exc)
+        return kwargs
 
     def _run_job(
         self,

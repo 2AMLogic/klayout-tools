@@ -1195,7 +1195,10 @@ backoff sleep after retryable capacity refusals (`batch_no_capacity` /
 `batch_concurrency_cap`), rounded to a millisecond, and `attempts` the
 re-launches that followed those sleeps; both are zero when the first launch
 succeeded, and upload, the provisioner's own run and polling never count.
-Each launched job carries its own observed values. The key is omitted for a
+Each launched job carries its own observed values; a shard that a
+`--capacity-retries` pass recovers reports the sum over every pass that
+launched its job, and the pause between passes counts towards neither
+field. The key is omitted for a
 job this client only collected (`--attach`, or a shard `--resume` re-attaches
 to), which has no original provenance, and for a shard that never launched; a
 launch made during `--resume` reports its own values. Additive fields only; no

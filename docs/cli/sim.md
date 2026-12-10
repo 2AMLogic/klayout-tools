@@ -3231,7 +3231,10 @@ what the waiting cost:
 | `attempts` | the re-launches that followed those sleeps |
 
 `waited_s` and `attempts` are `0` when the first launch succeeded, and under
-sharding every `fleet[]` entry reports its own values. The key is omitted for
+sharding every `fleet[]` entry reports its own values. A shard that a
+`--capacity-retries` pass recovers reports the sum over every pass that
+launched its job -- the pass that spent its budget and the one that launched
+-- while the pause between passes counts towards neither. The key is omitted for
 a job this client only collected -- `--attach`, or a shard `--resume`
 re-attaches to -- which has no original provenance, and for a shard that never
 launched; a launch made during `--resume` reports its own values.

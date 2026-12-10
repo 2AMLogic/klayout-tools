@@ -17,8 +17,10 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
   deadline;
 * :meth:`CapacityWait.resolve <CapacityWait.resolve>` -- how the folded request
   and the CLI flag resolve to it;
-* :class:`CapacityWaitObserved` -- what one ``launch_job`` call waited
-  through;
+* :class:`CapacityWaitObserved` -- what a job waited through, and
+  :class:`CapacityWaitLedger` -- the per-job running total that carries it
+  across the ``launch_job`` calls of one invocation (``--capacity-retries``
+  passes launch an exhausted shard's job id again);
 * :func:`capacity_wait_field` -- the additive ``capacity_wait`` object a job
   launched by the reporting client carries in ``environment.remote``;
 * :func:`_capacity_backoff_s` -- the schedule those waits sleep by (moved
@@ -27,6 +29,7 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -73,13 +76,51 @@ class CapacityWait:
 
 @dataclass(frozen=True)
 class CapacityWaitObserved:
-    """What one ``launch_job`` call waited through: ``waited_s`` is the
-    backoff sleep that elapsed after retryable capacity refusals and
-    ``attempts`` the re-launches that followed those sleeps. Both are zero
-    when the first launch succeeded."""
+    """What a job waited through for capacity: ``waited_s`` is the backoff
+    sleep that elapsed after retryable capacity refusals and ``attempts`` the
+    re-launches that followed those sleeps. Both are zero when the first
+    launch succeeded."""
 
     waited_s: float = 0.0
     attempts: int = 0
+
+
+@dataclass
+class CapacityWaitTally:
+    """One job's running :class:`CapacityWaitObserved`, grown a sleep at a time."""
+
+    waited_s: float = 0.0
+    attempts: int = 0
+
+    def slept(self, seconds: float) -> None:
+        """Count one backoff sleep and the re-launch that follows it."""
+        self.waited_s += seconds
+        self.attempts += 1
+
+    def observed(self) -> CapacityWaitObserved:
+        return CapacityWaitObserved(self.waited_s, self.attempts)
+
+
+class CapacityWaitLedger:
+    """What the reporting invocation has waited for each job's capacity, by
+    job id.
+
+    A ``launch_job`` call that exhausts its budget raises and returns nothing,
+    yet ``--capacity-retries`` launches the same job id again in a later pass.
+    Passing every call for a job the same ledger makes each call add its
+    sleeps to the job's tally as it makes them, so the call that finally
+    launches reports the job's whole wait, not just its own. Shards launch on
+    their own threads, but a job id is only ever launched by one at a time, so
+    the lock guards the map and a tally has a single writer.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tallies: dict[str, CapacityWaitTally] = {}
+
+    def tally(self, job_id: str) -> CapacityWaitTally:
+        with self._lock:
+            return self._tallies.setdefault(job_id, CapacityWaitTally())
 
 
 def capacity_wait_field(
