@@ -17,9 +17,11 @@
   source set whose per-file digests were not already concatenated in sorted
   order (roughly half of two-file sets) records a new `content_hash`. A
   report recorded by an earlier version for such a set no longer matches
-  under `--check` and needs regenerating; a `klt signoff` manifest that
-  pinned the old value needs re-pinning (it grades `stale_evidence` against
-  a regenerated report); an on-disk `klt equiv` stage record for a request
-  with such a set on its gold or gate side is discarded with the existing
-  `resume_stage_record_discarded` diagnostic. Single-source `content_hash`,
-  and every set whose digests already sorted in path order, is unchanged.
+  under `--check` and needs regenerating (cheap-mode `klt synthesize
+  --check` still accepts the earlier digest, #9738); a `klt signoff`
+  manifest that pinned the old value needs re-pinning (it grades
+  `stale_evidence` against a regenerated report); an on-disk `klt equiv`
+  stage record for a request with such a set on its gold or gate side is
+  discarded with the existing `resume_stage_record_discarded` diagnostic.
+  Single-source `content_hash`, and every set whose digests already sorted
+  in path order, is unchanged.

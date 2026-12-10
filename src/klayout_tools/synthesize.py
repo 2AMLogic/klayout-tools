@@ -234,7 +234,7 @@ from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
 from . import synthesize_timeout as ytimeout
-from ._digest import netlist_digest_fields
+from ._digest import legacy_combined_content_hash, netlist_digest_fields
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int, is_number
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
@@ -3967,10 +3967,10 @@ def _synthesize_provenance_hashes(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     skip_deck: bool = False,
-) -> tuple[str | None, str | None]:
-    """Re-derive ``(input_content_hash, deck_content_hash)`` for the request
-    at ``request_path`` **without invoking Yosys** -- the cheap half of
-    :func:`check_synthesize_report`.
+) -> tuple[str | None, str | None, str | None]:
+    """Re-derive ``(input_content_hash, deck_content_hash, legacy_hash)`` for
+    the request at ``request_path`` **without invoking Yosys** -- the cheap
+    half of :func:`check_synthesize_report`.
 
     Deliberately mirrors :func:`run_synthesize`'s own hashing, step for step:
     the sources are resolved through the same :func:`_resolve_sources`, a
@@ -3983,10 +3983,9 @@ def _synthesize_provenance_hashes(
     moved, so there is exactly one rule and both call sites follow it.
 
     With ``skip_deck`` (issue #4315) the liberty is never resolved and the
-    deck hash is returned as ``None`` -- the PDK-less path.
-
-    Raises :class:`SynthesizeError` when the request sources or PDK cannot
-    be resolved.
+    deck hash is ``None`` -- the PDK-less path. ``legacy_hash`` is the digest releases
+    through 0.10.0 recorded, ``None`` for a single source (issue #9738). Raises
+    :class:`SynthesizeError` when the request sources or PDK cannot be resolved.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
@@ -3999,17 +3998,19 @@ def _synthesize_provenance_hashes(
         raise SynthesizeError("request.pdk.cell_library is required")
     if len(resolved_sources) == 1:
         input_hash = content_hash(resolved_sources[0])
+        legacy_hash = None
     else:
         input_hash = combined_content_hash(resolved_sources)
+        legacy_hash = legacy_combined_content_hash(resolved_sources)
     if skip_deck:
-        return input_hash, None
+        return input_hash, None, legacy_hash
     liberty_path, _corner, _pdk_info = _resolve_liberty(
         cell_library,
         pdk_spec.get("corner"),
         variant=pdk_variant,
         root=pdk_root,
     )
-    return input_hash, content_hash(liberty_path)
+    return input_hash, content_hash(liberty_path), legacy_hash
 
 
 def _defines_check(recorded: Any, current: dict[str, str | None]) -> dict[str, Any]:
@@ -4076,15 +4077,16 @@ def check_synthesize_report(
     report at ``report_path`` still reproduces from the request at
     ``request_path``, without invoking Yosys at all.
 
-    Re-resolves the request's RTL sources and standard-cell liberty and
-    re-hashes both (:func:`_synthesize_provenance_hashes`), comparing each
-    against the ``sha256:``-prefixed digest the committed report already
-    recorded in ``provenance.input.content_hash``/``provenance.deck
-    .content_hash``. Returns the shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when both agree, ``"drifted"`` (naming which one moved)
-    otherwise -- exactly the contract ``klt drc --check`` established
-    (issue #1106).
+    Re-resolves the request's RTL sources and standard-cell liberty and re-hashes
+    both (:func:`_synthesize_provenance_hashes`), comparing each against the
+    ``sha256:``-prefixed digest the committed report already recorded in
+    ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
+    shared ``--check`` payload built by
+    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
+    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
+    contract ``klt drc --check`` established (issue #1106). For several sources the
+    recorded input hash may instead be the pre-#9036 digest (paths sorted, as
+    releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
     A recorded hash that is itself ``None`` never counts as a match; see
     :func:`klayout_tools._report_verify.hash_check`. Tool identity
@@ -4105,26 +4107,24 @@ def check_synthesize_report(
     ``provenance.deck.content_hash`` entry is then omitted from ``checks[]``
     and named in an additive ``skipped[]`` list; a ``match`` proves the RTL,
     parameters, defines and netlist bytes, **not** that the library is the
-    one the report was mapped against.
-
-    Raises :class:`SynthesizeError` for a missing/unparseable committed
-    report or an unresolvable request -- never a traceback.
+    one the report was mapped against. Raises :class:`SynthesizeError` for a
+    missing/unparseable committed report or an unresolvable request -- never
+    a traceback.
     """
     committed = load_committed_report(report_path, SynthesizeError)
     request = load_request(request_path)
-    input_hash, deck_hash = _synthesize_provenance_hashes(
+    input_hash, deck_hash, legacy_hash = _synthesize_provenance_hashes(
         request,
         request_path,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         skip_deck=skip_deck,
     )
+    recorded = get_path(committed, ("provenance", "input", "content_hash"))
+    input_check = hash_check("provenance.input.content_hash", recorded, input_hash)
+    input_check["match"] |= legacy_hash is not None and recorded == legacy_hash
     checks = [
-        hash_check(
-            "provenance.input.content_hash",
-            get_path(committed, ("provenance", "input", "content_hash")),
-            input_hash,
-        ),
+        input_check,
         hash_check(
             "provenance.deck.content_hash",
             get_path(committed, ("provenance", "deck", "content_hash")),

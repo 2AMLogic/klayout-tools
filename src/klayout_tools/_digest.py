@@ -1,7 +1,8 @@
 """SHA-256 digest helpers shared by the verbs' provenance envelopes.
 
 Re-exported from :mod:`klayout_tools._provenance`, which stays the public
-home of these names.
+home of these names — except :func:`legacy_combined_content_hash`, which only
+``synthesize``'s ``--check`` consumes (issue #9738).
 """
 
 from __future__ import annotations
@@ -119,3 +120,27 @@ def content_hash_required(path: str) -> str:
 def content_hash_bytes(data: bytes) -> str:
     """The ``sha256:``-prefixed digest of in-memory ``data``."""
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def legacy_combined_content_hash(paths: list[str]) -> str | None:
+    """:func:`klayout_tools._provenance.combined_content_hash` as every release
+    through 0.10.0 recorded it: the *paths* sorted, the per-file digests
+    concatenated in that order (issue #9738).
+
+    #9036 replaced that with sorting the digests themselves, which moved the
+    value for any source set whose digests did not already sort in path
+    order. This is that older algorithm, kept only so a ``--check`` can
+    verify a report recorded before the change: the same bytes under the same
+    path order give the same digest, so a match still proves the sources are
+    unchanged. Never record it -- it moves with a checkout's layout (issue
+    #9036). ``None`` if any file cannot be hashed.
+    """
+    if not all(paths):
+        return None
+    digests = []
+    for path in sorted(paths):
+        digest = sha256_file(path)
+        if digest is None:
+            return None
+        digests.append(digest)
+    return "sha256:" + hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
