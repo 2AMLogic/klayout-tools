@@ -15,6 +15,27 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`--check --format text` prints a drift report whose value is not ASCII on
+  an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
+  locale with UTF-8 mode off (`LC_ALL=C PYTHONUTF8=0`) Python's stdout is
+  ASCII with the `surrogateescape` handler, which `_printable_stdout` leaves
+  alone by design and which cannot encode `é`. `render_rerun_drift` printed
+  each drift entry's `committed`/`fresh` with `repr()`, which keeps printable
+  non-ASCII, so the report died mid-way with `UnicodeEncodeError` and exit 1
+  where the drift exit 3 was owed. The two value lines now escape only the
+  characters the stream's own handler cannot encode (`\xe9`, `リ`), also
+  inside a list or mapping; everything the stream can write, an explicitly
+  chosen `replace` handler and the UTF-8 rendering are unchanged, and the JSON
+  report keeps the original strings. The escape follows the spans the encoder
+  reports for the whole value, so a sequence the codec writes only as a unit
+  (`shift_jis_2004`, `euc_jis_2004` and `iso2022_jp_2004` write `か` + `゚` as
+  one code) stays intact next to an escaped emoji, and only `surrogateescape`
+  is fitted: a handler the caller registered still runs once per value. The
+  renderer is shared by `klt signoff --check`/`--attest --check` and the
+  `--rerun` text of `klt drc`, `erc`, `equiv`, `extract`, `lvs`,
+  `place-and-route`, `sta` and `synthesize`. Drift `field` names, check labels
+  and the report path are not escaped.
+
 - **`klt functional-verification` refuses an SDF whose dropped `COND`-expression
   arc has no unconditional `IOPATH`** (#9513, 2026-12-09): the
   `iopath_cond_expression` drop (#5296) removes `(COND ~D (IOPATH ...))`
