@@ -177,7 +177,7 @@ from .signoff_tier_text import (
     _print_not_applicable,
     _print_structural_rows,
     input_verified_statement,
-    print_drc_disclosures,
+    print_citation_disclosures,
     print_unverified_graded_citations,
     print_upstream_source,
 )
@@ -689,12 +689,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_input_verified(citation)
             # Issue #2718: items 1/2/9/10 -- bound artifact, or "not bound".
             _print_artifact_binding(item, citation)
-            # Issue #2002 / #9549: a `drc` citation's own coverage and waived
-            # statements, and (issue #9550) a `deck_drift: stale` line when the
-            # deck it ran against is not the one this klt ships -- reported, not
-            # graded, and for every member of a list-form item 3, not just the
-            # first. Each is absent for evidence that never reported it.
-            print_drc_disclosures(citation, item)
+            # Report DRC coverage and waivers, plus any stale DRC, LVS or ERC
+            # deck, including the parts of a compound power-delivery citation.
+            print_citation_disclosures(citation, item)
             # Issue #4530: item 3 graded `met` through disclosed foundry-cell
             # exceptions -- every one is listed beside the verdict it qualifies.
             _print_foundry_cell_exceptions(citation)

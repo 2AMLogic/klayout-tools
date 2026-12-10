@@ -409,7 +409,11 @@ before `equiv_make` runs.
     "klayout_version": "0.30.10",
     "pdk": null,
     "deck": null,
-    "input": { "content_hash": "sha256:<hex>", "role": "source" }
+    "input": {
+      "content_hash": "sha256:<hex>",
+      "role": "source",
+      "aux_content_hash": "sha256:<hex>"
+    }
   }
 }
 ```
@@ -421,7 +425,7 @@ before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty}` (absolute paths; `liberty` is `null` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocess actually ran, in seconds. |
@@ -429,7 +433,7 @@ before `equiv_make` runs.
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, and every `blackbox_*` entry) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, and a blackbox file decides which modules are opaque. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -693,13 +697,44 @@ reproduce *from this request*".
 
 - **Cheap mode** re-resolves the request's gold/gate sources (the same
   `_resolve_side` a run uses) and re-hashes them, comparing against the
-  report's `provenance.input.content_hash`. No Yosys run. Because the
-  hash is content-derived and path-independent, this is the verification
+  report's `provenance.input.content_hash`. No Yosys run. It then compares
+  each side's `defines` and `parameters` (issue #9668): four more
+  `checks[]` entries — `gold.defines`, `gate.defines`, `gold.parameters`,
+  `gate.parameters`, in that order after the content hash, so no earlier
+  position moves — each the report's own `gold`/`gate` echo against what
+  the request resolves to. They are request values, not files, so no
+  content hash covers them, and without this comparison a committed
+  `equivalent` report read as `match` against a request whose dropped
+  define flips the verdict. A dropped, added or changed value reports
+  `drifted` naming `<side>.<field>`; a recorded value that is absent (a
+  report predating the echo) counts as `{}`, so such a report matches only
+  a request with no override. Because the hash is content-derived and
+  path-independent, this is the verification
   step for a **retrieved remote-run envelope** — the report may carry the
   remote host's absolute paths and `--check` still verifies it against
   local copies of the same sources (see
   [`guides/remote-evidence-runs.md`](../guides/remote-evidence-runs.md)'s
   round-trip).
+  - **A side's other input files are checked the same way** (issue
+    #9665): its `liberty`, its `liberty_fallback` and its
+    `blackbox_verilog` / `blackbox_liberty` entries. A gate-level verdict
+    is a function of a liberty's `function` strings (a fallback is read as
+    logic too) and of which modules a blackbox file makes opaque, and
+    `content_hash` covers none of them, so the report also records
+    `provenance.input.aux_content_hash` and `--check` compares it, as one
+    more `checks[]` entry after those four: an edited file reports `status: "drifted"` naming that field in
+    `checks[]`, while `content_hash` still matches. Before #9665 that
+    case read `"match"`. A report that recorded the digest is always
+    compared against the request as it stands now, so a request that has
+    since dropped such a file drifts too.
+  - **A report written before #9665** records no digest of those files.
+    There is nothing to compare, which is not drift: the sources still
+    verify, `status` stays `"match"` and the payload carries a `skipped`
+    list naming `provenance.input.aux_content_hash`. Read that `match` as
+    a partial verification — the liberty, fallback and blackbox files are
+    unverified — and regenerate the report to pin them. A request that
+    declares none of them gets no such entry, and its payload is
+    unchanged.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -717,15 +752,20 @@ reproduce *from this request*".
   on those paths even when the verdict is identical — cheap mode is the
   cross-host path, full mode answers "does this reproduce *here*". Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
-  response does not echo them).
+  response does not echo them). A report written before #9665 lacks
+  `provenance.input.aux_content_hash`, so for a request that declares a
+  liberty, fallback or blackbox file a full-mode re-run names that field
+  in `drift[]` once — the fresh report grew it. Regenerate the report to
+  clear it.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
   `3` = `status: "drifted"` (naming which hash moved or which fields
   changed), `1` = the report could not be verified at all (missing,
   unparseable, unresolvable request). A recorded hash of `null` is never
-  a pass — a report predating the field renders `"drifted"`, never a
-  false `"match"`.
+  a pass — a report predating `content_hash` renders `"drifted"`, never a
+  false `"match"`; one predating `aux_content_hash` is the `skipped` case
+  above.
 
 ## Timeout and the inconclusive verdict
 

@@ -267,8 +267,26 @@ def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
     )
 
 
-def print_drc_disclosures(citation: dict, item: dict | None = None) -> None:
-    """What a ``drc`` citation reports beside its verdict.
+def _print_citation_deck_drift(
+    citation: dict, member: str = "", label: str | None = None
+) -> None:
+    parts = citation.get("parts") or []
+    if not parts:
+        where = f"{member}: {label}" if label else member
+        _print_stale_deck_drift(
+            citation.get("deck_drift") or {}, f" ({where})" if where else ""
+        )
+        return
+    # The lead part is also copied into the compound citation. Print each
+    # part once and identify its evidence, including within grouped item 11.
+    for part in parts:
+        source = part.get("file") or part.get("command")
+        where = member or part["kind"]
+        _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
+
+
+def print_citation_disclosures(citation: dict, item: dict | None = None) -> None:
+    """Print stale decks for DRC, LVS and ERC, plus DRC coverage and waivers.
 
     ``coverage:`` (issue #2002) is the cited run's own coverage statement,
     shown beside the "clean" it qualifies -- item 3's doc requires the claim
@@ -279,35 +297,19 @@ def print_drc_disclosures(citation: dict, item: dict | None = None) -> None:
     from :func:`..signoff_coverage_disclosure.drc_citation_lines`, the one
     renderer the ``detail.cited_evidence`` echo of a refusal shares.
 
-    ``deck_drift:`` (issue #9550) prints only when the cited report ran
-    against a deck this klt does not ship -- the case ``klt signoff
-    --manifest`` still grades ``met`` while ``klt drc --check`` on the same
-    file exits ``3``. It prints above ``coverage:`` because it is the
-    exception and coverage is routine. A ``current`` deck prints nothing, and
-    an ``unverifiable`` one (no recorded deck hash, or no deck this host can
-    place) prints nothing either: absence of evidence is not an alarm. The
-    JSON carries the state either way, and no grade reads it.
-
-    ``citation`` is the item's primary citation, which is all a
-    single-citation item has: it prints the one unlabeled line, as before. A
-    list-form item 3 (one ``klt drc`` report per cell, issue #5031) grades
-    every member and keeps each in ``item["citations"]`` -- ``citation`` is
-    only the first -- so with ``item`` and two or more members the line
-    prints once per stale member, labeled ``(member N of M: <evidence>)``,
-    and a stale deck on the second cell never reads as a clean report.
+    ``deck_drift:`` prints one line per stale report. List members include
+    their position and evidence label. Compound citations identify each
+    stale part by its artifact. The JSON carries all three deck states.
     """
     members = (item or {}).get("citations") or []
     if len(members) < 2:
-        _print_stale_deck_drift(citation.get("deck_drift") or {})
+        _print_citation_deck_drift(citation)
     else:
         graded = (item or {}).get("citations_graded") or []
         aligned = len(graded) == len(members)
         for position, member in enumerate(members, start=1):
             where = f"member {position} of {len(members)}"
             label = graded[position - 1].get("citation") if aligned else None
-            _print_stale_deck_drift(
-                member.get("deck_drift") or {},
-                f" ({where}: {label})" if label else f" ({where})",
-            )
+            _print_citation_deck_drift(member, where, label)
     for line in drc_citation_lines(citation):
         print(f"        {line}")
