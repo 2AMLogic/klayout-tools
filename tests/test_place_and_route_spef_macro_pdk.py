@@ -140,25 +140,35 @@ def test_post_route_spef_hands_run_extract_the_pdk_for_a_macro_lef(
     assert extraction["pdk"]["variant"] == "sky130A"
 
 
-def test_post_route_spef_leaves_run_extract_pdk_less_without_a_macro(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("with_macro", [False, True], ids=["absent", "unresolvable"])
+def test_post_route_spef_leaves_run_extract_pdk_less_without_a_macro_pin_source(
+    tmp_path, monkeypatch, with_macro
 ):
-    """No macro, no LEF `PORT` to place, and so no PDK: `run_extract` is
-    called exactly as before this issue and resolves none -- a resolved PDK
-    also binds device models, which a request with no macro has no use for.
+    """Standard-cell LEF pins alone leave PDK binding disabled, including
+    when a hard macro is present but has neither pin geometry nor labels.
     The root points nowhere, so a leaked PDK would fail the real extractor."""
+    inverter = "sky130_fd_sc_hd__inv_1"
+    cell_lef = _write_macro_lef_with_ports(
+        tmp_path / "cells.lef",
+        inverter,
+        {"A": (0.85, 1.35, 1.15, 1.65), "Y": (1.6, 0.2, 2.0, 0.8)},
+        layers={"A": "li1", "Y": "li1"},
+    )
     kwargs, extraction, *_ = _run_real_spef_pass(
         tmp_path,
         monkeypatch,
-        with_macro=False,
+        with_macro=with_macro,
+        lef_shape="PATH",
+        cell_lef=str(cell_lef),
         pdk_info={"variant": "sky130A", "root": str(tmp_path / "nowhere")},
     )
 
-    assert kwargs["abstract_cell_patterns"] == ()
-    assert kwargs["abstract_cell_lef_paths"] == ()
+    assert kwargs["abstract_cell_patterns"] == (inverter,)
+    assert kwargs["abstract_cell_lef_paths"] == (str(cell_lef),)
     assert "pdk_variant" not in kwargs
     assert "pdk_root" not in kwargs
     assert extraction["pdk"] is None
+    assert [cell["cell"] for cell in extraction["abstracted_cells"]] == [inverter]
 
 
 def test_post_route_spef_binds_upper_metal_macro_pins_to_their_def_nets(
