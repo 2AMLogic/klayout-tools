@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 printf '%s\n' "$@" >>"$DOCKER_ARGV_LOG"
+# Activity log for harness diagnostics (issue #9711): one line per stub
+# invocation, "<process group id> <argv...>". The caller's pgrp separates an
+# engine-issued call (pgrp == the driver) from the wrapper's trap (pgrp ==
+# the wrapper), so a timeout report can name the teardown steps that ran.
+if [[ -n "${DOCKER_ACTIVITY_LOG:-}" ]]; then
+    read -r _stat < /proc/self/stat 2>/dev/null || _stat=
+    read -r _ _ _pgrp _ <<<"${_stat##*) }"
+    printf '%s %s\n' "${_pgrp:-?}" "$*" >>"$DOCKER_ACTIVITY_LOG"
+fi
+# Controlled delay before answering a teardown call (issue #9711), so a test
+# can exercise a slow-but-bounded engine cleanup.
+case "$1 ${2:-}" in
+    "container inspect") _delay="${DOCKER_INSPECT_DELAY_S:-}" ;;
+    "kill "*) _delay="${DOCKER_KILL_DELAY_S:-}" ;;
+    *) _delay= ;;
+esac
+[[ -n "$_delay" ]] && sleep "$_delay"
 if [[ "$1" == "container" && "$2" == "inspect" ]]; then
     cat "$DOCKER_ARGV_LOG.owner"
     exit
