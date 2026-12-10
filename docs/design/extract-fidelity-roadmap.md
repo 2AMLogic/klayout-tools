@@ -14,7 +14,8 @@ naming the issue that landed each increment and the flag that enables it:
   deck that curates `PARASITICS.metal_overlaps`.
 - **Stage 2b** — lateral sidewall coupling + fringe shielding: **partial**
   (#976) — computed only for a same-layer net pair naming a declared
-  `--critical-net` net, sky130 is the only deck curating the coefficients, and
+  `--critical-net` net and only on a deck curating the coefficients
+  (sky130, gf180mcu (#5742) and sg13g2 (#9653)), and
   the fringe-shielding deduction this stage names is *not* implemented.
 - **Stage 2c** — edge-to-lower-plane fringe (`defaultsideoverlap`): **not
   started** — no coefficient field on `ParasiticsDeck`, no deck data, no
@@ -179,7 +180,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 |---|---|---|
 | Net-to-substrate **area** capacitance | ✅ modelled, per conductor layer | `model.capacitance` |
 | Net-to-substrate **perimeter/fringe** capacitance | ✅ modelled, isolated-edge coefficient applied to the net's whole perimeter | `model.capacitance` |
-| **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130 and gf180mcu today, #5742); exactly zero for every other pair | `model.coupling` |
+| **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130, gf180mcu and sg13g2 today, #5742 / #9653); exactly zero for every other pair | `model.coupling` |
 | **Vertical** net-to-net coupling (crossover / plate overlap on adjacent layers) | ✅ **modelled** (#760) — overlap area charged between the two distinct nets and deducted from both nets' own ground area term, unconditionally under `--parasitics` wherever the deck curates `metal_overlaps` | `model.coupling` |
 | **Fringe shielding** (an edge facing a neighbour does not also see full substrate fringe) | ❌ not modelled — full substrate fringe charged regardless of neighbours | implied by `model.capacitance` |
 | Distributed RC (per-segment ladder) | ⚠️ **partial** (#977) — `--distributed-rc` (requires `--critical-net`) emits a multi-segment ladder for a declared critical net, ordered by terminal position rather than by decomposed routed geometry; every other net keeps one lumped R, star-apportioned | `model.resistance` |
@@ -220,7 +221,7 @@ of the five (#760, #976), with the scoping each carries given in the table:
 |---|---|---|---|
 | `defaultareacap` | area cap to the substrate plane | `allm1 metal1 25.78` aF/µm² | ✅ `cap_area_ff_um2` |
 | `defaultperimeter` | fringe cap from an edge to the substrate plane | `allm1 metal1 40.57` aF/µm | ✅ `cap_perim_ff_um` |
-| `defaultsidewall` | **lateral** coupling between same-plane conductors | `allm1 metal1 44 0.25` | ⚠️ **first parameter only**, as `metal_sidewalls` (#976) — sky130 and gf180mcu decks (#5742), and only for `--critical-net` pairs; the second parameter is still unread (see the caution below) |
+| `defaultsidewall` | **lateral** coupling between same-plane conductors | `allm1 metal1 44 0.25` | ⚠️ **first parameter only**, as `metal_sidewalls` (#976) — sky130, gf180mcu (#5742) and sg13g2 (#9653) decks, and only for `--critical-net` pairs; the second parameter is still unread (see the caution below) |
 | `defaultoverlap` | **vertical** plate coupling to a specific lower plane | `allm1 metal1 allli locali 114.20` aF/µm² | ✅ `metal_overlaps` (#760) — read unconditionally under `--parasitics` |
 | `defaultsideoverlap` | fringe from an edge down onto a specific lower plane | `allm1 metal1 allli locali 59.50` aF/µm | ❌ — Stage 2c, not started |
 
@@ -272,6 +273,47 @@ minimum itself because a `separation_check(d)` only reports edges *closer
 than* `d`, so a lookback of exactly the legal minimum could only ever
 fire on a DRC-illegal layout; the measured `gcd` corpus evidence behind
 the 2× choice is recorded on sky130's own table (`decks/sky130.py`).
+
+#### sg13g2 transcription (#9653)
+
+The sg13g2 `metal_sidewalls` table (in `decks/sg13g2_parasitics.py`) is
+transcribed from `ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech` in
+IHP-GmbH/IHP-Open-PDK (Apache License 2.0) at `sg13g2.py`'s pinned commit
+`_IHP_OPEN_PDK_COMMIT`, `5cccb161f7492697cfa52eb14dc03beb00bdca9e` (the
+v0.3.0 tag) — the same source and nominal `variants ()` corner block
+(lines 189-502) the deck's `metals` and `metal_overlaps` entries are cited
+from. The file's other two corner blocks (`variants (hrhc),(lrhc)` at lines
+503-812 and `variants (hrlc),(lrlc)` at lines 813-1120) repeat the same
+aliases with different numbers and are deliberately not read, the corner
+discipline `metal_overlaps` already follows:
+
+| `EXTRACTION_DECK.metals` level | magic alias | `.tech` line | `defaultsidewall` (aF/µm) |
+|---|---|---|---|
+| Metal1 | `allm1 metal1` | 212 | 28.735 |
+| Metal2 | `allm2 metal2` | 238 | 40.981 |
+| Metal3 | `allm3 metal3` | 269 | 37.679 |
+| Metal4 | `allm4 metal4` | 305 | 49.526 |
+| Metal5 | `allm5 metal5` | 346 | 53.129 |
+| TopMetal1 | `allm6 metal6` | 392 | 162.172 |
+| TopMetal2 | `allm7 metal7` | 443 | 227.323 |
+
+Magic's `metal6`/`metal7` are this deck's TopMetal1/TopMetal2. Only the
+first parameter is transcribed (aF/µm ÷ 1000 → fF/µm, the
+`cap_perim_ff_um` convention); the second parameter remains the open
+question above. No level is left without a coefficient: the pinned release
+publishes a row for each of the seven.
+
+The lookback distances follow the same **2× each level's own same-layer
+minimum-spacing rule** convention, read from this deck's own rules
+(`sg13g2.DECK`; upstream `M1.b`, `Mn.b`, `TM1.b`, `TM2.b`) rather than from
+magic's second parameter: `metal1.space.1` 0.18 µm → 0.36 µm,
+`metal2-5.space.1` 0.21 µm → 0.42 µm, `topmetal1.space.1` 1.64 µm →
+3.28 µm and `topmetal2.space.1` 2.00 µm → 4.00 µm.
+
+A 2× lookback still misses a bus drawn at several times the minimum spacing
+on purpose (matched or phase buses, a quiet analog net kept away from a
+switching one). That is a property of the lookback model shared with sky130
+and gf180mcu, not of this table, and is outside #9653.
 
 ### 1.5 What the measurements say the model *is* **[REPO-RUN]**
 
