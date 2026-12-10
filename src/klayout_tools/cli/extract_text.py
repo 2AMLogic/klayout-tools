@@ -118,7 +118,7 @@ def _print_engine(report: dict) -> None:
     if not report.get("engine"):
         return
     print(f"engine: {report['engine']}")
-    print(f"deck_file: {report.get('deck_file')}")
+    print(f"deck_file: {render_path_field(report.get('deck_file'))}")
     deck_vars = report.get("deck_vars")
     if deck_vars:
         rendered = ", ".join(f"{k}={v}" for k, v in sorted(deck_vars.items()))
