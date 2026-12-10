@@ -66,7 +66,7 @@ def _grade(repo: Path, evidence, monkeypatch, tmp_path: Path) -> dict:
 
 
 def _edit(repo: Path, path: str) -> None:
-    """Change only the layout bytes; report and reference stay as recorded."""
+    """Change the named netlist after the compare."""
     with (repo / path).open("a") as handle:
         handle.write("* edited after the compare ran\n")
 
@@ -84,6 +84,17 @@ def test_layout_edited_after_the_compare_is_stale_evidence(tmp_path, monkeypatch
     item = _grade(repo, REPORT, monkeypatch, tmp_path)
     assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
     assert item["citation"] is None
+
+
+def test_reference_diagnostics_survive_when_both_netlists_drift(tmp_path, monkeypatch):
+    repo = _checkout(tmp_path)
+    reference = "examples/signoff/schematic.spice"
+    _edit(repo, LAYOUT)
+    _edit(repo, reference)
+    item = _grade(repo, REPORT, monkeypatch, tmp_path)
+    assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
+    assert item["detail"]["reference_drift"]["state"] == "stale"
+    assert item["detail"]["reference_drift"]["reference"] == reference
 
 
 def test_unverifiable_layout_keeps_its_grade_missing(tmp_path, monkeypatch):

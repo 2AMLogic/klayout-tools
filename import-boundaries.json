@@ -274,6 +274,7 @@
       "modules": [
         "klayout_tools.cli.equiv_cmd",
         "klayout_tools.equiv",
+        "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_opaque",
@@ -1283,6 +1284,7 @@
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
+        "klayout_tools.signoff_reference_drift",
         "klayout_tools.signoff_repin",
         "klayout_tools.signoff_corner_box",
         "klayout_tools.signoff_report_diff",

@@ -472,7 +472,7 @@ def unanchored_detail(
 
 
 def lvs_layout_refusal(
-    check_kind: str, item_id: int | None, resolution: Mapping[str, Any]
+    item_id: int | None, resolution: Mapping[str, Any]
 ) -> str | None:
     """:data:`_REASON_STALE_EVIDENCE` when item 4's ``lvs`` citation names a
     layout that no longer re-hashes to what the compare ran on, else ``None``
@@ -486,10 +486,6 @@ def lvs_layout_refusal(
     per-citation verdict, so a list-form item names the stale member under
     ``detail.failed_citations`` through the ordinary aggregation.
     """
-    if (
-        check_kind == "lvs"
-        and item_id == LVS_ITEM_ID
-        and resolution.get("input_verified") is False
-    ):
+    if item_id == LVS_ITEM_ID and resolution.get("input_verified") is False:
         return _REASON_STALE_EVIDENCE
     return None

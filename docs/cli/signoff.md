@@ -984,6 +984,73 @@ citation kind, including `extract`, `sim`, and `pex`, omits the field.
 Only an explicit `state: "current"` confirms a match. The fleet roll-up's
 reduced rows and envelope aggregation's `checks[]` omit `deck_drift`.
 
+### A drifted LVS reference refuses `met` (issue #9684)
+
+An `lvs` citation's `input_verified` re-hashes the **layout** side of the
+compare, the artifact `provenance.input` pins. The compare also ran against a
+**reference** netlist, which the envelope pins separately under
+`environment.reference_sha256` and `klt lvs --check` re-hashes. A reference
+regenerated in the same checkout left the layout untouched, so the item stayed
+`met` with `input_verified: true` while `klt lvs --check` on the same report
+exited `3`:
+
+```
+$ klt lvs --check lvs_report.json
+status: drifted
+  [OK] environment.layout_sha256
+  [DRIFTED] environment.reference_sha256
+```
+
+That is not the evidence going stale around a standing verdict, as with a
+drifted deck (above): the compare proved the layout equivalent to a netlist
+that is no longer in the tree. So a drifted reference is **graded**. Every
+`lvs` citation now carries `reference_drift`:
+
+```json
+"reference_drift": {
+  "state": "current",
+  "reference": "netlists/reference.spice",
+  "cited_reference_sha256": "…",
+  "current_reference_sha256": "…"
+}
+```
+
+| `state` | Meaning | Grade |
+| --- | --- | --- |
+| `current` | A reference placed from this grading context hashes to the report's `environment.reference_sha256`. | Unchanged. |
+| `stale` | Reference files were read and none matches: the verdict describes a netlist that is gone. | **`unmet`, `reason: stale_evidence`**, with `detail.reference_drift` (both hashes), a `hint`, and the reference as a `detail.artifact_binding.members[]` row (`status: "stale"`, `reason: "reference_drifted"`). Re-run `klt lvs` against the current reference and cite the new report. |
+| `unverifiable` | The report records no `environment.reference_sha256`, or no readable reference can be placed here — not found, `scope: "external"`, an unavailable `artifact:` URI, or a file the git index does not track (below). Absence of evidence is never `stale`. | Unchanged; the citation still says `unverifiable`. |
+
+`stale` is the `environment.reference_sha256` row `DRIFTED` with both hashes in
+hand. The reference is placed the way the layout side of the same citation is
+placed: as the report named it (against the grader's working directory), against
+the cited report's own directory and its checkout root, and, for a
+`{path, scope: "repo"}` echo, against the repo root (`--repo-root` when given).
+So — unlike `klt lvs --check`, which anchors a bare relative path to the cwd
+alone (issue #2595) — grading does not need to run from the report's directory.
+As on the layout side, a candidate that matches wins over one that does not, so
+a same-named file elsewhere never turns a fresh citation stale.
+
+The grading basis is the git index (issue #5857): a reference file the index
+does not track is `unverifiable`, not graded, because a fresh clone would not
+have it. A generated-netlist directory that is git-ignored therefore keeps the
+old grade; commit the reference the report cites to have drift refused.
+
+Item 11 cites an `lvs` report too (its `citation.parts[]` entry carries
+`reference_drift`) and refuses `met` for the same reason once its LVS half
+passes. `--format text` names the reference under the item's `reason:`, the
+way it names any stale bound artifact, and prints nothing for `current` or
+`unverifiable`:
+
+```
+[UNMET] T1 #4 LVS clean
+        reason: stale_evidence
+        member netlists/reference.spice: stale (reference_drifted)
+```
+
+`--check` leaves the disclosure out of its comparison (below). Additive — one
+key, on `lvs` citations only — so there is no `schema_version` bump.
+
 ### A pinned hash is checked against the artifact, not only against the envelope
 
 The freshness gate above compares the manifest's pinned `content_hash`
@@ -1207,10 +1274,11 @@ layout is missing, unreadable or untracked, so nothing was compared) grade as
 they always did, so a checkout that cannot place the layout is not punished for
 it, unlike the artifact-anchored `generic` items, which also refuse `null`. In
 a list-form item each report is judged on its own, so one stale report makes
-the item `unmet` and `detail.failed_citations` names it. A single-citation
-refusal carries `citation: null` and no `detail`; `klt lvs --check <report>`
-(exit `3`) shows which recorded hash the layout no longer matches. Item 11's
-`lvs` part, the reference netlist and every other citation kind are unchanged.
+the item `unmet` and `detail.failed_citations` names it. When only the layout
+drifts, a single-citation refusal carries `citation: null` and no `detail`.
+`klt lvs --check <report>` (exit `3`) identifies the changed hash. When both
+netlists drift, the reference check takes precedence and the item retains
+`detail.reference_drift`. The layout check applies only to item 4.
 For a list-form item, `--format text` prints one
 `input CHANGED (member i of n): <label>` line for every `citations_graded[]`
 entry whose `input_verified` is `false`, the primary citation included, so a
@@ -4813,6 +4881,14 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   `items[].detail.cited_evidence`, and `items[].citations[]`, including the
   `parts[]` of compound and grouped citations. Read the current disclosure
   from the embedded `fresh` report.
+- **An `lvs` citation's `reference_drift` is excluded from both diffs** (issue
+  #9684), at `items[].citation`, `items[].citations[]`,
+  `items[].citation.parts[]` (item 11) and `items[].detail.cited_evidence`, so
+  a report committed before the field existed verifies on its graded content.
+  Unlike `deck_drift` it is a verdict input, so nothing is hidden: a reference
+  that moved after the record was committed turns the item `unmet`/
+  `stale_evidence`, which `status`/`reason` carry. `detail.reference_drift`,
+  the refusal's own explanation, stays compared.
 - **Everything else is compared**: every `items[]` `status`/`reason`/
   `citation` (including each citation's `content_hash`/`input_verified`),
   every `id`/`tier`/`partition`/`partition_boundary`, `upstream_source`,
@@ -4851,6 +4927,7 @@ produced the same red.
 | `blocks[].blocking_item.title`, `blocks[].ungraded_items[].title` (`--fleet`) | No — `doc_drift` | The same doc-sourced prose, in the roll-up's reduced item views. Their `id`/`reason` — what actually names the blocker — stay in the verdict. |
 | `unmet_reason_counts` (issue #5903) | No — neither verdict nor `doc_drift` | A pure function of `items[]`' `status`/`reason`, which stay compared, so it cannot hide a change; excluding it keeps a report committed before the field existed from reading `drifted` on an upgrade alone. |
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck. Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash. |
+| `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
 | `t1_item_count`, `build_t1_item_count`, `t1_met_count` | **Yes** | A checklist that *gained, lost or renumbered* an item — as opposed to being reworded — moves these. That is a real change to the yardstick and still fails. |
 
@@ -7785,7 +7862,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `status`    | string               | `"met"`, `"unmet"`, (item 6 only, issue #2865) `"not_applicable"`, or (items 3 and 4 of a `composed_of` parent only, issue #6927) `"met_by_composition"` — see above, "Item 6 `not_applicable`" below, and "Composed (parent) manifests" above. **`"met_by_composition"` is not `"met"`**: it is outside the statuses that satisfy T1 and is counted in neither `t1_met_count` nor `t1_not_applicable_count`, so a consumer must handle it as a status of its own — never as a pass, and never as an unmet row either. |
 | `reason`    | string \| null       | `null` when `status` is `"met"` or `"not_applicable"`; otherwise **why**, so a missing check never reads the same as a failed one (issue #826); a `"met_by_composition"` row (issue #6927) always carries `"composed_from_sub_blocks_only"` — see "`reason` values" below. |
 | `graded_by_build` | boolean        | **T1 items only** (issue #2176; a T2-T4 ladder row carries no such key — its `reason: "tier_not_supported"` already says this repository cannot check it at all). `true` when this build has grading rules for the item's id — always so for the shipped doc; `false` for an item only a `--tiers-doc`/`$KLT_TIERS_DOC` copy knows about, whose accepted kinds, evidence shape and pass conditions are all absent here. A `false` item that is nonetheless cited renders `unmet`/`ungradeable_by_build`. See "An overridden doc can outrun the build" above. |
-| `citation`  | object \| null       | Present only when `status: "met"`: `{"file", "command", "kind", "check_status", "content_hash", "input_verified", "exit_status"}`, plus `coverage` for a `drc` citation whose envelope reports one, `deck_drift` for every `drc`, `lvs`, and `erc` citation (issues #9550 and #9650), `body_bias` for a `pex` citation whose envelope reports one (issue #1983), `content_hash_unresolved` for a `yield` citation whose named samples digest could not be resolved from disk or a declared store manifest (issues #2197 and #5963), `yield_campaign` for a `yield` citation whose report carries measurements (issue #2467 — the campaign's rolled-up `sample_size`/`negative_control` state; see "Campaign discipline on item 6" below), `artifact_binding` for an artifact-anchored `generic` citation of item 1, 2, 9 or 10 (issue #2718), `pointer` when the evidence entry carried one (issue #5815), `drc_crosscheck` for a cross-check (`--engine both`) `drc` citation (issue #5815), plus `parts` and `power_delivery` for item 11's compound citation (issue #2025). |
+| `citation`  | object \| null       | Present only when `status: "met"`: `{"file", "command", "kind", "check_status", "content_hash", "input_verified", "exit_status"}`, plus `coverage` for a `drc` citation whose envelope reports one, `deck_drift` for every `drc`, `lvs`, and `erc` citation (issues #9550 and #9650), `reference_drift` for every `lvs` citation (issue #9684), `body_bias` for a `pex` citation whose envelope reports one (issue #1983), `content_hash_unresolved` for a `yield` citation whose named samples digest could not be resolved from disk or a declared store manifest (issues #2197 and #5963), `yield_campaign` for a `yield` citation whose report carries measurements (issue #2467 — the campaign's rolled-up `sample_size`/`negative_control` state; see "Campaign discipline on item 6" below), `artifact_binding` for an artifact-anchored `generic` citation of item 1, 2, 9 or 10 (issue #2718), `pointer` when the evidence entry carried one (issue #5815), `drc_crosscheck` for a cross-check (`--engine both`) `drc` citation (issue #5815), plus `parts` and `power_delivery` for item 11's compound citation (issue #2025). |
 | `composed_from` | array\<object\> | **Present only on a `status: "met_by_composition"` row** (issue #6927; absent on every other row, so a report with no composed row is byte-identical to a pre-#6927 one): one `{"block", "source", "status", "content_hash"?}` entry per sub-block of the parent's `composed_of`, in manifest order — the sub-block's name, its manifest path (`null` for an inline entry), its own verdict at this row's `(id, partition)` (always `"met"` on a composed row), and, when its own citation carried one, the `content_hash` of the evidence it cited, so a sub-block's later staleness stays visible. Takes the place of `citation`, which is `null` on a composed row. Disclosure of what the row rests on, never a T1 satisfier. See "Composed (parent) manifests" above. |
 
 #### `citation` fields
@@ -7807,6 +7884,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". See "DRC coverage is reported, not graded" above. |
 | `waived`        | object          | **`drc` citations only**, and only when the cited report comes from a `--waivers` run (issue #9549) — it carries `waived_count` or a `provenance.waivers` block: `{"waived_count", "waived_rule_counts", "waivers_content_hash"}`, quoted from it — how many markers the reviewed waiver file moved out of the `clean`, under which rule ids, and the `provenance.waivers.content_hash` pinning that file. **Absent** for a report from a run that used no `--waivers` and for every other kind — an absent `waived` means "no waiver file was used", never "nothing was waived"; a run whose file matched nothing reports `waived_count: 0`. Never consulted by any grading rule. See "DRC waivers are reported, not graded" above. |
 | `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. See "Deck drift in signoff citations" above. |
+| `reference_drift` | object        | **`lvs` citations only** (issue #9684): `{"state", "reference", "cited_reference_sha256", "current_reference_sha256"}` — the cited report's own `environment.reference_sha256` against the hash of the reference netlist now placed from this grading context (`reference` is the path the report recorded). `state` is `"current"` (a placed reference matches), `"stale"` (reference files were read and none matches — `klt lvs --check` exits `3` on the same row) or `"unverifiable"` (no recorded hash, or no readable, git-tracked reference can be placed — never `"stale"`). **Always present** on an `lvs` citation, including item 11's `lvs` part in `citation.parts[]`. Unlike `deck_drift` it is graded: a `"stale"` reference makes the item `unmet` with `reason: "stale_evidence"` and `detail.reference_drift` (this entry) plus a `hint`, so a `"stale"` entry is never on a `met` citation. `--check` leaves the field out of its comparison. **Absent** for every other kind. See "A drifted LVS reference refuses `met`" above. |
 | `yield_campaign` | object | **`yield` citations only**, and only when the cited report carries at least one measurement (issue #2467): `{"sample_size", "undersized_measurements", "negative_control", "measurements_without_negative_control", "undetected_negative_controls", "not_applicable_negative_controls"}` — the campaign's own sample-size and negative-control state, rolled up across `measurements[]`. `sample_size` is `"insufficient"` when any measurement says so, `"sufficient"` when at least one says so and none says otherwise, and `null` when none states a verdict; `negative_control` is `"not_detected"` when any declared control failed, `"detected"` when at least one was declared and every declared one detected, and `"not_declared"` when none was declared. The first two name-lists are in the report's own measurement order. `not_applicable_negative_controls` (issue #4523) lists `{"name", "reason"}` for each measurement whose control verdict is `"not_applicable"` with a non-empty reason: such a measurement is excluded from the other two lists and never makes `negative_control` `"detected"` (a campaign where every control is N/A rolls up to `"not_declared"`); one without a reason fails closed and counts as undetected. Signoff discloses the reason; it does not judge it. On a `"met"` citation the refusing values (`"insufficient"`, `"not_detected"`) can never appear — those render `unmet`/`undersized_sample` or `unmet`/`negative_control_not_detected` instead, carrying this same block as the item's `detail.yield_campaign`. **Absent** for any other kind, and for a report with no measurements — an absent key means "this artifact made no campaign statement", never "the campaign was disciplined". See "Campaign discipline on item 6" below. |
 | `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status"}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; an unmet set citation carries the same list as the item's `detail.artifact_binding.members`; an unmet single-path citation carries a one-entry `detail.artifact_binding.members` with a `reason` instead (issue #9471 — see `unverifiable_provenance` below). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the hash that artifact re-hashed to, and `input_verified` (always `true` on a met row). `summary`/`source` are echoed when the envelope carries them as strings, and are never graded. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does), and is never graded; its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
 | `coverage_qualification` | object | Present when the cited envelope's versioned `coverage` block classifies as `partial` (issue #2109). Contains `reason: "partial_coverage"` and up to the first 20 `skipped` records in producer order (issue #4286). When any record represents multiple units or the list exceeds 20 records, `skipped_total` and `skipped_by_reason` sum `count` across the full list, using one for each omitted count. `truncated: true` indicates that some records were left out of the display. The complete list stays in the cited envelope identified by `file` and `content_hash`. This disclosure comes from the common coverage block and is independent of signoff's grading. A malformed block omits this qualification. Its refusal identifies the evidence and validator error in `detail.cited_evidence` and `detail.coverage_error`. |
