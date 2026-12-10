@@ -771,11 +771,12 @@ report from that route can satisfy `docs/design-evidence-tiers.md` T1 item
 a parasitic-free leg (either runset shape) is refused by `klt signoff`
 (`no_parasitics`, issue #6606).
 
-**Report.** Additive fields only, so `SCHEMA_VERSION` is unchanged (4): the
-report carries a top-level `engine`, `deck_file`, `deck_vars`, `deck: null`,
+**Report.** The report carries a top-level `engine`, `deck_file`, `deck_vars`, `deck: null`,
 `parasitics: null`, `pdk: null`, and `provenance.runset` (`deck_file`,
 `deck_vars`, `content_hash`, `klayout_application_version`, `exit_status`,
-`engine_error_lines`) — the same block `klt lvs` emits. When
+`engine_error_lines`). Since schema version 8, both copies of `deck_file`
+record the runset as a `{path, scope}` input. Text output displays its path
+relative to the layout checkout, or `<outside repo>` for an external deck. When
 `--device-param` was given it also carries `device_params`
 (`{class: {PARAM: {"name", "suffix"}}}`, sorted); the key is **absent**, not
 `null`, otherwise, so a report without the flag is byte-identical to one from
@@ -9979,7 +9980,7 @@ numbering described in
 
 ```json
 {
-  "schema_version": 7,
+  "schema_version": 8,
   "file": { "path": "design.gds", "scope": "repo" },
   "deck": "sky130",
   "top": "ota_5t",
@@ -10059,7 +10060,7 @@ numbering described in
 
 | Field              | Type                       | Description                                                                                          |
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `schema_version`   | integer                    | Version of this command's JSON shape (`7`; per-command, per `docs/json-contract.md`). `4` retyped `file` to the `{path, scope}` envelope (issue #2659); `5` did the same for `spef_path` (issue #9586); `6` did the same for `netlist_path` and `abstracted_cells[].lef_path` (issue #9595); `7` did the same for `subcircuit.path` (issue #9639). |
+| `schema_version`   | integer                    | Version of this command's JSON shape (currently `8`, per `docs/json-contract.md`). The `{path, scope}` envelope applies to `file` since version 4 (#2659), `spef_path` since 5 (#9586), `netlist_path` and `abstracted_cells[].lef_path` since 6 (#9595), `subcircuit.path` since 7 (#9639), and both runset `deck_file` fields since 8 (#9677). |
 | `file`             | object                     | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 4 — it was the raw input path string through `schema_version` 3): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt extract` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `deck`             | string                     | Extraction deck used (`"sky130"` / `"gf180mcu"`).                                                      |
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
@@ -10266,7 +10267,7 @@ the committed report recorded it in — the `{path, scope}` envelope of
 `schema_version` 6 (issue #9595), the plain string of a <= 5 report, or `null`
 — is carried into the embedded `fresh` report unchanged and is never itself
 reported as drift. Re-running a committed `schema_version` 5 report is
-`drifted` on `schema_version` (`5` → `7`) alone. A report predating #2659, whose `file` is a
+`drifted` on `schema_version` (`5` → `8`) alone. A report predating #2659, whose `file` is a
 bare path string, keeps resolving exactly as it always did — verbatim if absolute, against the current working
 directory if relative.
 
@@ -10326,12 +10327,13 @@ changed since this report was committed, so the previously-recorded
 `devices`/`nets` (and any downstream `klt lvs` comparison against them) can
 no longer be trusted to still reproduce without re-running.
 
-A report produced by `--engine klayout-runset` (above) has no curated deck
-to hash — its `provenance.deck.name` is the runset's own filename — so the
-deck check is replaced by a `provenance.runset.content_hash` check against
-the `deck_file` runset the report itself names, mirroring `klt lvs --check`
-(issue #2849). A changed runset changes the extraction exactly as a changed
-curated deck does, so it grades `status: "drifted"` the same way.
+For a `--engine klayout-runset` report, `--check` compares the hash of
+`deck_file` with `provenance.runset.content_hash`. It resolves a repo-scoped
+path against the checkout containing the saved report, even when invoked
+from another directory. A changed deck yields `drifted`. An external deck
+has no recorded location, so its hash check is `unverifiable`. Reports
+through schema version 7 store a string. An absolute string names the file
+directly, and a relative string resolves from the current working directory.
 
 ### Full mode (`--rerun`)
 
