@@ -381,9 +381,9 @@ openroad -exit -no_init flat.tcl 2>&1 | grep '^cells'
 | Placed | `repair_design` | the placer's own pass: Resized 1, Inserted 2; the explicit call logs only its runtime | `and2_4`, two `buf_4` |
 | Placed | `repair_design -pre_placement` | `[ERROR EST-0104] inconsistent parasitics state` | none |
 
-Every call before placement also logs `[WARNING EST-0027] no estimated
-parasitics. Using wire load models.` With no wire-load model selected, the
-loads it sees are the pin capacitances.
+Every call without a prior `estimate_parasitics` also logs `[WARNING
+EST-0027] no estimated parasitics. Using wire load models.` With no
+wire-load model selected, the loads it sees are the pin capacitances.
 
 **Required inputs.** Liberty, tech LEF, cell LEF and the netlist. The LEF is
 not optional: `link_design` in the `openroad` binary fails without a
