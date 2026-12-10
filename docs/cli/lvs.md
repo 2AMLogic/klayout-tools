@@ -4599,6 +4599,10 @@ Accepted as a file path, `-` (stdin), or an inline JSON object string on the
 command line — see the `<request>` bullet above for the three forms and how
 each resolves relative paths inside the document.
 
+Unknown fields at the top level or directly inside `layout`, `reference`,
+`options`, or `hints` cause an application error (exit 1). The error names
+the unrecognized fields and lists the known fields in the affected object.
+
 ```json
 {
   "schema": "klt.lvs.request/1",
