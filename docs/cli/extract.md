@@ -6958,13 +6958,14 @@ Output, additive:
 | `parasitics.critical_net_patterns` / `.critical_net_all` / `.critical_net_excludes` / `.parasitics_net_patterns` | The requested selectors, present only when given. (`parasitics.parasitics_nets` likewise echoes the resolved sorted names when `--parasitics-net-pattern` was given.) |
 | `parasitics.nets[].coupled[].lateral_levels` | Per coupling counterpart, the sorted list of same-`metal_index` levels that contributed lateral coupling to that pair — `[]` unless one side was named `--critical-net`. |
 
-Both `sky130` and `gf180mcu` curate `metal_sidewalls`/its lookback distance
-for every metal level (gf180mcu joins as of issue #5742; `sg13g2`,
-`sg13cmos5l` and `asap7` curate none); a deck that does not populates
-neither, so `--critical-net` on it reports zero lateral coupling for every
-requested net, `parasitics.lateral_coupling` reads `"unmodelled"`, and a
-`warnings` entry names the gap (mirroring `overlap_pairs_without_coefficient`'s
-gap-reporting discipline rather than silently zeroing).
+`sky130`, `gf180mcu` and `sg13g2` curate `metal_sidewalls`/its lookback
+distance for every metal level (gf180mcu as of issue #5742, sg13g2 as of
+issue #9653; `sg13cmos5l` and `asap7` curate none); a deck that does not
+populates neither, so `--critical-net` on it reports zero lateral coupling
+for every requested net, `parasitics.lateral_coupling` reads `"unmodelled"`,
+and a `warnings` entry names the gap (mirroring
+`overlap_pairs_without_coefficient`'s gap-reporting discipline rather than
+silently zeroing).
 
 ### Distributed (multi-segment) RC ladder for critical nets (`--distributed-rc`, issue #977)
 
