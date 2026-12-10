@@ -101,10 +101,12 @@ it):
 - `phase1-baseline.json` / `.spice`, `phase2a-critical-net.json` / `.spice`,
   `phase2b-distributed-rc.json` / `.spice` -- the three `klt extract` runs'
   full JSON reports and written netlists. The reports' `netlist_path` is
-  rewritten repo-relative before being committed (`_committable()`), and
-  their `file` arrives already repo-relative as the `{path, scope}` envelope
-  (issue #2659), so regenerating them on a different checkout produces the
-  same bytes.
+  scoped as a repo-relative `{path, scope}` envelope before being committed
+  (`_committable()` -> `scope_output_paths`, issue #9595), and their `file`
+  arrives already as the same envelope (issue #2659), so those two fields come
+  out identical when the reports are regenerated on a different checkout or
+  from a different cwd. (The reports' `timing` and `provenance` blocks, and
+  the timestamp bytes of `lateral-coupling.gds`, are not checkout-independent.)
 - `../../evidence/sim/sky130-critical-net-fixture/mom-coupling-fidelity/
   <recorded_at>-<script_sha>.json` -- the quantified comparison, wrapped in
   this repo's `evidence-record/1` shape
@@ -129,10 +131,10 @@ from datetime import datetime, timezone
 import klayout.db as kdb
 
 from klayout_tools.extract import run_extract
+from klayout_tools.extract_output_paths import scope_output_paths
 from klayout_tools.mom import solve_capacitance_matrix
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 EVIDENCE_DIR = os.path.join(
     HERE,
     "..",
@@ -266,35 +268,39 @@ def _assert_distributed_rc_preserves_capacitance() -> dict:
     }
 
 
-def _committable(report: dict) -> dict:
-    """``report`` with its one remaining absolute path field rewritten
-    repo-relative.
+def _committable(report: dict, layout_path: str) -> dict:
+    """``report`` shaped the way `klt extract --format json` emits it: its
+    output path fields scoped as ``{path, scope}`` envelopes against the
+    checkout containing ``layout_path`` (the layout ``run_extract`` was given).
 
-    `run_extract` echoes back the `netlist_path` it wrote, which is absolute
-    here (the calls below pass absolute paths so the script runs from any
-    cwd). Committing it verbatim embedded *this* machine's checkout path in
-    the artifact -- e.g.
+    `run_extract` returns the `netlist_path` it wrote as a real filesystem
+    path -- `klt pex` and the other in-process callers open that file -- which
+    is absolute here (the calls below pass absolute paths so the script runs
+    from any cwd). Committing it verbatim embedded *this* machine's checkout
+    path in the artifact -- e.g.
     `/Users/<author>/.../worktrees/issue-978/examples/.../phase1-baseline.spice`
     -- which resolves nowhere else, makes a regeneration on another checkout
     byte-differ for a reason unrelated to the design, and discloses an author
     path in a public repo (issue #2230; `docs/json-contract.md` ->
     "Repo-relative provenance in *committed* artifacts").
 
-    Repo-relative is the shape the rest of this repo's committed examples
-    already use (`examples/design-centering/generate.py`'s `_SAMPLES`), and it
-    keeps `klt extract --check <report>` / `--rerun` working when run from the
-    repo root -- which the absolute paths did not, anywhere but one machine.
-    The field *shape* is untouched (still a plain string, per
-    `docs/json-contract.md`'s "Path fields: envelope vs. plain string"
-    table).
+    `extract_output_paths.scope_output_paths` is the one place that
+    difference is closed (issue #9595): the call `klt extract` itself applies
+    wherever a report leaves the process. It turns `netlist_path` into
+    `{"path": "examples/critical-net-mom-fidelity/<name>.spice", "scope":
+    "repo"}` -- repo-relative, never absolute -- the shape
+    `docs/json-contract.md`'s "Path fields: envelope vs. plain string" table
+    gives it from `schema_version` 6 on. That keeps `klt extract --check
+    <report>` / `--rerun` working when run from the repo root, and makes
+    `netlist_path` come out identical on another checkout.
 
-    `file` needs no such rewrite since issue #2659: `run_extract` now emits
-    it as the `{path, scope}` envelope `env_provenance.repo_relative_path`
-    builds, so it is already repo-relative (`scope: "repo"`) and never
-    absolute. Asserted rather than assumed, so a regression that
-    reintroduced a raw absolute path there would fail here (and at the `klt
-    env-provenance lint-envelope` CI gate #2230 added) rather than silently
-    re-committing an author path.
+    `file` needs no scoping here since issue #2659: `run_extract` already
+    emits it as the same `{path, scope}` envelope
+    `env_provenance.repo_relative_path` builds, so it is repo-relative
+    (`scope: "repo"`) and never absolute. Asserted rather than assumed, so a
+    regression that reintroduced a raw absolute path there would fail here
+    (and at the `klt env-provenance lint-envelope` CI gate #2230 added)
+    rather than silently re-committing an author path.
     """
     file_field = report["file"]
     if not (isinstance(file_field, dict) and file_field.get("scope") == "repo"):
@@ -304,10 +310,7 @@ def _committable(report: dict) -> dict:
             f"committing it verbatim would embed this machine's own "
             f"checkout path (issue #2230)"
         )
-    return {
-        **report,
-        "netlist_path": os.path.relpath(report["netlist_path"], REPO_ROOT),
-    }
+    return scope_output_paths(report, layout_path)
 
 
 def main() -> None:
@@ -342,7 +345,7 @@ def main() -> None:
         ("phase2b-distributed-rc", phase2b),
     ):
         with open(os.path.join(HERE, f"{label_}.json"), "w", encoding="utf-8") as fh:
-            json.dump(_committable(report), fh, indent=2, sort_keys=True)
+            json.dump(_committable(report, layout_path), fh, indent=2, sort_keys=True)
 
     by_net_1 = {e["net"]: e for e in phase1["parasitics"]["nets"]}
     by_net_2a = {e["net"]: e for e in phase2a["parasitics"]["nets"]}
