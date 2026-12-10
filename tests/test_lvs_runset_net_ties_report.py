@@ -191,6 +191,29 @@ def test_the_hint_joins_the_staged_reference_and_every_net_pairs(
     _assert_conforms_to_shipped_schema(report)
 
 
+@pytest.mark.parametrize(
+    "comment", ["$ body sits on the rail", "; body sits on the rail"]
+)
+def test_a_full_line_comment_naming_a_member_leaves_the_report_unchanged(
+    tmp_path, fake_klayout, monkeypatch, comment
+):
+    """A ``$``- or ``;``-led comment line that names ``body`` is a comment, not
+    an element card: the run is the same report as without it, not a crash."""
+    marker = ".subckt LEAF RAIL\n"
+    commented = REFERENCE.replace(marker, f"{marker}{comment}\n")
+    report, seen = _capture(monkeypatch, _request(tmp_path, commented, hints=HINT))
+    # Read now: a second `_capture` chains onto this spy and rewrites `seen`.
+    staged = seen["text"]
+    control, _ = _capture(monkeypatch, _request(tmp_path, hints=HINT))
+
+    assert staged == PRE_DERIVED.replace(marker, f"{marker}{comment}\n")
+    assert report["reference_conversion"] == control["reference_conversion"]
+    assert report["hints"] == HINT
+    _assert_everything_paired(report)
+    _assert_verdict_is_the_controls(report, control)
+    assert report["environment"]["reference_sha256"] == _sha256(commented)
+
+
 def test_without_the_hint_the_body_terminals_have_no_counterpart(
     tmp_path, fake_klayout, monkeypatch
 ):

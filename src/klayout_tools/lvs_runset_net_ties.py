@@ -370,11 +370,14 @@ def _cards(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
     """``(first line index, text)`` of each logical card of ``lines``: a line
     that is not blank, a comment or an orphan continuation, with every
     following ``+`` line joined by a newline so a position in ``text`` maps
-    back to its own line."""
+    back to its own line. A comment is a ``*`` line or one the package's
+    shared inline-comment rule leaves empty (a line that opens with ``$`` or
+    ``;``), so every card yielded has at least one token."""
     start = 0
     while start < len(lines):
         end = start + 1
-        if lines[start].lstrip()[:1] in ("", "*", "+"):
+        line = lines[start]
+        if line.lstrip()[:1] in ("*", "+") or not strip_spice_inline_comment(line):
             start = end
             continue
         while end < len(lines) and lines[end].lstrip().startswith("+"):
