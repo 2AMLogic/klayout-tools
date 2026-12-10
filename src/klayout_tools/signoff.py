@@ -329,9 +329,9 @@ from .signoff_sta_constraints import (
 )
 from .signoff_sta_geometry import (
     STA_BOOL_OPTIONS,
+    sta_failure_detail,
     sta_manifest_fields,
     sta_opt_in_refusal,
-    sta_status_detail,
     sta_status_ok,
 )
 
@@ -1590,11 +1590,11 @@ def _sta_corner_timing_passed(fields: dict[str, Any]) -> bool:
        'constrained'`` before reading any slack number"). The sentinel is a
        *positive* number, so skipping this check would report "timing
        closed" for a design that was never timed at all.
-    2. ``worst_slack_ns`` is a real number ``>= 0`` (a corner with no
-       reported setup slack proves nothing), and ``worst_hold_slack_ns`` is
-       either ``None`` (no hold path to measure -- e.g. a purely
-       combinational design, per ``docs/cli/sta.md``) or a real number
-       ``>= 0``.
+    2. ``worst_slack_ns`` is a real number ``>= 0`` (a corner with no reported
+       setup slack proves nothing), and ``worst_hold_slack_ns`` is either ``None``
+       (no hold path to measure -- e.g. a purely combinational design, per
+       ``docs/cli/sta.md``) or a real number ``>= 0``. The entry-level opt-in
+       ``require_measured_hold_slack`` (#9742) refuses that ``None`` case.
     """
     if fields.get("timing_status") != "constrained":
         return False
@@ -3654,9 +3654,9 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     silently reading as "off" -- an opt-in requirement must never fail open.
 
     The ``sta`` booleans (:data:`.signoff_sta_geometry.STA_BOOL_OPTIONS`; issues
-    #3258/#5234/#7711) and ``require_sdf_delay_complete`` (#9512) are boolean-only;
-    ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions for item 3) is
-    issue #4530.
+    #3258/#5234/#7711/#9742) and ``require_sdf_delay_complete`` (#9512) are
+    boolean-only; ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions
+    for item 3) is issue #4530.
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
     ratchet is on. ``artifact_manifest``/``artifact_member`` (issue #5963)
@@ -4285,7 +4285,7 @@ def _grade_check_outcome(
     if _check_passed(kind, checked):
         return {}, None
     failure_detail = _critical_metric_detail(envelope)
-    failure_detail.update(sta_status_detail(kind, envelope))
+    failure_detail.update(sta_failure_detail(kind, spec, envelope))
     exceptions = spec.get("foundry_cell_exceptions")
     if exceptions and _foundry_cell_exception_eligible(kind, envelope):
         applied, lapsed = foundry_cell.evaluate(envelope, exceptions)
