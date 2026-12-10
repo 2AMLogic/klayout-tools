@@ -15,6 +15,62 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.1 (2026-12-10)
+
+- **`--check --format text` prints a drifted check's identity label on an
+  ASCII stdout, instead of a traceback** (#9718, 2026-12-10): the
+  `--attest ... --check` text report labels a drifted check's entry with its
+  identity (`attestation.checks.2.name  [audit command café]:`), and #9706
+  fitted only the two value lines under that heading. A passing audit check
+  renamed from `ci` to `café` (same `argv`) therefore still killed the report
+  with `UnicodeEncodeError` and exit 1 under a C locale (`LC_ALL=C
+  PYTHONUTF8=0`), where the drift exit 3 was owed. The label is now fitted
+  with the same helper as the values, so the heading reads `[audit command
+  caf\xe9]` on that stdout, keeps `café` on a UTF-8 one and prints `caf?`
+  under an explicit `PYTHONIOENCODING=ascii:replace`; the report is complete
+  with exit 3 in each case. The field name before the label, the report path
+  and the JSON report (which keeps `café` in both `check.name` and `fresh`)
+  are unchanged, and so is the layout of an entry that carries no check
+  label. This retires the "check labels ... are not escaped" clause of the
+  #9706 entry below: drift `field` names and the report path stay unescaped.
+
+- **`klt signoff --attest --format text` prints a report whose description or
+  check name is not ASCII on an ASCII stdout, instead of a traceback**
+  (#9708, 2026-12-10): on the C-locale stdout of #9706 (`LC_ALL=C
+  PYTHONUTF8=0`, ASCII with the `surrogateescape` handler) the attestation's
+  own text report still died with `UnicodeEncodeError` and exit 1 -- a
+  *passing* inventory whose `description` was `café` at its `description:`
+  line, after the envelope was written, where exit 0 was owed, and an audit
+  check named `café` at its check line, where exit 3 was owed. Every content
+  line of the two `--attest` text renders now goes through the shared
+  encoder: the input disclosure, the check lines with their output tails,
+  the notes, the skipped `local_only` checks and the pin remedy. Only the
+  characters the stream's own handler cannot encode are escaped (`caf\xe9`);
+  the UTF-8 report, a caller-selected `replace` handler (`caf?`), the exit
+  statuses, the JSON report and the `-o` envelope are unchanged. The shared
+  drift report fits its heading's check label separately (#9718).
+
+- **`--check --format text` prints a drift report whose value is not ASCII on
+  an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
+  locale with UTF-8 mode off (`LC_ALL=C PYTHONUTF8=0`) Python's stdout is
+  ASCII with the `surrogateescape` handler, which `_printable_stdout` leaves
+  alone by design and which cannot encode `é`. `render_rerun_drift` printed
+  each drift entry's `committed`/`fresh` with `repr()`, which keeps printable
+  non-ASCII, so the report died mid-way with `UnicodeEncodeError` and exit 1
+  where the drift exit 3 was owed. The two value lines now escape only the
+  characters the stream's own handler cannot encode (`\xe9`, `リ`), also
+  inside a list or mapping; everything the stream can write, an explicitly
+  chosen `replace` handler and the UTF-8 rendering are unchanged, and the JSON
+  report keeps the original strings. The escape follows the spans the encoder
+  reports for the whole value, so a sequence the codec writes only as a unit
+  (`shift_jis_2004`, `euc_jis_2004` and `iso2022_jp_2004` write `か` + `゚` as
+  one code) stays intact next to an escaped emoji, and only `surrogateescape`
+  is fitted: a handler the caller registered still runs once per value. The
+  renderer is shared by `klt signoff --check`/`--attest --check` and the
+  `--rerun` text of `klt drc`, `erc`, `equiv`, `extract`, `lvs`,
+  `place-and-route`, `sta` and `synthesize`. Drift `field` names, check labels
+  and the report path are not escaped.
+
 - **`klt functional-verification` refuses an SDF whose dropped `COND`-expression
   arc has no unconditional `IOPATH`** (#9513, 2026-12-09): the
   `iopath_cond_expression` drop (#5296) removes `(COND ~D (IOPATH ...))`

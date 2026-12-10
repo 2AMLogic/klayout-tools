@@ -9,11 +9,11 @@ import pytest
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_image import read_batch_runner_images
 from klayout_tools.sim_errors import SimError
-from test_sim_batch import _pin_client_version, _provision_script
+from test_sim_batch import _batch_request, _pin_client_version, _provision_script
 
 
-@pytest.fixture
-def pointer():
+def pointer_record() -> dict:
+    """A fresh ``eda-batch-image/1`` record: the shape of ``current.json``."""
     return {
         "schema": "eda-batch-image/1",
         "ami_id": "ami-0123456789abcdef0",
@@ -25,6 +25,60 @@ def pointer():
             "gf180mcu_open_pdks": "a" * 40,
         },
     }
+
+
+@pytest.fixture
+def pointer():
+    return pointer_record()
+
+
+def _is_pointer_read(argv):
+    return len(argv) > 2 and argv[-2].endswith("/current.json")
+
+
+def serve_pointer(monkeypatch, payload, *, code=0, client="0.9.1"):
+    """Answer the S3 pointer read with ``payload`` through the real parser.
+
+    ``payload`` is a record, raw text, or an exception to raise. Returns every
+    argv ``sim_batch`` ran, so a test can prove a refusal came before any
+    upload or launch (:func:`other_calls` is empty). Any other command raises
+    at once: a gate that stopped refusing fails the test on its first upload
+    instead of polling a fake job until the timeout."""
+    calls: list[list[str]] = []
+
+    def run(argv, timeout_s):
+        calls.append(list(argv))
+        if not _is_pointer_read(argv):
+            raise AssertionError(f"command after the pointer read: {argv}")
+        if isinstance(payload, Exception):
+            raise payload
+        if code == 0:
+            text = payload if isinstance(payload, str) else json.dumps(payload)
+            Path(argv[-1]).write_text(text)
+        return subprocess.CompletedProcess(argv, code)
+
+    _pin_client_version(monkeypatch, client)
+    monkeypatch.setattr(
+        sb.sim_batch_image, "read_batch_runner_images", read_batch_runner_images
+    )
+    monkeypatch.setattr(sb, "_run_subprocess", run)
+    return calls
+
+
+def other_calls(calls):
+    """Everything but the pointer read: uploads, launches, polls."""
+    return [argv for argv in calls if not _is_pointer_read(argv)]
+
+
+#: Pointer reads that yield no identity: the preflight treats each as unknown.
+UNREADABLE_POINTERS = [
+    ("", 1),
+    ("AccessDenied", 254),
+    ("{", 0),
+    ("[]", 0),
+    (FileNotFoundError("aws"), 0),
+    (subprocess.TimeoutExpired("aws", 5), 0),
+]
 
 
 def _preflight(tmp_path, monkeypatch, payload, *, pdk=None, code=0):
@@ -116,17 +170,7 @@ def test_unpinned_pdk_and_pre_pin_images(tmp_path, monkeypatch, pointer):
     }
 
 
-@pytest.mark.parametrize(
-    ("payload", "code"),
-    [
-        ("", 1),
-        ("AccessDenied", 254),
-        ("{", 0),
-        ("[]", 0),
-        (FileNotFoundError("aws"), 0),
-        (subprocess.TimeoutExpired("aws", 5), 0),
-    ],
-)
+@pytest.mark.parametrize(("payload", "code"), UNREADABLE_POINTERS)
 def test_unavailable_pointer_is_unknown(tmp_path, monkeypatch, payload, code):
     runner, calls = _preflight(tmp_path, monkeypatch, payload, code=code)
     assert len(calls) == 1
@@ -153,3 +197,104 @@ def test_default_pointer_does_not_describe_cmos5l(tmp_path, monkeypatch, pointer
         tmp_path, monkeypatch, json.dumps(pointer), pdk="ihp-sg13cmos5l"
     )
     assert (runner["status"], runner["images"], calls) == ("unknown", [], [])
+
+
+# Issue #9700: the pre-submit ``engine_version`` pin, read through the real
+# ``eda-batch-image/1`` parser. Pass a corner count of three to preflight for
+# an ``ihp-sg13g2`` request pinning ``"47"``.
+
+
+def _pinned_request(tmp_path, pin="47", pdk="ihp-sg13g2"):
+    request = _batch_request(tmp_path)
+    request["engine_version"] = pin
+    request["models"] = {"pdk": pdk}
+    return request
+
+
+def _dry_run(tmp_path, request):
+    runner: dict = {}
+    sb.dry_run_runner_check(request, corner_count=3, timeout_s=30, runner_out=runner)
+    return runner
+
+
+def test_pin_the_pointer_excludes_is_refused_once_before_any_submit(
+    tmp_path, monkeypatch, pointer
+):
+    pointer["tools"]["ngspice"] = "ngspice-46"
+    calls = serve_pointer(monkeypatch, pointer)
+    with pytest.raises(SimError) as error:
+        _dry_run(tmp_path, _pinned_request(tmp_path))
+    assert error.value.code == "engine_version_unmet"
+    message = str(error.value)
+    assert "requires ngspice 47" in message and "running ngspice 46" in message
+    assert "no instance was launched" in message
+    assert pointer["ami_id"] not in message
+    assert len(calls) == 1 and other_calls(calls) == []  # the pointer read alone
+
+
+@pytest.mark.parametrize(
+    ("ngspice", "pin"),
+    [
+        ("ngspice-47", "47"),  # the IHP artifact binary's own string
+        ("42+ds-3build1", "42"),  # an apt-installed ngspice records dpkg's form
+    ],
+)
+def test_pin_the_pointer_satisfies_is_not_refused(
+    tmp_path, monkeypatch, pointer, ngspice, pin
+):
+    pointer["tools"]["ngspice"] = ngspice
+    calls = serve_pointer(monkeypatch, pointer)
+    runner = _dry_run(tmp_path, _pinned_request(tmp_path, pin))
+    assert runner["status"] == "match"
+    assert runner["images"][0]["ngspice_version"] == ngspice.removeprefix("ngspice-")
+    assert other_calls(calls) == []
+
+
+@pytest.mark.parametrize("ngspice", [None, "", "unknown", "future"])
+def test_pin_a_pointer_with_no_readable_version_defers_to_the_runner(
+    tmp_path, monkeypatch, pointer, ngspice
+):
+    """A record without a usable ``tools.ngspice`` is unknown, not a refusal."""
+    if ngspice is None:
+        del pointer["tools"]["ngspice"]
+    else:
+        pointer["tools"]["ngspice"] = ngspice
+    serve_pointer(monkeypatch, pointer)
+    runner = _dry_run(tmp_path, _pinned_request(tmp_path))
+    assert runner["status"] == "match" and len(runner["images"]) == 1
+
+
+@pytest.mark.parametrize(("payload", "code"), UNREADABLE_POINTERS)
+def test_pin_an_unreadable_pointer_defers_to_the_runner(
+    tmp_path, monkeypatch, payload, code
+):
+    calls = serve_pointer(monkeypatch, payload, code=code)
+    runner = _dry_run(tmp_path, _pinned_request(tmp_path))
+    assert (runner["status"], runner["images"]) == ("unknown", [])
+    assert len(calls) == 1 and other_calls(calls) == []
+
+
+def test_pin_on_the_separate_cmos5l_profile_defers_without_a_read(
+    tmp_path, monkeypatch, pointer
+):
+    pointer["tools"]["ngspice"] = "ngspice-46"
+    calls = serve_pointer(monkeypatch, pointer)
+    runner = _dry_run(tmp_path, _pinned_request(tmp_path, pdk="ihp-sg13cmos5l"))
+    assert (runner["status"], runner["images"], calls) == ("unknown", [], [])
+
+
+@pytest.mark.parametrize("pin", ["47", "46"])
+def test_a_skewed_client_is_refused_for_the_skew_not_the_engine(
+    tmp_path, monkeypatch, pointer, pin
+):
+    """Three jobs sampled from the 46 shard failures on 2026-12-10 (#9649)
+    used a 0.9.2 client and a klt 0.10.0 runner. Each exited 87 and its ngspice
+    probe reported 47. The preflight checks version skew before the engine
+    pin, so even a pin the image excludes is reported as the skew."""
+    pointer["tools"].update(klt_build="0.10.0", klt="0.10.0", ngspice="ngspice-47")
+    calls = serve_pointer(monkeypatch, pointer, client="0.9.2")
+    with pytest.raises(SimError) as error:
+        _dry_run(tmp_path, _pinned_request(tmp_path, pin))
+    assert error.value.code == sb.BATCH_RUNNER_MISMATCH_CODE
+    assert "klt 0.10.0" in str(error.value)
+    assert len(calls) == 1 and other_calls(calls) == []

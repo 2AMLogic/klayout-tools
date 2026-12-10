@@ -320,8 +320,11 @@ def run_extract_klayout_runset(
             runset_label_ids=numbered_label_net_ids(lvsdb, circuit, labels),
         )
         application_version = runset_launch.application_version(binary)
+        repo_root = env_provenance_repo.checkout_root_for(path)
         runset_block = {
-            "deck_file": deck_file,
+            "deck_file": env_provenance.repo_relative_path(
+                resolved_deck, repo_root=repo_root or env_provenance_repo.NO_REPO_ROOT
+            ),
             "deck_vars": vars_,
             "content_hash": runset_launch.sha_prefixed(resolved_deck),
             "klayout_application_version": application_version,
@@ -366,12 +369,10 @@ def run_extract_klayout_runset(
         # Present only under this engine, so a curated-deck report is
         # byte-identical to one produced before this engine existed.
         "engine": RUNSET_ENGINE,
-        "file": env_provenance.repo_relative_path(
-            path, repo_root=env_provenance_repo.checkout_root_for(path)
-        ),
+        "file": env_provenance.repo_relative_path(path, repo_root=repo_root),
         # No curated deck ran: the runset *is* the deck, named by `deck_file`.
         "deck": None,
-        "deck_file": deck_file,
+        "deck_file": runset_block["deck_file"],
         "deck_vars": vars_,
         "top": top_cell_name,
         "dbu_um": dbu_um,

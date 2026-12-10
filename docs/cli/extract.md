@@ -365,13 +365,22 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   `--parasitics`, `--no-netlist`, `--deck-option` and `-o` are forwarded; any
   other flag is refused (exit `1`) — put the run in a request document, which
   is how a batch run asks for a SPEF (`spef`, below).
-  `pdk_root` and `subcircuit_output` name host paths whose content does not
-  come back, and are refused.
+  The batch backend refuses `pdk_root` because the runner uses its own PDK.
+  It also refuses `subcircuit` and `subcircuit_output` because the runner
+  does not return the sliced deck. Use `--backend local` for these fields.
 - **What comes back.** The netlist is written to `-o` (checked against the
   runner's `netlist_sha256`) and the runner's report becomes the JSON report,
   with runner scratch paths rewritten to your checkout and
   `environment.remote` added (`job_id`, `state`, instance, `timeout_s`,
-  `job_ceiling`, and `stderr_tail`).
+  `job_ceiling`, and `stderr_tail`). The client upgrades older path fields to
+  the schema-7 envelopes and reports the upgraded schema version (a newer
+  runner's own version is kept). Deck slicing stays local-only (see above): no
+  batch request can ask for a `subcircuit` slice. The upgrade covers a
+  `subcircuit.path` only as compatibility handling of an already-collected
+  runner report that carries the block, such as a schema-6 runner's plain
+  string, which becomes the `{path, scope}` envelope. A schema-1 report with
+  parasitics cannot be upgraded because it lacks the per-terminal resistor
+  topology.
 - **A SPEF comes back too.** A request document carrying `spef` (which, as
   locally, requires `parasitics`) has the runner write the SPEF to a fixed
   name beside the netlist; it is copied to the job's outputs and written to
@@ -471,6 +480,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `critical_net_excludes` | array\<string\> \| string | repeatable `--critical-net-exclude` |
 | `parasitic_variants` | array\<string\> \| string | repeatable `--parasitic-variant` |
 | `parasitics_top_cell_only` | bool | `--parasitics-top-cell-only` |
+| `parasitics_delay` | array\<string\> \| string | repeatable `--parasitics-delay DEVICE.TERMINAL` (issue #9674); requires `parasitics` |
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
@@ -771,12 +781,13 @@ report from that route can satisfy `docs/design-evidence-tiers.md` T1 item
 a parasitic-free leg (either runset shape) is refused by `klt signoff`
 (`no_parasitics`, issue #6606).
 
-**Report.** Additive fields only, so `SCHEMA_VERSION` is unchanged (4): the
-report carries a top-level `engine`, `deck_file`, `deck_vars`, `deck: null`,
+**Report.** The report carries a top-level `engine`, `deck_file`, `deck_vars`, `deck: null`,
 `parasitics: null`, `pdk: null`, and `provenance.runset` (`deck_file`,
 `deck_vars`, `content_hash`, `klayout_application_version`, `exit_status`,
-`engine_error_lines`) — the same block `klt lvs` emits. Since issue #9670
-`provenance.klayout_version` is the standalone application's own `-v` — the value
+`engine_error_lines`). Since schema version 8, both copies of `deck_file`
+record the runset as a `{path, scope}` input. Text output displays its path
+relative to the layout checkout, or `<outside repo>` for an external deck. Since
+issue #9670 `provenance.klayout_version` is the standalone application's own `-v` — the value
 `provenance.runset.klayout_application_version` carries, probed once per run and
 `null` when the probe fails — and the pip wheel is recorded beside it as the
 additive `provenance.klayout_module_version`, the rule `klt drc --engine klayout`
@@ -5526,7 +5537,7 @@ appears in both files, but no single simulation ever reads both.
 {
   "subcircuit": {
     "cell": "delaywin_hv",
-    "path": "build/routed.delaywin_hv.spice",
+    "path": { "path": "build/routed.delaywin_hv.spice", "scope": "repo" },
     "sha256": "…",
     "pins": [
       {"name": "A", "role": "boundary"},
@@ -5553,6 +5564,17 @@ parasitic R/C/L included — unlike the top-level `device_count`/`net_count`,
 which stay the schematic-equivalent counts for the whole flat extraction.
 `subcircuit.warnings[]` entries are also appended to the top-level
 `warnings[]`, so a caller that only reads `warnings[]` still sees them.
+
+`subcircuit.path` is a `{"path", "scope"}` envelope since `schema_version` 7
+(issue #9639), the same shape as `netlist_path` and for the same reason: a
+committed `--subcircuit` report must not carry its producing checkout's
+absolute path. Inside the checkout containing the input layout it is
+`{"path": "<repo-relative>", "scope": "repo"}`; a deck written outside it (or
+in a git-ignored directory) is `{"path": null, "scope": "external"}`, with
+`sha256` binding the report to the written bytes. A testbench that
+`.include`s the deck takes the path it passed as `--subcircuit-output`, or
+the default derived from `--output` — and the Python `run_extract` return
+still carries the real path.
 
 ### Errors and limitations
 
@@ -9015,6 +9037,9 @@ Each `nets[]` entry:
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
+| `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
+| `delay_model` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. `"elmore_star"` or `"elmore_ladder"` — the emitted topology the delay was taken on; `null` when `delay_ps` is. |
+| `delay_driver` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. The requested `DEVICE.TERMINAL` found on this net; `null` when `delay_ps` is. |
 
 **Recognised MiM capacitors are not double-counted (issue #3021).** For the two plate nets of a recognised `CapacitorDevice`, the plate overlap lying under that capacitor's top-plate marker is excluded from `coupled[]`: the device's own `C` already is the capacitance there, and the excluded area stays on both nets' ground term (no charge is dropped). Only overlap outside the marker (unit gaps, plate margins) remains as parallel parasitic coupling. Layouts without a recognised capacitor are unchanged; no JSON field is added.
 
@@ -9392,6 +9417,119 @@ tuple; pair index 0 is between the bottom two levels), sorted by
 `defaultoverlap` coefficient per adjacent pair its stack declares — and
 trivially empty for a deck with fewer than two metal levels. A non-empty list
 is mirrored into top-level `warnings[]` the same way.
+
+### Driver-to-sink delay and matched-set statistics (`--parasitics-delay`, `parasitics.set_statistics`, issue #9674)
+
+`parasitics.nets[]` reports a net's lumped C and its per-terminal star-leg R,
+but nothing that says how *late* a sink sees an edge, and nothing that compares
+nets with each other — a matched bus could only be graded on "the Cs are
+equal". Both gaps are closed by **report-only post-processing** of the numbers
+above: no extraction value, existing field or written SPICE card changes (the
+netlist hash is identical with and without the flag).
+
+```
+klt extract bus.gds --deck sky130 --parasitics \
+    --parasitics-net-pattern 'bus*' \
+    --parasitics-delay XI0.M1.D --parasitics-delay XI1.M1.D --format json
+```
+
+**`--parasitics-delay DEVICE.TERMINAL`** (repeatable; requires `--parasitics`;
+request field `parasitics_delay`) names the driving terminal in the same
+spelling `parasitics.nets[].terminals[]` carries — `device` is the device's
+`expanded_name()`, `terminal` its terminal name, split on the **last** `.` (so
+`XI0.M1.D` is device `XI0.M1`, terminal `D`). A bus usually has one driver per
+bit, so give one value per net; a net takes whichever requested driver is one
+of its terminals. **A driver is never inferred.** A net the delay cannot be
+taken on gets `delay_ps: null` and one `warnings[]` entry per reason. The warning
+lists affected nets in sorted order, using device-terminal attachments to
+identify anonymous nets when available. The possible reasons are:
+
+- none of the requested drivers is a terminal of the net;
+- more than one requested driver sits on the net (ambiguous);
+- the driver is the net's only terminal (no sink);
+- the net's network is neither the star nor the `--distributed-rc` ladder (the
+  `klt pex --resistance-network` reduced network), or carries a
+  `--mom-rlc-inductance-nh` series inductor an RC estimate does not describe.
+
+**The model.** First-order **Elmore** delay — the first moment of the impulse
+response, `T(sink) = Σₖ R(shared path to k and sink) · Cₖ` on the RC tree the
+netlist actually carries, with the driving terminal as an ideal source (its own
+capacitance is not charged through any resistor). Units: `ohm · fF = 10⁻³ ps`.
+It is an **estimate**, flagged `parasitics.delay.estimate: true`, and inherits
+this section's lumped-RC disclosure ("Engine: a first-order lumped reduction"
+above): it is **not a field solve and not a SPICE transient**, there is no slew,
+skew, higher moment or SDF output, and `0.69 · T` is the usual single-pole 50 %
+step delay if you need one. `klt pex` is the tool for simulated deltas.
+
+| `delay_model` | Applies to | Tree |
+|---|---|---|
+| `elmore_star` | `rc_model: "lumped"` nets | driver leg R → hub; hub carries the ground C plus coupling; one leg R to each sink. A star leg carries **no capacitance**, so **every sink of a star sees the same delay**, `R(driver leg) · C(hub)`. A hub-only terminal (`drop-r`, `drop-r-body`) *is* the hub. |
+| `elmore_ladder` | `rc_model: "distributed"` nets (`--distributed-rc`) | the `segments[]` resistors between adjacent legs, one ground C per leg (`terminals[].capacitance_ff`), coupling on the middle leg (`pin_order`, the net's own hub). Sinks differ with their distance from the driver. |
+
+Coupling to other nets counts as **grounded** at this net's hub — the neighbour
+is held quiet (Miller factor 1); there is no switching-aggressor derating.
+`--parasitic-variant drop-c-ground` and `drop-c-coupling` remove the capacitance
+they did not emit, so the estimate describes the written network.
+
+Additive fields, all **absent without the flag** (`docs/json-contract.md`):
+
+| Field | Description |
+|---|---|
+| `parasitics.nets[].delay_ps` / `.delay_model` / `.delay_driver` | See the `nets[]` table above. |
+| `parasitics.nets[].terminals[].delay_ps` | Each terminal's delay from the driver, picoseconds, in `terminals[]` order: `0.0` at the driver itself, `null` on a net the delay is `null` for. |
+| `parasitics.delay` | `{"model": "elmore", "estimate": true, "unit": "ps", "drivers": [...]}` — the requested `DEVICE.TERMINAL` list, deduplicated, in the order given. |
+| `parasitics.model.delay` | The model, named in words (`elmore_star` / `elmore_ladder`, an estimate, not a field solve), beside the other `parasitics.model` scope entries. |
+
+**`parasitics.set_statistics`** is added whenever `--parasitics-net-pattern`
+selected **more than one** net (with or without `--parasitics-delay`); it is
+absent for a single matched net, for `--parasitics-net` exact names alone and
+for a run with no pattern. It summarises the nets the patterns **matched in the
+layout** (`net_count` of them), each in the same escaped spelling `nets[].net`
+uses. Membership is by net, not by spelling: a matched net that emitted no
+`nets[]` row (no ground-eligible geometry, e.g. a tie-off `VPB`, or a
+same-labelled island beside a measured one) still counts once. It has no
+measured value, so it is listed in every `excluded_nets` rather than silently
+left out of `net_count`. A name given only with `--parasitics-net` is never a
+member, even when a glob would match its spelling, and neither is a requested
+name that no layout net carries:
+
+```json
+"set_statistics": {
+  "net_count": 8,
+  "adjacency": "natural-sorted net name (anonymous nets by attachment)",
+  "c_ff":     {"min": 10.0, "max": 14.0, "spread": 4.0,
+               "worst_adjacent_pair": {"nets": ["bus2", "bus10"], "net_ids": [4, 9], "delta": 3.2},
+               "excluded_nets": []},
+  "r_ohm":    { "...": "same shape" },
+  "delay_ps": { "...": "same shape, or null without --parasitics-delay" }
+}
+```
+
+- `c_ff` and `r_ohm` are each net's existing `capacitance_ff` (**ground** C, no
+  coupling) and `resistance_ohm`; `delay_ps` is the worst-sink `nets[].delay_ps`
+  above (which **does** include coupling as grounded C — they are different
+  questions, so compare like with like).
+- `spread` is `max − min`. `worst_adjacent_pair` is the neighbouring pair whose
+  values differ most (`delta` is that difference, `net_ids` disambiguate
+  same-labelled islands, a tie keeps the first). **Adjacent means neighbours in
+  natural-sorted net-name order** — digit runs compare as numbers of any length
+  (by significant digits, then spelling; never converted to an integer), so
+  `bus2` precedes `bus10` — which is a naming convention, not a layout
+  adjacency; it does not know which nets run side by side. An anonymous
+  `\$<n>` net is ordered by the counter-free `$anon<…>` name built from its
+  `<device>.<terminal>` attachments (the name the canonical view reports for
+  it), not by its counter; a net with no device terminal keeps its raw name.
+  Nets that share one label tie-break on their terminals and then their
+  measured values, never on `net_id`, so a renumbering of islands or of
+  anonymous nets cannot change which pair is reported.
+- The canonical comparison view (`klt evidence canonicalize`, `--check --rerun`)
+  drops the extraction IDs in each `worst_adjacent_pair.net_ids` and sorts
+  `excluded_nets` by canonical name. The raw report keeps the IDs for lookup.
+- A quantity a net does not have (`delay_ps` is `null`, or the net emitted no
+  row) is left out: the statistics are over the nets that **do** have it,
+  `excluded_nets` lists the rest, and adjacency pairs neighbours among the nets
+  that remain. One measured value gives `spread: 0.0` and a `null`
+  `worst_adjacent_pair`; a quantity no selected net has is `null`.
 
 ### Parasitic network integrity (`parasitics.integrity`, `nets[].integrity`, issue #2764)
 
@@ -9979,7 +10117,7 @@ numbering described in
 
 ```json
 {
-  "schema_version": 6,
+  "schema_version": 8,
   "file": { "path": "design.gds", "scope": "repo" },
   "deck": "sky130",
   "top": "ota_5t",
@@ -10059,7 +10197,7 @@ numbering described in
 
 | Field              | Type                       | Description                                                                                          |
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `schema_version`   | integer                    | Version of this command's JSON shape (`6`; per-command, per `docs/json-contract.md`). `4` retyped `file` to the `{path, scope}` envelope (issue #2659); `5` did the same for `spef_path` (issue #9586); `6` did the same for `netlist_path` and `abstracted_cells[].lef_path` (issue #9595). |
+| `schema_version`   | integer                    | Version of this command's JSON shape (currently `8`, per `docs/json-contract.md`). The `{path, scope}` envelope applies to `file` since version 4 (#2659), `spef_path` since 5 (#9586), `netlist_path` and `abstracted_cells[].lef_path` since 6 (#9595), `subcircuit.path` since 7 (#9639), and both runset `deck_file` fields since 8 (#9677). |
 | `file`             | object                     | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 4 — it was the raw input path string through `schema_version` 3): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt extract` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `deck`             | string                     | Extraction deck used (`"sky130"` / `"gf180mcu"`).                                                      |
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
@@ -10112,7 +10250,7 @@ numbering described in
 | `spef_path`        | object \| `null`           | Additive field (issue #948). The written SPEF file as a `{"path", "scope"}` envelope when `--spef` was given (`schema_version` 5, issue #9586; a plain absolute path string in `schema_version` 4 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it. `null` when `--spef` was omitted. See "SPEF export".                       |
 | `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts (the SPEF's `*DATE` is fixed, issue #1627), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
 | `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds. `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
-| `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. See "Sub-circuit isolation". |
+| `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. `path` is the written deck as a `{"path", "scope"}` envelope since `schema_version` 7 (issue #9639; a plain absolute path string in `schema_version` <= 6 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory — so a `--subcircuit` report passes `klt env-provenance lint-envelope`. **A caller chaining on the written deck** takes the path it passed as `--subcircuit-output` (or the default derived from its `-o`), or `subcircuit.path.path` resolved against the layout's checkout; `subcircuit.sha256` binds the report to the written bytes whatever the scope, and the Python `run_extract` return keeps the real path. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 
 The `devices[]`/`nets[]` report is a *convenience view* for agents that want
@@ -10209,7 +10347,7 @@ Every field in this report falls into exactly one of four classes:
 
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
-| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
+| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
 | **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name` (issue #9314 — a deck spelling, so it carries the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |
@@ -10266,7 +10404,7 @@ the committed report recorded it in — the `{path, scope}` envelope of
 `schema_version` 6 (issue #9595), the plain string of a <= 5 report, or `null`
 — is carried into the embedded `fresh` report unchanged and is never itself
 reported as drift. Re-running a committed `schema_version` 5 report is
-`drifted` on `schema_version` (`5` → `6`) alone. A report predating #2659, whose `file` is a
+`drifted` on `schema_version` (`5` → `8`) alone. A report predating #2659, whose `file` is a
 bare path string, keeps resolving exactly as it always did — verbatim if absolute, against the current working
 directory if relative.
 
@@ -10326,12 +10464,13 @@ changed since this report was committed, so the previously-recorded
 `devices`/`nets` (and any downstream `klt lvs` comparison against them) can
 no longer be trusted to still reproduce without re-running.
 
-A report produced by `--engine klayout-runset` (above) has no curated deck
-to hash — its `provenance.deck.name` is the runset's own filename — so the
-deck check is replaced by a `provenance.runset.content_hash` check against
-the `deck_file` runset the report itself names, mirroring `klt lvs --check`
-(issue #2849). A changed runset changes the extraction exactly as a changed
-curated deck does, so it grades `status: "drifted"` the same way.
+For a `--engine klayout-runset` report, `--check` compares the hash of
+`deck_file` with `provenance.runset.content_hash`. It resolves a repo-scoped
+path against the checkout containing the saved report, even when invoked
+from another directory. A changed deck yields `drifted`. An external deck
+has no recorded location, so its hash check is `unverifiable`. Reports
+through schema version 7 store a string. An absolute string names the file
+directly, and a relative string resolves from the current working directory.
 
 ### Full mode (`--rerun`)
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._request_fields import check_known_fields
 from .lvs import (
     LvsError,
     _parse_anchor_top_level_pins,
@@ -33,13 +34,107 @@ from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
+from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_replay import _layout_conversion_echo
+from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
+from .lvs_runset import RUNSET_ENGINE, RUNSET_ONLY_OPTIONS
 from .lvs_source_cards import parse_source_cards
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
+
+_REQUEST_FIELDS = (
+    "deck_file",
+    "deck_vars",
+    "engine",
+    "hints",
+    "layout",
+    "omit_mismatches",
+    "options",
+    "portable_paths",
+    "reference",
+)
+_REQUEST_SECTION_FIELDS = {
+    "layout": (
+        "abstract_cell_lef",
+        "abstract_cell_pins",
+        "abstract_cells",
+        "deck",
+        "deck_options",
+        "declared_pins",
+        "def_net_names",
+        "def_pins",
+        "device_map",
+        "file",
+        "form",
+        "join_same_named_nets",
+        "label_layers",
+        "label_scope",
+        "netlist",
+        "pin_source_cells",
+        "rename_declared_pins",
+        "top",
+        "top_cell_pins",
+    ),
+    "reference": (
+        "deck",
+        "device_bulk",
+        "device_map",
+        "form",
+        "library",
+        "netlist",
+        "pdk",
+        "pdk_root",
+        "pin_order_files",
+        "source_cards",
+        "top",
+    ),
+    "options": (
+        "anchor_top_level_pins",
+        "combine_devices",
+        "combine_devices_max_attempts",
+        "combine_devices_per_circuit",
+        "compare_mos_flavour",
+        "compare_parameters",
+        "compare_timeout_s",
+        "derive_net_anchors",
+        "device_class_pairs",
+        "finfet_bulk",
+        "flatten_layout",
+        "flatten_reference",
+        "ignore_mos_bulk",
+        "keep_extracted",
+        "netgen_binary",
+        "netgen_setup",
+        "netgen_timeout_s",
+        "normalize_stacks",
+        "parameter_tolerance",
+        "strict_top_level_pin_count",
+        "supply_nets",
+        SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
+        *_RUNSET_OPTIONS,
+    ),
+    "hints": (
+        "constant_nets",
+        "equivalent_pins",
+        "layout_short_nets",
+        "same_nets",
+        "short_nets",
+    ),
+}
+
+
+def _validate_request_fields(request: dict[str, Any]) -> None:
+    """Check field names before engine-specific parsing."""
+    check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    for section, known in _REQUEST_SECTION_FIELDS.items():
+        spec = request.get(section)
+        if isinstance(spec, dict):
+            check_known_fields(
+                spec, known, verb="lvs", error_cls=LvsError, section=section
+            )
 
 
 @dataclass(frozen=True)
@@ -120,6 +215,26 @@ def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
     return value
 
 
+def _refuse_runset_only_options(options: Any, engine: str) -> None:
+    """Refuse an ``options`` key only the ``klayout-runset`` engine reads
+    (issue #9697) when the request resolved to another engine.
+
+    A recognized-but-inert key is the same silent failure as an unknown one:
+    the caller believes ``options.klayout_binary`` or
+    ``options.runset_timeout_s`` was applied and gets the unoptioned verdict.
+    Key *presence* decides, so a neutral value (``false``) is refused too. A
+    non-object ``options`` is left for the parsers below to report.
+    """
+    if not isinstance(options, dict):
+        return
+    wrong = [key for key in options if key in RUNSET_ONLY_OPTIONS]
+    if wrong:
+        raise LvsError(
+            f"options.{wrong[0]} is not supported by engine '{engine}' "
+            f"(it only applies to engine '{RUNSET_ENGINE}')"
+        )
+
+
 def _parse_lvs_run_options(
     request: dict[str, Any],
     request_dir: str,
@@ -130,8 +245,10 @@ def _parse_lvs_run_options(
     """Parse and validate the request-option block of `run_lvs`.
 
     Pure parsing: no file IO and no netlist access. Evaluation order and every
-    `LvsError` message are unchanged from when this was inline in `run_lvs`.
+    `LvsError` message are unchanged from when this was inline in `run_lvs`,
+    except that a ``klayout-runset``-only option is refused first (issue #9697).
     """
+    _refuse_runset_only_options(request.get("options"), engine)
     deck_options = layout_spec.get("deck_options")
     if deck_options is not None:
         if not isinstance(deck_options, dict) or not all(

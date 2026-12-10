@@ -43,10 +43,8 @@ if TYPE_CHECKING:
 #: citation only there and reported drift from every other checkout even
 #: with every byte of evidence committed beside it.
 #:
-#: At 4 only `file` changed; the output paths (`netlist_path`, `spef_path`,
-#: `abstracted_cells[].lef_path`) stayed plain strings (#2073): an envelope
-#: resolves against one root, so an output written outside it degrades to
-#: `path: null`, leaving no handle on the file `klt` was asked to write.
+#: At 4 the output paths stayed plain strings (#2073) so callers could
+#: locate files written outside the layout checkout.
 #:
 #: 5 (issue #9586): `spef_path` became a `{path, scope}` envelope (`null`
 #: unchanged without `--spef`) and `spef_content_hash` was added, as #9226
@@ -55,7 +53,9 @@ if TYPE_CHECKING:
 #: where the file is. Schema-4 reports keep the string (#2073).
 #: 6 (issue #9595): `netlist_path`/`abstracted_cells[].lef_path` followed it,
 #: scoped on emission (`extract_output_paths`); schema 5 keeps the strings.
-SCHEMA_VERSION = 6
+#: 7 (issue #9639): `subcircuit.path` followed them; schema 6 keeps the string.
+#: 8 (issue #9677): both runset `deck_file` fields use the input-path envelope.
+SCHEMA_VERSION = 8
 
 
 _METRIC_NAME_BY_FIELD = {

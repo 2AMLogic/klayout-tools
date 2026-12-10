@@ -115,7 +115,23 @@ def _what_unmeasured_metric(c: dict) -> str:
     return f"{c['role']} {c['corner']} {c['metric']}: unmeasured ({c['reason']})"
 
 
+def _one_ascii_line(text: str) -> str:
+    """``text`` as one ASCII-only physical line (issue #9694 review).
+
+    The ``pins`` key of an ``unrecognized`` check is the inventory author's
+    own string: a non-ASCII one cannot be encoded by an ASCII stdout whose
+    handler is ``surrogateescape`` (the C locale; ``_printable_stdout``
+    leaves a runtime-chosen handler alone), and a newline in it would split
+    one check over two lines. Python's ``unicode_escape`` shows both as
+    ``\\xNN`` / ``\\uNNNN`` / ``\\n`` and doubles a literal backslash so the
+    shown text maps back to one key. Plain keys print unchanged; the JSON
+    keeps the original string."""
+    return text.encode("unicode_escape").decode("ascii")
+
+
 def _what_pin(c: dict) -> str:
+    if c["role"] == "unrecognized":
+        return f"pin {_one_ascii_line(c['key'])}: not interpreted by klt"
     if c["role"] == "tool_version":
         what = f"pin {c['tool']} {c['value']}"
         if c.get("unverifiable"):
@@ -154,8 +170,20 @@ def note_lines(result: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _marker(check: Mapping[str, Any]) -> str:
+    """``SKIP`` for a carried ``local_only`` check, ``NOTE`` for a passing
+    check klt reports without grading (``ignored``: an uninterpreted ``pins``
+    key, issue #9694 -- a green line would read as klt having checked it),
+    else ``PASS`` / ``FAIL``."""
+    if check.get("skipped"):
+        return "SKIP"
+    if not check["passed"]:
+        return "FAIL"
+    return "NOTE" if check.get("ignored") else "PASS"
+
+
 def attestation_check_line(check: dict) -> str:
-    marker = "SKIP" if check.get("skipped") else ("PASS" if check["passed"] else "FAIL")
+    marker = _marker(check)
     renderer = _WHAT_RENDERERS.get(check["check"])
     if renderer is None:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")

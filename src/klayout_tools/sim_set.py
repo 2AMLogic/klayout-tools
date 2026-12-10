@@ -139,6 +139,7 @@ def shard_text_lines(entry: dict[str, Any]) -> list[str]:
     return [
         f"    shard {sh['job_id']}: {sh['last_state']}  "
         f"interrupted_observations={sh['interrupted_observations']}"
+        + (f" ({sh['error']['message']})" if "error" in sh else "")
         for sh in entry.get("shards") or ()
     ]
 
@@ -156,6 +157,7 @@ def _run_one(
     tracker: _ShardTracker | None = None,
     portable_base: str | None = None,
     retry_interrupted: int = 0,
+    launch_budget_s: float | None = None,
 ) -> dict[str, Any]:
     tracker = tracker if tracker is not None else _ShardTracker()
     attach_kwargs = collect_partial_attach(directory, collect_partial)
@@ -185,7 +187,13 @@ def _run_one(
                 _record(job_id)
                 tracker.on_job(job_id)
 
-            observer = JobObserver(path, _on_job, tracker.on_state)
+            observer = JobObserver(
+                path,
+                _on_job,
+                tracker.on_state,
+                tracker.on_failure,
+                launch_budget_s=launch_budget_s,
+            )
             with observe_batch_jobs(observer):
                 report = run(
                     path,
@@ -445,6 +453,7 @@ def run_sim_set(
             tracker,
             reference_dir if portable_paths else None,
             retry_interrupted,
+            launch_budget_s=launch_budget,
         ),
     )
 

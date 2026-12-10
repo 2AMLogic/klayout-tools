@@ -40,6 +40,7 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -223,6 +224,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
+    provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -353,6 +355,37 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return combined_content_hash(all_sources)
 
 
+#: The per-side request values a run echoes into its ``gold``/``gate`` block
+#: and cheap mode compares directly (issue #9668): unlike ``sources`` and
+#: ``liberty`` they are values, not files, so no content hash covers them.
+_SIDE_VALUE_FIELDS: tuple[str, ...] = ("defines", "parameters")
+
+
+def _side_value_check(
+    committed: dict[str, Any],
+    label: str,
+    field: str,
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """One cheap-mode comparison entry for a per-side request value (issue
+    #9668): ``<label>.<field>`` as the committed report's ``gold``/``gate``
+    echo recorded it, against the value this request resolves to.
+
+    A recorded value that is absent -- a report predating the echo, or a
+    side that gave no override -- counts as ``{}``, the rule
+    ``synthesize``'s ``_defines_check``/``_parameters_check`` set: no
+    override on either side is a match, and an override the report never
+    recorded is ``drifted`` naming ``<label>.<field>``."""
+    recorded = get_path(committed, (label, field))
+    expected = {} if recorded is None else recorded
+    return {
+        "field": f"{label}.{field}",
+        "expected": expected,
+        "actual": current,
+        "match": expected == current,
+    }
+
+
 def check_equiv_report_with(
     report_path: str,
     request: str,
@@ -367,14 +400,25 @@ def check_equiv_report_with(
     :func:`_resolve_side` a real run uses, so an unreadable source is the
     same clean :class:`EquivError` a run would raise) and re-hashes them
     (:func:`_equiv_input_hash`), comparing against the committed report's
-    ``provenance.input.content_hash``. Returns the shared ``--check``
-    payload built by
+    ``provenance.input.content_hash``. Returns the shared ``--check`` payload built by
     :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when the hash agrees, ``"drifted"`` otherwise -- the same
+    "match"`` when every check agrees, ``"drifted"`` otherwise -- the same
     contract every other ``--check`` verb shares. A recorded hash that is
     itself ``None`` never counts as a match (see
     :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
     never a pass" rule).
+
+    A side's ``defines`` and ``parameters`` are request values, not files,
+    so the content hash does not cover them (issue #9668): each is compared
+    directly (:func:`_side_value_check`) as four more ``checks[]`` entries
+    appended after the content hash, so no earlier position moves --
+    ``gold.defines``, ``gate.defines``, ``gold.parameters``,
+    ``gate.parameters``. A dropped, added or changed value reports
+    ``drifted`` naming ``<side>.<field>``.
+
+    A side's liberty, fallback and blackbox files are compared on
+    ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
+    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -402,7 +446,12 @@ def check_equiv_report_with(
             _equiv_input_hash(gold, gate),
         )
     ]
-    return build_check_result(report_path=report_path, checks=checks)
+    for field in _SIDE_VALUE_FIELDS:
+        for label, side in (("gold", gold), ("gate", gate)):
+            checks.append(_side_value_check(committed, label, field, side[field]))
+    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
+    checks.extend(aux_checks)
+    return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 
 def rerun_equiv_report_with(

@@ -38,6 +38,7 @@ from ._report_verify import (
 )
 from .signoff_base import SignoffError
 from .signoff_generator_batch import GeneratorExecution
+from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
 
 #: The tier/fleet-report paths ``--check`` excludes from its drift diff
@@ -194,14 +195,10 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 
 #: The tier-report paths ``--check`` drops from **both** the verdict diff and
 #: the ``doc_drift`` diff because they are a comparison against the *running
-#: install*, not a fact about the evidence (issue #9550): a ``drc`` citation's
-#: report-only ``deck_drift`` -- on ``citation`` for a ``met`` item, on
-#: ``detail.cited_evidence`` for an ``unmet`` one, and on every member of
-#: ``citations[]`` for a ``met`` item 3 graded from a list of per-cell reports
-#: (issue #5031) -- the three places a full citation is embedded in a tier
-#: report. A site missed here reads ``drifted`` on the added key alone, so
-#: ``test_check_exclusion_covers_every_deck_drift_in_a_built_report`` derives
-#: the sites from built reports instead of restating this list.
+#: install*: DRC, LVS and ERC citations' report-only ``deck_drift`` (#9550,
+#: #9650). It appears on ``citation``, ``detail.cited_evidence`` and members of
+#: ``citations[]``. Compound and grouped power-delivery citations also carry
+#: the disclosure on each part.
 #:
 #: ``deck_drift.state`` and ``running_deck_content_hash`` are functions of
 #: the deck the verifying klt ships, so they move on a klt upgrade that
@@ -215,13 +212,14 @@ RUN_IDENTITY_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: Nothing is hidden by dropping it: unlike ``build``, the block already *is*
 #: a comparison -- the cited deck hash against the running one -- so the
 #: embedded ``fresh`` report states the drift outright, whatever the
-#: committed record said. ``klt drc --check`` stays the gate that fails on
-#: it.
+#: committed record said. Each cited verb's ``--check`` can gate on it.
 DECK_DRIFT_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("items", LIST_ITEM, "citation", "deck_drift"),
+        ("items", LIST_ITEM, "citation", "parts", LIST_ITEM, "deck_drift"),
         ("items", LIST_ITEM, "detail", "cited_evidence", "deck_drift"),
         ("items", LIST_ITEM, "citations", LIST_ITEM, "deck_drift"),
+        ("items", LIST_ITEM, "citations", LIST_ITEM, "parts", LIST_ITEM, "deck_drift"),
     }
 )
 
@@ -316,8 +314,14 @@ def _check_signoff_report(
     # Run identity is dropped from both diffs (and so is never doc drift).
     # Also dropped: fields derived from `items[]` (issue #5903), which stay
     # compared through the items themselves, and the install-relative
-    # `deck_drift` disclosure (issue #9550) -- see its constant for why.
-    ignored = RUN_IDENTITY_REPORT_PATHS | DERIVED_REPORT_PATHS | DECK_DRIFT_REPORT_PATHS
+    # `deck_drift` (issue #9550) and tree-relative `reference_drift` (issue
+    # #9684) disclosures -- see their constants for why.
+    ignored = (
+        RUN_IDENTITY_REPORT_PATHS
+        | DERIVED_REPORT_PATHS
+        | DECK_DRIFT_REPORT_PATHS
+        | REFERENCE_DRIFT_REPORT_PATHS
+    )
     committed_graded = strip_path_patterns(committed, ignored)
     fresh_graded = strip_path_patterns(fresh, ignored)
     result = build_rerun_result(
@@ -372,7 +376,9 @@ def check_tier_report(
     :data:`DOC_PROSE_REPORT_PATHS` (the checklist's own wording) and the
     report-only ``deck_drift`` disclosure (:data:`DECK_DRIFT_REPORT_PATHS`,
     issue #9550 -- already a comparison against the running install, so it
-    is read off the embedded ``fresh`` report, never graded here).
+    is read off the embedded ``fresh`` report, never graded here) and the
+    ``lvs`` ``reference_drift`` disclosure (issue #9684; a moved reference
+    still shows as the item's own ``status``/``reason``).
     ``status: "match"`` when nothing else moved; ``"drifted"``, naming every
     field that did, otherwise -- a changed item ``status``/``reason``, a moved
     citation ``content_hash``, a different ``t1_met_count``.

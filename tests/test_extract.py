@@ -623,7 +623,7 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
 
     report = run_extract(path, "sky130", output=str(tmp_path / "inv.spice"))
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     # The tmp_path fixture seeds a .git marker for repo-relative paths (#2659).
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
     assert report["deck"] == "sky130"
@@ -9013,7 +9013,7 @@ def test_sky130_corpus_extraction_produces_well_formed_report(layout_path, tmp_p
         str(layout_path), "sky130", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -9032,7 +9032,7 @@ def test_gf180mcu_corpus_extraction_produces_well_formed_report(layout_path, tmp
         str(layout_path), "gf180mcu", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -23537,7 +23537,7 @@ def test_run_extract_file_is_repo_relative_inside_a_repo(tmp_path):
 
     report = run_extract(path, "sky130", output=str(root / "inv.spice"))
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     assert report["file"] == {"path": "blocks/inv.gds", "scope": "repo"}
 
 

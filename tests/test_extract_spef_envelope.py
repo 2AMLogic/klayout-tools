@@ -70,8 +70,8 @@ def _sha256(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_schema_version_is_6():
-    assert SCHEMA_VERSION == 6
+def test_schema_version_is_8():
+    assert SCHEMA_VERSION == 8
 
 
 def test_spef_inside_the_repo_is_a_repo_scoped_envelope(tmp_path):
@@ -80,7 +80,7 @@ def test_spef_inside_the_repo_is_a_repo_scoped_envelope(tmp_path):
 
     report = _extract(root, spef)
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     assert report["spef_path"] == {
         "path": "layout/digital/block.spef",
         "scope": "repo",

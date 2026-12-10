@@ -63,7 +63,6 @@ from ._report_verify import (
     load_committed_report,
 )
 from .env_provenance import repo_relative_path
-from .evidence_canonicalize import rerun_result_for
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
@@ -611,6 +610,7 @@ def run_place_and_route(
     threads: int | str | None = None,
     reuse_outputs_dir: bool = False,
     resume: bool = False,
+    capacity_wait_s: float | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the OpenROAD place-and-route flow declared by the request at
@@ -658,6 +658,13 @@ def run_place_and_route(
     under a host-default ``batch``; an explicit ``batch`` runs the whole
     flow as one job (issue #5799).
 
+    **Capacity wait (issue #9692).** ``capacity_wait_s`` (the CLI's
+    ``--wait-for-capacity``) overrides ``request.batch.capacity_wait_s``: a
+    launch the fleet refuses (``batch_no_capacity`` /
+    ``batch_concurrency_cap``) is retried with backoff for up to that many
+    seconds, per unit launch. A bad value, or one given when the resolved
+    backend is ``local``, raises :class:`PlaceAndRouteError` before any upload.
+
     **Resume (issue #4411).** ``resume`` (``--resume``) skips each leading
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
@@ -679,10 +686,17 @@ def run_place_and_route(
             "re-runs in full)"
         )
 
-    from . import place_and_route_batch, place_and_route_batch_single
+    from . import (
+        place_and_route_batch,
+        place_and_route_batch_job,
+        place_and_route_batch_single,
+    )
 
     selected = place_and_route_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
+    )
+    request = place_and_route_batch_job.with_capacity_wait_override(
+        request, capacity_wait_s, selected
     )
     if selected == "batch":
         assert _ownership is not None
@@ -1918,6 +1932,10 @@ _canonicalize_place_and_route_report_for_rerun_diff = (
     _place_and_route_rerun.canonicalize_place_and_route_report_for_rerun_diff
 )
 
+#: Moved to :mod:`place_and_route_rerun` (issue #9692) so this module's size
+#: ratchet stays green; re-exported under the same name.
+rerun_place_and_route_report = _place_and_route_rerun.rerun_place_and_route_report
+
 
 def _place_and_route_provenance_hashes(
     request_path: str,
@@ -2021,59 +2039,3 @@ def check_place_and_route_report(
         ),
     ]
     return build_check_result(report_path=report_path, checks=checks)
-
-
-def rerun_place_and_route_report(
-    report_path: str,
-    request_path: str,
-    *,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
-    backend: str | None = None,
-    threads: int | str | None = None,
-) -> dict[str, Any]:
-    """``klt place-and-route <request> --check <report> --rerun`` (full mode,
-    issue #2224): verify a committed report by actually re-running the
-    place-and-route flow the request declares and diffing the fresh report
-    against the committed one.
-
-    Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
-    excluding :data:`klayout_tools._report_verify.VOLATILE_FLOW_PATHS`
-    (``provenance.klt_version``/``klayout_version``/``pdk.version`` plus
-    ``engine_version``; ``pdk.source``, *how* the PDK was resolved, rides in
-    the shared set since issue #5863) and canonicalizing both sides first:
-    :data:`RERUN_BOOKKEEPING_KEYS` are stripped and every
-    :data:`RERUN_PATH_FIELD_KEYS` value is reduced to its file name, so a
-    committed report whose output paths were scrubbed repo-relative or to
-    `~/`-form (what ``env-provenance lint-envelope`` requires) still diffs
-    against the raw fresh envelope -- the file name is the identity; a
-    renamed, missing, or newly-appearing artifact still drifts.
-    ``status: "drifted"`` names every other field that changed -- a moved
-    ``worst_slack_ns``/``wirelength_um``/``setup_violation_count``, a
-    ``power.placed`` count that stopped being reported, a changed
-    ``provenance.input.content_hash``.
-
-    **Re-running overwrites this request's own artifacts.** Unlike ``klt
-    synthesize``'s retained per-``run_id`` directories, this verb writes to a
-    fixed ``.klt/place-and-route/`` next to the request (or the request's
-    ``outputs.dir``, issue #4231, which a re-run reuses in place rather than
-    refusing it as populated), so a ``--rerun`` rewrites the DEF/GDS/Verilog
-    the committed report names. That is the same
-    thing invoking the verb again would do, and is why ``--check`` (cheap
-    mode, which touches nothing) is the default.
-
-    Raises :class:`PlaceAndRouteError` for a missing/unparseable committed
-    report or any error the re-run itself raises -- never a traceback.
-    """
-    committed = load_committed_report(report_path, PlaceAndRouteError)
-    fresh = run_place_and_route(
-        request_path,
-        threads=threads,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-        backend=backend,
-        reuse_outputs_dir=True,
-    )
-    return rerun_result_for(
-        "place-and-route", report_path, committed=committed, fresh=fresh
-    )

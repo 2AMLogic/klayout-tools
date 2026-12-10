@@ -8,7 +8,7 @@ digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow").
 
 ```
-klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--format text|json]
+klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--format text|json]
 ```
 
 This is the build phase carried by two accepted Phase 1 documents — read
@@ -38,6 +38,10 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   search order.
 - `--backend` — where a `pdk.rebuild_corners` request's units run:
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
+- `--wait-for-capacity SECONDS` — with a `batch` backend, wait up to SECONDS
+  (≥ 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
+  `batch_concurrency_cap`) instead of failing at once. Overrides the request's
+  `batch.capacity_wait_s`. See "Capacity wait".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
   [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
@@ -4723,6 +4727,27 @@ concurrently. Per job:
   submitting host never falls back to running OpenROAD locally.
 - `request.batch.job_timeout_s` (default 14400) bounds one job.
 
+#### Capacity wait (`--wait-for-capacity`, `request.batch.capacity_wait_s`, issue #9692)
+
+The fleet is vCPU-budgeted, so a launch into a full fleet is refused with
+`batch_no_capacity` (or `batch_concurrency_cap`). With a capacity wait the same
+launch is retried for the same job id, after a jittered, capped exponential
+backoff, until the budget runs out; the refusal is then raised with its
+original code. It is the budget `klt sim`, `klt drc` and `klt pex` take, read
+by the same resolver, and it applies to both batch shapes: each corner's
+launch of a `pdk.rebuild_corners` request, and the one launch of a single-unit
+run. The budget is **per launch**, so a many-corner request can wait up to
+that many seconds for each corner in turn.
+
+- `--wait-for-capacity SECONDS` sets it for this invocation and wins over the
+  request's `batch.capacity_wait_s`. `0` means one attempt, the default.
+- A negative, non-finite, boolean or non-numeric value is refused before any
+  upload.
+- A flag with nothing to wait for is refused rather than ignored: a run whose
+  resolved backend is `local` (an explicit `--backend local`, or a host-default
+  `batch` stepping back for a single unit), `--check` without `--rerun`, and
+  `--from-def`. `--check --rerun` applies it to the re-run.
+
 #### Fleet image profile (`request.batch.image_profile`, issue #9421)
 
 Every job names the fleet's `heavy` image profile in its `job.json`. That
@@ -4925,7 +4950,10 @@ The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
 failures retain empty streams and a `launch_failed` metadata record. No
-timeout is added. If a timeout or interrupt supplies partial captured data,
+stage timeout is added: the driver waits one second at a time and keeps
+waiting while OpenROAD runs, so a Ctrl-C, SIGTERM or SIGHUP that lands just
+as it starts waiting is acted on at the next interval instead of when the
+stage ends (#9715). If a timeout or interrupt supplies partial captured data,
 those bytes are retained; an interrupt remains an interrupt. Stdlib
 interrupts may supply no captured data, and abrupt process termination or
 power loss cannot guarantee retention. `openroad -version` probes are not

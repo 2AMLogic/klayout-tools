@@ -77,8 +77,8 @@ def _lint(tmp_path: Path, report: dict) -> dict:
 # --------------------------------------------------------------------------- #
 
 
-def test_schema_version_is_6():
-    assert SCHEMA_VERSION == 6
+def test_schema_version_is_8():
+    assert SCHEMA_VERSION == 8
 
 
 def test_default_output_beside_the_layout_is_a_repo_relative_envelope(tmp_path, capsys):
@@ -87,7 +87,7 @@ def test_default_output_beside_the_layout_is_a_repo_relative_envelope(tmp_path, 
 
     report = _cli_json(capsys, ["extract", gds, "--deck", "sky130"])
 
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     assert report["netlist_path"] == {
         "path": "layout/digital/block.spice",
         "scope": "repo",
@@ -227,7 +227,7 @@ def test_run_extract_keeps_the_real_path_for_in_process_callers(tmp_path):
 
     assert report["netlist_path"] == str(netlist)
     assert os.path.isfile(report["netlist_path"])
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == 8
     # ...and a library caller committing the dict scopes it the same way the CLI
     # does, from the layout alone.
     assert scope_output_paths(report, gds)["netlist_path"] == {
@@ -290,7 +290,7 @@ def _commit_report(root: Path, capsys, gds: str, *extra: str) -> Path:
     return out
 
 
-def test_rerun_of_a_committed_schema_6_report_matches(tmp_path, capsys):
+def test_rerun_of_a_committed_schema_7_report_matches(tmp_path, capsys):
     root = _repo(tmp_path / "checkout")
     gds = _layout(root)
     committed = _commit_report(root, capsys, gds)
@@ -329,7 +329,7 @@ def test_rerun_of_a_committed_schema_5_report_reports_a_clear_result(tmp_path, c
     """A report committed before the retype keeps its plain absolute string
     (#2073); replaying it neither crashes nor reports `netlist_path` itself as
     drift. The one difference is the schema bump the report predates, named
-    as such: `drifted`, exit 3, `schema_version` 5 -> 6 and nothing else."""
+    as such: `drifted`, exit 3, `schema_version` 5 -> 8 and nothing else."""
     root = _repo(tmp_path / "checkout")
     gds = _layout(root)
     committed = _commit_report(root, capsys, gds)
@@ -343,11 +343,11 @@ def test_rerun_of_a_committed_schema_5_report_reports_a_clear_result(tmp_path, c
 
     assert code == 3
     assert result["status"] == "drifted"
-    assert result["drift"] == [{"field": "schema_version", "committed": 5, "fresh": 6}]
+    assert result["drift"] == [{"field": "schema_version", "committed": 5, "fresh": 8}]
     assert result["fresh"]["netlist_path"] == legacy["netlist_path"]
 
 
-def test_cheap_check_of_a_committed_schema_6_report_still_verifies(tmp_path, capsys):
+def test_cheap_check_of_a_committed_schema_7_report_still_verifies(tmp_path, capsys):
     root = _repo(tmp_path / "checkout")
     gds = _layout(root)
     committed = _commit_report(root, capsys, gds)

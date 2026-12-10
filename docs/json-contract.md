@@ -131,6 +131,11 @@ request is unchanged — byte-identical deck, byte-identical response — and th
 `corners[].measurements[]` entry. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Measurements that are not `.meas` cards (`measurements[].expr`)".
 
+`klt lvs` rejects unknown request fields at the top level and directly
+inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
+using a field introduced in a newer release receives an application error
+(exit 1) from a build with this validation that predates the field.
+
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
 the numeric bounds for that corner. The aggregate measurement retains the
@@ -308,6 +313,18 @@ multiplier warnings".
 the runner publishes one. Additive and absent otherwise; the existing fields
 and `schema_version` are unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Asynchronous submit, status and cancel".
+
+`klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
+account for the job's own budget (issue #9712). A `running` / `executing`
+record is stale only once its `updated_at` is older than the later of 900 s
+and the job's submitted `timeout_seconds` (`job.json`) plus the fleet
+harness's 30 s kill grace; `job.json` is read once, bounded and best-effort,
+and only when the 900 s rule would already flag the record. A `job.json`
+that is missing, unreadable or malformed, or whose `timeout_seconds` is not a
+positive integer, keeps the 900 s rule. `stale_seconds` stays the age of
+`updated_at`; no field is added, removed or retyped and `schema_version` is
+unchanged. An absent `stale` is not proof that the worker is alive. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Asynchronous submit, status and cancel".
 
 `klt sim` on a **sharded** `batch` run (issue #5522) adds two top-level
 roll-ups to `environment.remote` beside the existing `fleet[]` array:
@@ -515,6 +532,17 @@ sees a member appear or disappear. The concrete precedent: issue #1704's
 `parasitics.nets[]` entry — `null` unless the flag is given, a computed
 number when it is. See `docs/cli/extract.md`'s "Top-cell-only hierarchy
 split" section for the full derivation.
+
+**Report-only derived fields are additive too.** Issue #9674's `klt extract
+--parasitics-delay DEVICE.TERMINAL` adds `delay_ps`, `delay_model` and
+`delay_driver` to each `parasitics.nets[]` entry, `delay_ps` to each of its
+`terminals[]`, and a `parasitics.delay` object plus a `parasitics.model.delay`
+entry — all absent without the flag. Independently, `parasitics.set_statistics`
+appears whenever `--parasitics-net-pattern` selects more than one net. No
+existing field changes and `schema_version` is not bumped; the delay is a
+first-order Elmore **estimate** (`parasitics.delay.estimate: true`), not a field
+solve. See `docs/cli/extract.md`'s "Driver-to-sink delay and matched-set
+statistics" section.
 
 **An opt-in flag may also add a whole new object key to an already-shipped
 per-entry shape, absent unless asked for.** Issue #2982's `klt extract
@@ -1037,7 +1065,11 @@ The HDL-flow verbs `synthesize`, `equiv`, and `functional-verification` (issue
 #5550), and `klt sta`, emit the same block with `pdk`/`deck` as their run
 resolved them — for those, `input.content_hash` (role `source`) pins the
 design *sources* the run checked, binding a committed report to the RTL it
-was built from rather than to its own bytes.
+was built from rather than to its own bytes. `klt equiv` (issue #9665) adds
+`input.aux_content_hash` beside it when a side of its request declares an
+input file besides `sources` (a `liberty`, `liberty_fallback`,
+`blackbox_verilog` or `blackbox_liberty`) — the file kinds that hash is
+defined not to cover; see `aux_content_hash` under `input` below.
 
 **Build drift in `klt signoff` (issue #4223).** `klt signoff` compares each
 cited check's `provenance.klt_version` with the running build and reports an
@@ -1491,6 +1523,19 @@ On a passing check, the corresponding leaf in `value` holds the resolved
 string. A literal-only check omits `resolved_from`. This field is additive
 and requires no `schema_version` bump. See
 [A pin declared by the file that owns it (issue #5563)](cli/signoff.md#examples).
+
+Issue #9694 adds an additive `pin` check with `role: "unrecognized"` to an
+item-9 `attestation.checks[]`: one per key under `pins` other than `pdk` and
+`tools` (so `exceptions` included), sorted by `key`, shaped
+`{"check": "pin", "role": "unrecognized", "key": "<name>", "passed": true,
+"ignored": true}`; `key` is the inventory's original string (only the
+`--format text` line escapes it). It states that klt does not read the key -- it is not
+validated and not compared with cited evidence -- and never fails the
+attestation; `ignored: true` marks a check that was reported, not graded. The
+key's value is not echoed. An inventory whose `pins` has only `pdk` and `tools`
+emits none, so its envelope is unchanged; no `schema_version` bump. An envelope
+committed before this check existed re-checks as `drifted` (the whole-list
+`attestation.checks` entry) until re-attested.
 
 Issue #5963 adds two additive, optional keys to a **file-backed**
 `evidence[]` entry of the `klt signoff --manifest` request (no
@@ -2100,6 +2145,21 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `klt signoff` check kind for waveform evidence is ever added, that is
     the trigger to revisit this decision, add the vocabulary, and update
     this note — not a reason to add it speculatively today.
+  - `aux_content_hash` (issue #9665, `klt equiv` only) — present **only**
+    when a side of the request declares an input file besides `sources`
+    (a side's `liberty`, `liberty_fallback`, `blackbox_verilog` or
+    `blackbox_liberty`), and absent otherwise, so a request
+    without one keeps a byte-identical block. A `sha256:`-prefixed digest of
+    those files, built the way `content_hash` is built for sources — a
+    single file's own hash, several files' combined order-independent one —
+    over content and never paths, so a remote-run envelope verifies from a
+    local copy. It exists because `klt equiv`'s `content_hash` is defined
+    over `sources` alone and that recipe is frozen: every committed report
+    re-hashes under it in `klt equiv --check`. That check compares this
+    digest whenever the committed report carries it, and names it under
+    `skipped[]` when the report predates it (the `skipped[]` paragraph
+    below). Additive; no `schema_version` bump. See
+    [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in
@@ -2129,7 +2189,11 @@ silent mismatch.
 optional top-level `skipped[]` (`{field, reason}` entries) to the cheap-mode
 payload, naming checks deliberately not run; the key is absent otherwise. It is
 an additive field — no `schema_version` bump. A consumer must treat a `match`
-with a non-empty `skipped` as a partial verification.
+with a non-empty `skipped` as a partial verification. `klt equiv <request>
+--check <report>` (issue #9665) emits the same list when the request declares
+a liberty, fallback or blackbox file and the committed report predates
+`provenance.input.aux_content_hash` — the sources verified, those files could
+not — and the same reading applies.
 
 `klt extract --check <report.json> --rerun` additionally normalizes every
 **bookkeeping** field (issue #1559 — see `docs/cli/extract.md`'s "Field
@@ -2403,8 +2467,9 @@ from the start rather than being added to the plain-string table.
 **The exemption stops at inputs, deliberately.** It does not extend to an
 *output* path in the same response — `extract`'s `netlist_path`, `spef_path`
 and `abstracted_cells[].lef_path` all stayed plain strings through #2659's
-bump (`spef_path` has since moved, see issue #9586, and the other two with it,
-see issue #9595; both below). The envelope carries no repo root of its own, so a `scope: "repo"`
+bump (`spef_path` has since moved, see issue #9586, the other two with it,
+see issue #9595, and `subcircuit.path` after them, see issue #9639; all
+below). The envelope carries no repo root of its own, so a `scope: "repo"`
 entry is resolvable only against *one* root per envelope, and for a cited
 envelope that root is the input artifact's repo (the one the evidence is
 committed in). An output written outside it would degrade to `path: null`
@@ -2463,17 +2528,50 @@ keep the absolute string, so a consumer reads either shape and keys on
 `schema_version`. `--check --rerun` of a schema-5 report is `drifted` on
 `schema_version` alone — `netlist_path` itself is never reported as drift.
 
+**A fifth followed it: `extract`'s `subcircuit.path` (issue #9639).** After
+#9595 a `--subcircuit` report still failed `klt env-provenance lint-envelope`:
+the sliced deck's path, written only by `--subcircuit`, was not covered by
+#9586 or #9595, and this document said nothing about its shape. The same
+reasoning applies and the loss is bounded the same way: the caller chose
+`--subcircuit-output` (or the deck defaults beside the flat netlist), and
+`subcircuit.sha256` binds the report to the deck's bytes. It is now
+`env_provenance.repo_relative_path(...)` against the
+checkout containing the input layout: `{"path": "<repo-relative>", "scope":
+"repo"}` inside it, `{"path": null, "scope": "external"}` outside it (or in a
+git-ignored directory, #9460); the `subcircuit` block itself stays `null`
+without `--subcircuit`. The retype is a `schema_version` bump (`6` -> `7`);
+reports committed at 6 keep the absolute string, so a consumer reads either
+shape and keys on `schema_version`.
+
 **The retype is applied where the report is emitted, not inside `run_extract`.**
-`run_extract` returns the real `netlist_path` (and `lef_path`): `klt pex` opens
-that file and the `--check --rerun` replay names it, and an in-process caller
+`run_extract` returns the real `netlist_path` (and `lef_path`, and
+`subcircuit.path` since #9639): `klt pex` opens that file and the
+`--check --rerun` replay names it, and an in-process caller
 must not have to recover a filesystem path from a redacted envelope.
 `klt extract --format json`/`--format text`, `--backend batch` and
-`--check --rerun`'s embedded `fresh` report scope both fields through
+`--check --rerun`'s embedded `fresh` report scope these fields through
 `extract_output_paths.scope_output_paths(report, layout)`, which returns a copy
 and is idempotent; a library caller committing `run_extract`'s dict calls it the
 same way. `abstracted_cells` is copied rather than rewritten in place, because
 `klt lvs` echoes the same list in its own report, where `lef_path` is out of
 scope here and stays a plain string.
+
+**`--subcircuit` slicing is local-only; `--backend batch` only upgrades a
+collected report.** `--backend batch` refuses a request naming `subcircuit`
+before upload (issue #9676), so a batch run never produces a `subcircuit`
+block. `subcircuit.path` under `--backend batch` is therefore compatibility
+handling of an already-collected runner report that carries the block (a
+schema-6 runner's plain string): `scope_batch_report` scopes it to the
+envelope and reports the runner's `schema_version` if that is newer than 7,
+else 7.
+
+**Extract runset input (issue #9677).** Version 8 records the resolved
+`--deck-file` in both `deck_file` and `provenance.runset.deck_file` as a
+`{path, scope}` envelope. A deck in the layout checkout has a repo-relative
+path. An external or git-ignored deck has `{"path": null, "scope": "external"}`.
+In either case, `provenance.runset.content_hash` identifies the deck bytes.
+`klt extract --check` resolves a repo path from the saved report's checkout.
+Reports through version 7 carry a string, which keeps its original meaning.
 
 **Which checkout is "the checkout containing the request file" (issues
 #9454, #9460).** The nearest `.git` ancestor of the request is the root, and
@@ -2578,6 +2676,8 @@ its handle in an ordinary checkout.
 | `extract` | `file` (the hashed input layout; both response builders) | 4 | #2659 |
 | `extract` | `spef_path` (the SPEF `--spef` wrote; `null` without it, `{path: null, scope: "external"}` outside the checkout containing the input layout), with additive `spef_content_hash` (`sha256:<hex>`, `null` without `--spef`; the same digest of the same bytes as `spef_sha256`, which is the bare-hex form `--backend batch` verifies against, while this prefixed form matches `klt sta`: a deliberate dual encoding, #9611) | 5 | #9586 (an output path moved to the envelope, as #9226 did for `sim` `outdir`; schema-4 evidence carries absolute strings) |
 | `extract` | `netlist_path` (the written SPICE netlist; bare `null` under `--no-netlist`, `{path: null, scope: "external"}` outside the checkout containing the input layout), `abstracted_cells[].lef_path` (bare `null` when no LEF supplied the cell's pins). Scoped where the report is emitted; `run_extract` itself returns the real paths | 6 | #9595 (the remaining extract output paths moved to the envelope after #9586; schema-5 evidence carries absolute strings) |
+| `extract` | `subcircuit.path` (the deck `--subcircuit` wrote; the `subcircuit` block is `null` without the flag, and the path is `{path: null, scope: "external"}` outside the checkout containing the input layout or in a git-ignored directory, #9460). Scoped where the report is emitted; `run_extract` itself returns the real path. Slicing is local-only (`--backend batch` refuses `subcircuit`, #9676): under batch the scoping is compatibility handling of an already-collected runner report that carries the block. Its sibling `subcircuit.sha256` is not a path and binds the report to the written bytes whatever the scope | 7 | #9639 (an output path #9595 did not cover, moved to the envelope after it; schema-6 evidence carries absolute strings) |
+| `extract` | `deck_file`, `provenance.runset.deck_file` (the input deck used by `klayout-runset`, relative to the layout checkout or `{path: null, scope: "external"}`) | 8 | #9677 |
 | `lvs` | `layout` (the hashed layout side, `schema_version` 2, #2659); `reference` (the resolved reference netlist, `schema_version` 3, #4984; the `klayout-runset` engine keeps both as plain strings) | 3 | #2659, #4984 |
 | `erc` | `file` (the hashed input layout; `spec` stays a plain string) | 2 | #2703 |
 | `lef-abstract` | `file` (the hashed input layout; `socket` and `output` stay plain strings; `{path: null, scope: "absent"}` under `--no-layout`, #5714) | 2 | #2703 |
@@ -2710,7 +2810,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `netlist_normalized_sha256` | additive (issue #3407): SHA-256 hex of the flat `devices[]`/`nets[]` connectivity with anonymous-net (`$N`) numbering normalized away, so it is stable across `klayout` builds where `netlist_sha256` (written-bytes hash) is not; `null` exactly when `netlist_sha256` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `netlist_sha256` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `spef_path` | `{path, scope}` of the written SPEF (`--spef`; a plain string in `schema_version` 4 reports), else `null`. Its sibling `spef_content_hash` is **not** path-only: it is a result, so a `--check --rerun` diff compares it like any other field |
 | `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written. The same digest of the same bytes as `spef_content_hash` without its `sha256:` prefix: a deliberate dual encoding (#9611), this bare-hex form being the one `--backend batch` verifies the collected SPEF against (as `netlist_sha256` is) and `spef_content_hash` the one `klt sta` records; both are `null` without `--spef`, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
-| `extract` | `subcircuit.path` | written sub-circuit netlist (`--subcircuit`) |
+| `extract` | `subcircuit.path` | `{path, scope}` of the written sub-circuit netlist (`--subcircuit`; at `--subcircuit-output`, else derived from the flat netlist's path; a plain string in `schema_version` <= 6 reports). Its sibling `subcircuit.sha256` is **not** path-only: it binds the report to the written bytes whatever the scope |
 | `extract` | `abstracted_cells.*.lef_path` | `{path, scope}` of the LEF file an abstracted cell's pins came from (a plain string in `schema_version` <= 5 reports), `null` when no LEF supplied the cell's pins |
 | `extract` | `pdk.root` | `{path, scope}` of the PDK install (never absolute, but host-dependent) |
 | `extract` | `timing` | run-scoped, not a path (issue #3181): wall-clock seconds for this run, differs on every run |
@@ -3584,6 +3684,15 @@ after the budget reads `status: "error"`, `exit_code: 4` and the budget's
 count). Without the flag (or with `N = 0`) no entry carries `interrupted_retries`
 and the payload is unchanged.
 
+A matching failed receipt or a structured runner error can establish that a
+shard failed when its `status.json` is unreadable. The shard row then has
+`last_state: "failed"`. When the client recovers a structured runner error,
+`shards[].error` contains its `message` and `code` (possibly null). If a
+pending sibling exhausts the member's launch budget, the member's
+`error.code` is the failed shard's runner code when available or
+`batch_job_failed`. A shard still pending past the launch budget triggers
+`not_launched` when the member has no observed failure.
+
 `klt sim-merge` (issue #3045) emits a single `klt sim` report over the union of
 several per-request reports, plus an additive `merge` block; it defines the
 refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout carries a
@@ -3760,24 +3869,50 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
-### `klt signoff` `citation.deck_drift` (issue #9550)
+### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 
-A `drc` citation in the tier-verdict report (`--manifest`) gains
-`deck_drift`: `{state, cited_deck_content_hash, running_deck_content_hash,
-cited_klt_version}`, the cited report's own `provenance.deck.content_hash`
-against what the running klt records for the deck it names. A cross-check
-(`--engine both`) citation adds `engines`, one such entry per embedded side.
-`state` is `"current"`, `"stale"` (both hashes known and different — the
-`klt drc --check` `provenance.deck.content_hash` row, `DRIFTED`) or
-`"unverifiable"` (a side missing; never `"stale"`). Item 3 cited as a list of
-per-cell reports carries the key on every member of `items[].citations[]`
-(and on `items[].citation`, the first member). This is an **additive**
-change to the signoff output, so no `schema_version` changes; the key is
-absent on every other kind. It is report-only: a stale deck never changes an
-item's `status` or `reason`, and `--check` leaves the key out of its record
-comparison at each of those places. No `klt drc` report field is added or re-typed, and
-`provenance.deck.content_hash` keeps the meaning [`drc.md`](cli/drc.md) gives
-it. See [`cli/signoff.md`](cli/signoff.md).
+Every `drc`, `lvs`, and `erc` citation in a tier report (`--manifest`)
+carries `deck_drift` with `state`, `cited_deck_content_hash`,
+`running_deck_content_hash`, and `cited_klt_version`. The rendered state
+compares the cited report's `provenance.deck.content_hash` with the hash the
+running klt derives for that deck. `"current"` means both hashes match.
+`"stale"` means both are known and differ, matching the cited verb's
+`provenance.deck.content_hash` row when it reports `DRIFTED`.
+`"unverifiable"` means the comparison lacks a hash or a resolvable deck.
+LVS runset citations also report `"unverifiable"`. Their `--check` compares
+the runset under `provenance.runset.content_hash`.
+
+A DRC cross-check (`--engine both`) citation adds one such entry per side
+under `engines`. Per-cell lists carry the field on each member in
+`items[].citations[]`, and compound power-delivery citations carry it on
+their LVS and ERC parts. The field is report-only. The cited evidence
+determines `status`, `reason`, and `tier`, and `signoff --check` excludes
+the field wherever it appears on a citation or compound part.
+
+The field is additive under the existing `schema_version`. Every other
+citation kind, including `extract`, `sim`, and `pex`, omits it. Only an
+explicit `state: "current"` confirms a deck match. See [`cli/signoff.md`](cli/signoff.md).
+
+### `klt signoff` `citation.reference_drift` (issue #9684)
+
+An `lvs` citation in the tier-verdict report (`--manifest`) gains
+`reference_drift`: `{state, reference, cited_reference_sha256,
+current_reference_sha256}`, the cited report's own
+`environment.reference_sha256` against the hash of the reference netlist now
+placed from the grading context (`reference` is the path the report recorded).
+`state` is `"current"` (a placed reference matches), `"stale"` (reference files
+were read and none matches — the `klt lvs --check`
+`environment.reference_sha256` row, `DRIFTED`) or `"unverifiable"` (no recorded
+hash, or no readable, git-tracked reference can be placed; never `"stale"`).
+This is an **additive** change to the signoff output, so no `schema_version`
+changes; the key is absent on every other kind, and item 11's `lvs` part
+carries it in `citation.parts[]`. Unlike `citation.deck_drift` it **is
+graded**: a `"stale"` reference makes the item `unmet` with `reason:
+"stale_evidence"`, `detail.reference_drift` (the same entry), a `detail.hint`
+and a `detail.artifact_binding.members[]` row naming the reference, because the verdict then describes a netlist no longer in the tree;
+`"current"` and `"unverifiable"` leave `status` and `reason` as they were.
+`--check` leaves the disclosure out of its record comparison. No `klt lvs`
+report field is added or re-typed. See [`cli/signoff.md`](cli/signoff.md).
 
 ### `klt sim --check`: PDK-stamp acceptance and the not-recorded identity (issue #9462)
 
