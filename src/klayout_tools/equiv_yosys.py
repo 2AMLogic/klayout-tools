@@ -214,6 +214,19 @@ def _side_prep_lines(
         lines.append(
             read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
         )
+    # Issue #9652: modules the sources leave undefined, loaded after them and
+    # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
+    # its `--verify-equivalence` gate elaborates the design it just synthesized.
+    # A library cell the RTL names resolves from the liberty as real logic
+    # (`liberty`'s own reading, so both sides expand it identically);
+    # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
+    # would reject as a re-definition. A macro stays an opaque `-lib` module.
+    if side.get("liberty_fallback"):
+        lines.append(
+            f"read_liberty -ignore_miss_func -ignore_redef {side['liberty_fallback']}"
+        )
+    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
+    lines += [f"read_liberty -lib {path}" for path in side.get("blackbox_liberty", ())]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     lines += [

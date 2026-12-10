@@ -28,8 +28,48 @@
 #      scripts -- so a surface added to one is a visible drift, not a gap,
 #   4. runs the REAL resync-installed.sh dry-run the role text prescribes, from
 #      a linked worktree, pinning the flags: --output is what makes a dry-run
-#      legal there (#4563 refuses the bare form) and the exit code, not the
-#      "would ..." housekeeping lines, is the byte-match verdict.
+#      legal there (#4563 refuses the bare form); exit 0 is the byte-match
+#      verdict, and on exit 2 the listed would-update/would-remove/blocked
+#      lines decide, because a manifest prune alone also exits 2 (#16286),
+#   5. runs the recipe's own step 2 and rm, verbatim, with its one named scratch
+#      parent bound to a fresh directory and an empty TMPDIR to read back
+#      (#16243): the parent is gone afterwards on either exit code, nothing
+#      anonymous is left behind, and the printed rc is still the dry-run's.
+#
+#   6. (#16491) runs the settings.json proof for real: a modified
+#      .claude/settings.json is MANAGED only when the release's own installer,
+#      replayed on the diff base, reproduces it; paired faithful/mixed fixtures.
+#
+#   7. (#17039) runs the title trigger. The rule is loaded by the title, and
+#      until 2026-12-06 it named the versionless form alone: Doctor declined
+#      the waiver on four daemon-titled PRs and routed them to the operator.
+#      The shipped resync_pr_title() is run on both forms and on lookalikes,
+#      the recipe's own title step is run with gh stubbed, and a fixture PR
+#      per title form gets the same waiver decision from the real classifier
+#      and dry-run -- while a daemon-titled PR that fails either proof still
+#      gets none.
+#
+#   8. (#17282) runs a removed generated skill through the classifier, paired
+#      faithful/refused fixtures: retire_agent_skills() derives the retirement
+#      (installed minus shipped, proven by the marker in the file), and
+#      .loom-retired.list carries no entry for it (#16670), so the classifier
+#      mirrors that predicate. A PR whose removal the release's own dry-run
+#      names is then waived end to end; a hand-deleted consumer skill is not.
+#
+#   9. (#17293) holds the classifier's pin matching to the installer's own
+#      is_ignored(), run on the same pin file: the installer honours an entry
+#      with one leading "./" and then one leading ".loom/" stripped (#6515),
+#      and the classifier compared it verbatim, so a ".loom/"-prefixed pin
+#      held the installer back from retiring a skill while the classifier
+#      read the deletion PAYLOAD. Paired with the real dry-run, which refuses
+#      that removal at the base; end to end, the PR is no longer waived.
+#
+#  10. (#17295) runs the other pin call site against the same predicate:
+#      resync_agent_skills() pins a skill as "agents-skills/<name>/SKILL.md",
+#      a spelling _resync_hit never tried, so a pinned fork read PAYLOAD and
+#      its hand overwrite was waived. Paired with the real dry-run, which
+#      skips the pinned fork at the base; end to end, the PR is no longer
+#      waived.
 #
 # Usage: ./.loom/scripts/tests/test-resync-pr-upstream-defects.sh
 
@@ -152,7 +192,7 @@ assert_eq PAYLOAD "$(cls_of "$OUT" .agents/skills/loom-judge/SKILL.md)" "generat
 assert_eq PAYLOAD "$(cls_of "$OUT" .claude/README.md)" "single-file payload -> PAYLOAD"
 assert_eq MANAGED "$(cls_of "$OUT" .loom/install-metadata.json)" "install metadata -> MANAGED (read by hand, not dirty)"
 assert_eq MANAGED "$(cls_of "$OUT" .gitignore)" ".gitignore -> MANAGED (read by hand, not dirty)"
-assert_eq MANAGED "$(cls_of "$OUT" .loom/AGENTS.md)" "the dated guide the payload resync renders from defaults/.loom/AGENTS.md -> MANAGED"
+assert_eq MANAGED "$(cls_of "$OUT" .loom/AGENTS.md)" "the guide the payload resync writes from defaults/.loom/AGENTS.md -> MANAGED"
 
 # One file added to an otherwise faithful diff: <status>\t<path>\t<expected class>.
 echo "classifier refuses"
@@ -162,7 +202,7 @@ REFUSED=(
     $'modified\t.claude/commands/repo/x.md\tOFF_SURFACE'              # Repo Skills, not Loom's
     $'modified\t.claude/skills/repo/hooks/guard-destructive.sh\tOFF_SURFACE'
     $'modified\t.agents/skills/repo/SKILL.md\tOFF_SURFACE'
-    $'modified\t.claude/settings.json\tOFF_SURFACE'                   # repo-owned; no upstream counterpart
+    $'modified\t.claude/settings.json\tOFF_SURFACE'                   # repo-owned; with no diff base nothing proves it (#16491 pairs below)
     $'modified\tsrc/design.v\tOFF_SURFACE'
     $'modified\t.github/workflows/ci.yml\tOFF_SURFACE'
     $'added\t.loom/config.json\tREPO_OWNED'
@@ -214,7 +254,391 @@ printf '.claude/README.md\n' > "$HEADROOT/.loom/resync-ignore"
 assert_eq REPO_OWNED "$(cls_of "$(scope "$HEADROOT" "$CLEAN")" .claude/README.md)" "a pinned single-file payload -> REPO_OWNED (the resync skips it, so a change there is not its doing)"
 printf '.gitignore\n' > "$HEADROOT/.loom/resync-ignore"
 assert_eq REPO_OWNED "$(cls_of "$(scope "$HEADROOT" "$CLEAN")" .gitignore)" "a pinned MANAGED file -> REPO_OWNED"
+
+# The installer's own pin predicate, extracted verbatim: every spelling it
+# honours, the classifier honours too (#17293). installer_honours <pin-file>
+# <rel> -- yes when is_ignored(), its IGNORE_FILE pointed at <pin-file>, holds
+# the installer back from the rel it asks with.
+IS_IGNORED="$(sed -n '/^is_ignored() {$/,/^}$/p' "$RESYNC")"
+[[ -n "$IS_IGNORED" ]] || { echo "FATAL: could not read is_ignored() from $RESYNC" >&2; exit 1; }
+installer_honours() { ( eval "$IS_IGNORED"; IGNORE_FILE="$1" is_ignored "$2" ) && echo yes || echo no; }
+# is_ignored() takes the entry verbatim and with one leading "./" and then one
+# leading ".loom/" stripped (#6515). The classifier compared it verbatim alone,
+# so a pin the installer honours did not hold the classifier back: for
+# .claude/commands/loom/<name>.md it asks with "commands/loom/<name>.md", and
+# a pin written ".loom/commands/loom/<name>.md" left the file PAYLOAD.
+CMD=.claude/commands/loom/judge.md
+assert_eq PAYLOAD "$(cls_of "$(scope "$HEADROOT" "$CLEAN"$'\nmodified\t'"$CMD")" "$CMD")" "a copied command file -> PAYLOAD"
+printf '.loom/commands/loom/judge.md\n' > "$HEADROOT/.loom/resync-ignore"
+assert_eq yes "$(installer_honours "$HEADROOT/.loom/resync-ignore" 'commands/loom/judge.md')" "fixture: the installer honours a .loom/-prefixed pin for the rel it asks with"
+OUT="$(scope "$HEADROOT" "$CLEAN"$'\nmodified\t'"$CMD")"
+assert_eq REPO_OWNED "$(cls_of "$OUT" "$CMD")" "a .loom/-prefixed pin in the installer's spelling -> REPO_OWNED"
+assert_eq dirty "$(last "$OUT")" "and the diff is dirty"
+# The strip stops where the installer's does: what remains must hold a "/", so
+# ".loom/package.json" never reaches the root stub it asks for bare.
+printf '.loom/package.json\n' > "$HEADROOT/.loom/resync-ignore"
+assert_eq no "$(installer_honours "$HEADROOT/.loom/resync-ignore" 'package.json')" "fixture: the installer does not honour .loom/package.json for package.json"
+assert_eq MANAGED "$(cls_of "$(scope "$HEADROOT" $'modified\tpackage.json')" package.json)" "so the classifier does not either: the root stub stays MANAGED"
+printf 'package.json\n' > "$HEADROOT/.loom/resync-ignore"
+assert_eq REPO_OWNED "$(cls_of "$(scope "$HEADROOT" $'modified\tpackage.json')" package.json)" "while the bare spelling pins it"
 rm -f "$HEADROOT/.loom/resync-ignore"
+
+# =====================================================================
+# 1b. A modified .claude/settings.json is MANAGED only as the installer's wiring
+# =====================================================================
+# #16491: the file is repo-owned and no byte-copy of a defaults/ file, so the
+# classifier replays the RELEASE's ensure_project_hook_wiring on the diff
+# base's copy and compares the whole result with the head's, as JSON. The
+# faithful head here is produced by that same installer (what an applying
+# resync writes); every mixed head differs from it by exactly one thing.
+echo "settings.json hook wiring (#16491)"
+PROV=""
+for cand in "$SCRIPTS_DIR/../../scripts/install/provision-hooks.sh" "$SCRIPTS_DIR/../scripts/install/provision-hooks.sh"; do
+    [[ -f "$cand" ]] && { PROV="$cand"; break; }
+done
+if [[ -z "$PROV" ]] || ! command -v jq >/dev/null 2>&1; then
+    echo "  SKIP: needs scripts/install/provision-hooks.sh (source checkout only) and jq"
+else
+    REL6="$WORKDIR/release6"
+    mkdir -p "$REL6/scripts/install" "$REL6/defaults/hooks"
+    cp "$PROV" "$REL6/scripts/install/provision-hooks.sh"
+    for h in guard-destructive.sh guard-worktree-paths.sh gh-front-env.sh hook-wiring.sh; do
+        printf '#!/usr/bin/env bash\n# %s as released\n' "$h" > "$REL6/defaults/hooks/$h"
+        chmod +x "$REL6/defaults/hooks/$h"
+    done
+
+    # The consumer: base = existing settings with the repo's own permission and
+    # hook; head = the same checkout after the installer wired the hooks it holds.
+    HP="$WORKDIR/hp"
+    mkdir -p "$HP/.claude" "$HP/.loom/hooks"
+    git -C "$HP" init -q -b main
+    cat > "$HP/.claude/settings.json" <<'JSON'
+{
+  "permissions": { "allow": ["Bash(git status:*)"] },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "./repo-own-guard.sh" } ] }
+    ]
+  }
+}
+JSON
+    git -C "$HP" add -A >/dev/null 2>&1
+    git -C "$HP" commit -qm "base" >/dev/null 2>&1
+    BASE="$(git -C "$HP" rev-parse HEAD)"
+    for h in guard-destructive.sh guard-worktree-paths.sh gh-front-env.sh hook-wiring.sh; do
+        cp -p "$REL6/defaults/hooks/$h" "$HP/.loom/hooks/$h"
+    done
+    ( source "$PROV" && ensure_project_hook_wiring "$HP" ) >/dev/null 2>&1
+    git -C "$HP" add -A >/dev/null 2>&1
+    git -C "$HP" commit -qm "chore: resync installed Loom surfaces" >/dev/null 2>&1
+
+    SETLIST=$'modified\t.loom/hooks/guard-destructive.sh\nmodified\t.loom/hooks/hook-wiring.sh\nmodified\t.claude/settings.json\nmodified\t.loom/install-metadata.json'
+    # sw <root> <list> [<base>] -- the shipped classifier over <list>; the base
+    # defaults to the fixture's, and an explicit empty one is passed through.
+    sw() { printf '%s\n' "$2" | resync_pr_scope "${4:-$REL6}" "$1" "${3-$BASE}"; }
+    # variant <name> <jq-filter> -- a copy of the faithful head with its settings
+    # run through <jq-filter>: one difference from what the installer wrote.
+    variant() {
+        rm -rf "$WORKDIR/hp-$1"; cp -a "$HP" "$WORKDIR/hp-$1"
+        jq "$2" "$HP/.claude/settings.json" > "$WORKDIR/hp-$1/.claude/settings.json"
+    }
+
+    assert_contains "$(<"$HP/.claude/settings.json")" '.loom/hooks/guard-destructive.sh' "fixture: the installer wired the hooks the head carries"
+    assert_contains "$(<"$HP/.claude/settings.json")" 'repo-own-guard.sh' "fixture: the consumer's own hook survived the wiring"
+    assert_contains "$(<"$HP/.claude/settings.json")" 'Bash(git status:*)' "fixture: the consumer's own permission survived the wiring"
+    BEFORE="$(git -C "$HP" status --short; find "$HP" -path "$HP/.git" -prune -o -type f -exec cksum {} + | sort)"
+
+    OUT="$(sw "$HP" "$SETLIST")"
+    assert_eq MANAGED "$(cls_of "$OUT" .claude/settings.json)" "faithful installer wiring over existing settings -> MANAGED"
+    assert_eq clean "$(last "$OUT")" "a faithful resync diff with that settings change is clean"
+    AFTER="$(git -C "$HP" status --short; find "$HP" -path "$HP/.git" -prune -o -type f -exec cksum {} + | sort)"
+    assert_eq "$BEFORE" "$AFTER" "the proof leaves the PR head checkout untouched"
+    assert_eq "" "$(git -C "$HP" status --short)" "and git sees no change in it"
+
+    # Not semantic: key order. Semantic: array order.
+    rm -rf "$WORKDIR/hp-keys"; cp -a "$HP" "$WORKDIR/hp-keys"
+    jq -S . "$HP/.claude/settings.json" > "$WORKDIR/hp-keys/.claude/settings.json"
+    assert_eq MANAGED "$(cls_of "$(sw "$WORKDIR/hp-keys" "$SETLIST")" .claude/settings.json)" "key order is not a difference"
+    variant order '.hooks.PreToolUse |= reverse'
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-order" "$SETLIST")" .claude/settings.json)" "array order is a difference"
+
+    # One extra thing each, against the faithful head: all dirty.
+    variant perm '.permissions.allow += ["Bash(rm:*)"]'
+    variant hook '.hooks.Notification = [{"matcher":"","hooks":[{"type":"command","command":"./extra.sh"}]}]'
+    variant cmd '.hooks.PreToolUse |= map(.hooks |= map(if (.command | contains(".loom/hooks/guard-destructive.sh")) then .command += " --extra" else . end))'
+    variant tmo '.hooks.SessionStart |= map(.hooks |= map(if has("timeout") then .timeout = 600 else . end))'
+    variant dropped '.hooks.PreToolUse |= map(select(.hooks | all((.command | contains(".loom/hooks/guard-worktree-paths.sh")) | not)))'
+    variant tmoless '.hooks.SessionStart |= map(.hooks |= map(del(.timeout)))'
+    for v in perm hook cmd tmo dropped tmoless; do
+        OUT="$(sw "$WORKDIR/hp-$v" "$SETLIST")"
+        assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "$v: settings differ from the installer's wiring -> OFF_SURFACE"
+        assert_eq dirty "$(last "$OUT")" "$v: the diff is dirty"
+    done
+    assert_contains "$(<"$WORKDIR/hp-tmo/.claude/settings.json")" '"timeout": 600' "fixture: the timeout variant really changed a timeout"
+
+    # A script the head wires but does not carry verbatim, or does not carry.
+    rm -rf "$WORKDIR/hp-edited"; cp -a "$HP" "$WORKDIR/hp-edited"
+    printf '# local edit\n' >> "$WORKDIR/hp-edited/.loom/hooks/guard-worktree-paths.sh"
+    OUT="$(sw "$WORKDIR/hp-edited" "$SETLIST")"
+    assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "a wired script that differs from the release -> OFF_SURFACE"
+    assert_eq dirty "$(last "$OUT")" "and the diff is dirty"
+    rm -rf "$WORKDIR/hp-gone"; cp -a "$HP" "$WORKDIR/hp-gone"
+    rm -f "$WORKDIR/hp-gone/.loom/hooks/guard-worktree-paths.sh"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-gone" "$SETLIST")" .claude/settings.json)" "a wired script the head does not carry -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-launcher"; cp -a "$HP" "$WORKDIR/hp-launcher"
+    printf '# local edit\n' >> "$WORKDIR/hp-launcher/.loom/hooks/hook-wiring.sh"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-launcher" "$SETLIST")" .claude/settings.json)" "a launcher that differs from the release -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-launcher-link"; cp -a "$HP" "$WORKDIR/hp-launcher-link"
+    rm -f "$WORKDIR/hp-launcher-link/.loom/hooks/hook-wiring.sh"
+    ln -s "$REL6/defaults/hooks/hook-wiring.sh" "$WORKDIR/hp-launcher-link/.loom/hooks/hook-wiring.sh"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-launcher-link" "$SETLIST")" .claude/settings.json)" "a symlinked launcher is not a regular file -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-nolauncher"; cp -a "$HP" "$WORKDIR/hp-nolauncher"
+    rm -f "$WORKDIR/hp-nolauncher/.loom/hooks/hook-wiring.sh"
+    assert_eq MANAGED "$(cls_of "$(sw "$WORKDIR/hp-nolauncher" "$SETLIST")" .claude/settings.json)" "an absent launcher is allowed (entries then run their scripts directly)"
+
+    # Inputs it cannot read or parse.
+    rm -rf "$WORKDIR/hp-bad"; cp -a "$HP" "$WORKDIR/hp-bad"
+    printf '{ "hooks": ' > "$WORKDIR/hp-bad/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-bad" "$SETLIST")" .claude/settings.json)" "invalid JSON at the head -> OFF_SURFACE"
+    printf '[]\n' > "$WORKDIR/hp-bad/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-bad" "$SETLIST")" .claude/settings.json)" "a head that is not a JSON object -> OFF_SURFACE"
+    rm -f "$WORKDIR/hp-bad/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-bad" "$SETLIST")" .claude/settings.json)" "settings unreadable at the head -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-link"; cp -a "$HP" "$WORKDIR/hp-link"
+    mv "$WORKDIR/hp-link/.claude/settings.json" "$WORKDIR/hp-link/real.json"
+    ln -s ../real.json "$WORKDIR/hp-link/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-link" "$SETLIST")" .claude/settings.json)" "a symlinked settings file -> OFF_SURFACE"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "")" .claude/settings.json)" "no diff base given -> OFF_SURFACE"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "$(printf '0%.0s' {1..40})")" .claude/settings.json)" "a diff base the checkout does not have -> OFF_SURFACE"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "${BASE:0:12}")" .claude/settings.json)" "an abbreviated diff base is not a commit id -> OFF_SURFACE"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "--help")" .claude/settings.json)" "an option-shaped diff base -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-nobase"; cp -a "$HP" "$WORKDIR/hp-nobase"
+    git -C "$WORKDIR/hp-nobase" rm -q --cached .claude/settings.json >/dev/null 2>&1
+    git -C "$WORKDIR/hp-nobase" commit -qm "no settings" >/dev/null 2>&1
+    NOBASE="$(git -C "$WORKDIR/hp-nobase" rev-parse HEAD)"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$WORKDIR/hp-nobase" "$SETLIST" "$NOBASE")" .claude/settings.json)" "settings absent at the diff base -> OFF_SURFACE"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "$BASE" "$WORKDIR/no-such-release")" .claude/settings.json)" "an unreadable release tree -> OFF_SURFACE"
+    mkdir -p "$WORKDIR/release6-nolib/defaults/hooks"
+    cp -p "$REL6"/defaults/hooks/* "$WORKDIR/release6-nolib/defaults/hooks/"
+    assert_eq OFF_SURFACE "$(cls_of "$(sw "$HP" "$SETLIST" "$BASE" "$WORKDIR/release6-nolib")" .claude/settings.json)" "a release without the installer -> OFF_SURFACE"
+
+    # The exception is for a MODIFIED settings file only.
+    for st in added removed renamed copied changed; do
+        OUT="$(sw "$HP" "${SETLIST/modified$'\t'.claude\/settings.json/$st$'\t'.claude/settings.json}")"
+        assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "settings.json $st -> OFF_SURFACE (outside the modified-file exception)"
+        assert_eq dirty "$(last "$OUT")" "settings.json $st makes the diff dirty"
+    done
+
+    # A pin is the repo's declaration: it wins over the proof, in either spelling.
+    mkdir -p "$WORKDIR/hp-pin"; cp -a "$HP/." "$WORKDIR/hp-pin/"
+    for pin in .claude/settings.json settings.json; do
+        printf '%s\n' "$pin" > "$WORKDIR/hp-pin/.loom/resync-ignore"
+        OUT="$(sw "$WORKDIR/hp-pin" "$SETLIST")"
+        assert_eq REPO_OWNED "$(cls_of "$OUT" .claude/settings.json)" "a pin ($pin) on the settings file -> REPO_OWNED"
+        assert_eq dirty "$(last "$OUT")" "and the diff is dirty"
+    done
+
+    # Everything else a resync touches is unaffected by the exception.
+    OUT="$(sw "$HP" "$SETLIST"$'\nmodified\t.claude/commands/repo/x.md')"
+    assert_eq dirty "$(last "$OUT")" "a repo-owned file beside a faithful settings change still makes the diff dirty"
+    assert_eq MANAGED "$(cls_of "$OUT" .claude/settings.json)" "and the settings file keeps its own class"
+fi
+
+# =====================================================================
+# 1c. The title trigger: both resync PR forms, and nothing else (#17039)
+# =====================================================================
+# The title only decides whether the rule is loaded; conditions 2 and 3
+# decide whether it applies. Until 2026-12-06 the rule named the versionless
+# title alone, so a daemon-titled PR with the very same bytes went to the
+# operator. One predicate, shipped once, answers for both forms.
+echo "title trigger (#17039)"
+if ! declare -F resync_pr_title >/dev/null; then
+    echo "FATAL: resync-pr-upstream-defects.md does not ship resync_pr_title()" >&2
+    exit 1
+fi
+T_VERSIONLESS='chore: resync installed Loom surfaces'
+T_DAEMON='chore(loom): resync installed Loom to v0.20.95'
+for t in "$T_VERSIONLESS" 'chore: resync installed Loom surfaces (the base'"'"'s #14012 prune)' "$T_DAEMON"; do
+    resync_pr_title "$t" && r=yes || r=no
+    assert_eq yes "$r" "a resync PR title -> the rule loads: $t"
+done
+for t in 'feat: resync installed Loom to v9.9.9' \
+         'chore(loom): Install Loom v0.20.59 orchestration framework' \
+         'chore: install Loom v0.20.95' 'Bump Repo Skills 1.0.0 -> 2.0.0' \
+         'fix: a change of our own' ''; do
+    resync_pr_title "$t" && r=yes || r=no
+    assert_eq no "$r" "not a resync PR title -> the rule is not loaded: '$t'"
+done
+resync_pr_title; assert_eq 1 "$?" "no title at all -> not a resync PR (fail closed)"
+
+# =====================================================================
+# 1d. A removed generated skill: derived, not listed (#17282)
+# =====================================================================
+# retire_agent_skills() (#12507) deletes an installed
+# .agents/skills/loom-<name>/SKILL.md that carries the marker once the release
+# stops shipping the skill, and defaults/.loom-retired.list carries no entry
+# for it (#16670): ownership is proven by the marker in the file, so the set is
+# derived, installed minus shipped. The `removed)` arm knew only the list, so
+# a faithful resync PR crossing a role retirement read RESYNC_PR_SCOPE=dirty.
+# The classifier mirrors the installer's predicate, and reads the marker where
+# the installer did: in the copy at the diff base.
+echo "removed generated skill (#17282)"
+MARKER="$(sed -n 's/^AGENT_SKILL_MARKER="\(.*\)"$/\1/p' "$RESYNC")"
+[[ -n "$MARKER" ]] || { echo "FATAL: could not read AGENT_SKILL_MARKER from $RESYNC" >&2; exit 1; }
+assert_contains "$SHARED_FN" "$MARKER" "the classifier keys on the installer's own ownership marker"
+
+# The release: a marker-carrying generated skill, no list entry for a retired
+# one, and one skill it ships as a directory without a SKILL.md.
+REL7="$WORKDIR/release7"
+cp -a "$REL" "$REL7"
+printf -- '---\nname: loom-judge\n---\n%s\njudge skill\n' "$MARKER" > "$REL7/defaults/.agents/skills/loom-judge/SKILL.md"
+mkdir -p "$REL7/defaults/.agents/skills/loom-dir"
+printf 'readme\n' > "$REL7/defaults/.agents/skills/loom-dir/README.md"
+assert_eq "" "$(grep -n 'skills' "$REL7/defaults/.loom-retired.list")" "fixture: the retired list names no skill (#16670)"
+
+# The consumer, one release behind: a skill the release retires (loom-old),
+# one it still ships (loom-judge), one it ships as a bare directory (loom-dir),
+# a consumer-authored and a detached one (no marker: the installer never
+# removes those), and a symlinked skill directory (#16390). The PR head is
+# the installer's own retirement: the file gone, and the emptied directory.
+CS="$WORKDIR/c-skill"; HS="$WORKDIR/p-skill"
+mkdir -p "$CS/.agents/skills/loom-old" "$CS/.agents/skills/loom-judge" "$CS/.agents/skills/loom-dir" \
+         "$CS/.agents/skills/loom-mine" "$CS/.agents/skills/loom-detached" "$CS/.agents/skills/elsewhere"
+for n in loom-old loom-judge loom-dir; do
+    printf -- '---\nname: %s\n---\n%s\nskill\n' "$n" "$MARKER" > "$CS/.agents/skills/$n/SKILL.md"
+done
+printf -- '---\nname: elsewhere\n---\n%s\nskill\n' "$MARKER" > "$CS/.agents/skills/elsewhere/SKILL.md"
+printf 'mine\n' > "$CS/.agents/skills/loom-mine/SKILL.md"
+printf 'detached\n' > "$CS/.agents/skills/loom-detached/SKILL.md"
+ln -s elsewhere "$CS/.agents/skills/loom-linked"
+git -C "$CS" init -q -b main
+git -C "$CS" add -A >/dev/null 2>&1
+git -C "$CS" commit -qm "chore: install Loom v0.0.0" >/dev/null 2>&1
+git -C "$CS" worktree add -q --detach "$HS" main
+git -C "$HS" rm -rq .agents/skills/loom-old
+git -C "$HS" commit -qm "$T_VERSIONLESS" >/dev/null 2>&1
+SBASE="$(git -C "$HS" rev-parse main)"
+# sk <tsv> [<base> [<release>]] -- the shipped classifier over <tsv>, read from
+# the PR head; the base defaults to the fixture's, and an explicit empty one is
+# passed through.
+sk() { printf '%s\n' "$1" | resync_pr_scope "${3:-$REL7}" "$HS" "${2-$SBASE}"; }
+# sk_cls <tsv> <path> [<base> [<release>]] -- the class the classifier gave <path>.
+sk_cls() { cls_of "$(sk "$1" "${3-$SBASE}" "${4:-$REL7}")" "$2"; }
+OLD='.agents/skills/loom-old/SKILL.md'; RM_OLD=$'removed\t'"$OLD"
+OUT="$(sk "$CLEAN"$'\nremoved\t'"$OLD")"
+assert_eq PAYLOAD "$(cls_of "$OUT" "$OLD")" "a removed generated skill the release no longer ships, marker at the diff base -> PAYLOAD (derived, not listed)"
+assert_eq clean "$(last "$OUT")" "and a faithful diff with that removal is clean"
+
+# One removal the installer does not make, each against the fixture: the
+# exception is the installer's whole predicate or none of it.
+NOT_RETIRE=(
+    $'removed\t.agents/skills/loom-judge/SKILL.md'       # the release still ships it
+    $'removed\t.agents/skills/loom-dir/SKILL.md'          # the release ships the directory, without a SKILL.md
+    $'removed\t.agents/skills/loom-mine/SKILL.md'         # consumer-authored: no marker at the base
+    $'removed\t.agents/skills/loom-detached/SKILL.md'     # a generated one detached from generation: no marker
+    $'removed\t.agents/skills/loom-linked/SKILL.md'       # a symlinked skill directory (#16390): the installer steps over it
+    $'removed\t.agents/skills/repo/SKILL.md'              # not loom-*
+    $'removed\t.agents/skills/elsewhere/SKILL.md'         # not loom-*, though it carries the marker at the base
+    $'removed\t.agents/skills/loom-old/OTHER.md'          # not SKILL.md
+    $'removed\t.agents/skills/loom-old/sub/SKILL.md'      # not directly under the skill directory
+    $'modified\t.agents/skills/loom-old/SKILL.md'         # the exception is for a removal only
+)
+for tsv in "${NOT_RETIRE[@]}"; do
+    p="${tsv#*$'\t'}"
+    OUT="$(sk "$tsv")"
+    assert_eq OFF_SURFACE "$(cls_of "$OUT" "$p")" "$(printf '%s' "$tsv" | tr '\t' ' ') -> OFF_SURFACE"
+    assert_eq dirty "$(last "$OUT")" "and it makes the diff dirty"
+done
+
+# Fail closed on a diff base it cannot read.
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "")" "no diff base given -> OFF_SURFACE"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "${SBASE:0:12}")" "an abbreviated diff base -> OFF_SURFACE"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$(printf '0%.0s' {1..40})")" "a diff base the checkout does not have -> OFF_SURFACE"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "--help")" "an option-shaped diff base -> OFF_SURFACE"
+
+# Fail closed on a release that removes nothing: retire_agent_skills() does
+# nothing unless the source set holds a marker-carrying skill (#12507), and is
+# never reached without the surface.
+REL7_NOMARKER="$WORKDIR/release7-nomarker"; cp -a "$REL7" "$REL7_NOMARKER"
+printf 'judge skill\n' > "$REL7_NOMARKER/defaults/.agents/skills/loom-judge/SKILL.md"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$SBASE" "$REL7_NOMARKER")" "a release with no marker-carrying skill -> OFF_SURFACE"
+REL7_NOSKILLS="$WORKDIR/release7-noskills"; cp -a "$REL7" "$REL7_NOSKILLS"
+rm -rf "$REL7_NOSKILLS/defaults/.agents/skills"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$SBASE" "$REL7_NOSKILLS")" "a release without defaults/.agents/skills -> OFF_SURFACE"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$SBASE" "$WORKDIR/no-such-release")" "an unreadable release tree -> OFF_SURFACE"
+
+# A pin is the repo's declaration, in every spelling the installer reads:
+# retire_agent_skills() asks is_ignored("agents-skills/<name>/SKILL.md"), which
+# takes the entry verbatim and with one leading "./" and then one leading
+# ".loom/" stripped (#6515). The classifier compared the entry verbatim alone,
+# so a pin written ".loom/agents-skills/<name>/SKILL.md" held the installer
+# back and not the classifier: a deletion the installer refuses to make read
+# PAYLOAD, and the waiver covered it (#17293). Each spelling is proven on the
+# installer's own predicate before the classifier is asked. With the spelling
+# _resync_hit adds for a generated skill (#17295, below), every one of them
+# now reads REPO_OWNED.
+mkdir -p "$HS/.loom"
+for pin in 'agents-skills/loom-old/SKILL.md' './agents-skills/loom-old/SKILL.md' \
+           '.loom/agents-skills/loom-old/SKILL.md' './.loom/agents-skills/loom-old/SKILL.md'; do
+    printf '%s\n' "$pin" > "$HS/.loom/resync-ignore"
+    assert_eq yes "$(installer_honours "$HS/.loom/resync-ignore" 'agents-skills/loom-old/SKILL.md')" "fixture: the installer honours the pin ($pin) and does not retire the skill"
+    OUT="$(sk "$RM_OLD")"
+    assert_eq REPO_OWNED "$(cls_of "$OUT" "$OLD")" "a pin ($pin) on the retired skill -> REPO_OWNED: the repo's own, not PAYLOAD"
+    assert_eq dirty "$(last "$OUT")" "and the diff is dirty"
+done
+printf '.agents/skills/loom-old/SKILL.md\n' > "$HS/.loom/resync-ignore"
+assert_eq no "$(installer_honours "$HS/.loom/resync-ignore" 'agents-skills/loom-old/SKILL.md')" "fixture: the installer does not read the repo-relative spelling; the classifier is the stricter side there"
+assert_eq REPO_OWNED "$(sk_cls "$RM_OLD" "$OLD")" "a repo-relative pin on the retired skill -> REPO_OWNED"
+printf 'docs/d.md\n' > "$HS/.loom/resync-ignore"
+assert_eq PAYLOAD "$(sk_cls "$RM_OLD" "$OLD")" "a pin on a file the diff does not touch leaves the removal PAYLOAD"
+rm -f "$HS/.loom/resync-ignore"
+
+# The same spelling, the other direction (#17295). resync_agent_skills()
+# hands sync_one() "agents-skills/<name>/SKILL.md", the form its report prints,
+# so a consumer who pins a forked skill that way keeps the installer off it.
+# The REPO_OWNED check tried the repo-relative path and its ".agents/"-stripped
+# form, never the installer's own spelling: the pinned fork read PAYLOAD, and
+# a resync-titled PR that overwrote it by hand was waived. The consumer's
+# loom-judge here is a fork of the one the release ships (one release behind
+# in content); the PR head now replaces it with the release's bytes -- without
+# the pin, the installer's own work.
+JUDGE='.agents/skills/loom-judge/SKILL.md'
+cp "$REL7/defaults/.agents/skills/loom-judge/SKILL.md" "$HS/$JUDGE"
+git -C "$HS" add -- "$JUDGE"
+git -C "$HS" commit -qm "$T_DAEMON" >/dev/null 2>&1
+MOD_JUDGE=$'modified\t'"$JUDGE"
+assert_eq PAYLOAD "$(sk_cls "$MOD_JUDGE" "$JUDGE")" "a copied skill the release ships -> PAYLOAD"
+for pin in 'agents-skills/loom-judge/SKILL.md' './agents-skills/loom-judge/SKILL.md' \
+           '.loom/agents-skills/loom-judge/SKILL.md' './.loom/agents-skills/loom-judge/SKILL.md'; do
+    printf '%s\n' "$pin" > "$HS/.loom/resync-ignore"
+    assert_eq yes "$(installer_honours "$HS/.loom/resync-ignore" 'agents-skills/loom-judge/SKILL.md')" "fixture: the installer honours the pin ($pin) and leaves the fork alone"
+    OUT="$(sk "$MOD_JUDGE")"
+    assert_eq REPO_OWNED "$(cls_of "$OUT" "$JUDGE")" "a modified generated skill under a pin ($pin) in the installer's spelling -> REPO_OWNED"
+    assert_eq dirty "$(last "$OUT")" "and the diff is dirty"
+done
+printf 'agents-skills/loom-judge/SKILL.md\n' > "$HS/.loom/resync-ignore"
+assert_eq REPO_OWNED "$(sk_cls $'added\t'"$JUDGE" "$JUDGE")" "the pin does not depend on the change's status: added -> REPO_OWNED"
+
+# No other path gains the spelling: with that pin in place, each of these
+# still reads as it does without it.
+NO_NEEDLE=(
+    $'added\t.agents/skills/loom-dir/README.md\tPAYLOAD'       # another skill the release ships: the resync's own work
+    $'modified\t.claude/commands/loom/judge.md\tPAYLOAD'       # a surface whose installer spelling is a plain strip
+    $'modified\t.loom/docs/d.md\tPAYLOAD'
+    $'modified\t.agents/skills/loom-judge/OTHER.md\tOFF_SURFACE'   # a sibling of the pinned file
+    $'added\t.agents/skills/loom-judge/sub/SKILL.md\tOFF_SURFACE'  # under it, not it
+    $'modified\t.agents/skillsx/loom-judge/SKILL.md\tOFF_SURFACE'  # a like-named directory is not the surface
+)
+for case_line in "${NO_NEEDLE[@]}"; do
+    tsv="${case_line%$'\t'*}" want="${case_line##*$'\t'}" path="${tsv#*$'\t'}"
+    assert_eq "$want" "$(sk_cls "$tsv" "$path")" "under the installer-spelled pin, $(printf '%s' "$tsv" | tr '\t' ' ') still reads $want"
+done
+# The spelling maps a LEADING .agents/skills/ only: the same pin under sub/
+# names nothing the installer asks for, so it pins nothing.
+printf 'sub/agents-skills/loom-judge/SKILL.md\n' > "$HS/.loom/resync-ignore"
+assert_eq OFF_SURFACE "$(sk_cls $'modified\tsub/.agents/skills/loom-judge/SKILL.md' sub/.agents/skills/loom-judge/SKILL.md)" "a pin matching only after a non-leading .agents/skills/ -> no needle"
+rm -f "$HS/.loom/resync-ignore"
+assert_eq "" "$(git -C "$HS" status --short)" "the proof leaves the PR head checkout untouched"
 
 # =====================================================================
 # 2. The two role copies, and the two skill twins, are the same code
@@ -222,6 +646,21 @@ rm -f "$HEADROOT/.loom/resync-ignore"
 echo "mirrors"
 assert_eq "$SHARED_FN" "$(fence_with "$SHARED_SKILL" 'resync_pr_scope() {')" "the shared skill twin carries the same classifier"
 assert_eq "" "$(fence_with "$JUDGE_MD" 'resync_pr_scope() {')$(fence_with "$DOCTOR_MD" 'resync_pr_scope() {')" "judge.md and doctor.md carry no copy of the classifier (one source, load-gated)"
+assert_eq "" "$(fence_with "$JUDGE_MD" 'resync_pr_title() {')$(fence_with "$DOCTOR_MD" 'resync_pr_title() {')" "judge.md and doctor.md carry no copy of the title trigger (one source, load-gated)"
+
+# The trigger and the role docs' own resync guards -- judge.md's "no
+# automated update" guard (#16226, #16170) and doctor.md's drift gate
+# (#16126) -- are one notion of a resync PR title: the pattern lists must
+# stay equal, so a form added to one and not the other is a visible drift.
+# alt <case-patterns> -- the alternatives of a case pattern list, sorted; the
+# list's closing ")" is not an alternative.
+alt() { tr '|' '\n' <<<"${1%)}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | sort | tr '\n' '|'; }
+TRIGGER="$(sed -n 's/^  case "[$][{]1:-}" in \(.*\) return 0 ;; esac$/\1/p' <<<"$SHARED_FN")"
+[[ -n "$TRIGGER" ]] || { echo "FATAL: could not read the patterns from resync_pr_title()" >&2; exit 1; }
+GUARDS="$(grep -h -F 'case "$RS_TITLE" in' "$JUDGE_MD" "$DOCTOR_MD" \
+    | sed -E 's/^[[:space:]]*case "[$]RS_TITLE" in //; s/\)[[:space:]]*$//' | sort -u)"
+assert_eq yes "$( [[ -n "$GUARDS" && "$(wc -l <<<"$GUARDS")" -eq 1 ]] && echo yes || echo no )" "judge.md and doctor.md key every resync guard on the same pattern pair"
+assert_eq "$(alt "$TRIGGER")" "$(alt "$GUARDS")" "the title trigger is that same pattern pair: a resync PR those guards protect is one this rule can waive"
 
 # =====================================================================
 # 3. Surface parity with land-resync-commit.sh
@@ -258,9 +697,9 @@ LAND="$(land_patterns)"
 [[ -n "$LAND" ]] || { echo "FATAL: could not read is_resync_surface_path() from $LAND_RESYNC" >&2; exit 1; }
 # Two paths are resync output that land-resync-commit.sh's list does not name,
 # each for a documented reason: package.json is resync-installed.sh's #4285
-# field edit, and .loom/AGENTS.md is the dated guide the daemon's payload
-# resync renders (Rule::DatedGuide), which the script only creates when
-# absent. Everything else must agree with land's list exactly.
+# field edit, and .loom/AGENTS.md is the guide the daemon's payload resync
+# writes (Rule::Guide), which the script only creates when absent. Everything
+# else must agree with land's list exactly.
 EXTRAS=$'package.json\n.loom/AGENTS.md'
 assert_eq "$LAND" "$(grep -vxF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE")" "the classifier's surface table mirrors is_resync_surface_path() exactly"
 assert_eq "$(sort <<<"$EXTRAS")" "$(grep -xF -f <(printf '%s\n' "$EXTRAS") <<<"$TABLE" | sort)" "the classifier also knows the two paths only resync-installed.sh / the payload resync write"
@@ -275,19 +714,32 @@ echo "prose"
 flat() { tr '\n' ' ' <<<"$1" | tr -s ' '; }
 SEC="$(flat "$(cat "$SHARED_MD")")"
 SSEC="$(flat "$(cat "$SHARED_SKILL")")"
-JGATE="$(flat "$(section_of "$JUDGE_MD" "$JUDGE_SECTION")")"
-DGATE="$(flat "$(section_of "$DOCTOR_MD" "$DOCTOR_SECTION")")"
-JSGATE="$(flat "$(section_of "$JUDGE_SKILL" "$JUDGE_SECTION")")"
-DSGATE="$(flat "$(section_of "$DOCTOR_SKILL" "$DOCTOR_SECTION")")"
+JGATE="$(section_of "$JUDGE_MD" "$JUDGE_SECTION")"
+DGATE="$(section_of "$DOCTOR_MD" "$DOCTOR_SECTION")"
+JSGATE="$(section_of "$JUDGE_SKILL" "$JUDGE_SECTION")"
+DSGATE="$(section_of "$DOCTOR_SKILL" "$DOCTOR_SECTION")"
 [[ -n "$JGATE" ]] || { echo "FATAL: judge.md lacks '$JUDGE_SECTION'" >&2; exit 1; }
 [[ -n "$DGATE" ]] || { echo "FATAL: doctor.md lacks '$DOCTOR_SECTION'" >&2; exit 1; }
 pass "judge.md and doctor.md each carry their load gate"
 assert_eq 1 "$(grep -cF "$JUDGE_SECTION" "$JUDGE_MD")" "the Judge gate appears once in judge.md"
 assert_eq 1 "$(grep -cF "$DOCTOR_SECTION" "$DOCTOR_MD")" "the Doctor gate appears once in doctor.md"
-for g in "$JGATE" "$DGATE" "$JSGATE" "$DSGATE"; do
-    assert_contains "$g" '`resync-pr-upstream-defects.md`' "each gate row names the shared file"
-    assert_contains "$g" 'chore: resync installed Loom surfaces' "each gate carries the title trigger"
-done
+# gate <name> <gate-section> -- one load gate, in a role file and in its skill
+# twin (#17039): the table row alone must name both title forms (the sentence
+# above it cannot carry a form for it), and so must that sentence.
+gate() {
+    local row rest needle
+    row="$(grep -F -- '| [`resync-pr-upstream-defects.md`]' <<<"$2")"
+    assert_eq yes "$( [[ -n "$row" && "$(wc -l <<<"$row")" -eq 1 ]] && echo yes || echo no )" "$1: one load-gate row names the shared file"
+    rest="$(flat "${2//"$row"/}")"
+    for needle in 'chore: resync installed Loom surfaces' 'chore(loom): resync installed Loom to v'; do
+        assert_contains "$row" "$needle" "$1: the load-gate row names $needle"
+        assert_contains "$rest" "$needle" "$1: the rule's sentence names $needle"
+    done
+}
+gate judge.md "$JGATE"
+gate doctor.md "$DGATE"
+gate loom-judge/SKILL.md "$JSGATE"
+gate loom-doctor/SKILL.md "$DSGATE"
 # The gates stay small: the body lives in the shared file, not in the roles.
 JUDGE_GATE_LINES=$(wc -l <<<"$(section_of "$JUDGE_MD" "$JUDGE_SECTION")")
 assert_eq yes "$( ((JUDGE_GATE_LINES <= 12)) && echo yes || echo no )" "the Judge gate stays a few lines (load-gated, not always-loaded)"
@@ -301,10 +753,34 @@ for needle in 'RESYNC_PR_SCOPE=clean' 'repo-owned-files.md' '2AMLogic/loom' \
               'gh issue list -R 2AMLogic/loom --state all --search' \
               'create-issue.sh --repo 2AMLogic/loom --label loom:triage' \
               'no linked issue: intentional' '--reviews-reconciled' '--overrules-prior' \
-              'doctor-handback' 'disputed' 'Do not route it to the operator' 'never pin the file'; do
+              'doctor-handback' 'disputed' 'Do not route it to the operator' 'never pin the file' \
+              'would prune manifest entry' 'ensure_project_hook_wiring' 'DIFF_BASE' \
+              'retire_agent_skills' 'loom-managed-skill' \
+              'resync_agent_skills' 'agents-skills/<name>/SKILL.md' \
+              'An added, removed or renamed settings file never qualifies'; do
     assert_contains "$SEC" "$needle" "resync-pr-upstream-defects.md: $needle"
     assert_contains "$SSEC" "$needle" "shared skill twin: $needle"
 done
+# The trigger is stated for both title forms, once, in the shared file and its
+# skill twin (#17039): in the load trigger and in condition 1, which is
+# checked with the shipped predicate. The old carve-out -- the daemon's form
+# "proven" elsewhere, so to be evaluated normally -- is what sent
+# daemon-titled PRs to the operator; it must not come back.
+load_when() { awk '/^\*\*Load when\*\*/ { on = 1 } on && /^$/ { exit } on' "$1"; }
+condition_1() { awk '/^1\. The title begins/ { on = 1 } /^2\. / { exit } on' "$1"; }
+for f in "$SHARED_MD" "$SHARED_SKILL"; do
+    n="$(basename "$f")"
+    LW="$(flat "$(load_when "$f")")"; C1="$(flat "$(condition_1 "$f")")"
+    [[ -n "$LW" && -n "$C1" ]] || { echo "FATAL: $f lost its load trigger or condition 1" >&2; exit 1; }
+    for needle in 'chore: resync installed Loom surfaces' 'chore(loom): resync installed Loom to v'; do
+        assert_contains "$LW" "$needle" "$n: the load trigger names $needle"
+        assert_contains "$C1" "$needle" "$n: condition 1 names $needle"
+    done
+    assert_contains "$C1" 'resync_pr_title' "$n: condition 1 is checked with the shipped predicate"
+done
+assert_not_contains "$SEC" 'Evaluate it normally' "resync-pr-upstream-defects.md no longer sends the daemon's form to a normal review"
+assert_not_contains "$SSEC" 'Evaluate it normally' "nor does the shared skill twin"
+assert_contains "$SEC" '| `RESYNC_PR_TITLE=no` |' "the table says what a non-resync title means"
 # The dry-run command the roles are told to run carries the flags part 5 pins.
 JCMD="$(fence_with "$SHARED_MD" 'resync-installed.sh --dry-run')"
 [[ -n "$JCMD" ]] || { echo "FATAL: the shared file does not prescribe the resync-installed.sh dry-run" >&2; exit 1; }
@@ -313,9 +789,50 @@ assert_contains "$JCMD" '--source "$REL"' "prescribes --source naming the releas
 assert_contains "$JCMD" ".[] | [.status, .filename] | @tsv" "feeds the classifier status+path from the paginated files endpoint"
 assert_contains "$JCMD" '--paginate' "fetches every page of the changed-file list"
 assert_contains "$JCMD" 'repos/2AMLogic/loom/compare/main...$LOOM_COMMIT' "proves the release is in upstream main history"
+assert_contains "$JCMD" 'resync_pr_scope "$REL" . "$DIFF_BASE"' "hands the classifier the PR's diff base (#16491)"
+assert_contains "$JCMD" '.merge_base_commit.sha' "takes the diff base as the merge base the file list is measured from"
 assert_contains "$JCMD" "repos/2AMLogic/loom/tarball/\$LOOM_COMMIT" "takes the release tree at the PR's own loom_commit"
+# Condition 1 is run, not eyeballed (#17039): the recipe reads the title
+# through the shipped trigger and prints its verdict like the scope verdict.
+assert_contains "$JCMD" 'resync_pr_title "$PR_TITLE"' "runs the shipped title trigger (condition 1)"
+assert_contains "$JCMD" 'RESYNC_PR_TITLE=' "and prints its verdict beside RESYNC_PR_SCOPE="
+# One named scratch parent, removed after the dry-run (#16243: the release tree
+# is ~92 MB and a shared dispatch worker's TMPDIR is never swept between
+# sessions). Its removal and the rc it prints are run for real in part 5.
+assert_contains "$JCMD" 'SCRATCH=$(mktemp -d)' "names the one scratch parent, so the recipe can remove it"
+assert_contains "$JCMD" 'tar -xz -C "$SCRATCH"' "extracts the release under the scratch parent"
+assert_contains "$JCMD" '"$SCRATCH"/*/' "re-points REL at the extracted tree without losing the parent"
+assert_contains "$JCMD" 'resync-installed.sh --dry-run --output "$SCRATCH/staging" --source "$REL"' "stages the dry-run under the scratch parent"
+assert_contains "$JCMD" 'rm -rf "$SCRATCH"' "removes the scratch parent"
+assert_not_contains "$JCMD" '"$(mktemp -d)' "every scratch directory the recipe creates is named (SCRATCH), so each can be removed"
 assert_eq "$JCMD" "$(fence_with "$SHARED_SKILL" 'resync-installed.sh --dry-run')" "the shared skill twin prescribes the same dry-run"
 pass "the shared file pins the dry-run flags"
+
+# recipe_title <title> -- the recipe's own title step, run as written with gh
+# stubbed to answer <title>: both resync PR forms print yes, anything else
+# no (#17039).
+RECIPE_TITLE="$(sed -n '/^PR_TITLE=/p;/^resync_pr_title /p' <<<"$JCMD")"
+[[ "$(printf '%s\n' "$RECIPE_TITLE" | wc -l)" -eq 2 ]] || { echo "FATAL: the recipe does not read the title through resync_pr_title" >&2; exit 1; }
+mkdir -p "$WORKDIR/bin"
+cat > "$WORKDIR/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# Stands in for `gh pr view <n> --json title --jq .title`: prints $STUB_TITLE.
+printf '%s\n' "${STUB_TITLE-}"
+STUB
+chmod +x "$WORKDIR/bin/gh"
+# The scope is the point: the stub reads these, and nothing outside this
+# subshell sees them.
+recipe_title() (
+    # shellcheck disable=SC2030,SC2031
+    export PATH="$WORKDIR/bin:$PATH" STUB_TITLE="$1" PR_NUMBER=1
+    eval "$RECIPE_TITLE"
+)
+for t in "$T_VERSIONLESS" "$T_DAEMON"; do
+    assert_eq "RESYNC_PR_TITLE=yes" "$(recipe_title "$t")" "the recipe's own title step accepts: $t"
+done
+for t in 'feat: resync installed Loom to v9.9.9' ''; do
+    assert_eq "RESYNC_PR_TITLE=no" "$(recipe_title "$t")" "the recipe's own title step refuses: '$t'"
+done
 
 # =====================================================================
 # 5. The REAL resync-installed.sh dry-run, from a linked worktree
@@ -354,6 +871,32 @@ assert_contains "$OUT_A" "already in sync" "and the summary says so"
 pass "the dry-run's staging worktree is auto-removed (no residue)"
 assert_eq "" "$(git -C "$CONS" status --short)" "the primary checkout is untouched"
 
+# The recipe's own step 2 and rm, verbatim (#16243). recipe_tail <label> runs
+# the block from its dry-run line to its end, from the PR head, with SCRATCH
+# bound to a fresh directory standing in for the one step 0 made -- holding a
+# file for the extracted release -- and REL bound to this fixture's release
+# tree. The installed script path is swapped for the real one: the fixture
+# consumer carries no copy. TMPDIR is an empty directory of our own, so any
+# anonymous scratch the recipe leaves lands where it can be read back. Output
+# goes to recipe-<label>.out; the two directories stay in RECIPE_SCRATCH and
+# RECIPE_TMP for the caller. Exported, not merely assigned: the recipe reads
+# them inside eval, and TMPDIR must reach mktemp as an environment variable
+# whatever the caller's shell exports.
+recipe_tail() {
+    local tail_
+    tail_="$(sed -n '/resync-installed.sh --dry-run/,$p' <<<"$JCMD")"
+    tail_="${tail_/"./.loom/scripts/resync-installed.sh"/"bash $RESYNC"}"
+    RECIPE_SCRATCH="$WORKDIR/scratch-$1"; RECIPE_TMP="$WORKDIR/tmp-$1"
+    rm -rf "$RECIPE_SCRATCH" "$RECIPE_TMP"; mkdir -p "$RECIPE_SCRATCH" "$RECIPE_TMP"
+    printf 'release\n' > "$RECIPE_SCRATCH/2AMLogic-loom-abc1234"
+    ( cd "$PR" && export SCRATCH="$RECIPE_SCRATCH" REL="$REL5" TMPDIR="$RECIPE_TMP" && eval "$tail_" ) >"$WORKDIR/recipe-$1.out" 2>&1
+}
+recipe_tail sync
+assert_eq "rc=0" "$(tail -n1 "$WORKDIR/recipe-sync.out")" "in sync: the recipe prints the dry-run's rc=0"
+assert_eq yes "$( [[ ! -e "$RECIPE_SCRATCH" ]] && echo yes || echo no )" "and the scratch parent is gone"
+assert_eq "" "$(ls -A "$RECIPE_TMP")" "and no anonymous scratch directory is left in TMPDIR"
+pass "the recipe removes its scratch parent on the in-sync path (#16243)"
+
 printf 'tool, hand-edited\n' > "$PR/.loom/scripts/tool.sh"
 git -C "$PR" commit -qam "chore: resync installed Loom surfaces" >/dev/null 2>&1
 OUT_B="$(cd "$PR" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg-b" --source "$REL5" 2>&1)"; RC_B=$?
@@ -362,9 +905,229 @@ assert_contains "$OUT_B" "would update scripts/tool.sh" "and the report names th
 [[ ! -e "$WORKDIR/stg-b" ]]
 pass "the refused dry-run leaves no staging worktree either"
 
+recipe_tail drift
+assert_eq "rc=2" "$(tail -n1 "$WORKDIR/recipe-drift.out")" "on drift: rc is still the dry-run's 2, not the rm's 0"
+assert_eq yes "$( [[ ! -e "$RECIPE_SCRATCH" ]] && echo yes || echo no )" "and the scratch parent is gone on the failing path too"
+assert_eq "" "$(ls -A "$RECIPE_TMP")" "and nothing is left in TMPDIR"
+pass "the recipe removes its scratch parent on the drift path, and rc survives the rm (#16243)"
+
 OUT_C="$(cd "$PR" && bash "$RESYNC" --dry-run --source "$REL5" 2>&1)"; RC_C=$?
 assert_eq 1 "$RC_C" "the same dry-run WITHOUT --output is refused from the linked worktree (#4563)"
 assert_contains "$OUT_C" "invoked from a linked git worktree" "and the refusal says why"
+
+# Prune-only exit 2 (#16286): no copied file differs, but .loom/install-metadata.json
+# names a file that is gone on disk and retired upstream. prune_stale_manifest_entries()
+# counts that bookkeeping in N_REMOVED, so the dry-run exits 2 exactly as drift does;
+# only the lines it lists tell the two apart. The recipe treats this one as proven.
+printf 'tool\n' > "$PR/.loom/scripts/tool.sh"
+printf '{\n  "loom_version": "0.0.0",\n  "loom_commit": "old",\n  "install_date": "2020-01-01",\n  "installed_files": [".loom/scripts/gone.sh"]\n}\n' \
+    > "$PR/.loom/install-metadata.json"
+git -C "$PR" commit -qam "chore: resync installed Loom surfaces" >/dev/null 2>&1
+OUT_P="$(cd "$PR" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg-p" --source "$REL5" 2>&1)"; RC_P=$?
+assert_eq 2 "$RC_P" "no copied file differs, but a prunable manifest entry -> exit 2 (the prune counts in N_REMOVED, #16286)"
+assert_contains "$OUT_P" "would prune manifest entry .loom/scripts/gone.sh" "and the report names the pruned entry"
+assert_eq "" "$(grep -E '^  (would update|would remove|blocked)' <<<"$OUT_P")" "and no would update / would remove / blocked line names a file"
+assert_contains "$OUT_P" "0 file(s) would be updated, 1 would be removed" "and the summary counters are U=0, R=1 (= the one prune line), the recipe's prune-only test"
+assert_contains "$OUT_P" "0 blocked" "and B=0"
+pass "prune-only exit 2 is told from drift by its lines, not its rc"
+recipe_tail prune
+assert_eq "rc=2" "$(tail -n1 "$WORKDIR/recipe-prune.out")" "the recipe prints the same rc=2 for prune-only as for drift: the exit code alone cannot separate them"
+
+# Mixed: a prune AND a differing copied file is the blocking row -- `any` would
+# update line, not `only` prune lines.
+printf 'tool, hand-edited\n' > "$PR/.loom/scripts/tool.sh"
+git -C "$PR" commit -qam "chore: resync installed Loom surfaces" >/dev/null 2>&1
+OUT_M="$(cd "$PR" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg-m" --source "$REL5" 2>&1)"; RC_M=$?
+assert_eq 2 "$RC_M" "mixed prune + drift -> exit 2"
+assert_contains "$OUT_M" "would prune manifest entry .loom/scripts/gone.sh" "mixed: the prune is still listed"
+assert_contains "$OUT_M" "would update scripts/tool.sh" "mixed: and so is the differing file, which keeps it blocking"
+
+# would create only (#16292 review): a release file the PR head does not install is
+# counted in N_UPDATED, so the dry-run exits 2 with U>0 -- blocking, not prune-only.
+git -C "$PR" checkout -q HEAD~1 -- .loom/scripts/tool.sh 2>/dev/null
+printf 'tool\n' > "$PR/.loom/scripts/tool.sh"
+printf 'new\n' > "$REL5/defaults/scripts/newfile.sh"
+git -C "$PR" commit -qam "chore: resync installed Loom surfaces" >/dev/null 2>&1
+OUT_N="$(cd "$PR" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg-n" --source "$REL5" 2>&1)"; RC_N=$?
+assert_eq 2 "$RC_N" "a missing release file -> exit 2"
+assert_contains "$OUT_N" "would create" "it is listed as would create"
+assert_not_contains "$OUT_N" "0 file(s) would be updated" "and U>0, so the counter test reads it as blocking"
+rm -f "$REL5/defaults/scripts/newfile.sh"
+
+# =====================================================================
+# 6. Both title forms, one waiver decision (#17039)
+# =====================================================================
+# A fixture PR per title form: a consumer one release behind $REL5, and a
+# linked worktree at a head carrying $REL5's two files, committed under that
+# title. decide() is the table's first row run for real on it -- the shipped
+# title trigger, the shipped classifier over the PR's changed files (what
+# `gh api pulls/N/files` reports), then the real dry-run -- and names the
+# first condition that fails, so each blocking case fails for its own reason.
+# The compare status is not modelled (no forge here), and any exit 2 reads
+# as blocking: the prune-only row is part 5's.
+echo "both title forms (#17039)"
+# pr_fixture <name> <title> -- the consumer repo c-<name> and its PR worktree
+# p-<name>, both under $WORKDIR.
+pr_fixture() {
+    local c="$WORKDIR/c-$1" p="$WORKDIR/p-$1"
+    mkdir -p "$c/.loom/hooks" "$c/.loom/scripts"
+    git -C "$c" init -q -b main
+    printf 'old\n' > "$c/.loom/hooks/guard.sh"
+    printf 'old\n' > "$c/.loom/scripts/tool.sh"
+    printf '{\n  "loom_version": "0.0.0",\n  "loom_commit": "old",\n  "install_date": "2020-01-01",\n  "installed_files": []\n}\n' \
+        > "$c/.loom/install-metadata.json"
+    git -C "$c" add -A >/dev/null 2>&1
+    git -C "$c" commit -qm "chore: install Loom v0.0.0" >/dev/null 2>&1
+    git -C "$c" worktree add -q --detach "$p" main
+    cp "$REL5/defaults/hooks/guard.sh" "$p/.loom/hooks/guard.sh"
+    cp "$REL5/defaults/scripts/tool.sh" "$p/.loom/scripts/tool.sh"
+    git -C "$p" add -A >/dev/null 2>&1
+    git -C "$p" commit -qm "$2" >/dev/null 2>&1
+}
+# decide <label> <title> <pr-worktree> [<release>] -- waived, or blocking: <condition>.
+decide() {
+    local out rc=0
+    resync_pr_title "$2" || { echo "blocking: title"; return; }
+    out="$(git -C "$3" diff --name-status main..HEAD \
+            | awk -F'\t' '{ s = "changed"; if ($1 == "A") s = "added"; if ($1 == "M") s = "modified"; if ($1 == "D") s = "removed"; print s "\t" $2 }' \
+            | resync_pr_scope "${4:-$REL5}" "$3" "$(git -C "$3" rev-parse main)")"
+    [[ "$(last "$out")" == clean ]] || { echo "blocking: scope"; return; }
+    ( cd "$3" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg6-$1" --source "${4:-$REL5}" ) >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 0 ]] && echo waived || echo "blocking: bytes"
+}
+pr_fixture versionless "$T_VERSIONLESS"
+pr_fixture daemon "$T_DAEMON"
+D_VERSIONLESS="$(decide versionless "$T_VERSIONLESS" "$WORKDIR/p-versionless")"
+D_DAEMON="$(decide daemon "$T_DAEMON" "$WORKDIR/p-daemon")"
+assert_eq waived "$D_VERSIONLESS" "a faithful PR under the versionless title -> waived"
+assert_eq waived "$D_DAEMON" "the same PR under the daemon's title -> waived"
+assert_eq "$D_VERSIONLESS" "$D_DAEMON" "both title forms reach the same waiver decision"
+
+# Under the daemon's title, either proof failing still blocks.
+pr_fixture daemon-scope "$T_DAEMON"
+mkdir -p "$WORKDIR/p-daemon-scope/src"
+printf 'module top(); endmodule\n' > "$WORKDIR/p-daemon-scope/src/design.v"
+git -C "$WORKDIR/p-daemon-scope" add -A >/dev/null 2>&1
+git -C "$WORKDIR/p-daemon-scope" commit -qm "add design.v" >/dev/null 2>&1
+assert_eq "blocking: scope" "$(decide daemon-scope "$T_DAEMON" "$WORKDIR/p-daemon-scope")" "daemon-titled, a repo-owned file in the diff -> no waiver (RESYNC_PR_SCOPE=dirty)"
+pr_fixture daemon-bytes "$T_DAEMON"
+printf 'tool, hand-edited\n' > "$WORKDIR/p-daemon-bytes/.loom/scripts/tool.sh"
+git -C "$WORKDIR/p-daemon-bytes" commit -qam "$T_DAEMON" >/dev/null 2>&1
+assert_eq "blocking: bytes" "$(decide daemon-bytes "$T_DAEMON" "$WORKDIR/p-daemon-bytes")" "daemon-titled, a copied file that differs from the release -> no waiver (dry-run 2)"
+OUT_BYTES="$(cd "$WORKDIR/p-daemon-bytes" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg6-bytes" --source "$REL5" 2>&1)"
+assert_contains "$OUT_BYTES" "would update scripts/tool.sh" "and it is the byte proof that names the file"
+
+# The title is the trigger, nothing more: under any other title the rule is
+# not loaded, however faithful the diff.
+pr_fixture other 'feat: resync installed Loom to v9.9.9'
+assert_eq "blocking: title" "$(decide other 'feat: resync installed Loom to v9.9.9' "$WORKDIR/p-other")" "a faithful resync diff under a non-resync title does not load the rule"
+
+# =====================================================================
+# 8. A faithful PR that retires a generated skill is waived (#17282)
+# =====================================================================
+# The case the issue reports: a consumer one release behind holds a skill the
+# release retires, and its resync PR removes that skill -- a removal the
+# retired list does not name -- beside the copied files. Until the classifier
+# mirrored retire_agent_skills() that one line read OFF_SURFACE and the PR was
+# blocked, with nothing for a consumer to fix. The fixture is proven to be the
+# installer's work before it is decided: the release's own dry-run, run at the
+# base, names the removal with its own verb. Then the table's first row
+# decides as in part 6, against the release the PR resyncs to.
+echo "retired skill PR (#17282)"
+REL8="$WORKDIR/release8"
+mkdir -p "$REL8/defaults/.agents/skills/loom-judge"
+cp -a "$REL5/defaults/hooks" "$REL5/defaults/scripts" "$REL8/defaults/"
+printf -- '---\nname: loom-judge\n---\n%s\njudge skill\n' "$MARKER" > "$REL8/defaults/.agents/skills/loom-judge/SKILL.md"
+# skill_fixture <name> [<pin>] -- the consumer c-<name>, one release behind
+# $REL8 and holding the skill it retires (loom-old, marker-carrying) and a
+# stale copy of the one it ships; with <name> `mine`, a consumer-authored skill
+# as well; with <pin>, a .loom/resync-ignore of exactly that line, committed at
+# the base (a staged dry-run reads the pin from its worktree of that commit).
+# The PR head p-<name> brings the copied files up to the release and removes
+# loom-old -- and, with `mine`, the consumer's skill by hand.
+skill_fixture() {
+    local c="$WORKDIR/c-$1" p="$WORKDIR/p-$1"
+    mkdir -p "$c/.loom/hooks" "$c/.loom/scripts" "$c/.agents/skills/loom-old" "$c/.agents/skills/loom-judge"
+    git -C "$c" init -q -b main
+    printf 'old\n' > "$c/.loom/hooks/guard.sh"
+    printf 'old\n' > "$c/.loom/scripts/tool.sh"
+    printf '{\n  "loom_version": "0.0.0",\n  "loom_commit": "old",\n  "install_date": "2020-01-01",\n  "installed_files": []\n}\n' \
+        > "$c/.loom/install-metadata.json"
+    printf -- '---\nname: loom-old\n---\n%s\nold skill\n' "$MARKER" > "$c/.agents/skills/loom-old/SKILL.md"
+    printf -- '---\nname: loom-judge\n---\n%s\nold judge skill\n' "$MARKER" > "$c/.agents/skills/loom-judge/SKILL.md"
+    [[ -z "${2:-}" ]] || printf '%s\n' "$2" > "$c/.loom/resync-ignore"
+    if [[ "$1" == mine ]]; then
+        mkdir -p "$c/.agents/skills/loom-mine"
+        printf 'mine\n' > "$c/.agents/skills/loom-mine/SKILL.md"
+    fi
+    git -C "$c" add -A >/dev/null 2>&1
+    git -C "$c" commit -qm "chore: install Loom v0.0.0" >/dev/null 2>&1
+    git -C "$c" worktree add -q --detach "$p" main
+    cp "$REL8/defaults/hooks/guard.sh" "$p/.loom/hooks/guard.sh"
+    cp "$REL8/defaults/scripts/tool.sh" "$p/.loom/scripts/tool.sh"
+    cp "$REL8/defaults/.agents/skills/loom-judge/SKILL.md" "$p/.agents/skills/loom-judge/SKILL.md"
+    git -C "$p" rm -rq .agents/skills/loom-old
+    [[ "$1" == mine ]] && git -C "$p" rm -rq .agents/skills/loom-mine
+    git -C "$p" add -A >/dev/null 2>&1
+    git -C "$p" commit -qm "$T_DAEMON" >/dev/null 2>&1
+}
+
+skill_fixture faithful
+OUT_BASE="$(cd "$WORKDIR/c-faithful" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg8-base" --source "$REL8" 2>&1)"
+assert_contains "$OUT_BASE" "would remove agents-skills/loom-old/SKILL.md" "fixture: the release's own dry-run at the base retires the skill"
+assert_eq waived "$(decide faithful "$T_DAEMON" "$WORKDIR/p-faithful" "$REL8")" "a faithful PR that retires a generated skill -> waived (the daemon's title, the issue's case)"
+
+# The bytes proof alone cannot tell that removal from a deletion of the repo's
+# own: a hand-deleted consumer skill leaves nothing for the dry-run to report.
+# The scope proof can: the installer never removes a skill without the marker.
+skill_fixture mine
+OUT_BASE="$(cd "$WORKDIR/c-mine" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg8-mine" --source "$REL8" 2>&1)"
+assert_contains "$OUT_BASE" "would remove agents-skills/loom-old/SKILL.md" "fixture: the release retires the marker-carrying skill here too"
+assert_not_contains "$OUT_BASE" "would remove agents-skills/loom-mine" "and never the consumer-authored one"
+( cd "$WORKDIR/p-mine" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg8-minehead" --source "$REL8" ) >/dev/null 2>&1; RC_MINE=$?
+assert_eq 0 "$RC_MINE" "at that head the dry-run exits 0: the bytes proof alone would wave a hand-deleted consumer skill through"
+assert_eq "blocking: scope" "$(decide mine "$T_DAEMON" "$WORKDIR/p-mine" "$REL8")" "so the scope proof is what blocks it (RESYNC_PR_SCOPE=dirty)"
+
+# =====================================================================
+# 9. A PR that deletes a pinned generated skill is not waived (#17293)
+# =====================================================================
+# The installer honours a pin in more spellings than the classifier read:
+# is_ignored("agents-skills/<name>/SKILL.md") also takes the entry with one
+# leading "./" and then one leading ".loom/" stripped (#6515). Compared
+# verbatim, ".loom/agents-skills/<name>/SKILL.md" held the installer back and
+# not the classifier, which read the deletion PAYLOAD -- so this PR, a removal
+# the release's own dry-run refuses to make, was waived. Condition 3 cannot
+# tell it either: at the head the skill is already gone. The fixture is
+# proven on the real installer before it is decided.
+echo "pinned skill PR (#17293)"
+skill_fixture pinned '.loom/agents-skills/loom-old/SKILL.md'
+OUT_BASE="$(cd "$WORKDIR/c-pinned" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg9-base" --source "$REL8" 2>&1)"
+assert_contains "$OUT_BASE" "skipped   agents-skills/loom-old/SKILL.md (pinned in .loom/resync-ignore)" "fixture: the release's own dry-run at the base refuses to retire the pinned skill"
+assert_not_contains "$OUT_BASE" "would remove agents-skills/loom-old/SKILL.md" "and never names the removal"
+( cd "$WORKDIR/p-pinned" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg9-head" --source "$REL8" ) >/dev/null 2>&1; RC_PINNED=$?
+assert_eq 0 "$RC_PINNED" "at that head the dry-run exits 0: the bytes proof alone would wave the pinned skill's deletion through"
+assert_eq "blocking: scope" "$(decide pinned "$T_DAEMON" "$WORKDIR/p-pinned" "$REL8")" "so the scope proof is what blocks it (RESYNC_PR_SCOPE=dirty)"
+
+# =====================================================================
+# 10. A PR that overwrites a pinned generated skill is not waived (#17295)
+# =====================================================================
+# The installer pins a generated skill as "agents-skills/<name>/SKILL.md", the
+# rel its report prints. The classifier's pin check tried the repo-relative
+# path and its ".agents/"-stripped form, never that spelling, so a pin in it
+# held the installer back and not the classifier: this PR -- the release's
+# bytes written over a forked, pinned skill by hand, a write the installer
+# itself skips -- read RESYNC_PR_SCOPE=clean. The bytes proof cannot catch it
+# either: at the head the file already matches the release. The fixture is
+# proven on the real installer before it is decided.
+echo "pinned skill PR (#17295)"
+skill_fixture pinned-skill 'agents-skills/loom-judge/SKILL.md'
+OUT_BASE="$(cd "$WORKDIR/c-pinned-skill" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg10-base" --source "$REL8" 2>&1)"
+assert_contains "$OUT_BASE" "skipped   agents-skills/loom-judge/SKILL.md (pinned in .loom/resync-ignore)" "fixture: the release's own dry-run at the base leaves the pinned fork alone"
+assert_not_contains "$OUT_BASE" "would update agents-skills/loom-judge/SKILL.md" "and never names the overwrite"
+assert_contains "$OUT_BASE" "would remove agents-skills/loom-old/SKILL.md" "while it still retires the skill that is not pinned"
+( cd "$WORKDIR/p-pinned-skill" && bash "$RESYNC" --dry-run --output "$WORKDIR/stg10-head" --source "$REL8" ) >/dev/null 2>&1; RC_PINNED_SKILL=$?
+assert_eq 0 "$RC_PINNED_SKILL" "at that head the dry-run exits 0: the bytes proof alone would wave the overwrite through"
+assert_eq "blocking: scope" "$(decide pinned-skill "$T_DAEMON" "$WORKDIR/p-pinned-skill" "$REL8")" "so the scope proof is what blocks it (RESYNC_PR_SCOPE=dirty)"
 
 echo
 echo "Ran $TESTS_RUN, failed $TESTS_FAILED"

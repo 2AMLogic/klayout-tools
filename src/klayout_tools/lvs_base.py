@@ -437,6 +437,13 @@ def find_device_class(netlist: Any, name: str) -> Any:
     return None
 
 
+def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
+    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
+    unchanged (issue #2952's verdict override, factored out so the caller
+    adds no branch)."""
+    return "mismatch" if findings else status
+
+
 def same_device_class(
     class_a: Any,
     class_b: Any,

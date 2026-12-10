@@ -153,13 +153,44 @@ def resolve_pin_refs(
     return resolved, sources
 
 
+#: The only ``pins`` keys klt reads (issue #9694). Anything else under ``pins``
+#: -- ``exceptions[]`` included -- is passthrough: never read, validated or
+#: compared with the cited evidence (only the inventory file's hash binds it).
+INTERPRETED_PIN_KEYS = frozenset({"pdk", "tools"})
+
+
+def unrecognized_pin_checks(pins: Any) -> list[dict[str, Any]]:
+    """One passing, ``ignored`` check per ``pins`` key klt does not interpret,
+    sorted by key (issue #9694), so an object klt never looked at is visible
+    in the output and the envelope instead of absent from both.
+
+    It never fails the attestation: such keys were accepted before this check
+    existed, and an inventory using one keeps exiting 0. The key's value is
+    deliberately not echoed -- klt did not read it, so the envelope must not
+    read as though klt vouched for it. A ``pins`` that is not an object has no
+    keys; :func:`~.signoff_attest_item9.pin_checks` already fails it."""
+    if not isinstance(pins, Mapping):
+        return []
+    return [
+        {
+            "check": "pin",
+            "role": "unrecognized",
+            "key": key,
+            "passed": True,
+            "ignored": True,
+        }
+        for key in sorted(name for name in pins if name not in INTERPRETED_PIN_KEYS)
+    ]
+
+
 def item9_pin_checks(
     pins: Any,
     root: str,
     normalize_path: Callable[[Any, str, str], str],
     klt_version: str,
 ) -> list[dict[str, Any]]:
-    """Grade item 9's pins and compare a declared klt pin with the running build."""
+    """Grade item 9's pins and compare a declared klt pin with the running
+    build, then name each ``pins`` key klt does not interpret."""
     resolved, sources = resolve_pin_refs(pins, root, normalize_path)
     checks = pin_checks(resolved)
     for check in checks:
@@ -181,4 +212,5 @@ def item9_pin_checks(
         elif not version_check["passed"]:
             version_check["running"] = klt_version
         checks.append(version_check)
+    checks.extend(unrecognized_pin_checks(resolved))
     return checks

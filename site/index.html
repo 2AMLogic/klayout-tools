@@ -3,19 +3,39 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/webp" href="/2am.webp" />
+    <link rel="canonical" href="https://klayout-tools.org/" />
     <!--
       Vite's app-shell entry document (issue #92 migration from Astro).
-      scripts/prerender.mjs rewrites the page title and description meta
-      tag below and injects the server-rendered markup plus hydration data
-      into a copy of this template, once per route, at build time — see
-      site/README.md. This file's placeholder title/description are only
-      ever seen during npm run dev (CSR, no prerender pass).
+      scripts/prerender.mjs rewrites the page title, description, canonical,
+      and OpenGraph/Twitter meta tags below and injects the server-rendered
+      markup plus hydration data into a copy of this template, once per route,
+      at build time — see site/README.md.
     -->
     <title>klayout-tools — IC layout for AI agents</title>
     <meta
       name="description"
       content="Headless, JSON-first tools that let AI agents parse, check, generate and verify chip layouts on open PDKs: a klt CLI and an MCP server built on KLayout. The kicad-tools playbook, one layer down the stack."
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="klayout-tools" />
+    <meta property="og:title" content="klayout-tools — IC layout for AI agents" />
+    <meta
+      property="og:description"
+      content="Headless, JSON-first tools that let AI agents parse, check, generate and verify chip layouts on open PDKs: a klt CLI and an MCP server built on KLayout. The kicad-tools playbook, one layer down the stack."
+    />
+    <meta property="og:url" content="https://klayout-tools.org/" />
+    <meta property="og:image" content="https://klayout-tools.org/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@2amlogicinc" />
+    <meta name="twitter:title" content="klayout-tools — IC layout for AI agents" />
+    <meta
+      name="twitter:description"
+      content="Headless, JSON-first tools that let AI agents parse, check, generate and verify chip layouts on open PDKs: a klt CLI and an MCP server built on KLayout. The kicad-tools playbook, one layer down the stack."
+    />
+    <meta name="twitter:image" content="https://klayout-tools.org/og.png" />
   </head>
   <body>
     <div id="root"></div>

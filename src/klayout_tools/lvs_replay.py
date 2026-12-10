@@ -17,9 +17,9 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
+from .lvs_portable import portable_lvs_response
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
-from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -176,8 +176,9 @@ def rerun_with_conversion_paths(
     run: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Resolve portable gate-level conversion inputs and compare in the
-    report's path convention, anchored to the repository that holds the report.
-    The reconstructed request is private to this rerun."""
+    report's path convention, anchored to the repository that holds the
+    report: the same walk, given the same artifacts directory, as the original
+    run's (issue #9514). The reconstructed request is private to this rerun."""
     ref = request["reference"]
     root = ref.get("pdk_root")
     files = ref.get("pin_order_files", [])
@@ -212,7 +213,7 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_response(
+    return portable_lvs_response(
         fresh,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,

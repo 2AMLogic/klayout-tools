@@ -192,14 +192,24 @@ def test_without_a_drawn_well_tie_the_whole_tap_layer_is_measured(tmp_path, caps
 def test_a_well_under_every_tap_leaves_a_null_fraction(tmp_path, capsys):
     """Zero eligible drawn area -- here a well covering the whole stream --
     gives two zero areas and the same `null` fraction as a stream that draws
-    no tap geometry at all."""
+    no tap geometry at all.
+
+    The well also covers the stream's only VSS tap, so no substrate tap is
+    left for the assertion to claim (issue #9659). The tie is still graded --
+    nothing is skipped, and the entry above stands -- and reports the missing
+    tap, where it used to pass on diffusion the well itself owns."""
     ties = [_NWELL_TIE, _substrate_tie(_FULL_SUBSTRATE_BOXES)]
     report = _run_mixed(
         tmp_path, capsys, "all_well", ties, nwell=(0.0, 0.0, 10.0, 10.0)
     )
 
     assert _assertion(report) == _expected_entry(0.0, 0.0, None, 0.5)
-    _assert_clean_with_both_ties_checked(report)
+    coverage = report["erc_coverage"]
+    assert {_NWELL_ID, _SUBSTRATE_ID} <= set(coverage["checked"])
+    assert coverage["skipped"] == []
+    assert [(f["rule"], f["layer"]) for f in report["erc_findings"]] == [
+        ("erc.missing_tie", "substrate_tap")
+    ]
 
 
 def test_a_polygon_crossing_the_well_edge_is_clipped_not_dropped(tmp_path, capsys):

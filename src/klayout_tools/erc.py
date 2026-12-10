@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import _warn, env_provenance
+from . import _warn, env_provenance, env_provenance_repo
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
@@ -126,6 +126,7 @@ from .erc_substrate import (
     run_substrate_pass,
     substrate_coverage_work,
 )
+from .erc_substrate_bodies import _register_tie_graph
 from .erc_supply_domain import (
     RAIL_BINDING_KEY,
     SupplyDomainOutcome,
@@ -137,7 +138,6 @@ from .erc_ties import (
     _asserted_ties,
     _declared_same_net_pairs,
     _degenerate_tie_reasons,
-    _register_tie_join,
     _same_net_group_ids,
     _tie_findings,
     _tie_skip_record,
@@ -1806,16 +1806,11 @@ def _extract_connectivity(
         if tie["tap_boxes"]:
             tap_region = tap_region & _boxes_region(kdb, layout, tie["tap_boxes"])
         tap_sites = (tap_region & well_region).merged()
-        # Measure disjointness on the same regions used for connectivity.
-        tap_index, connect_target_disjoint = _register_tie_join(
-            l2n, regions, tie, tap_sites
-        )
         tie_layers.append(
             {
                 **tie,
                 "well_region": well_region,
                 "tap_region": tap_sites,
-                "tap_index": tap_index,
                 # Issue #2199: measured here, where both regions exist,
                 # rather than re-derived later from the spec alone -- see
                 # `_degenerate_tie_reasons`. `tap_boxes` narrowing feeds the
@@ -1825,12 +1820,6 @@ def _extract_connectivity(
                 "tap_narrowed": not (
                     (drawn_tap & well_region).merged() - tap_sites
                 ).is_empty(),
-                # Issue #7419: whether the `connect_to` role's conductor
-                # region interacts with any tap site of this tie -- measured
-                # above, where both regions exist; always `False` for a
-                # `through` tie, whose join is contact-qualified and out of
-                # scope. Read by `_degenerate_tie_reasons`.
-                "connect_target_disjoint": connect_target_disjoint,
                 # Whether this tie's tap region was derived (at least in
                 # part) from a caller assertion rather than pure PDK-marker
                 # narrowing -- read by `_connectivity_coverage` to grade a
@@ -1878,6 +1867,12 @@ def _extract_connectivity(
                 "well_selection_degenerate": well_selection_degenerate,
             }
         )
+
+    # Issue #9659: registered only now, once every tie's well region exists, so
+    # a `well_boxes` assertion keeps the diffusion inside a drawn well out of
+    # the tie graph whatever order the spec declares the ties in. Sets each
+    # entry's `tap_index` and `connect_target_disjoint` (issue #7419).
+    _register_tie_graph(l2n, regions, tie_layers)
 
     try:
         l2n.extract_netlist()
@@ -2721,7 +2716,7 @@ def run_erc(
         # Normalised to `{path, scope}` (issue #2703) -- the layout
         # `provenance.input.content_hash` above actually hashes.
         "file": env_provenance.repo_relative_path(
-            file, repo_root=env_provenance.repo_root_for(file)
+            file, repo_root=env_provenance_repo.checkout_root_for(file)
         ),
         "top": top_cell.name,
         "spec": spec_path,

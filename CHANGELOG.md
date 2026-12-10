@@ -15,6 +15,205 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.1 (2026-12-10)
+
+- **`--check --format text` prints a drifted check's identity label on an
+  ASCII stdout, instead of a traceback** (#9718, 2026-12-10): the
+  `--attest ... --check` text report labels a drifted check's entry with its
+  identity (`attestation.checks.2.name  [audit command café]:`), and #9706
+  fitted only the two value lines under that heading. A passing audit check
+  renamed from `ci` to `café` (same `argv`) therefore still killed the report
+  with `UnicodeEncodeError` and exit 1 under a C locale (`LC_ALL=C
+  PYTHONUTF8=0`), where the drift exit 3 was owed. The label is now fitted
+  with the same helper as the values, so the heading reads `[audit command
+  caf\xe9]` on that stdout, keeps `café` on a UTF-8 one and prints `caf?`
+  under an explicit `PYTHONIOENCODING=ascii:replace`; the report is complete
+  with exit 3 in each case. The field name before the label, the report path
+  and the JSON report (which keeps `café` in both `check.name` and `fresh`)
+  are unchanged, and so is the layout of an entry that carries no check
+  label. This retires the "check labels ... are not escaped" clause of the
+  #9706 entry below: drift `field` names and the report path stay unescaped.
+
+- **`klt signoff --attest --format text` prints a report whose description or
+  check name is not ASCII on an ASCII stdout, instead of a traceback**
+  (#9708, 2026-12-10): on the C-locale stdout of #9706 (`LC_ALL=C
+  PYTHONUTF8=0`, ASCII with the `surrogateescape` handler) the attestation's
+  own text report still died with `UnicodeEncodeError` and exit 1 -- a
+  *passing* inventory whose `description` was `café` at its `description:`
+  line, after the envelope was written, where exit 0 was owed, and an audit
+  check named `café` at its check line, where exit 3 was owed. Every content
+  line of the two `--attest` text renders now goes through the shared
+  encoder: the input disclosure, the check lines with their output tails,
+  the notes, the skipped `local_only` checks and the pin remedy. Only the
+  characters the stream's own handler cannot encode are escaped (`caf\xe9`);
+  the UTF-8 report, a caller-selected `replace` handler (`caf?`), the exit
+  statuses, the JSON report and the `-o` envelope are unchanged. The shared
+  drift report fits its heading's check label separately (#9718).
+
+- **`--check --format text` prints a drift report whose value is not ASCII on
+  an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
+  locale with UTF-8 mode off (`LC_ALL=C PYTHONUTF8=0`) Python's stdout is
+  ASCII with the `surrogateescape` handler, which `_printable_stdout` leaves
+  alone by design and which cannot encode `é`. `render_rerun_drift` printed
+  each drift entry's `committed`/`fresh` with `repr()`, which keeps printable
+  non-ASCII, so the report died mid-way with `UnicodeEncodeError` and exit 1
+  where the drift exit 3 was owed. The two value lines now escape only the
+  characters the stream's own handler cannot encode (`\xe9`, `リ`), also
+  inside a list or mapping; everything the stream can write, an explicitly
+  chosen `replace` handler and the UTF-8 rendering are unchanged, and the JSON
+  report keeps the original strings. The escape follows the spans the encoder
+  reports for the whole value, so a sequence the codec writes only as a unit
+  (`shift_jis_2004`, `euc_jis_2004` and `iso2022_jp_2004` write `か` + `゚` as
+  one code) stays intact next to an escaped emoji, and only `surrogateescape`
+  is fitted: a handler the caller registered still runs once per value. The
+  renderer is shared by `klt signoff --check`/`--attest --check` and the
+  `--rerun` text of `klt drc`, `erc`, `equiv`, `extract`, `lvs`,
+  `place-and-route`, `sta` and `synthesize`. Drift `field` names, check labels
+  and the report path are not escaped.
+
+- **`klt functional-verification` refuses an SDF whose dropped `COND`-expression
+  arc has no unconditional `IOPATH`** (#9513, 2026-12-09): the
+  `iopath_cond_expression` drop (#5296) removes `(COND ~D (IOPATH ...))`
+  entries that Icarus rejects, and the cell's bare `IOPATH` on the same
+  `from`/`to` is what then supplies the arc's delay. An arc with none ran at
+  zero delay in a run reported `annotated: true`; on one ASAP7 post-route SDF
+  the reporter counted 20 such arcs (#9512, klt 0.10.0, not re-verified). The
+  run now refuses before the build, exit 1, and
+  `error.sdf.dropped.iopath_cond_expression` names the twinless arcs
+  (`count` the twinless entries, `arcs` sorted `{celltype, from, to}`). The twin
+  is looked up per `CELL` (instance), with the edge qualifier and bit-select
+  removed; simple `COND D` and `CONDELSE` entries are not twins. A run whose
+  removed arcs all have twins is unchanged. Confirmed live on Icarus 13.0 that
+  the twin's delay annotates once its conditional siblings are removed. There is
+  no flag to waive it: add the unconditional `IOPATH` to the SDF.
+- **`klt gen-compose` accepts a `direction_deg`-only `pins[].request` on a port
+  that `connectivity[]` routes** (#9629, 2026-12-09): it was refused with
+  `port_request_on_connectivity_port`, so a block whose terminals are wired
+  inside it could not state which side each faces for its parent (#9523).
+  A direction moves nothing, so the request now composes: the promoted port
+  reports the stated `direction_deg`, the router's own label stays the only
+  one, and the stream matches the same composition without `request`. The
+  nearer-half guard (`port_request_direction_inward`) still applies. A
+  request naming `x_um`, `y_um` or `layer_role` on a routed port is still
+  refused with the same code; the message now says "coordinate or layer
+  request". A request on a routed port that names none of those keys is now
+  validated like any other request (`port_request_invalid` for a malformed
+  one) instead of being refused as `port_request_on_connectivity_port`.
+- **`klt sta` `constraints.power_activity_pins` no longer enumerates every pin
+  of the design per corner** (#9601, 2026-12-09): the in-session existence
+  check listed all pins (`get_pins -hierarchical *`) to validate the few names
+  a request gives. On OpenROAD `26Q3-1510-g6cb3f2b704` (a flat sky130
+  gate-level netlist, one single-threaded session, shipped Tcl timed against
+  the old block in the same session) that was 1.1 s at 250k pins and 3.5-3.9 s
+  at 750k pins (13-17 % of a load + link + `report_power_metric` probe session;
+  a full `klt sta` session does more, so the share there is smaller), once per
+  analyzed corner; it is now 1.3-1.5 ms at both sizes. Each name is resolved with `get_pins -quiet
+  <name>`, accepted only when it returns exactly one pin whose full name is
+  the requested string, and any name that lookup does not accept is decided
+  against the full-name enumeration (built lazily, never for a request whose
+  names all resolve). Acceptance and rejection are unchanged: an exact
+  `inst/PIN` is accepted, a glob, a top-level port and a nonexistent pin are
+  rejected with the same `[ERROR KLT-POWER-PINS]` message. The fallback is
+  deliberate, not defensive: on that build `get_pins` reads a name starting
+  with `-` as an option (`STA-0562`) and a `*`/`?` in a real instance name as
+  a wildcard, so the lookup alone crashed on, or wrongly rejected, pins the
+  exact lookup accepts. A request without the field emits a byte-identical
+  script. Additive: no `schema_version` bump, no new field.
+- **`klt sta` `electrical_checks` survive a large violator set and say why a
+  class is unreadable** (#9589, 2026-12-09): on a design with thousands of
+  max-slew violators the engine session printed the whole `report_check_types`
+  table in one `puts`, and on OpenROAD `26Q3-1510-g6cb3f2b704` that spliced
+  bytes between neighbouring rows (102 of 18 000 rows on a synthetic
+  3 000-violator set; `sta::redirect_string` itself was clean). One unreadable
+  row degraded the whole class to `coverage: "unsupported"` with null counts.
+  Each table is now printed line by line, which returned exact counts
+  (`checked`, 3 000 and 12 000 violators) on the same set. A class that is
+  still `"unsupported"` because rows were unreadable additionally carries
+  `readable_violation_count`, `unparsed_row_count` and a bounded
+  `unparsed_sample` (at most 5 rows, 200 characters each); the counts stay
+  `null`, so a partial table never reads as `checked`. A corrupted
+  `min_pulse_width` / `min_period` number is now reported as unreadable too,
+  where it raised. Additive: no `schema_version` bump, and a `checked`,
+  `not_run` or rejected-command class is byte-identical. See
+  [`docs/cli/sta.md`](docs/cli/sta.md) "Electrical limit checks".
+- **`klt pex --submit-only` / `--attach` carry `--device-only-leg`** (#9558,
+  2026-12-09): the parasitic-free third leg was refused with
+  `pex_async_unsupported` because it called `run_sim` directly, outside the
+  submit/attach router, so a three-leg run had no collect-later form and
+  blocked for the whole fleet wait. The leg is now routed like the schematic
+  and extracted ones: `--submit-only --device-only-leg` submits a third `klt
+  sim` leg per testbench, recorded in `pex-submit.json` as `side:
+  "device-only"` and counted in `leg_count`, and `--attach` collects it into
+  the same report a blocking run builds (`representation_delta_pct`,
+  `parasitic_delta_pct`, `device_only_*`). An interrupted submit resumes as
+  before: recorded legs are replayed and only the missing device-only leg is
+  submitted. The manifest and the command must agree on the flag:
+  `--device-only-leg` against a two-leg manifest is `pex_manifest_incomplete`
+  (naming the missing legs; re-running `--submit-only --device-only-leg`
+  submits only those), and a three-leg manifest attached without the flag is
+  `resume_fingerprint_mismatch` instead of silently dropping the leg. A
+  device-only leg that fails to collect on attach still nulls only the
+  device-only fields. Still refused with the async forms: `--measure-command`,
+  `--extract-only`, `--resume` and a non-`batch` backend. Additive: the
+  manifest's `schema_version` stays `2` — the new `side` value is the only
+  new data — and a run without `--device-only-leg` is byte-identical. See
+  [`docs/cli/pex.md`](docs/cli/pex.md) "Separating device representation
+  from parasitics (`--device-only-leg`)".
+- **`klt extract --parasitics` keys coupling capacitors by net id, so
+  same-labelled islands each keep their own** (#9516, 2026-12-08): when one
+  drawn label sits on several unconnected nets (a sub-cell instanced twice,
+  each carrying the same label on an internal node), KLayout's SPICE writer
+  keeps them apart as `Y`, `Y$1`, ..., but the coupling pass keyed its pairs
+  by *label*. Every capacitor between `X` and a `Y` island therefore shared
+  one device name (`Ccc_X_Y`), and since KLayout's netlist keeps one device
+  per name the written netlist carried a single card -- on whichever island
+  registered last, with the pairs' *summed* value -- while the other
+  islands' capacitors vanished; `parasitics.nets[].coupled[]` listed the
+  union for every `Y` island, so the report could not be used to repair the
+  netlist; and `--spef` gave each `*D_NET Y` block the same merged coupling
+  list. Overlap between two same-labelled nets was skipped outright (left
+  on ground). No warning was emitted: `status` stayed `extracted` and
+  `cc_count` was simply low. Coupled pairs, the hub maps and the per-net
+  `coupled[]` lists are now keyed by `net_id`: each pair is its own `cc_*`
+  card on the right two hubs with its own value (a pair whose name an
+  earlier same-named pair already took gets `_dup<n>`, the per-net
+  instance-name convention of #765), and a same-labelled pair is a real
+  capacitor between two distinct nodes. On the `gcd` corpus block `cc_count`
+  goes from 4867 to 9266 and `total_coupling_capacitance_ff` from 66.73 to
+  67.10 fF (the 83 formerly skipped same-named pairs). Additive: each
+  `coupled[]` entry gains `net_id` (the counterpart's
+  `parasitics.nets[].net_id`); no field is removed or renamed and
+  `schema_version` is unchanged. Values change on layouts with a repeated
+  label, so `parasitics.model_revision` is bumped to `3`; a layout without
+  one produces a byte-identical netlist, SPEF and report apart from the new
+  field. See [`docs/cli/extract.md`](docs/cli/extract.md)
+  "Vertical-overlap coupling capacitance".
+
+- **`klt sim` `monte_carlo.family_mismatch` answers for sg13g2 capacitors
+  and HBTs instead of `active: null`** (#9494, 2026-12-08): a `vary:
+  "mismatch"` request on `ihp-sg13g2` whose netlist instantiates MIM
+  capacitors (`cap_cmim`/`cap_rfcmim`) or SG13G2 HBTs (`npn13G2*`) reported
+  `capacitor` / `bipolar` as "not independently verified" whatever sections
+  it selected, although `cornerCAP.lib` (`cap_<corner>_mismatch`) and
+  `cornerHBT.lib` (`hbt_<corner>_mismatch`) select per-instance mismatch with
+  the same `<prefix>_<corner>_mismatch` section mechanism #9479 covered for
+  MOS and resistors. Both families are now section-dependent entries judged
+  from their own sections: `capacitor` from the `cap_*` sections and
+  `bipolar` from the `hbt_*` sections (`*_mismatch` -> `active: true`, plain
+  `cap_<corner>`/`hbt_<corner>` and `cap_typ_stat`/`hbt_typ_stat` ->
+  `false`; none selected or mixed -> `null`). The mechanism is re-derived
+  per family rather than copied from the resistor row: the MIM mismatch deck
+  scales the core by an `mm_ok`-gated `cap_carea_mm` `agauss()` term that
+  the plain deck replaces with a constant scale, and the HBT mismatch deck
+  applies an `mm_ok`-gated `qarea` `agauss()` as the BJT `area` that the
+  plain deck omits (`pnpMPA` carries no such term in either deck). Without
+  `corners.process` the new static entries fall back to `null` with a "set
+  corners.process" note, like MOS and resistor. Additive: the
+  `family_mismatch` entry shape is unchanged; other PDK families are
+  untouched. Internally the sg13g2 section-family table and its resolver
+  move verbatim to `sim_mismatch_sg13g2.py` (the per-file size ratchet) and
+  stay re-exported from `sim_mismatch_activity`. See
+  [`docs/cli/sim.md`](docs/cli/sim.md) "Known-good mismatch mechanisms".
 - **`klt sim` `monte_carlo.family_mismatch` answers per family on ihp-sg13g2
   instead of `active: null` for everything** (#9479, 2026-12-08): on a
   `vary: "mismatch"` request that selects sections of several device

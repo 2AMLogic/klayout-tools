@@ -139,6 +139,7 @@ def shard_text_lines(entry: dict[str, Any]) -> list[str]:
     return [
         f"    shard {sh['job_id']}: {sh['last_state']}  "
         f"interrupted_observations={sh['interrupted_observations']}"
+        + (f" ({sh['error']['message']})" if "error" in sh else "")
         for sh in entry.get("shards") or ()
     ]
 
@@ -156,6 +157,7 @@ def _run_one(
     tracker: _ShardTracker | None = None,
     portable_base: str | None = None,
     retry_interrupted: int = 0,
+    launch_budget_s: float | None = None,
 ) -> dict[str, Any]:
     tracker = tracker if tracker is not None else _ShardTracker()
     attach_kwargs = collect_partial_attach(directory, collect_partial)
@@ -185,7 +187,14 @@ def _run_one(
                 _record(job_id)
                 tracker.on_job(job_id)
 
-            observer = JobObserver(path, _on_job, tracker.on_state)
+            observer = JobObserver(
+                path,
+                _on_job,
+                tracker.on_state,
+                tracker.on_failure,
+                tracker.on_awaiting_retry,
+                launch_budget_s=launch_budget_s,
+            )
             with observe_batch_jobs(observer):
                 report = run(
                     path,
@@ -320,6 +329,14 @@ def _execute_members(
     ).run(workers)
 
 
+def _with_member_capacity_retries(
+    run_kwargs: dict[str, Any], count: int | None
+) -> dict[str, Any]:
+    """``run_kwargs`` with each member's own capacity-retry pass count set to
+    the caller's explicit ``count`` (issue #9725); unchanged when ``None``."""
+    return run_kwargs if count is None else {**run_kwargs, "capacity_retries": count}
+
+
 def run_sim_set(
     request_paths: list[str],
     *,
@@ -327,6 +344,7 @@ def run_sim_set(
     max_in_flight: int = DEFAULT_MAX_IN_FLIGHT,
     run: Callable[..., dict[str, Any]] = run_sim,
     capacity_retries: int = 0,
+    member_capacity_retries: int | None = None,
     retry_interrupted: int = 0,
     sleep: Callable[[float], None] = time.sleep,
     preflight: Callable[..., Any] | None = None,
@@ -341,6 +359,10 @@ def run_sim_set(
 
     ``capacity_retries`` (default 0: off) re-submits a request refused with a
     capacity code up to that many more times, with doubling backoff.
+    ``member_capacity_retries`` (issue #9725) is the caller's *explicit*
+    ``--capacity-retries`` for each sharded member's own capacity-retry
+    passes, which default on in the request; ``None`` leaves each request's
+    own value or that default, and an explicit ``0`` turns the passes off.
 
     ``retry_interrupted`` (default 0: off; issue #9310) resumes a request
     whose units came back ``batch_job_interrupted`` -- the fleet reclaimed its
@@ -381,6 +403,8 @@ def run_sim_set(
         raise SimError(f"--capacity-retries must be >= 0 (got {capacity_retries!r})")
     if isinstance(retry_interrupted, bool) or retry_interrupted < 0:
         raise SimError(f"--retry-interrupted must be >= 0 (got {retry_interrupted!r})")
+
+    run_kwargs = _with_member_capacity_retries(run_kwargs, member_capacity_retries)
 
     dirs = _request_dirs(request_paths, outdir)
     protected_aggregate = aggregate_path if portable_paths else None
@@ -445,6 +469,7 @@ def run_sim_set(
             tracker,
             reference_dir if portable_paths else None,
             retry_interrupted,
+            launch_budget_s=launch_budget,
         ),
     )
 

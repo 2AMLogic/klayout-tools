@@ -8,13 +8,16 @@ from the same :mod:`klayout_tools._report_verify` blocks. It lives beside
 module does not grow.
 
 - **Cheap mode** (:func:`check_sta_report`): re-resolve the request's geometry
-  source (``def`` or ``verilog``) and standard-cell liberty(ies), re-hash them
-  and compare against the digests the committed report recorded -- no OpenROAD
-  run. A single-corner report records ``provenance.input.content_hash`` and
-  ``provenance.deck.content_hash``; a multi-corner one (``pdk.corners`` or a
-  map-form ``spef``) hoists ``provenance.input`` and carries one
-  ``corners[].deck.content_hash`` per corner, so each corner is checked on its
-  own and the drifted corner is named in the check's ``field``.
+  source (``def`` or ``verilog``), standard-cell liberty(ies) and caller-supplied
+  ``spef``, re-hash them and compare against the digests the committed report
+  recorded -- no OpenROAD run. A single-corner report records
+  ``provenance.input.content_hash`` and ``provenance.deck.content_hash``; a
+  multi-corner one (``pdk.corners`` or a map-form ``spef``) hoists
+  ``provenance.input`` and carries one ``corners[].deck.content_hash`` per
+  corner, so each corner is checked on its own and the drifted corner is named
+  in the check's ``field``. A scalar ``spef`` adds one top-level
+  ``spef_content_hash`` check; a map-form one adds a
+  ``corners[<corner>,<axis>].spef_content_hash`` check per cell (issue #9588).
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
@@ -29,6 +32,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from . import _sta_spef_inputs
 from ._digest import content_hash
 from ._report_verify import (
     VOLATILE_FLOW_PATHS,
@@ -84,14 +88,24 @@ def _sta_provenance_hashes(
     *,
     pdk_variant: str | None,
     pdk_root: str | None,
-) -> tuple[str | None, dict[tuple[str, str | None], str | None], bool]:
+) -> tuple[
+    str | None,
+    dict[tuple[str, str | None], str | None],
+    dict[str | None, str],
+    bool,
+]:
     """Re-derive ``(input_content_hash, {(liberty, interconnect): deck_content_hash},
-    multi_corner)`` for the request at ``request_path`` without invoking
-    OpenROAD, mirroring :func:`post_route_sta.run_sta`'s own resolution.
+    {interconnect: spef_content_hash}, multi_corner)`` for the request at
+    ``request_path`` without invoking OpenROAD, mirroring
+    :func:`post_route_sta.run_sta`'s own resolution.
 
-    ``multi_corner`` is whether the report this request produces has the
-    ``corners[]`` shape (``pdk.corners`` or a map-form ``spef``). Raises
-    :class:`PostRouteStaError` for a request that cannot be read or resolved.
+    The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
+    them: ``None`` for a scalar ``spef``, the interconnect corner for a map-form
+    one, empty for a request with no ``spef`` (and for ``verilog`` mode, where
+    ``run_sta`` rejects a ``spef``). ``multi_corner`` is whether the report this
+    request produces has the ``corners[]`` shape (``pdk.corners`` or a map-form
+    ``spef``). Raises :class:`PostRouteStaError` for a request that cannot be
+    read or resolved.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -109,6 +123,7 @@ def _sta_provenance_hashes(
 
     cell_library, requested_corner, requested_corners = _resolve_pdk_selection(request)
     spef = request.get("spef")
+    spef_hashes = _sta_spef_inputs.request_hashes(spef, request_dir) if has_def else {}
     multi_corner = requested_corners is not None or isinstance(spef, dict)
     axes: list[str | None] = list(spef) if isinstance(spef, dict) and spef else [None]
     names = requested_corners if requested_corners is not None else [requested_corner]
@@ -121,7 +136,42 @@ def _sta_provenance_hashes(
         digest = content_hash(liberty_path)
         for axis in axes:
             deck_hashes[corner, axis] = digest
-    return content_hash(input_path), deck_hashes, multi_corner
+    return content_hash(input_path), deck_hashes, spef_hashes, multi_corner
+
+
+def _spef_checks(
+    committed: dict[str, Any],
+    by_corner: dict[tuple[str, str | None], dict[str, Any]],
+    deck_hashes: dict[tuple[str, str | None], str | None],
+    spef_hashes: dict[str | None, str],
+) -> list[dict[str, Any]]:
+    """The ``spef_content_hash`` checks for a request that carries a ``spef``.
+
+    A scalar ``spef`` is one top-level ``spef_content_hash`` entry, however many
+    Liberty corners share it. A map-form ``spef`` is one entry per
+    ``corners[<corner>,<axis>]`` cell the request declares (labelled like the
+    deck entries), compared against that cell's own recorded digest; a cell
+    missing from the report has no digest, so it never matches. A request with
+    no ``spef`` adds nothing. Appended after the deck checks so every existing
+    ``checks[]`` entry keeps its position.
+    """
+    if None in spef_hashes:
+        return [
+            hash_check(
+                "spef_content_hash",
+                get_path(committed, ("spef_content_hash",)),
+                spef_hashes[None],
+            )
+        ]
+    return [
+        hash_check(
+            f"corners[{corner},{axis}].spef_content_hash",
+            get_path(by_corner.get((corner, axis), {}), ("spef_content_hash",)),
+            spef_hashes[axis],
+        )
+        for corner, axis in deck_hashes
+        if axis in spef_hashes
+    ]
 
 
 def check_sta_report(
@@ -137,15 +187,17 @@ def check_sta_report(
 
     Returns the shared ``--check`` payload
     (:func:`~._report_verify.build_check_result`): ``status: "match"`` when the
-    geometry and every liberty hash agree with the recorded digests,
-    ``"drifted"`` naming which moved otherwise. A recorded hash that is itself
-    ``None`` (or a corner absent from the report) never counts as a match.
+    geometry, every liberty hash and every SPEF hash agree with the recorded
+    digests, ``"drifted"`` naming which moved otherwise. A recorded hash that
+    is itself ``None`` (or a corner absent from the report) never counts as a
+    match -- so a report written before ``spef_content_hash`` existed reads
+    ``drifted`` against a request that has a ``spef``.
 
     Raises :class:`PostRouteStaError` for a missing/unparseable report or an
     unresolvable request -- never a traceback.
     """
     committed = load_committed_report(report_path, PostRouteStaError)
-    input_hash, deck_hashes, multi_corner = _sta_provenance_hashes(
+    input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
         request_path, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
     checks = [
@@ -166,6 +218,7 @@ def check_sta_report(
             )
         )
         if not isinstance(entries, list):
+            checks.extend(_spef_checks(committed, {}, deck_hashes, spef_hashes))
             return build_check_result(report_path=report_path, checks=checks)
 
     by_corner = {
@@ -186,6 +239,7 @@ def check_sta_report(
                 deck_hashes.get(cell),
             )
         )
+    checks.extend(_spef_checks(committed, by_corner, deck_hashes, spef_hashes))
     return build_check_result(report_path=report_path, checks=checks)
 
 

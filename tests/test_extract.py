@@ -265,9 +265,9 @@ def tmp_path(tmp_path: Path) -> Path:
     The external branch is not thereby left uncovered: the tests that pin it
     deliberately work outside `tmp_path`, via `tmp_path_factory` -- mirroring
     how `tests/test_synthesize.py`'s own `tmp_path` override (issue #1844)
-    keeps its "no repo at all" case honest. `netlist_path`/`spef_path`/
-    `abstracted_cells[].lef_path` are unaffected either way: they stay plain
-    strings (see `extract.SCHEMA_VERSION`).
+    keeps its "no repo at all" case honest. `netlist_path`/
+    `abstracted_cells[].lef_path` stay plain strings (see `extract.SCHEMA_VERSION`);
+    `spef_path` is `file`'s `{path, scope}` envelope too since schema 5 (#9586).
     """
     (tmp_path / ".git").mkdir()
     return tmp_path
@@ -623,7 +623,7 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
 
     report = run_extract(path, "sky130", output=str(tmp_path / "inv.spice"))
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 8
     # The tmp_path fixture seeds a .git marker for repo-relative paths (#2659).
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
     assert report["deck"] == "sky130"
@@ -9013,7 +9013,7 @@ def test_sky130_corpus_extraction_produces_well_formed_report(layout_path, tmp_p
         str(layout_path), "sky130", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 8
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -9032,7 +9032,7 @@ def test_gf180mcu_corpus_extraction_produces_well_formed_report(layout_path, tmp
         str(layout_path), "gf180mcu", output=str(tmp_path / f"{layout_path.stem}.spice")
     )
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 8
     assert report["status"] == "extracted"
     assert report["device_count"] == sum(report["device_counts"].values())
     assert report["net_count"] == len(report["nets"])
@@ -13046,7 +13046,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 2
+    assert para["model_revision"] == 3
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13158,10 +13158,10 @@ def test_parasitics_summary_block_shape(tmp_path):
         for term in entry["terminals"]:
             assert set(term) == {"device", "terminal", "leg_net", "resistance_ohm"}
             assert term["resistance_ohm"] >= 0.0
-            assert term["leg_net"].startswith(f"{entry['net']}__t")
-        # A net with >= 1 real device terminal uses the net itself as the
-        # star's hub (issue #592); the fallback `<net>__par` node only
-        # appears for a net with zero terminals (none in this fixture).
+            assert term["leg_net"].startswith(f"{entry['spice_name']}__t")
+        # A leg descends from the deck's node for its net (issue #9557). A net
+        # with a real device terminal uses the net itself as the star's hub
+        # (issue #592); `<net>__par` is the fallback with zero (none here).
         if entry["terminals"]:
             assert entry["hub_net"] == entry["spice_name"]  # issue #9314
         else:
@@ -13867,6 +13867,7 @@ def test_parasitics_vertical_overlap_coupling_exact_values(tmp_path):
     assert by_net["A"]["coupled"] == [
         {
             "net": "B",
+            "net_id": by_net["B"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
@@ -13876,6 +13877,7 @@ def test_parasitics_vertical_overlap_coupling_exact_values(tmp_path):
     assert by_net["B"]["coupled"] == [
         {
             "net": "A",
+            "net_id": by_net["A"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
@@ -13995,12 +13997,14 @@ def test_parasitics_via_stack_deduction_is_unioned_not_summed(tmp_path, monkeypa
     assert by_net["B"]["coupled"] == [
         {
             "net": "A",
+            "net_id": by_net["A"]["net_id"],
             "capacitance_ff": 0.1142,
             "levels": [[0, 1]],
             "lateral_levels": [],
         },
         {
             "net": "C",
+            "net_id": by_net["C"]["net_id"],
             "capacitance_ff": 0.13386,
             "levels": [[1, 2]],
             "lateral_levels": [],
@@ -14121,6 +14125,7 @@ def test_lateral_coupling_exact_value_and_lookback_cutoff(tmp_path):
     assert by_net["VIC"]["coupled"] == [
         {
             "net": "AGR",
+            "net_id": by_net["AGR"]["net_id"],
             "capacitance_ff": pytest.approx(0.044),
             "levels": [],
             "lateral_levels": [1],  # met1 is metals[1] (li1, met1, ...)
@@ -14129,6 +14134,7 @@ def test_lateral_coupling_exact_value_and_lookback_cutoff(tmp_path):
     assert by_net["AGR"]["coupled"] == [
         {
             "net": "VIC",
+            "net_id": by_net["VIC"]["net_id"],
             "capacitance_ff": pytest.approx(0.044),
             "levels": [],
             "lateral_levels": [1],
@@ -15098,29 +15104,26 @@ def test_gcd_parasitics_coupling_magnitude(gcd_parasitics_reports):
     footprint* from the net-agnostic area, which Section 1.5 labels "a crude
     floor, not a correction" in the same breath as "determining the inter-net
     share requires the connectivity the implementation would supply". This
-    implementation supplies it, and the answer is a clean, exactly-closing
-    decomposition of that same 146.33 fF (measured on this corpus file, this
-    deck, by `_compute_parasitics` itself):
+    implementation supplies it, and the answer decomposes that same 146.33
+    fF as follows (measured on this corpus file, this deck; the two coupling
+    rows re-measured at issue #9516, which made same-named pairs real):
 
-        same-net (one net's own via stack / self-overlap)
-                              77.611 fF-equivalent  (53.0%)
-        same-*name*, distinct nets -- collapses to one node downstream,
-        so skipped and left on ground (see
-        `test_gcd_parasitics_no_self_coupled_pair`)
-                               0.324 fF-equivalent   (0.2%)
-        inter-net, reported as coupling
-                              68.393 fF-equivalent  (46.7%)
+        inter-net, distinct names -- reported as coupling
+                              66.729 fF-equivalent  (45.6%)
+        same-*name*, distinct nets -- two distinct netlist nodes, so
+        coupling too since issue #9516 (`..._no_self_coupled_pair`)
+                               0.376 fF-equivalent   (0.3%)
+        same-net (one net's own via stack / self-overlap), excluded:
+                              79.223 fF-equivalent  (54.1%), the remainder
         -----------------------------------------------------
         total                146.328 fF  == the roadmap's net-agnostic 146.33
 
-    The same-net share is ~77.6 fF-equivalent, not the ~25 fF-equivalent the
+    The same-net share is ~79.2 fF-equivalent, not the ~25 fF-equivalent the
     via footprint accounts for, because a standard cell routes its *own* li1
     directly beneath its *own* met1 pin/rail over long stretches that carry
-    no via at every point -- overlap that is genuinely same-net but that
-    subtracting the drawn via shapes cannot see. So the real inter-net total
-    lands *below* the roadmap's crude floor, and this test asserts the
-    rigorous ceiling plus the real measured value rather than a floor the
-    roadmap had already flagged as provisional.
+    no via at every point. So the real inter-net total lands *below* the
+    roadmap's crude floor, and this test asserts the rigorous ceiling plus
+    the real measured value rather than that floor.
     """
     with_coupling, _without_coupling = gcd_parasitics_reports
     para = with_coupling["parasitics"]
@@ -15158,41 +15161,38 @@ def test_gcd_parasitics_no_self_coupled_pair(gcd_parasitics_reports):
     (issue #760). `gcd` is the case that makes this reachable: it has 105
     genuinely distinct, un-strapped `VGND` rail-island nets and 88 `VPWR`
     ones, i.e. many `parasitics.nets[]` entries sharing one `net` string.
-    Coupling pairs are keyed by that name, and `_inject_parasitics` attaches
-    each pair's `C` card between two per-*name* hubs (`hub_by_net`), so a
-    same-name pair would put both terminals on one hub net. Such overlap is
-    therefore skipped in `_compute_parasitics` rather than emitted as a
-    self-loop that would contribute nothing electrically while inflating
-    `total_coupling_capacitance_ff`. (Since issue #765 the ground entries
-    themselves resolve by `net_id`, and KLayout's SPICE writer renames
-    duplicate net names on write -- `VGND`, `VGND$1`, ... -- so the islands
-    are *not* collapsed into a single node downstream; the self-loop risk
-    lives in this pass's name-keyed pair/hub model.)
+    Since issue #9516 pairs are keyed by `net_id` and `_inject_parasitics`
+    attaches each pair's `C` card between its two nets' *own* hubs, a pair of
+    two same-named islands is a capacitor between two distinct nodes (KLayout's
+    SPICE writer renames duplicates on write -- `VGND`, `VGND$1`, ...), not
+    the self-loop the name-keyed model had to skip: a `coupled[]` entry may
+    name its own net *string*, never its own `net_id`.
 
-    Also pins the aggregate invariant that keeping the pair list name-keyed
-    buys: `total_coupling_capacitance_ff` equals the sum over *distinct*
-    pairs, each counted exactly once rather than once per endpoint (the
-    per-net `coupled[]` view reports each pair from both sides, so a naive
-    sum over `nets[]` would double it)."""
+    Also pins the aggregate invariant: `total_coupling_capacitance_ff` equals
+    the sum over distinct pairs, each counted once (the per-net `coupled[]`
+    view reports each pair from both sides, so a naive sum would double it)."""
     with_coupling, _without_coupling = gcd_parasitics_reports
     para = with_coupling["parasitics"]
+    nets = para["nets"]
 
-    # `nets[]` really does carry duplicate names on this layout -- otherwise
-    # this test would be vacuous (it would pass on any layout at all).
-    names = [entry["net"] for entry in para["nets"]]
-    assert len(names) > len(set(names))
+    # `nets[]` carries duplicate names here (otherwise this test would be
+    # vacuous) with one `net_id` each, and same-named islands really do
+    # overlap each other -- so the per-id keying is exercised.
+    ids = {n["net_id"] for n in nets}
+    assert len(ids) == len(nets) > len({n["net"] for n in nets})
+    assert any(c["net"] == n["net"] for n in nets for c in n["coupled"])
 
-    for entry in para["nets"]:
+    for entry in nets:
         for coupled in entry["coupled"]:
-            assert coupled["net"] != entry["net"], entry["net"]
+            assert coupled["net_id"] in ids, coupled
+            assert coupled["net_id"] != entry["net_id"], entry["net"]
 
-    # Reconstruct the distinct pair set from the per-net view and check it
-    # sums back to the reported total -- i.e. `total_coupling_capacitance_ff`
-    # counts each pair once, and `cc_count` is that pair count.
-    pairs: dict[tuple[str, str], float] = {}
-    for entry in para["nets"]:
+    # The distinct pair set, reconstructed from the per-net view, sums back
+    # to the reported total and counts `cc_count` pairs.
+    pairs: dict[frozenset[int], float] = {}
+    for entry in nets:
         for coupled in entry["coupled"]:
-            key = tuple(sorted((entry["net"], coupled["net"])))
+            key = frozenset((entry["net_id"], coupled["net_id"]))
             pairs[key] = coupled["capacitance_ff"]
     assert len(pairs) == para["cc_count"]
     assert sum(pairs.values()) == pytest.approx(
@@ -19302,7 +19302,7 @@ def test_spef_writes_file_and_reports_path(tmp_path):
         output=str(tmp_path / "inv1.spice"),
         spef_output=str(spef_path),
     )
-    assert report["spef_path"] == str(spef_path)
+    assert report["spef_path"] == {"path": None, "scope": "external"}  # #9586
     assert spef_path.is_file()
 
 
@@ -20238,7 +20238,7 @@ def test_spef_anonymous_net_is_not_double_escaped(tmp_path):
     internal_name = internal_nets[0]["name"]
     assert internal_name == "\\$2"  # sanity: repro present
 
-    spef_text = Path(report["spef_path"]).read_text()
+    spef_text = (tmp_path / "series.spef").read_text()
     assert f"*D_NET {internal_name} " in spef_text
     # Exactly one backslash before the `$`, on every line -- never zero
     # (unescaped, illegal in SPEF) and never two-or-more (double-escaped).
@@ -20271,7 +20271,7 @@ def test_spef_cli_json_and_text(tmp_path, capsys):
     )
     assert exit_code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["spef_path"] == str(spef_path)
+    assert out["spef_path"] == {"path": None, "scope": "external"}  # #9586
     assert spef_path.is_file()
 
     exit_code = main(
@@ -20289,7 +20289,7 @@ def test_spef_cli_json_and_text(tmp_path, capsys):
     )
     assert exit_code == 0
     text_out = capsys.readouterr().out
-    assert f"spef_path: {tmp_path / 'cli2.spef'}" in text_out
+    assert "spef_path: <outside repo>" in text_out  # issue #9586
 
 
 # --------------------------------------------------------------------------- #
@@ -21940,10 +21940,10 @@ def test_extract_request_document_stdin_form(tmp_path, capsys, monkeypatch):
     assert code == 0
     # Issue #2659: the resolved layout, reported as the `{path, scope}`
     # envelope. The request document's own *resolution* is unchanged -- only
-    # the shape the result is reported in. `netlist_path` is an output path
-    # and still the plain resolved string.
+    # the shape the result is reported in. Issue #9595 extends the same
+    # envelope to `netlist_path`, the output path.
     assert report["file"] == {"path": "inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(output)
+    assert report["netlist_path"] == {"path": "inv.spice", "scope": "repo"}
     assert report["device_count"] == 2
 
 
@@ -21978,10 +21978,10 @@ def test_extract_request_document_relative_paths_resolve_against_its_directory(
     code, report = _run_extract_json(capsys, [str(request_path)])
 
     assert code == 0
-    # The document-relative resolution is what is under test; #2659 only
-    # changed how the resolved *input* path is reported.
+    # The document-relative resolution is what is under test; #2659 / #9595
+    # only changed how the resolved input / output paths are reported.
     assert report["file"] == {"path": "design/inv.gds", "scope": "repo"}
-    assert report["netlist_path"] == str(design_dir / "inv.spice")
+    assert report["netlist_path"] == {"path": "design/inv.spice", "scope": "repo"}
 
 
 def test_extract_request_document_is_mutually_exclusive_with_argv_flags(
@@ -23508,11 +23508,11 @@ def test_rerun_of_a_report_predating_the_field_replays_no_override(tmp_path):
 # manifest. `klt sim`/`klt pex` fixed the same defect for their own
 # input-path fields in issue #1261.
 #
-# `netlist_path`/`spef_path`/`abstracted_cells[].lef_path` are deliberately
-# *not* part of this: they are output artifacts, stay plain strings, and are
-# not what `provenance.input` covers -- see `extract.SCHEMA_VERSION`'s own
-# note and `docs/json-contract.md`'s "Path fields: envelope vs. plain
-# string".
+# `netlist_path`/`abstracted_cells[].lef_path` are *not* part of this: outputs,
+# not what `provenance.input` covers -- the real paths here, scoped to `{path,
+# scope}` where the report is emitted (`extract.SCHEMA_VERSION`'s note and
+# `docs/json-contract.md`). `spef_path` joined the envelope at schema 5 (#9586),
+# these at 6 (#9595): tests/test_extract_{spef,netlist_path}_envelope.py.
 # --------------------------------------------------------------------------- #
 
 
@@ -23537,7 +23537,7 @@ def test_run_extract_file_is_repo_relative_inside_a_repo(tmp_path):
 
     report = run_extract(path, "sky130", output=str(root / "inv.spice"))
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 8
     assert report["file"] == {"path": "blocks/inv.gds", "scope": "repo"}
 
 
@@ -23558,11 +23558,11 @@ def test_run_extract_file_is_external_outside_any_repo(tmp_path_factory):
 
 
 def test_run_extract_output_paths_stay_plain_strings(tmp_path):
-    """The deliberate boundary (issue #2659): only the *input* `file` is
-    retyped. `netlist_path` is an output artifact -- a caller chaining on the
-    written netlist still reads a usable filesystem path out of the response,
-    including for a netlist written outside any repo, which the `{path,
-    scope}` shape could only have reported as `path: null`."""
+    """The in-process half of the output-path contract (issue #9595):
+    `run_extract` returns `netlist_path` as a usable filesystem path -- `klt pex`
+    opens it -- including for a netlist written outside any repo, which the
+    `{path, scope}` shape could only report as `path: null`. The emitted report
+    scopes it (`scope_output_paths`; test_extract_netlist_path_envelope.py)."""
     root = _make_fake_repo(tmp_path)
     path = _write_gds(_make_inverter_layout(), root / "inv.gds")
     outside = tmp_path / "outside-the-repo.spice"
@@ -23717,8 +23717,8 @@ def test_extract_text_output_renders_the_file_envelope_not_a_dict_repr(
 ):
     """`--format text` is a courtesy, but it must stay readable: `file` is
     rendered through the shared `env_provenance.render_path_field` helper
-    `klt sim`/`klt pex` already use. `netlist_path` keeps printing its plain
-    string."""
+    `klt sim`/`klt pex` already use, and so is `netlist_path` (schema 6, issue
+    #9595; `test_extract_netlist_path_envelope.py` pins its three shapes)."""
     root = _make_fake_repo(tmp_path)
     path = _write_gds(_make_inverter_layout(), root / "inv.gds")
     out = root / "inv.spice"
@@ -23744,7 +23744,7 @@ def test_extract_text_output_renders_the_file_envelope_not_a_dict_repr(
     outside = capsys.readouterr().out
 
     assert "file: inv.gds\n" in inside
-    assert f"netlist_path: {out}\n" in inside
+    assert "netlist_path: inv.spice\n" in inside
     assert "file: <outside repo>\n" in outside
 
 

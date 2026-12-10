@@ -78,11 +78,13 @@ from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
+from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
 from .parsers.drc import add_drc_parser
 from .parsers.em import add_em_parser
 from .parsers.env_provenance import add_emit_parser
 from .parsers.extract import add_extract_parser
+from .parsers.inspect import add_inspect_parser
 from .parsers.liberty import add_liberty_parser
 from .parsers.mcp import add_mcp_parser
 from .parsers.pdk import add_pdk_parser
@@ -215,7 +217,9 @@ def create_parser() -> argparse.ArgumentParser:
     _add_cells_parser(subparsers)
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     _add_clip_parser(subparsers)
+    add_inspect_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
+    add_cut_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
         subparsers,
@@ -1188,8 +1192,7 @@ def _add_yield_sensitivity_parser(subparsers: argparse._SubParsersAction) -> Non
         "yield-sensitivity",
         help=(
             "campaign parameter draws + output values -> ranked "
-            "contribution to the spread (needs the klt-yield-native "
-            "extension)"
+            "contribution to the spread (needs the klt-yield-native extension)"
         ),
         description=(
             "Rank a completed Monte Carlo campaign's device/process "
@@ -1707,12 +1710,12 @@ def _add_equiv_parser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "verify a previously committed 'klt equiv --format json' "
             "report (REPORT) instead of running a fresh proof, against the "
-            "request given positionally (issues #2224 + #2280). Cheap mode "
-            "(default): re-resolve and re-hash the request's gold/gate "
-            "sources and compare against REPORT's recorded "
-            "provenance.input.content_hash -- no Yosys run. Combine with "
-            "--rerun for full mode. Exits 0 if still consistent, 3 if "
-            "drifted -- see docs/cli/equiv.md, '--check / --rerun'"
+            "request given positionally (issues #2224 + #2280). Cheap mode (default):"
+            " re-hash the request's gold/gate sources and liberty/blackbox files"
+            " and compare REPORT's recorded provenance.input.content_hash/"
+            "aux_content_hash -- no Yosys run. Combine with --rerun for full mode."
+            " Exits 0 if still consistent, 3 if drifted -- see docs/cli/equiv.md,"
+            " '--check / --rerun'"
         ),
     )
     equiv_parser.add_argument(
@@ -2079,8 +2082,7 @@ def _add_place_and_route_parser(subparsers: argparse._SubParsersAction) -> None:
             "as its reference instead of `klt synthesize`'s pre-CTS one. "
             "Runs `openroad` as a subprocess (once per stage) -- requires "
             "an `openroad` binary on `$PATH`. Takes a request-document path "
-            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional "
-            "file args."
+            "(like `klt synthesize`/`klt lvs`/`klt sim`), not positional file args."
         ),
     )
     place_and_route_parser.add_argument(
@@ -2752,8 +2754,7 @@ def _add_layout_metrics_parser(subparsers: argparse._SubParsersAction) -> None:
             "Aggregate klt layers/cells/drc output for a block directory into "
             "a single normalized layout.json, the gallery site's data "
             "contract (epic #13). Never recomputes metrics ad hoc -- it "
-            "calls the same library functions that back klt layers/klt "
-            "cells/klt drc."
+            "calls the same library functions that back klt layers/klt cells/klt drc."
         ),
     )
     layout_metrics_parser.add_argument(
@@ -2805,8 +2806,7 @@ def _add_precheck_parser(subparsers: argparse._SubParsersAction) -> None:
             "on drawn geometry) against a GDSII or OASIS layout file, and "
             "report each check's own pass/fail/skipped result -- distinct "
             "from `klt drc`'s width/space/enclosure design-rule deck. Runs "
-            "fully headless via KLayout's native batch database API -- no "
-            "GUI, no Qt."
+            "fully headless via KLayout's native batch database API -- no GUI, no Qt."
         ),
     )
     precheck_parser.add_argument("file", help="path to a GDSII or OASIS layout file")

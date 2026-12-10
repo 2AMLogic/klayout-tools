@@ -106,6 +106,11 @@ def common_repo_root(
     fields of one report all share one anchor. When no candidate contains the
     rest (unrelated sibling repos) the first path's root wins and the others
     normalise to ``scope: "external"``. ``None`` when no path has a root.
+
+    The returned root is whatever ``find_repo_root`` produced, so a finder that
+    returns :class:`~klayout_tools.env_provenance_repo.CheckoutRoot`
+    (``find_checkout_root``) hands its per-path exclusion verdicts through
+    (issue #9457).
     """
     roots: list[str] = []
     for path in paths:

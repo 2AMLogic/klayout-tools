@@ -289,10 +289,9 @@ def add_extract_args_part2(
             "'--net-names-from-lvs' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--top-cell-pins",
-        dest="top_cell_pins",
-        action="store_true",
         help=(
             "promote only labels drawn directly in the top cell to top-level "
             "pins. Extraction is flat, so by default every named net becomes a "
@@ -322,11 +321,9 @@ def add_extract_args_part2(
             "docs/cli/extract.md."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--def-pins",
-        dest="def_pins",
-        default=None,
-        metavar="PATH",
         help=(
             "derive the declared pin set automatically from this routed "
             "DEF file's own PINS section (issue #1390), instead of "

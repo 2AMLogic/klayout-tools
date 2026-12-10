@@ -95,11 +95,8 @@ arbitrary boolean/derived expression):
   NWell, and the thick-gate-oxide marker) and ``Gat.g`` (45-degree bent
   GatPoly width) -- ``Act.a``/``Gat.a`` above already cover the
   layer-general minimum-width floor these refine.
-- ``Cnt.c.digibnd``/``Cnt.c.SRAM``/``Cnt.e``/``Cnt.g1``/``Cnt.g2``
-  -- each scoped to a compound derivation (SRAM/DigiBnd-region carve-outs,
-  pSD-vs-nSD Activ splits) this curated deck does not otherwise model;
-  ``Cnt.c``/``Cnt.d`` below transcribe the *general-case* Activ/GatPoly
-  enclosure-of-Cont floor each of those refines. ``Cnt.c`` itself
+- ``Cnt.c.digibnd``/``Cnt.c.SRAM`` are regional exceptions to ``Cnt.c`` (Activ enclosure
+  of Cont); ``Cnt.g1``/``Cnt.g2`` are disclosed (``UNCHECKED_RULES``). ``Cnt.c`` itself
   (``activ.enclosing.cont.1``) is a *corrected subset* since issue #2688: its
   ``.join(activ_mask)`` enclosing-region term and square-contact
   (``cont_sq``) selection are modelled, but its ``.not(digibnd_drw)``,
@@ -113,6 +110,8 @@ arbitrary boolean/derived expression):
   correct geometry (here, every HBT contact in IHP's own ``npn13G2`` PCell)
   reports as violating. Model ``join`` terms (``DerivedLayer(mode="union")``)
   rather than dropping them.
+- ``Cnt.e`` requires at least 0.14 µm spacing from square contacts on GatPoly
+  (excluding ``svaricap``) to Activ (``feol/5_14_cont.drc``).
 - ``M1.e``/``M1.f``/``M1.g``/``M1.i`` and their per-metal-level ``Mn.*``
   analogues (wide-line/45-degree-bend spacing refinements, ``Metal2``
   through ``Metal5``) and ``TopMetal2``'s own ``TM2.bR`` (a
@@ -477,15 +476,14 @@ from . import (
     DiodeDevice,
     DrcRule,
     ExtractionDeck,
-    LayerRC,
     MomCapacitorDevice,
     MOSFlavour,
-    ParasiticsDeck,
     ResistorDevice,
     RuleProvenance,
     UnmodelledDeviceFamily,
 )
 from .sg13g2_inductor import INDUCTOR
+from .sg13g2_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #9653)
 from .sg13g2_unmodeled import (  # noqa: F401  (size-split re-export, #5916)
     UNMODELED_DEVICE_MARKERS,
     UNMODELED_RULES,
@@ -1557,9 +1555,8 @@ DRC_RULE_SOURCES = ("sg13g2_cont_grid", "sg13g2_svaricap", "sg13g2_runset_notes"
 for _hook in DRC_RULE_SOURCES:
     __import__(f"{__package__}.{_hook}", fromlist=["x"]).apply(DECK)
 # Known but unevaluated rules (#3571): `{rule id: (layer, description)}`.
-# DRC reports each under `coverage.unchecked_rules` whenever its layer is
-# present in the stream, so a `clean` verdict cannot be read as "this rule
-# was checked".
+# DRC lists each under `coverage.unchecked_rules` when its layer is in the
+# stream, so a `clean` verdict cannot be read as "this rule was checked".
 UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
     "NW.b1": (
         (31, 0),
@@ -1568,11 +1565,13 @@ UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {
         "check; wells on different nets closer than 1.80 um are not "
         "flagged. Only the geometric nwell.space.1 (0.62 um) ran.",
     ),
-    # sg13g2_maximal.drc (c, d, d1) and feol/5_10_psd.drc (c1).
+    # sg13g2_maximal.drc (c, d, d1), feol/5_10_psd.drc (c1), 5_14_cont.drc (g1, g2).
     "pSD.c": ((14, 0), "Minimum pSD enclosure of P+ Activ in NWell is 0.18 um."),
     "pSD.c1": ((14, 0), "Minimum pSD enclosure of P+ Activ in PWell is 0.03 um."),
     "pSD.d": ((14, 0), "Minimum pSD space to unrelated N+ Activ in PWell is 0.18 um."),
     "pSD.d1": ((14, 0), "Minimum pSD spacing to N+ Activ in NWell is 0.03 um."),
+    "Cnt.g1": ((14, 0), "Minimum pSD space to Cont on nSD-Activ is 0.09 um."),
+    "Cnt.g2": ((14, 0), "Minimum pSD overlap of Cont on pSD-Activ is 0.09 um."),
 }
 
 LAYER_NAMES: dict[tuple[int, int], str] = {
@@ -1988,8 +1987,9 @@ EXTRACTION_DECK = ExtractionDeck(
     #                       CJ=cap_carea CJSW=40E-18)
     # with `cap_carea = 1.5E-15` from `cornerCAP.lib`'s typical corner
     # (`.LIB cap_typ`; the `cap_wc`/`cap_bc` corners scale it by 0.9/1.1 --
-    # the same "nominal/typical corner" convention `PARASITICS` below and
-    # the `rsil`/`rppd`/`rhigh` sheet rhos above already follow). Both
+    # the same "nominal/typical corner" convention `PARASITICS` (in
+    # `sg13g2_parasitics.py`) and the `rsil`/`rppd`/`rhigh` sheet rhos
+    # above already follow). Both
     # flavours instantiate the *same* `cmim_core` device (`C1 1 MINUS
     # cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5 cmim_core ...` in
     # `cap_rfcmim`), so they share both coefficients. Cross-checked against
@@ -2516,148 +2516,5 @@ EXTRACTION_DECK = ExtractionDeck(
                 "declined (issue #1232)'"
             ),
         ),
-    ),
-)
-
-# `klt extract --parasitics` RC coefficients (issue #216's addendum,
-# `ParasiticsDeck`) -- all seven declared metal levels (issue #1281,
-# extending #1277's initial Metal1/Metal2 slice). Epic #711 Phase 3b
-# originally scoped this deck to DRC geometric rules and LVS
-# device-extraction rules only, deferring `--parasitics` RC-coefficient
-# curation entirely (mirroring gf180mcu's own pre-#547 state) -- an empty
-# `ParasiticsDeck()` registered cleanly but reported zero wire R/C for
-# every net on every metal level, silently understating the true value
-# (issue #1277's own repro). Issue #1277 populated Metal1/Metal2; this
-# entry (#1281) fills in the remaining Metal3-TopMetal2 levels
-# (`EXTRACTION_DECK.metals` has seven levels total as of PR #1247/#1258),
-# so `PARASITICS.metals` now covers the full declared stack.
-#
-# Source: `libs.tech/magic/ihp-sg13g2-extract.tech` in the same real
-# IHP-Open-PDK v0.3.0 install this module's other citations pin to (Apache
-# License 2.0, `_IHP_OPEN_PDK_REPO`/`_IHP_OPEN_PDK_COMMIT` above) --
-# **not** `libs.tech/parasitics/itf/sg13g2_typ.itf` as issue #1277's own
-# Curator Enhancement comment suggested. That `.itf` file was checked
-# directly (fetched via `scripts/fetch-ihp-sg13g2.sh`) and confirmed to
-# carry only a raw process-stack description (`DIELECTRIC`/`CONDUCTOR`
-# `THICKNESS`/`ER`/`RPSQ` entries, meant as field-solver input) -- it has
-# no `AREA_CAP`/`PERI_CAP`-style table to transcribe from, unlike a
-# typical foundry ITF. `ihp-sg13g2-extract.tech` is IHP's own magic-format
-# extraction tech file for this same PDK, and (confirmed by direct
-# inspection) carries exactly the `defaultareacap`/`defaultperimeter`/
-# `defaultoverlap` primitives `sky130.py`/`gf180mcu.py`'s own `PARASITICS`
-# citations already transcribe from their magic `.tech` files -- the
-# actually-analogous source for this deck's family. Its nominal-corner
-# `resist (allm1)/metal1 110` / `resist (allm2)/metal2 88` block (`variants
-# (),(lvs)`) independently reproduces `EXTRACTION_DECK.resistors`'
-# `res_metal1`/`res_metal2` sheet rhos (0.110/0.088 ohm/sq) exactly,
-# cross-confirming this is the same nominal/typical corner
-# `res_extraction.lvs`'s `RSH_RES_METAL1`/`RSH_RES_METAL2` (and this ITF's
-# own `CONDUCTOR Metal1/Metal2 RPSQ=` fields) already agree on -- reused
-# here rather than re-derived, per the acceptance criteria.
-#
-# `variants ()` (the nominal/typical corner block, `ihp-sg13g2-extract.tech`
-# lines 189-502, auto-generated by the upstream `capiche` field-solver tool
-# per that file's own inline comment) is the same corner sky130.py/
-# gf180mcu.py's own "nominal `variants` block" convention selects -- and the
-# only one of the file's three near-identical per-corner `allm3`-`allm7`
-# blocks (`variants ()` at 189-502, `variants (hrhc),(lrhc)` at 503-812,
-# `variants (hrlc),(lrlc)` at 813-1120) used below; picking a different
-# corner block would produce plausible-looking but wrong numbers. Values
-# stated in aF/um^2 (area) / aF/um (perimeter, overlap); divided by 1000 to
-# fF/um^2 / fF/um to match `cap_area_ff_um2`/`cap_perim_ff_um`/
-# `metal_overlaps`' convention.
-#
-# Metal3-TopMetal2's `sheet_res_ohm_sq` (issue #1281) is transcribed
-# **directly** from this same file's nominal `resist (),(lvs)` block (lines
-# 84-88) -- unlike Metal1/Metal2, `EXTRACTION_DECK.resistors` does not (yet)
-# declare `res_metal3`..`res_topmetal2` (see that table's own module
-# comment), so there is no already-curated value to reuse. Cross-validated
-# against `libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs` lines
-# 67-71 (`RSH_RES_METAL3`..`RSH_RES_TOPMETAL2`), which agree exactly --
-# two independent upstream files, same corner.
-PARASITICS = ParasiticsDeck(
-    # No diffusion/poly role curated (out of scope -- issue #1277's own
-    # scoping, unchanged by #1281's metal-stack extension).
-    diffusion=None,
-    poly=None,
-    metals=(
-        # Metal1 (`EXTRACTION_DECK.metals[0]`). `defaultareacap allm1
-        # metal1 35.015` / `defaultperimeter allm1 metal1 39.585`
-        # (`ihp-sg13g2-extract.tech` lines 213-214). `sheet_res_ohm_sq`
-        # reuses `EXTRACTION_DECK.resistors`' `res_metal1` entry above
-        # (0.110 ohm/sq, `RSH_RES_METAL1`) rather than re-deriving it.
-        LayerRC(
-            sheet_res_ohm_sq=0.110, cap_area_ff_um2=0.035015, cap_perim_ff_um=0.039585
-        ),
-        # Metal2 (`EXTRACTION_DECK.metals[1]`). `defaultareacap allm2
-        # metal2 18.180` / `defaultperimeter allm2 metal2 34.798`
-        # (`ihp-sg13g2-extract.tech` lines 239-240). `sheet_res_ohm_sq`
-        # reuses `EXTRACTION_DECK.resistors`' `res_metal2` entry above
-        # (0.088 ohm/sq, `RSH_RES_METAL2`) rather than re-deriving it.
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.018180, cap_perim_ff_um=0.034798
-        ),
-        # Metal3 (`EXTRACTION_DECK.metals[2]`). `defaultareacap allm3
-        # metal3 11.994` / `defaultperimeter allm3 metal3 31.352`
-        # (`ihp-sg13g2-extract.tech` lines 270-271). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm3)/metal3 88` (line 84; see module
-        # comment above -- no `res_metal3` curated yet to reuse).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.011994, cap_perim_ff_um=0.031352
-        ),
-        # Metal4 (`EXTRACTION_DECK.metals[3]`). `defaultareacap allm4
-        # metal4 8.948` / `defaultperimeter allm4 metal4 29.083`
-        # (`ihp-sg13g2-extract.tech` lines 306-307). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm4)/metal4 88` (line 85).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.008948, cap_perim_ff_um=0.029083
-        ),
-        # Metal5 (`EXTRACTION_DECK.metals[4]`). `defaultareacap allm5
-        # metal5 7.136` / `defaultperimeter allm5 metal5 27.527`
-        # (`ihp-sg13g2-extract.tech` lines 347-348). `sheet_res_ohm_sq`
-        # transcribed from `resist (allm5)/metal5 88` (line 86).
-        LayerRC(
-            sheet_res_ohm_sq=0.088, cap_area_ff_um2=0.007136, cap_perim_ff_um=0.027527
-        ),
-        # TopMetal1 (`EXTRACTION_DECK.metals[5]`, `allm6`/`metal6` in the
-        # tech file). `defaultareacap allm6 metal6 5.649` /
-        # `defaultperimeter allm6 metal6 37.383` (`ihp-sg13g2-extract.tech`
-        # lines 393-394). `sheet_res_ohm_sq` transcribed from
-        # `resist (allm6)/metal6 18` (line 87).
-        LayerRC(
-            sheet_res_ohm_sq=0.018, cap_area_ff_um2=0.005649, cap_perim_ff_um=0.037383
-        ),
-        # TopMetal2 (`EXTRACTION_DECK.metals[6]`, `allm7`/`metal7` in the
-        # tech file). `defaultareacap allm7 metal7 3.233` /
-        # `defaultperimeter allm7 metal7 31.175` (`ihp-sg13g2-extract.tech`
-        # lines 444-445). `sheet_res_ohm_sq` transcribed from
-        # `resist (allm7)/metal7 11` (line 88).
-        LayerRC(
-            sheet_res_ohm_sq=0.011, cap_area_ff_um2=0.003233, cap_perim_ff_um=0.031175
-        ),
-    ),
-    # `defaultoverlap` vertical plate-coupling coefficients for each
-    # adjacent metal-level pair, index-aligned with `metals` above
-    # (`metal_overlaps[i]` = overlap between `metals[i]` and `metals[i+1]`):
-    metal_overlaps=(
-        # Metal1<->Metal2: `defaultoverlap allm2 metal2 allm1 metal1
-        # 67.225` (`ihp-sg13g2-extract.tech` line 264, under the
-        # `# metal2->metal1` nominal-corner block).
-        0.067225,
-        # Metal2<->Metal3: `defaultoverlap allm3 metal3 allm2 metal2
-        # 67.225` (line 300, `# metal3->metal2`).
-        0.067225,
-        # Metal3<->Metal4: `defaultoverlap allm4 metal4 allm3 metal3
-        # 67.225` (line 341, `# metal4->metal3`).
-        0.067225,
-        # Metal4<->Metal5: `defaultoverlap allm5 metal5 allm4 metal4
-        # 67.225` (line 387, `# metal5->metal4`).
-        0.067225,
-        # Metal5<->TopMetal1: `defaultoverlap allm6 metal6 allm5 metal5
-        # 42.708` (line 438, `# topmetal1->metal5`).
-        0.042708,
-        # TopMetal1<->TopMetal2: `defaultoverlap allm7 metal7 allm6 metal6
-        # 12.965` (line 494, `# topmetal2->topmetal1`).
-        0.012965,
     ),
 )

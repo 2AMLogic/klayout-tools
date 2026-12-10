@@ -151,6 +151,7 @@ from .extract import (
     apply_resistor_fixed_offset_corrections,
     extract_netlist_from_layout,
 )
+from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
 from .extract_progress import StageTimer, active_timer, stage
 from .lvs_abstract_cells import (
@@ -219,6 +220,7 @@ from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     RULE_POWER_UNEXPECTED_PIN_NET,
     STATUS_INCONCLUSIVE,
     LvsError,
+    _force_mismatch_on,
     find_device_class,
 )
 from .lvs_body import (
@@ -278,13 +280,12 @@ from .lvs_gate_level_prune import (
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_include_closure import (
     closure_check_result,
-    closure_rerun_excludes,
-    has_layout_netlist_closure,
+    has_netlist_closure,
+    netlist_closures_rerun_excludes,
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
-    _annotate_case_collision_merges,
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
     _build_net_correspondence,  # noqa: F401
@@ -308,6 +309,10 @@ from .lvs_net_identity import (
     _name_or_none,  # noqa: F401
     _subcircuit_parent_name,  # noqa: F401
     _subcircuit_ref_name,  # noqa: F401
+)
+from .lvs_net_merge_split import (
+    _annotate_case_collision_merges,
+    layout_locations_rerun_excludes,
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
@@ -336,6 +341,7 @@ from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs calle
     _apply_reference_placeholder_values,
     _resistor_value_classes,
 )
+from .lvs_portable import lvs_artifacts_dir, portable_lvs_response
 from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
     _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
@@ -387,7 +393,6 @@ from .netlist_capacitor_recovery import (
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
 from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
-from .place_and_route_portable import portable_response
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
 )
@@ -1050,8 +1055,8 @@ def run_lvs(
     #2659, ``schema_version`` ``2``), built from the *resolved* layout path
     this run actually hashed into ``provenance.input.content_hash`` --
     ``scope: "repo"`` with a path relative to the repo the **layout** sits
-    in (:func:`~klayout_tools.env_provenance.repo_root_for`),
-    ``{"path": null, "scope": "external"}`` when it sits in none -- no
+    in (:func:`~klayout_tools.env_provenance.find_checkout_root`),
+    ``{"path": null, "scope": "external"}`` when none holds it or git excludes it -- no
     longer the request's own verbatim ``layout.file``/``layout.netlist``
     echo, which was anchored to whatever directory the producing run used
     and so could be re-verified only there: a committed `klt lvs` envelope
@@ -1295,7 +1300,10 @@ def run_lvs(
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
+    from .lvs_run_options import _validate_portable_paths, _validate_request_fields
+
     loaded, request_dir = load_request_arg(request)
+    _validate_request_fields(loaded)
     request = loaded
 
     engine = request.get("engine", "klayout")
@@ -1305,11 +1313,9 @@ def run_lvs(
         )
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
+
     portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
-    # Issue #5610: the request key is validated even when the CLI flag won,
-    # so a malformed value stays visible; the flag (a `store_true`, so it can
-    # only raise the value to `True`) takes precedence over the request
-    # field.
+    # Issue #5610: validate the request value even when the CLI flag wins.
     request_omit_mismatches = _validate_omit_mismatches(loaded.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
 
@@ -1368,6 +1374,7 @@ def run_lvs(
         subcircuit_wired_pins,
         layout_declared_cell_pins,
         layout_placeholder_classes,
+        layout_net_locations,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1430,6 +1437,7 @@ def run_lvs(
             reference_deck_name=reference_spec.get("deck"),
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
+            layout_net_locations=layout_net_locations,
         )
     else:
         (
@@ -1576,19 +1584,6 @@ def run_lvs(
     )
 
 
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value
-
-
 def _run_runset_response(
     request: dict[str, Any],
     request_dir: str,
@@ -1611,10 +1606,10 @@ def _finish_response(
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in ``portable_paths`` rewrite to the returned report
-    only (the compare itself ran on the real paths); no-op when not
-    requested."""
+    only (the compare itself ran on the real paths), each path measured
+    against the request's checkout; no-op when not requested."""
     if portable:
-        return portable_response(report, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_lvs_response(report, request_dir=request_dir, pdk_root=pdk_root)
     return report
 
 
@@ -1634,8 +1629,7 @@ def check_lvs_report(
 
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
     ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
-    or ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
-    :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
+    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
     Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
     (#1373) carries informational version skew without affecting ``status``.
@@ -1689,7 +1683,8 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks, layout_path, skipped)
+    overrides = layout_path, reference_path
+    result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -1817,7 +1812,7 @@ def _reconstruct_lvs_request(
 
     layout_spec: dict[str, Any] = {"top": top} if top else {}
     if has_deck:
-        layout_key = "netlist" if has_layout_netlist_closure(committed) else "file"
+        layout_key = "netlist" if has_netlist_closure(committed) else "file"
         layout_spec[layout_key] = layout
         layout_spec["deck"] = deck["name"]
         # Issue #2394: replay only the options the *caller* pinned, not the
@@ -2111,7 +2106,7 @@ def rerun_lvs_report(
     )
     exclude = (
         passthrough_rerun_excludes(committed)
-        | closure_rerun_excludes(committed)
+        | netlist_closures_rerun_excludes(committed)
         | pin_order_rerun_excludes(committed)
         | legacy_stock_mode_excludes(committed, fresh)
     )
@@ -2151,7 +2146,10 @@ def rerun_lvs_report(
     ):
         if not isinstance(committed_options, dict) or option not in committed_options:
             exclude.add(("options", option))
-    exclude.update(_combine_lineage_rerun_excludes(committed, fresh))
+    exclude.update(
+        _combine_lineage_rerun_excludes(committed, fresh),
+        layout_locations_rerun_excludes(committed, fresh),
+    )
     return rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
@@ -2370,6 +2368,7 @@ def _resolve_layout(
     coverage: dict[str, Any] | None = None,
     *,
     join_same_named_nets: bool = False,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2609,6 +2608,7 @@ def _resolve_layout(
                 def_net_names=def_net_names,
                 def_pins=def_pins,
                 detect_dead_metal=False,
+                net_locations=net_locations,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -2618,7 +2618,7 @@ def _resolve_layout(
         extracted_netlist_path: str | None = None
         if keep_extracted:
             extracted_netlist_path = os.path.join(
-                request_dir, ".klt", "lvs", f"{top_cell_name}.spice"
+                lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
             os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
             writer = kdb.NetlistSpiceWriter()
@@ -2762,11 +2762,12 @@ def read_reference_netlist(
     reader silently degrade the netlist into the confusing
     ``net.merged``/``topology`` cascade this issue describes.
 
-    ``form="subckt-call"`` converts the file from the simulation form to the
-    plain-element form first (see
-    :mod:`klayout_tools.netlist_normalize`), resolving device names through the
-    curated :mod:`klayout_tools.pdk_models` table (via ``deck`` and/or
-    ``device_map``), then reads the converted text.
+    ``form="subckt-call"`` converts the file -- and, with it, every file its
+    ``.include`` lines reach (issue #9542) -- from the simulation form to the
+    plain-element form first (see :mod:`klayout_tools.netlist_normalize`
+    and :mod:`~klayout_tools.netlist_normalize_includes`), resolving device
+    names through the curated :mod:`klayout_tools.pdk_models` table (via
+    ``deck`` and/or ``device_map``), then reads the converted text.
 
     ``placeholder_value_classes`` (issue #1907) is an optional *output*
     collector, populated only for ``form="subckt-call"``: the converter's own
@@ -2844,11 +2845,8 @@ def read_reference_netlist(
     """
     import klayout.db as kdb
 
-    from .netlist_normalize import (
-        NormalizeError,
-        convert_reference_netlist,
-        detect_subckt_call_devices,
-    )
+    from .netlist_normalize import NormalizeError, detect_subckt_call_devices
+    from .netlist_normalize_includes import convert_subckt_call_closure, discard_scratch
 
     text = _read_reference_text(path, prepared=gate_level_converted)
     text, read_path, tmp_path = prepare_reference_text(
@@ -2858,24 +2856,25 @@ def read_reference_netlist(
     read_text = text
 
     converted: str | None = None
+    scratch_dir: str | None = None
     if form == "subckt-call":
         try:
-            conversion = convert_reference_netlist(
+            closure = convert_subckt_call_closure(
                 text,
+                path,
                 deck=deck,
                 device_map=device_map,
                 resistor_value_classes=resistor_value_classes,
                 deck_options=deck_options,
                 mos_flavour_classes=mos_flavour_classes,
+                placeholder_value_classes=placeholder_value_classes,
             )
         except NormalizeError as exc:
             raise LvsError(
                 f"could not convert subckt-call reference netlist "
                 f"'{path}' to plain-element form: {exc}"
             ) from exc
-        converted = conversion.text
-        if placeholder_value_classes is not None:
-            placeholder_value_classes.update(conversion.placeholder_value_classes)
+        converted, scratch_dir = closure.text, closure.scratch_dir
     elif form == "gate-level-verilog":
         converted = gate_level_converted
         if converted is None:
@@ -2976,6 +2975,7 @@ def read_reference_netlist(
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.remove(tmp_path)
+        discard_scratch(scratch_dir)
     return netlist
 
 
@@ -4192,13 +4192,6 @@ def _unresolved_reference_subckt_calls(
                 )
             )
     return findings
-
-
-def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
-    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
-    unchanged (issue #2952's verdict override, factored out so the caller
-    adds no branch)."""
-    return "mismatch" if findings else status
 
 
 # --------------------------------------------------------------------------- #

@@ -13,12 +13,27 @@ This directory contains workspace-specific Loom configuration that should be com
 - Role assignments
 - Autonomous mode settings
 
-### `roles/` - Custom Role Definitions
-**Commit these files!** Team-specific roles:
+### Custom Roles - `.loom-project/roles/`
+**Commit these files!** Team-specific roles live in `.loom-project/roles/`
+(the consumer-owned tier at the repo root, next to `.loom/`), not in
+`.loom/roles/`, which Loom manages and a linked install replaces with a
+read-only symlink:
 - `*.md` - Role definition markdown (required)
 - `*.json` - Role metadata (optional)
 
-Custom roles override system defaults when they have the same filename.
+Custom roles override system defaults when they have the same filename. A
+`loom-daemon init` or `resync-installed.sh` moves a custom role found in
+`.loom/roles/` to `.loom-project/roles/` for you; `.loom/roles/` also still
+resolves for a role that has not moved yet.
+
+### Hooks you write - `.loom-project/hooks/`
+**Commit these files!** A hook the repo itself owns — `post-worktree.sh`, run
+by `worktree.sh` after it creates a worktree, or a customized copy of
+`guard-readonly-dirs.sh.template` — belongs in `.loom-project/hooks/`. Loom
+reads it there first and in `.loom/hooks/` second, and moves an unshipped
+hook it finds in `.loom/hooks/` here on the next init or resync (one it is
+told to keep by a `.loom/resync-ignore` pin, or one a `.claude/settings.json`
+command names by path, stays where it is and is reported).
 
 ### `biome.jsonc` - Linter carve-out for Loom-managed files
 **Commit this file!** A nested [Biome](https://biomejs.dev) configuration
@@ -51,10 +66,13 @@ entry for `.loom/` in your own config.
 .loom/
 ├── config.json          # Agent configurations
 ├── biome.jsonc          # Biome carve-out for Loom-managed files
-├── roles/               # Custom roles
-│   ├── my-role.md
-│   └── my-role.json
 └── README.md            # This file
+.loom-project/
+├── hooks/               # Hooks the repo owns (post-worktree.sh, ...)
+│   └── post-worktree.sh
+└── roles/               # Custom roles
+    ├── my-role.md
+    └── my-role.json
 ```
 
 ### ❌ Don't Commit These (Runtime State)
@@ -75,7 +93,7 @@ Note: Production daemon logs are written to `~/.loom/daemon.log` (home directory
 
 ### Step 1: Create Role Definition
 
-Create `.loom/roles/my-role.md`:
+Create `.loom-project/roles/my-role.md`.
 
 ```markdown
 # My Custom Role
@@ -97,7 +115,7 @@ Template variables:
 
 ### Step 2: Add Metadata (Optional)
 
-Create `.loom/roles/my-role.json`:
+Create `.loom-project/roles/my-role.json`.
 
 ```json
 {
@@ -108,6 +126,14 @@ Create `.loom/roles/my-role.json`:
 ```
 
 ### Step 3: Use the Role
+
+To register `/loom:my-role` in Claude Code, run these commands from the
+repository root and commit the link with the role.
+
+```bash
+mkdir -p .claude/commands/loom
+ln -s ../../../.loom-project/roles/my-role.md .claude/commands/loom/my-role.md
+```
 
 1. Right-click terminal → Settings
 2. Select "my-role.md" from role dropdown
@@ -168,7 +194,7 @@ This allows teams to share agent roles and configurations while keeping runtime 
 
 ### Custom roles not showing up
 - Check filename ends with `.md`
-- Check file is in `.loom/roles/` directory
+- Check file is in the `.loom-project/roles/` directory (`.loom/roles/` also works)
 - Restart Loom to reload roles
 
 ### Configuration not persisting

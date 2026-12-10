@@ -86,16 +86,59 @@ def sta_exception_disclosure(envelope: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def sta_clock_targets_disclosure(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """The clock periods the cited ``klt sta`` run was timed at (issue #9645).
+
+    ``klt sta`` already echoes ``clock_targets`` (issue #4241) and, when a
+    ``period_ns`` is a per-corner map (issue #5240), gives each ``corners[]``
+    entry its own ``clock_targets`` with the periods resolved for that corner.
+    Signoff grades each corner's slack at the period that corner was run
+    with; this echoes those periods so the verdict shows what a ``met`` was
+    graded at. Disclosed, never graded.
+
+    Returns ``clock_targets`` (the envelope's top-level echo, which keeps the
+    map form when per-corner) and, for a multi-corner envelope,
+    ``corner_clock_targets`` (``{corner: clock_targets}``). A key is omitted
+    when the envelope carries nothing for it, so an envelope written before
+    the field existed renders exactly as it did before."""
+    disclosure: dict[str, Any] = {}
+    targets = envelope.get("clock_targets")
+    if isinstance(targets, dict):
+        disclosure["clock_targets"] = targets
+    corners = envelope.get("corners")
+    if isinstance(corners, list):
+        per_corner = {
+            corner["corner"]: corner["clock_targets"]
+            for corner in corners
+            if isinstance(corner, dict)
+            and isinstance(corner.get("corner"), str)
+            and isinstance(corner.get("clock_targets"), dict)
+        }
+        if per_corner:
+            disclosure["corner_clock_targets"] = per_corner
+    return disclosure
+
+
+def sta_check_disclosure(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """The additive, never-graded disclosures every ``sta`` detail carries --
+    the check's (aggregation mode) and the citation's (manifest mode): the
+    effective clock targets (issue #9645) and any applied exceptions."""
+    return {
+        **sta_clock_targets_disclosure(envelope),
+        **sta_exception_disclosure(envelope),
+    }
+
+
 def sta_citation_detail(kind: str, envelope: dict[str, Any]) -> dict[str, Any]:
     """Attach the STA disclosures to its own citation in a compound item: the
     envelope's ``geometry_source`` (issue #7711 -- always disclosed, never
-    graded unless ``require_routed_geometry``) and any exception detail."""
+    graded unless ``require_routed_geometry``) plus :func:`sta_check_disclosure`."""
     if kind != "sta":
         return {}
     return {
         "detail": {
             "geometry_source": envelope.get("geometry_source"),
-            **sta_exception_disclosure(envelope),
+            **sta_check_disclosure(envelope),
         }
     }
 

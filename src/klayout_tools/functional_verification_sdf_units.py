@@ -48,6 +48,7 @@ from typing import Any
 
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._text import read_text
+from .env_provenance_repo import output_root
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
     FunctionalVerificationError,
@@ -320,7 +321,8 @@ def _sdf_annotation_report(
         "partial": bool(dropped_counts),
         "dropped": _sdf_dropped_report(dropped_counts, dropped_arcs),
         **_sdf_renamed_report(renamed),
-        **_sdf_output_concat_report(output_concat or [], repo_root),
+        # The rewritten sources are outputs: they follow the request's directory.
+        **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
         "timescale": sdf.get("timescale"),
         "time_unit": sdf.get("time_unit"),
     }

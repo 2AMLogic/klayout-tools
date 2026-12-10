@@ -1452,8 +1452,17 @@ things, in order:
    delay), every delay applied and no annotation failed. An
    `iopath_ifnone_edge_modpath` class means the arcs it lists ran with no
    module-path delay. An `iopath_cond_expression` class means the run omits
-   the SDF's state-dependent delays for the listed arcs. A genuinely failed
-   annotation exits 1 with the offending transcript line.
+   the SDF's state-dependent delays for the listed arcs; each listed arc
+   still carries the unconditional `IOPATH` delay of the same `CELL`, because
+   a dropped arc with none is refused before the build instead (issue #9513,
+   see the class table). A genuinely failed
+   annotation exits 1 with the offending transcript line. `klt signoff`
+   does not grade this distinction by default — item 7 takes
+   `annotated: true` alone — but an evidence entry that sets
+   `"require_sdf_delay_complete": true` grades `unmet`/`check_failed`
+   unless `dropped` holds only the five zero-delay classes, so the rule can
+   be a gate instead of something to check by hand
+   ([`signoff.md`](signoff.md#digital-flow-evidence-klt-sta-and-klt-functional-verification)).
 2. **The testbench's own clock period against the design's post-route timing**
    — [`klt place-and-route`](place-and-route.md)'s `spef_sta.worst_slack_ns`
    and `setup_violation_count` for the same design. A testbench clocked at or
@@ -1583,11 +1592,13 @@ the run and identify the affected cell arcs in `arcs`.
 | `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. |
 | `iopath_ifnone_edge_modpath` | SDF-text normalization (issue #2885) | An `IOPATH` entry onto a cell arc whose only module paths in the cell's own Verilog model are `ifnone` + edge-sensitive (gf180mcu XOR/XNOR/MUX-select/half-adder-sum arcs) was removed before annotation, because Icarus discards those paths at elaboration and no `IOPATH` can match them. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc, sorted — naming every arc that ran with no module-path delay. |
 | `iopath_bus_bit_modpath` | SDF-text normalization (issue #2958) | A bit-selected `IOPATH` entry (`IOPATH A_CLK A_DOUT[0]`) onto a bus output that the cell's own Verilog model reaches only through a whole-vector module path (a hard macro's `(A_CLK *> A_DOUT)`) was removed before annotation, because Icarus registers no per-bit modpath. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc (`to` is the bus, bit-select dropped), sorted. |
-| `iopath_cond_expression` | SDF-text normalization (issue #5296) | `count` is the number of `COND`-wrapped `IOPATH` entries removed before annotation. The `reason` explains that Icarus's SDF parser rejects operator expressions such as `~D` with `Invalid/malformed COND`, which aborts annotation. `arcs` lists distinct `{celltype, from, to}` objects sorted by those fields. This pass keeps unconditional `IOPATH` entries and simple conditions such as `COND D` or `COND D==1'b1`. The run omits the state-dependent SDF delays from the removed entries. |
-| `iopath_empty_delay` | SDF-text normalization (issue #7481) | OpenSTA's `write_sdf` can emit a sequential arc such as `(IOPATH CLK Q)` with no delay operands. Icarus rejects it. The annotation copy omits each such entry, `count` records the number removed, and `arcs` names the distinct cell types and port pairs. The run reports `partial: true`. These entries carried no delay value. Explicit zero delays and empty parentheses operands are preserved. |
+| `iopath_cond_expression` | SDF-text normalization (issue #5296) | `count` is the number of `COND`-wrapped `IOPATH` entries removed before annotation. The `reason` explains that Icarus's SDF parser rejects operator expressions such as `~D` with `Invalid/malformed COND`, which aborts annotation. `arcs` lists distinct `{celltype, from, to}` objects sorted by those fields. This pass keeps unconditional `IOPATH` entries and simple conditions such as `COND D` or `COND D==1'b1`. The run omits the state-dependent SDF delays from the removed entries. **Refusal (issue #9513):** an arc is covered only when the same `CELL` (one instance) holds a bare, unconditional `IOPATH` on the same `from`/`to`, compared with the edge qualifier and bit-select removed, and that entry supplies the arc's delay. If any removed entry has no such twin, the arc would simulate at zero delay in a run reported as annotated, so the verb refuses before building (exit 1, the standard error envelope). `error.sdf.dropped.iopath_cond_expression` then carries `count` (the twinless entries only), `reason` and `arcs` (only the twinless `{celltype, from, to}` arcs, sorted), beside the accounting of the earlier pre-annotation steps. A twin in another instance of the same cell type does not count, and neither do simple `COND D` / `COND D==1'b1` or `CONDELSE` entries, which Icarus binds by textual match with the model's `specify` `if`. A bare `IOPATH` with no delay operands is not a twin either (issue #9644): the `iopath_empty_delay` pass removes it too, so it supplies no delay, and an arc with no other bare entry is refused. A run whose removed entries all have twins is unchanged. There is no option to waive the refusal; add an unconditional `IOPATH` with delay operands to the SDF. |
+| `iopath_empty_delay` | SDF-text normalization (issue #7481) | OpenSTA's `write_sdf` can emit a sequential arc such as `(IOPATH CLK Q)` with no delay operands. Icarus rejects it. The annotation copy omits each such entry, `count` records the number removed, and `arcs` names the distinct cell types and port pairs. The run reports `partial: true`. These entries carried no delay value. Explicit zero delays and empty parentheses operands are preserved. An entry removed this way is not an unconditional twin for the `iopath_cond_expression` refusal (issue #9644): a `COND`-expression arc whose only bare `IOPATH` is one of these is refused before the build. |
 
 New classes may be added; a consumer should treat `dropped` as an open map
-keyed by class name, not as a fixed set of keys.
+keyed by class name, not as a fixed set of keys. `klt signoff`'s
+`require_sdf_delay_complete` opt-in reads it that way: any class outside the
+five zero-delay ones is refused, including one added later.
 
 ### Limitation: `value_change` triggers on combinational outputs
 
@@ -1966,6 +1977,39 @@ listed in `sources` compiles once, in its dependency-order position.
 has no behaviour. The resolved files appear in `environment.sources` like
 any other source.
 
+**`provenance.pdk` names the install (issue #9591).** `environment.sources`
+records *which bytes* ran; the report's `provenance.pdk` records *which PDK*
+they came from, in the shared block `klt drc`, `klt lvs`, `klt place-and-route`
+and `klt sta` emit: `name` (the variant), `source` (how the install was
+found — `--pdk-root flag` for a pinned `root`/`--pdk-root`, otherwise the
+search-order label, e.g. `PDK_ROOT environment variable`; path-free, never an
+absolute root) and `version` (the install's version stamp — the `SOURCES`
+stamp of an open_pdks tree). The shared block's additive fields ride along
+exactly as `klt drc` emits them (`commit`, `compatibility`, `install`,
+`store_layout`). It is built from the one `find_pdk` lookup the models were
+resolved from, so it cannot name a different install than the one whose
+models ran. A consumer that checks reports against a pinned PDK revision reads
+`provenance.pdk.version` instead of re-resolving the install itself. This
+holds on every path that resolves a `pdk` block — cocotb, Verilog-bench and
+`options.from_synthesize` runs alike; a run with no `pdk` block and no
+`--pdk`/`--pdk-root` resolved nothing and leaves it `null`. Purely additive
+population of an existing field: no `schema_version` bump.
+
+**`provenance.pdk.linked_trees` names a cross-variant install (issue #9600).**
+`provenance.pdk` names the variant `find_pdk` resolved, but the models that ran
+can live in another one — e.g. `sky130A/libs.ref/<cell_library>` symlinked into
+`sky130B`. When the first resolved model file realpath-resolves into a
+*different* PDK variant tree than `provenance.pdk.name`, the block gains the
+shared formatter's additive `linked_trees`: `[{name, version}]` for that tree,
+`version` read exactly as `pdk.version` — the same field `klt sim` documents
+(see `docs/json-contract.md`) and the other model-library verbs emit. It is
+path-free (never an absolute root) and absent in the ordinary case where the
+models sit in the named variant's own tree, so such a run's `provenance.pdk` is
+unchanged. It is judged from the first resolved model file, not each one;
+`environment.sources[]` digests still record every file that ran.
+`provenance.deck` stays `null`: the model file feeds only the PDK block, never
+a deck. Additive; no `schema_version` bump.
+
 **Descriptor-declared roots (issue #7695).** A root described by a
 `klt-pdk.json` (such as an ASAP7 root from `scripts/assemble-asap7-pdk-root.py`)
 may name the models itself with `views.<cell_library>.verilog`, an ordered
@@ -2172,7 +2216,7 @@ finding in a serialized report.
 | `tests` | array\<object\> | One entry per `@cocotb.test()`, in the order cocotb ran them. `status` is `"passed"`/`"failed"`/`"skipped"`; `sim_time_ns`/`real_time_s` are `null` when the simulator did not report them. `sim_time_ns` is read from whichever shape the installed cocotb writes into `results.xml` — the `<testcase sim_time_ns="...">` attribute cocotb 2.0.x emitted, or the `<properties>` block (`sim_time_duration` scaled by the reported `sim_time_unit`, never assumed to be `ns`) cocotb 2.1.0 replaced it with (issue #2592) — so the field carries the same nanosecond value either way. `error_type` and `error_message` appear only on `"failed"` entries. The message comes from the JUnit `error_msg` attribute, then `message`, then the failure element’s text. If all are empty, the value is `null`. |
 | `coverage` | object \| null | `null` unless `options.coverage: true`; otherwise `line_pct`/`toggle_pct`/`branch_pct`/`expr_pct` (numbers, or `null` for a category `verilator_coverage` did not report) plus `info_path`, a hashed `{path, scope, sha256}` envelope for the LCOV file. An artifact inside the request repository carries a relative path. An external artifact carries `path: null` and its digest. Text output prints the local absolute filename. |
 | `trace` | object \| null | `null` unless `options.trace: true` (Epic #1585 Phase 3, issue #1845); otherwise `path` (absolute), `format` (`"vcd"` or `"fst"` — resolved from which engine ran, never a request choice), and `size_bytes`. Copy `path` and `format` into the [wave-build request](wave.md). `options.trace: true` with no waveform file produced by the run is exit 1, not a silent `null` (indistinguishable from "not requested" otherwise). |
-| `provenance` | object | The shared [`provenance`](../json-contract.md) block (issue #5550): `klt_version`/`klt_git_commit`/`klt_reinstall_spec`/`klayout_version`, with `pdk` and `deck` always `null` (this verb resolves neither). `input.content_hash` digests the RTL `request.sources` as resolved **before** the SDF/initial-state shims, escaped-divider renames, and scoped-define wrappers are substituted, under the `source` role and the same content-only combined scheme `klt synthesize`/`klt equiv` use — so the digest is byte-identical for the same RTL contents under a different checkout path or `-o` directory, excludes the cocotb testbench, the SDF file, `options.initial_state.netlist`, and every generated wrapper written into `output_dir`, and a `klt signoff` manifest can bind an FV citation to the very sources a cited synthesis run checked. A run whose sources cannot all be hashed records `content_hash: null`, never a crash. An `options.from_synthesize` run records `input: null` instead: its design input is the synthesized netlist, already pinned by the `from_synthesize.netlist_sha256` block. |
+| `provenance` | object | The shared [`provenance`](../json-contract.md) block (issue #5550): `klt_version`/`klt_git_commit`/`klt_reinstall_spec`/`klayout_version`, with `deck` always `null` (this verb resolves no deck) and `pdk` `null` unless a `pdk` input was given (issue #9591) — then it names the install the cell models resolved from, as `klt drc` does; see "Gate-level cell models: `request.pdk`". `input.content_hash` digests the RTL `request.sources` as resolved **before** the SDF/initial-state shims, escaped-divider renames, and scoped-define wrappers are substituted, under the `source` role and the same content-only combined scheme `klt synthesize`/`klt equiv` use — so the digest is byte-identical for the same RTL contents under a different checkout path or `-o` directory, excludes the cocotb testbench, the SDF file, `options.initial_state.netlist`, and every generated wrapper written into `output_dir`, and a `klt signoff` manifest can bind an FV citation to the very sources a cited synthesis run checked. A run whose sources cannot all be hashed records `content_hash: null`, never a crash. An `options.from_synthesize` run records `input: null` instead: its design input is the synthesized netlist, already pinned by the `from_synthesize.netlist_sha256` block. |
 | `from_synthesize` | object | Additive (issue #5684); present only when `options.from_synthesize` was used: the report and netlist `{path, scope}` envelopes, the verified `netlist_sha256`, and the `hash_check` entry (`{field, expected, actual, match}`, always `match: true` here — a mismatch is exit 1 before any build). |
 | `environment` | object | Reproducibility block: `engine`, `engine_version` (the simulator's own version token, `null` if unresolvable), `tools` (issue #4473; additive) — one `{name, path, version, sha256}` per `request.requires_tools` entry as resolved (`version` is the first non-empty line of the version probe — `--version`, or `-V` for `iverilog`, e.g. `Icarus Verilog version 13.0 (stable) (v13_0)` — `null` if it printed nothing; `[]` when the field is omitted), `cocotb_version`, `results_xml` — the `{path, scope}` envelope of the raw evidence this report was derived from, so a stored verdict can be re-checked against it — `test_log` and `build_log` (issue #3013), the envelopes of the simulator/cocotb console transcript and the build transcript the run wrote (paths only, never inlined; see [`docs/json-contract.md`](../json-contract.md); `--format text` prints `test_log:` and, on a failed run, its tail) — and `random_seed` (the effective seed cocotb used, `null` only if `results.xml` lacked the property; see "Reproducibility: `random_seed`"), plus `parameters` (issue #5697; additive) — the resolved `request.parameters` map the run elaborated with, `{}` when absent, so a stored envelope states which parameterization it is evidence for, plus `plusargs` (issue #6906; additive) — `testbench.plusargs` as given (`[]` when absent; the same echo the Verilog-bench path reports), plus `initial_state` (issue #2998; additive) — `null` unless `options.initial_state` was requested, else the echo described in "Gate-level power-up state" (`mode`, effective `seeds`, `netlist` as its `{path, scope, sha256}` envelope (#5784), `clock`, `state_elements`, `d_nets`, per-seed `runs`) — plus `sdf` (issue #1002) — `null` on an ordinary run, an object on an SDF-annotated one, so an annotated verdict is never mistakable for a zero-delay one from the JSON alone: `file` as its `{path, scope, sha256}` envelope (#5784), `corner`, `annotated: true`, plus `partial` and `dropped` (issue #1102) — `partial` is `true` whenever `dropped` is nonempty. `dropped` maps each counted class to `{count, reason}` and includes `arcs` for classes that record affected cell arcs, including `iopath_cond_expression` (issue #5296). The `sdf` object also carries `renamed` (issue #2897, additive, present only when non-empty) — `[{from, to}]`, each escaped-divider instance renamed to a plain identifier for annotation — and `output_assign_rewritten` (issue #7534, additive, present only when non-empty) — `[{port, bits, file}]` per top-level output port whose separate per-bit assigns were replaced by the whole-vector concat in a build-dir copy, `bits` counting the folded bits and `file` the copy's `{path, scope, sha256}` envelope; it never sets `partial` and adds no `dropped` class (no timing is discarded). `timescale` and `time_unit` (issue #7983, additive) record the pre-build time-unit check's outcome — the SDF file's own `TIMESCALE` unit, and the HDL unit Icarus uses for the retained delays, which must be the same length of time for the run to have been built (`time_unit` is `null` when the SDF carries no delay entry). See [SDF back-annotation](#sdf-back-annotation-optionssdf) for the class list and report shape. |
 
@@ -2185,10 +2229,12 @@ diagnostic is available in the cocotb XML identified by `environment.results_xml
 
 The shared `provenance` block is covered above (issue #5550): it pins the
 RTL the run was built from so a committed report is hash-pinnable in a
-`klt signoff` manifest. This verb's verdict still depends on no PDK and no
-rule deck — `provenance.pdk`/`provenance.deck` are always `null` (see
-`docs/json-contract.md` → "Shared `provenance` block") — and `environment`
-remains the contract's own reproducibility surface.
+`klt signoff` manifest. This verb's verdict depends on no rule deck —
+`provenance.deck` is always `null` — and on a PDK only when a `pdk` input
+supplied gate-level cell models, in which case `provenance.pdk` names that
+install (issue #9591) and is otherwise `null` (see `docs/json-contract.md` →
+"Shared `provenance` block"). `environment` remains the contract's own
+reproducibility surface.
 
 ## Exit codes
 

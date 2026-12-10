@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
 from .functional_verification_mutation_proposals import (
     _load_request_and_proposals,
     _resolve_mutation_proposals,
@@ -231,8 +233,10 @@ def run_functional_verification_with_mutations(
 
     output_dir = _fv._resolve_output_dir(request_dir, output_dir)
     # Issue #6762: `log_path` envelopes are relative to the request's repo (as
-    # the baseline run's are), never the cwd's.
-    repo_root = _fv.find_repo_root(request_dir)
+    # the baseline run's are), never the cwd's. The logs are outputs: they
+    # follow the request's directory (#9460), so a relocated run's are
+    # `external` (#9510) and an ignored `.klt/` keeps its handle.
+    repo_root = output_root(find_checkout_root(request_dir))
     mutants_dir = os.path.join(output_dir, "mutants")
     try:
         os.makedirs(mutants_dir, exist_ok=True)

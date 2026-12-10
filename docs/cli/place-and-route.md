@@ -8,7 +8,7 @@ digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow").
 
 ```
-klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--format text|json]
+klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--format text|json]
 ```
 
 This is the build phase carried by two accepted Phase 1 documents — read
@@ -38,6 +38,10 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   search order.
 - `--backend` — where a `pdk.rebuild_corners` request's units run:
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
+- `--wait-for-capacity SECONDS` — with a `batch` backend, wait up to SECONDS
+  (≥ 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
+  `batch_concurrency_cap`) instead of failing at once. Overrides the request's
+  `batch.capacity_wait_s`. See "Capacity wait".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
   [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
@@ -653,6 +657,9 @@ Before resuming after a kill, check the newest
 * Refused with a clear error (exit 1): `--resume` together with
   `pdk.rebuild_corners` (each corner re-runs in full; resume is not applied
   per corner), and `--resume` together with `--check`.
+* A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
+  leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
+  merge without re-routing (`resume.resumed_stages` lists every stage).
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
 
 ## Merging a committed routed DEF (`--from-def`, issue #7721)
@@ -1204,6 +1211,17 @@ clean.
 with the merge's own wall-clock time — running the same request twice in a
 row produces a byte-identical `gds_path`, not just a byte-identical
 `def_path`.
+
+**Reader diagnostics (issue #9539).** KLayout's stream reader writes its
+`Warning: ...` lines to file descriptor 1, outside Python's `sys.stdout`, so
+the merge forwards them to **stderr** for the duration of every read: the
+DEF read (issue #7202) and each standard-cell or macro GDS view read,
+including the scratch round trip that keeps the merged DBU (issue #1090).
+Under `--format json` stdout stays one JSON document, and the diagnostic is
+not dropped; under `--format text` the same lines are on stderr (they are
+diagnostics, not report content). A stream the reader reads silently prints
+nothing on either stream. See
+[`docs/json-contract.md`](../json-contract.md)'s "Error shape".
 
 **Downstream `klt extract`/`klt lvs` pin promotion (issues #1385, #1390).**
 The merge flattens the whole design into the top cell, so a subsequent `klt
@@ -3004,7 +3022,7 @@ live re-measurement above.
 | `constraints.max_transition_ns` | number \| omitted | Additive field (issue #1709) → `set_max_transition <ns> [current_design]`. Positive number when given. Emitted right after the clock constraint (`create_clock`), before `repair_design`/`repair_timing`, aiming that already-generated optimiser at a caller-given max-slew target instead of only whatever limit the resolved liberty deck declares. Omitted (the default) emits no `set_max_transition` line, byte-identical to this command's behavior before this field existed. |
 | `constraints.max_capacitance_pf` | number \| omitted | Additive field (issue #1709) → `set_max_capacitance <pf> [current_design]`. Positive number when given; same emission point and omitted-default behavior as `max_transition_ns` above. |
 | `constraints.max_fanout` | number \| omitted | Additive field (issue #1709) → `set_max_fanout <n> [current_design]`. Positive number when given; same emission point and omitted-default behavior as `max_transition_ns` above. Useful for standard-cell libraries that declare no fanout limit of their own (`default_max_fanout`/per-pin `max_fanout` absent from the liberty), where `repair_design` would otherwise have nothing to aim at for fanout. Note the response reports **no** fanout violation count to go with it — see "Design-rule-check verdict" for the `sta::max_fanout_violation_count` SIGSEGV that rules one out. |
-| `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF). Omitted, the generated Tcl and every number are unchanged. |
+| `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF, and no `klt sta`-style `constraints.power_activity_pins` per-pin form, issue #9590). Omitted, the generated Tcl and every number are unchanged. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and the `cts` stage's `repair_timing -hold`. Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
@@ -4709,6 +4727,27 @@ concurrently. Per job:
   submitting host never falls back to running OpenROAD locally.
 - `request.batch.job_timeout_s` (default 14400) bounds one job.
 
+#### Capacity wait (`--wait-for-capacity`, `request.batch.capacity_wait_s`, issue #9692)
+
+The fleet is vCPU-budgeted, so a launch into a full fleet is refused with
+`batch_no_capacity` (or `batch_concurrency_cap`). With a capacity wait the same
+launch is retried for the same job id, after a jittered, capped exponential
+backoff, until the budget runs out; the refusal is then raised with its
+original code. It is the budget `klt sim`, `klt drc` and `klt pex` take, read
+by the same resolver, and it applies to both batch shapes: each corner's
+launch of a `pdk.rebuild_corners` request, and the one launch of a single-unit
+run. The budget is **per launch**, so a many-corner request can wait up to
+that many seconds for each corner in turn.
+
+- `--wait-for-capacity SECONDS` sets it for this invocation and wins over the
+  request's `batch.capacity_wait_s`. `0` means one attempt, the default.
+- A negative, non-finite, boolean or non-numeric value is refused before any
+  upload.
+- A flag with nothing to wait for is refused rather than ignored: a run whose
+  resolved backend is `local` (an explicit `--backend local`, or a host-default
+  `batch` stepping back for a single unit), `--check` without `--rerun`, and
+  `--from-def`. `--check --rerun` applies it to the re-run.
+
 #### Fleet image profile (`request.batch.image_profile`, issue #9421)
 
 Every job names the fleet's `heavy` image profile in its `job.json`. That
@@ -4911,7 +4950,10 @@ The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
 failures retain empty streams and a `launch_failed` metadata record. No
-timeout is added. If a timeout or interrupt supplies partial captured data,
+stage timeout is added: the driver waits one second at a time and keeps
+waiting while OpenROAD runs, so a Ctrl-C, SIGTERM or SIGHUP that lands just
+as it starts waiting is acted on at the next interval instead of when the
+stage ends (#9715). If a timeout or interrupt supplies partial captured data,
 those bytes are retained; an interrupt remains an interrupt. Stdlib
 interrupts may supply no captured data, and abrupt process termination or
 power loss cannot guarantee retention. `openroad -version` probes are not
@@ -5060,7 +5102,7 @@ possible here. Full policy, library exceptions and platform scope:
 | Code | Meaning |
 | --- | --- |
 | `0` | Place-and-route reached the requested `target_stage` with no wholly unrouted signal nets or confirmed splits on wired nets. |
-| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, or an OpenROAD engine error that stops the run before reaching the requested `target_stage`. For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
+| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, an OpenROAD engine error that stops the run before reaching the requested `target_stage`, or a [failure in a step after the route stage](#failures-after-the-route-stage-issue-9493). For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 
@@ -5078,6 +5120,63 @@ Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
 should gate on the payload's own fields rather than assume the codes above
 are exhaustive forever.
+
+### Failures after the route stage (issue #9493)
+
+A large route costs about an hour, so a failure *after* it has to be
+unmistakable and must not cost the route. Every step that runs once the
+`route` stage has committed is named, and a failure in one is an error —
+exit `1`, the error envelope on stderr, **nothing on stdout** — never a
+report:
+
+| `error.step` | What stopped |
+| --- | --- |
+| `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
+| `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
+| `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |
+| `pin_connectivity_audit` | An *unexpected* failure of the audit (see below for the expected ones). |
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "place-and-route",
+    "message": "post-route step 'min_area_repair' failed: RuntimeError: …",
+    "step": "min_area_repair"
+  }
+}
+```
+
+`error.message` is `post-route step '<step>' failed: <cause>`; a cause that is
+not itself a flow error reads `<ExceptionType>: <text>`. `error.step` is an
+additive field. Under `pdk.rebuild_corners` the failing unit is recorded as
+`corner_runs[].error` and `corner_runs[].step`, and the aggregated report is
+still emitted (exit `1`).
+
+Three things are deliberately *not* failures of this kind:
+
+* **`pin_connectivity.status: "unchecked"`.** The audit's own expected
+  failures (an unreadable stream, a deck or DEF gap) end as an evidence gap
+  with a `reason`; the run completes and says so in its report.
+* **`post_route_spef`** failures keep their own messages and are not
+  step-named.
+* **`--from-def`** keeps the messages of its input checks (a stray `;` in the
+  DEF you passed, …); only the repair passes inside the merge are named there.
+
+A report that carries no `status` string is refused before anything is
+written to stdout: exit `1`, `error.code: "report_missing_status"`. So a
+`klt place-and-route` run cannot exit `0` after printing `{}`, or after
+leaving no merged GDS —
+`tests/test_place_and_route_post_route_failure.py` injects each failure. A
+caller that still sees exit `0`, `{}` and no DEF/GDS is looking at the layer
+around `klt` (for example a wrapper that reports its own `{}` when the child
+was killed or ran out of memory), not at `klt`'s own exit: check that
+wrapper's status, and which `<top>_<stage>.commit.json` records exist in the
+output directory to see how far the run got.
+
+Every stage commit is written before any post-route step runs, so after one of
+these failures `--resume` re-enters at the merge without re-routing; see
+[Resuming an interrupted run](#resuming-an-interrupted-run---resume-issue-4411).
 
 ### Diagnosed engine errors: `DRT-0305` (constant-tie nets)
 

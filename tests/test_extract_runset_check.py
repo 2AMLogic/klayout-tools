@@ -11,38 +11,67 @@ carries the faked-subprocess engine tests and sits just under its limit).
 from __future__ import annotations
 
 import json
+from pathlib import Path
+
+import pytest
 
 import test_extract_runset as base
 from klayout_tools import extract_runset
+from klayout_tools.cli import main
+from klayout_tools.env_provenance import lint_envelope_files
+from klayout_tools.evidence_canonicalize import canonicalize
 from klayout_tools.extract import check_extract_report, run_extract
 from test_extract_runset import _inputs
 
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name
 
 
-def test_check_report_matches_a_freshly_written_runset_report(tmp_path, fake_klayout):
-    """`klt extract --check` must verify a pristine runset report, not grade
-    every one "drifted": there is no curated deck to hash (`provenance.deck.
-    name` is the runset's filename, unresolvable through `deck_source_path`),
-    so the deck check is replaced by a `provenance.runset.content_hash`
-    check against the `deck_file` runset -- the branch `klt lvs --check` has
-    carried since issue #2849. The layout lives outside the repo, so its
-    `file` entry is `scope: "external"` and the input is supplied through
-    the explicit-input override (issue #2699), exactly as documented for
-    that scope."""
-    gds, deck = _inputs(tmp_path)
-    report = run_extract(
-        gds,
-        None,
-        engine="klayout-runset",
-        deck_file=deck,
-        output=str(tmp_path / "out.spice"),
+def test_canonical_report_preserves_a_runset_variable_named_net_ids(
+    tmp_path, fake_klayout
+):
+    report = base._run(tmp_path, deck_vars={"net_ids": "first"})
+    first = canonicalize(report, "extract")
+    assert first["deck_vars"]["net_ids"] == "first"
+    assert first["provenance"]["runset"]["deck_vars"]["net_ids"] == "first"
+
+    report["deck_vars"]["net_ids"] = "second"
+    report["provenance"]["runset"]["deck_vars"]["net_ids"] = "second"
+    assert canonicalize(report, "extract") != first
+
+
+def test_check_report_matches_a_freshly_written_runset_report(
+    tmp_path, fake_klayout, capsys
+):
+    """Read a request-relative deck, then verify the saved report from another cwd."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    design = checkout / "design"
+    design.mkdir()
+    _inputs(design)
+    request = design / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "schema": "klt.extract.request/1",
+                "file": "l.gds",
+                "engine": "klayout-runset",
+                "deck_file": "pdk.lvs",
+            }
+        )
     )
-    report_path = tmp_path / "out.extract.json"
+    assert main(["extract", str(request), "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    report_path = design / "out.extract.json"
     report_path.write_text(json.dumps(report))
-
-    result = check_extract_report(str(report_path), input_path=gds)
-
+    assert lint_envelope_files([str(report_path)])["finding_count"] == 0
+    expected = {"path": "design/pdk.lvs", "scope": "repo"}
+    assert (
+        report["deck_file"] == report["provenance"]["runset"]["deck_file"] == expected
+    )
+    assert main(["extract", str(request), "--format", "text"]) == 0
+    assert "deck_file: design/pdk.lvs" in capsys.readouterr().out.splitlines()
+    assert main(["extract", "--check", str(report_path), "--format", "json"]) == 0
+    result = json.loads(capsys.readouterr().out)
     assert result["status"] == "match"
     by_field = {check["field"]: check for check in result["checks"]}
     assert set(by_field) == {
@@ -51,10 +80,62 @@ def test_check_report_matches_a_freshly_written_runset_report(tmp_path, fake_kla
     }
     assert all(check["match"] for check in result["checks"])
 
+    (design / "pdk.lvs").write_text("# changed\n")
+    assert main(["extract", "--check", str(report_path), "--format", "json"]) == 3
+    drift = json.loads(capsys.readouterr().out)
+    assert [c["field"] for c in drift["checks"] if not c["match"]] == [
+        "provenance.runset.content_hash"
+    ]
 
-def test_check_report_detects_a_changed_runset(tmp_path, fake_klayout):
-    """The runset is an input like any other: change it after the report was
-    committed and only `provenance.runset.content_hash` drifts."""
+
+@pytest.mark.parametrize("layout_has_checkout", [True, False])
+def test_deck_in_another_checkout_is_external(
+    tmp_path, fake_klayout, capsys, layout_has_checkout
+):
+    layout_dir = tmp_path / "layout"
+    layout_dir.mkdir()
+    if layout_has_checkout:
+        (layout_dir / ".git").mkdir()
+    gds, _ = _inputs(layout_dir)
+    vendor = tmp_path / "vendor"
+    (vendor / ".git").mkdir(parents=True)
+    deck = vendor / "test.lvs"
+    deck.write_text("# runset\n")
+    args = ["extract", gds, "--engine", "klayout-runset", "--deck-file", str(deck)]
+    assert main([*args, "--format", "json"]) == 0
+    report_path = layout_dir / "out.json"
+    report_path.write_text(capsys.readouterr().out)
+    report = json.loads(report_path.read_text())
+    assert lint_envelope_files([str(report_path)])["finding_count"] == 0
+    expected = {"path": None, "scope": "external"}
+    assert (
+        report["deck_file"] == report["provenance"]["runset"]["deck_file"] == expected
+    )
+    assert main([*args, "--format", "text"]) == 0
+    assert "deck_file: <outside repo>" in capsys.readouterr().out.splitlines()
+    result = check_extract_report(str(report_path), input_path=gds)
+    assert result["status"] == "unverifiable"
+    deck_check = next(
+        c for c in result["checks"] if c["field"] == "provenance.runset.content_hash"
+    )
+    assert deck_check["status"] == "unverifiable"
+    assert deck_check["actual"] is None
+
+
+def test_engine_scopes_the_deck_it_resolved_from_request_dir(tmp_path, fake_klayout):
+    (tmp_path / ".git").mkdir()
+    gds, _ = _inputs(tmp_path)
+    report = extract_runset.run_extract_klayout_runset(
+        gds, deck_file="pdk.lvs", request_dir=str(tmp_path), no_netlist=True
+    )
+    assert report["deck_file"] == {"path": "pdk.lvs", "scope": "repo"}
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_check_report_detects_a_changed_legacy_runset(
+    tmp_path, fake_klayout, monkeypatch, relative
+):
+    """A schema-7 string still resolves against the caller's working directory."""
     gds, deck = _inputs(tmp_path)
     report = run_extract(
         gds,
@@ -63,9 +144,16 @@ def test_check_report_detects_a_changed_runset(tmp_path, fake_klayout):
         deck_file=deck,
         output=str(tmp_path / "out.spice"),
     )
-    report_path = tmp_path / "out.extract.json"
+    monkeypatch.chdir(tmp_path)
+    report["schema_version"] = 7
+    legacy_path = Path(deck).name if relative else deck
+    report["deck_file"] = report["provenance"]["runset"]["deck_file"] = legacy_path
+    saved = tmp_path / "evidence"
+    saved.mkdir()
+    report_path = saved / "out.extract.json"
     report_path.write_text(json.dumps(report))
 
+    assert check_extract_report(str(report_path), input_path=gds)["status"] == "match"
     with open(deck, "a") as runset:
         runset.write("# changed after the report was committed\n")
 
@@ -102,8 +190,6 @@ def test_cli_refuses_batch_backend_for_a_request_document_engine(
     into `_run_batch` -- failing later on a missing `deck` or en route to a
     submit, never with the designed message. The guard is re-run on the
     engine the request itself declares."""
-    from klayout_tools.cli import main
-
     _, deck = _inputs(tmp_path)
     request = tmp_path / "request.json"
     request.write_text(

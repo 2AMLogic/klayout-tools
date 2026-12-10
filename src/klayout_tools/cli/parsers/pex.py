@@ -235,7 +235,9 @@ def add_pex_parser(
             "schematic) and parasitic_delta_pct (extracted vs device-only), "
             "splitting device-representation effects from parasitics. With "
             "--measure-command the command is run a third time on the "
-            "parasitic-free netlist ($KLT_PEX_SIDE=device-only). Off by "
+            "parasitic-free netlist ($KLT_PEX_SIDE=device-only). With "
+            "--submit-only / --attach it is submitted and collected like "
+            "the other legs. Off by "
             "default -- byte-identical to today's behavior."
         ),
     )
@@ -394,13 +396,14 @@ def add_pex_parser(
         default=False,
         help=(
             "backend `batch`: extract, submit every testbench's schematic "
-            "and extracted `klt sim` leg without polling, write "
+            "and extracted `klt sim` leg (plus the device-only leg under "
+            "--device-only-leg) without polling, write "
             "`<outdir>/pex-submit.json` (rewritten after each leg; re-run "
             "the same command to finish an interrupted submit without "
             "new jobs for recorded legs) and exit 0 with a `submitted` "
             "status. Collect later with `--attach`. Refused with "
-            "`--attach`, `--resume`, `--measure-command`, `--extract-only`, "
-            "`--device-only-leg` or a non-batch backend (issue #4619)."
+            "`--attach`, `--resume`, `--measure-command`, `--extract-only` "
+            "or a non-batch backend (issue #4619)."
         ),
     )
     pex_parser.add_argument(
@@ -412,9 +415,11 @@ def add_pex_parser(
             "collect a `--submit-only` run: re-run the same `klt pex` "
             "command with this `pex-submit.json`; each leg attaches to its "
             "recorded job(s) and the normal pex report is produced. A "
-            "manifest recorded for different inputs is refused "
-            "(`resume_fingerprint_mismatch`), as is an incomplete one "
-            "(`pex_manifest_incomplete`) (issue #4619). Given alone -- no "
+            "manifest recorded for different inputs, or with another "
+            "`--device-only-leg` setting than this command gives, is refused "
+            "(`resume_fingerprint_mismatch`), as is one missing a leg this "
+            "command requests (`pex_manifest_incomplete`) (issue #4619). "
+            "Given alone -- no "
             "layout, --deck or testbenches -- the request a schema-2 "
             "`--submit-only` run recorded in the manifest is reused "
             "(issue #4692); an older manifest is refused "

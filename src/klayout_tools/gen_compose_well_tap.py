@@ -64,12 +64,15 @@ _OFF_METALS_REASON = (
 class PinLadder(NamedTuple):
     """Via-drop resolution for one endpoint: the ladder (``None`` when no
     drop is needed or none resolves), the rejection, the endpoint's two
-    terminal landing layers, and the well tie when this is a repaired pin."""
+    terminal landing layers, the well tie when this is a repaired pin, and
+    the endpoint's own port layer (``None`` for a well tap: its diffusion
+    tie is the ladder's first terminal landing and keeps the full pad)."""
 
     ladder: tuple[tuple[tuple[int, int], tuple[int, int], tuple[int, int]], ...] | None
     error: str | None
     terminals: tuple[tuple[int, int], tuple[int, int]]
     stack: WellTapStack | None
+    port_layer: tuple[int, int] | None = None
 
 
 class WellTapLog:
@@ -120,7 +123,7 @@ def pin_ladder(
     stack = port.get("well_tap")
     if stack is None:
         ladder, error = _resolve_via_drop_layer(deck, route_layer, port_layer)
-        return PinLadder(ladder, error, (port_layer, route_layer), None)
+        return PinLadder(ladder, error, (port_layer, route_layer), None, port_layer)
     if route_layer not in deck.metals:
         return PinLadder(None, _OFF_METALS_REASON, (port_layer, route_layer), stack)
     ladder, error = _resolve_via_drop_layer(deck, route_layer, stack.tap)
@@ -143,9 +146,10 @@ def drop_entries(
         _drop_array,
     )  # deferred: that module imports this one
 
+    terminals, port_layer = resolved.terminals, resolved.port_layer
     entries = [
         _marked_via_drop_entry(
-            pos, resolved.terminals, hop, _drop_array(port, hop[0]), block_id
+            pos, terminals, hop, _drop_array(port, hop[0]), block_id, port_layer
         )
         for hop in resolved.ladder or ()
     ]

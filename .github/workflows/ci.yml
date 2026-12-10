@@ -149,7 +149,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -205,9 +205,11 @@ jobs:
         # checkout): PRs use the merge-base with their ACTUAL target
         # branch -- the pull_request checkout is GitHub's merge result, so
         # concurrent main changes are represented. Merge groups use the
-        # base SHA the combined tree was built on. Pushes to main use the
-        # push's before SHA, which covers multi-commit pushes where a
-        # merge-base with main itself would compare the push against
+        # base SHA the combined tree was built on. Scheduled and manual runs
+        # on main have no diff or push 'before' SHA and validate the
+        # checked-out tree's committed baseline against HEAD (#8483). Pushes
+        # to main use the push's before SHA, which covers multi-commit pushes
+        # where a merge-base with main itself would compare the push against
         # itself. A missing ref fails the step with fetch instructions
         # rather than silently comparing against nothing. When the
         # comparison revision predates this checker (this gate's own
@@ -225,6 +227,8 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
             compare_rev="${MERGE_GROUP_BASE_SHA:?missing merge-group base SHA}"
             git fetch --no-tags origin "$compare_rev"
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            compare_rev="HEAD"
           else
             if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
               echo "::error::push event has no usable 'before' SHA ('$PUSH_BEFORE'); cannot determine the comparison revision" >&2
@@ -497,7 +501,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -810,7 +814,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1090,7 +1094,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1166,7 +1170,7 @@ jobs:
       # Generate it first, the same step scripts/deploy-site.sh runs.
       - name: Set up uv
         if: steps.filter.outputs.site_changed == 'true'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1230,7 +1234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1875,7 +1879,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2120,7 +2124,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2245,7 +2249,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2497,6 +2501,44 @@ jobs:
     # Not in the `test` matrix: installing the binary there would switch on
     # every other real-binary tier across all five legs.
     #
+    # Measured under the pinned 0.30.12 (issue #9488). On main's own tree --
+    # merge-group run 48073091918, whose head b5be3e047 is the commit the
+    # queue landed; the push run of that commit skipped this job as covered
+    # -- on 2026-12-08, GitHub-hosted ubuntu-24.04, cold .deb cache, warm
+    # PDK/uv caches: 577 s total -- 530 s of it the pytest step (340 passed,
+    # 0 skipped), 4 s the .deb fetch and 17 s the apt install, 5 s the PDK
+    # restore and 1 s the enable. Over the five 0.30.12 runs that day (four
+    # merge-group, one PR) the pytest step was 450-625 s and the job
+    # 495-678 s, against 391-541 s and 424-586 s over eight 0.28.16
+    # merge-group runs on the same 340 tests: medians 530 s against 455 s, a
+    # shift inside either version's runner-to-runner spread. Most of the
+    # distance from the 298 s below was already there under 0.28.16: the 28
+    # tests #9433 and #9439 added, and that spread.
+    #
+    # Caps at the worst of those runs: 678 s of the job's 20-minute
+    # `timeout-minutes`, 8.7 min left; 626 s of the pytest step's 15-minute
+    # one, 4.6 min left (the binding cap); and run 48073091918 passed the
+    # wall-clock budget at 569 s against a 1016 s rolling budget. A cold PDK
+    # cache adds no tail: the provisioning steps do not run KLayout, and a
+    # cold one cost 5-6 s in the two cold runs below against 4-8 s warm in
+    # the runs above.
+    #
+    # The `path=offline` install, measured under 0.30.12. The closure is
+    # saved only by a run on `refs/heads/main` that executes this job -- the
+    # daily schedule, or an uncovered push (the #8483 note at the top of the
+    # file) -- and none had by 2026-12-08T14:42Z, so the five runs above all
+    # took the cold path (3-5 s of fetch, 15-23 s of apt). The first to save
+    # it was the uncovered push of d5d2744b2 (run 48122848892, 17:50Z), itself
+    # cold: 3 s of fetch and 45 s of apt, past that range. The next run, a PR
+    # run at head aaafce38f (48125027002), was warm -- `cache-hit=true
+    # fetched=false path=offline seconds=11` -- with 2 s to restore the
+    # closure, 0 s of fetch and 11 s of install: 13 s, against 21 s cold at
+    # the headline run and 10-26 s offline under 0.28.16 the same day. Its
+    # 609 s of pytest sits inside the range above and is left out of the
+    # medians. Across all seven runs the install took 13-48 s of a 495-678 s
+    # job, so the caps above stand.
+    #
+    # Under the apt 0.28.16 this job used before #9466, for comparison.
     # Measured on this job's first CI run (PR #8449, GitHub-hosted
     # ubuntu-24.04, cold PDK cache, warm .deb/uv caches): 306 s total --
     # 274 s of it the pytest step (274 passed, 0 skipped, KLayout 0.28.16),
@@ -2517,12 +2559,6 @@ jobs:
     # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
     # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
     # offline .deb install, 6 s the cold ciel fetch + unpack.
-    #
-    # Both measurements above, and the "11 s / 12 s offline .deb install", are
-    # of the apt 0.28.16 this job used before #9466. The pinned 0.30.12 .deb
-    # adds a ~3 s fetch step on a cold klayout cache and installs the same
-    # kind of Qt5 closure offline on a warm one; read the first runs under it
-    # against those figures rather than assuming they carry over.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2561,7 +2597,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above

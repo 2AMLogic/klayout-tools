@@ -120,6 +120,12 @@ from .remote_launcher import (
     _signal_handlers_restore,
 )
 from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_failure import (
+    BATCH_JOB_FAILED_CODE,
+    _poll_status_reader,
+    classify_collected_report,
+    read_stderr_envelope,
+)
 from .sim_batch_features import (
     annotate_gap,
     annotate_unrecovered_failure,
@@ -304,6 +310,7 @@ from .sim_batch_job_timeout import (
     resolve_poll_timeout_s,
 )
 from .sim_batch_knobs import (
+    DEFAULT_CAPACITY_RETRIES,
     _read_fleet_config,
     _resolve_image_profile,
     _resolve_interrupted_grace_s,
@@ -337,9 +344,8 @@ class BatchConfig:
     #: ``batch_no_capacity`` / ``batch_concurrency_cap`` refusal
     #: (``request.batch.capacity_wait_s``, issue #2721; ``0`` = one try).
     capacity_wait_s: float = 0.0
-    #: Extra passes over capacity-refused shards of a sharded run
-    #: (``--capacity-retries``, issue #5567). ``0`` -- the default -- is off.
-    capacity_retries: int = 0
+    #: Extra ``--capacity-retries`` passes over capacity-refused shards (#5567).
+    capacity_retries: int = DEFAULT_CAPACITY_RETRIES
     #: ``request.batch.runner_version_check`` (issue #2719).
     runner_version_check: str = "enforce"
     #: The fleet's whole-job ceiling in seconds and where it came from
@@ -1449,6 +1455,7 @@ def poll_status(
     progress: bool = True,
     on_state: Callable[[str], None] | None = None,
     unstarted_grace_s: float | None = None,
+    failed_receipt_path: str | None = None,
 ) -> dict[str, Any]:
     """Poll ``status.json`` until the job reaches a terminal state
     (:data:`BATCH_TERMINAL_STATES`) and return that status document.
@@ -1467,9 +1474,8 @@ def poll_status(
     line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
     otherwise (state, elapsed, the instance id when ``status.json`` has one).
 
-    ``on_state`` is called once per *change* of observed state (including a
-    flip back, e.g. ``interrupted`` -> ``running``); unchanged and unreadable
-    polls do not call it.
+    ``on_state`` receives each observed state change. With ``failed_receipt_path``,
+    unreadable polls check the local receipt every time and remote errors periodically.
 
     ``unstarted_grace_s`` (issue #4291; ``--attach`` sets it) prints one
     stderr diagnostic once that many seconds pass with no ``status.json``
@@ -1501,9 +1507,12 @@ def poll_status(
     interrupted_since: float | None = None
     polls = 0
     unstarted_reported = False
+    read_status = _poll_status_reader(
+        config, job_id, run, failed_receipt_path, monotonic
+    )
     while True:
         polls += 1
-        status = _read_status(config, job_id, run)
+        status = read_status()
         now = monotonic()
         unstarted_reported = _report_if_unstarted(
             unstarted_grace_s,
@@ -2147,7 +2156,7 @@ def _job_failure_corners(
     none was available) and ``log_diagnostic`` a ``missing_include``
     diagnostic derived from it; both are additive."""
     state = str(status.get("state") or "")
-    code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
+    code = "batch_job_timeout" if state == "timeout" else BATCH_JOB_FAILED_CODE
     detail = str(status.get("detail") or "").strip()
     if runner_error is not None:
         message = (
@@ -2178,73 +2187,6 @@ def _job_failure_corners(
     return corners
 
 
-def classify_collected_report(
-    report: Any,
-) -> tuple[str, dict[str, Any] | None]:
-    """Classify one collected ``report.json`` object.
-
-    Returns ``("report", None)`` for an ordinary ``klt sim`` report (a
-    non-empty ``corners`` list of objects), ``("error", error)`` for a klt
-    error envelope (``{"schema_version", "error": {"command", "message"[,
-    "code"]}}`` -- docs/json-contract.md "Error shape"), and
-    ``("unusable", None)`` for anything else. Truthiness of ``corners`` is
-    deliberately not used to detect success."""
-    if not isinstance(report, dict):
-        return "unusable", None
-    corners = report.get("corners")
-    if (
-        isinstance(corners, list)
-        and corners
-        and all(isinstance(item, dict) for item in corners)
-    ):
-        return "report", None
-    error = report.get("error")
-    if (
-        "corners" not in report
-        and isinstance(error, dict)
-        and isinstance(error.get("message"), str)
-        and error["message"].strip()
-    ):
-        recovered: dict[str, Any] = {"message": error["message"].strip()}
-        if isinstance(error.get("code"), str):
-            recovered["code"] = error["code"]
-        return "error", recovered
-    return "unusable", None
-
-
-def read_stderr_envelope(local_dir: str) -> tuple[dict[str, Any] | None, str]:
-    """Recover the klt error envelope from the collected stderr file.
-
-    ``emit_error`` writes ``json.dump(indent=2)`` plus a newline as the last
-    thing on stderr, possibly after warning/progress lines, so the envelope
-    is the trailing JSON object that starts at column 0. Only the file's
-    last :data:`_BATCH_STDERR_TAIL_BYTES` are read, candidates are tried from
-    the last ``{`` line backwards, and each is run through
-    :func:`classify_collected_report`. Returns ``(error, "")`` on success or
-    ``(None, note)`` -- the note never contains raw stderr text."""
-    path = os.path.join(local_dir, BATCH_STDERR_FILENAME)
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - _BATCH_STDERR_TAIL_BYTES))
-            text = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None, f"collected outputs hold no {BATCH_STDERR_FILENAME}"
-    decoder = json.JSONDecoder()
-    starts = [0] if text.startswith("{") else []
-    starts += [m.start() + 1 for m in re.finditer(r"\n\{", text)]
-    for start in reversed(starts):
-        try:
-            payload, _ = decoder.raw_decode(text, start)
-        except ValueError:
-            continue
-        kind, error = classify_collected_report(payload)
-        if kind == "error":
-            return error, ""
-    return None, f"{BATCH_STDERR_FILENAME} holds no klt error envelope"
-
-
 def _recover_failed_job_corners(
     *,
     config: BatchConfig,
@@ -2263,7 +2205,8 @@ def _recover_failed_job_corners(
     fallback diagnostic while the primary job failure stays authoritative.
     Only the envelope's structured ``message``/``code`` reach the JSON;
     raw stderr text never does."""
-    runner_error: dict[str, Any] | None = None
+    _, runner_error = classify_collected_report({"error": status.get("runner_error")})
+    sim_batch_observer.report_failure(job_id, runner_error)
     note: str | None = None
     log_note: str | None = "engine log unavailable: outputs could not be collected"
     log_diagnostic: dict[str, Any] | None = None
@@ -2274,7 +2217,8 @@ def _recover_failed_job_corners(
             report = None
             try:
                 report = read_collected_report(collected)
-                kind, runner_error = classify_collected_report(report)
+                kind, report_error = classify_collected_report(report)
+                runner_error = runner_error or report_error
                 if kind == "report":
                     note = "collected report is not a klt error envelope"
                 elif kind == "unusable":
@@ -2294,6 +2238,7 @@ def _recover_failed_job_corners(
                     )
     except BatchError as exc:
         note = str(exc)
+    sim_batch_observer.report_failure(job_id, runner_error)
     corners = _job_failure_corners(
         corner_points,
         measurements_spec,
@@ -2717,13 +2662,15 @@ def _poll_status_interruptibly(
     progress: bool = True,
     on_state: Callable[[str], None] | None = None,
     unstarted_grace_s: float | None = None,
+    failed_receipt_path: str | None = None,
 ) -> dict[str, Any]:
     """:func:`poll_status`, with SIGINT/SIGTERM converted into
     :class:`BatchClientInterrupted` for the duration of the wait only
     (issue #3065). Prior handlers are restored on every exit path. Handlers
     can only be installed from the main thread, so a sharded run's worker
     threads poll unwrapped (their receipts are still written)."""
-    if threading.current_thread() is not threading.main_thread():
+
+    def poll() -> dict[str, Any]:
         return poll_status(
             config,
             job_id,
@@ -2733,7 +2680,11 @@ def _poll_status_interruptibly(
             progress=progress,
             on_state=on_state,
             unstarted_grace_s=unstarted_grace_s,
+            failed_receipt_path=failed_receipt_path,
         )
+
+    if threading.current_thread() is not threading.main_thread():
+        return poll()
 
     def _handle(signum: int, _frame: Any) -> None:
         raise BatchClientInterrupted(
@@ -2747,16 +2698,7 @@ def _poll_status_interruptibly(
     prev_handlers: dict[int, Any] = {}
     _signal_handlers_install(prev_handlers, _handle)
     try:
-        return poll_status(
-            config,
-            job_id,
-            runner=runner,
-            sleep=sleep,
-            heartbeat=heartbeat,
-            progress=progress,
-            on_state=on_state,
-            unstarted_grace_s=unstarted_grace_s,
-        )
+        return poll()
     except BatchClientInterrupted as exc:
         print(f"klt sim: {exc}", file=sys.stderr)
         raise
@@ -2812,6 +2754,9 @@ def _run_batch_job(
     clock seam). A phase that was not reached is ``None``, never fabricated.
     """
     notify = on_phase if on_phase is not None else _ignore_phase
+    receipt_path = os.path.join(
+        artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
+    )
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         if not job_exists(config, job_id, runner=runner):
@@ -2852,6 +2797,7 @@ def _run_batch_job(
             sleep=sleep,
             expected_inputs=snapshot.staged_digests,
             timestamps=attach_timestamps,
+            receipt_path=receipt_path,
             now=now,
             attach=True,
             on_state=on_state,
@@ -2893,10 +2839,6 @@ def _run_batch_job(
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
     )
     sys.stderr.flush()
-    receipt_path = os.path.join(
-        artifacts_dir,
-        BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name,
-    )
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2951,8 +2893,9 @@ def _poll_and_collect(
     launched); the terminal/collected phases are filled in here.
 
     ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` passes none and writes no receipt. ``on_state``
-    is called on each observed state change, before the progress line."""
+    submit wrote; ``--attach`` can read the path and writes no receipt.
+    ``on_state`` is called on each observed state change, before the progress
+    line."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2963,6 +2906,9 @@ def _poll_and_collect(
             progress=False,
             on_state=sim_batch_observer.state_hook(job_id, on_state),
             unstarted_grace_s=_ATTACH_UNSTARTED_GRACE_S if attach else None,
+            failed_receipt_path=(
+                receipt_path if sim_batch_observer.current_job_observer() else None
+            ),
         )
     except BatchPollTimeout as exc:
         if receipt_path is not None and receipt is not None:
@@ -3363,7 +3309,7 @@ class _BatchFleetRun:
         self.attach_only = attach_only
         self.collect_partial = collect_partial
         self.unfinished: dict[int, dict[str, Any]] = {}
-        self.job_observer = sim_batch_observer.current_job_observer()
+        self.job_observer = sim_batch_observer.retry_observer(config.capacity_retries)
         # Issue #8518: a capped run's shards get the short interrupted grace.
         self.config = _capped_config(config, request, attach_only)
         self.manifest = manifest
@@ -3414,7 +3360,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            self.watch.phase(index, state)
+            self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
             self.manifest.mark(index, state)

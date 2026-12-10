@@ -14,6 +14,7 @@ from klayout_tools._report_verify_hints import (
     stale_pin,
 )
 from klayout_tools.erc import check_erc_report
+from klayout_tools.signoff_artifact import evidence_file_of
 
 
 def test_input_not_found_relative_path_names_anchor_and_working_dir(
@@ -373,6 +374,89 @@ def test_stale_pin_of_unreadable_evidence_file_no_flag_no_crash(tmp_path):
             "content_hash": "sha256:b",
             "envelope": {"provenance": {"input": {"content_hash": "sha256:b"}}},
             "file": str(tmp_path / "missing.json"),
+        },
+    )
+    assert "pin_is_envelope_file_hash" not in detail
+    assert detail["hint"].startswith("content_hash must be")
+
+
+def _own_hash_pin(envelope):
+    return "sha256:" + hashlib.sha256(envelope.read_bytes()).hexdigest()
+
+
+def test_stale_pin_of_artifact_cited_envelope_own_hash_is_flagged(tmp_path):
+    """Issue #9486: for an ``artifact:`` citation ``file`` is the URI, which
+    is not a path, so hashing the label found nothing and the flag could
+    never be set. The own-hash check reads the materialized file
+    (``local_file``, the file ``evidence_file_of`` names); the prose keeps
+    the citation label."""
+    envelope = tmp_path / "drc.json"
+    envelope.write_text("{}")
+    uri = f"artifact:sha256:{hashlib.sha256(envelope.read_bytes()).hexdigest()}"
+    resolution = {
+        "content_hash": "sha256:layoutA",
+        "envelope": {"provenance": {"input": {"content_hash": "sha256:layoutA"}}},
+        "file": uri,
+        "local_file": str(envelope),
+    }
+    assert evidence_file_of(resolution) == str(envelope)
+    detail = stale_pin({"content_hash": _own_hash_pin(envelope)}, resolution)
+    assert detail["pin_is_envelope_file_hash"] is True
+    assert uri in detail["hint"]
+    assert str(envelope) not in detail["hint"]
+    assert "itself" in detail["hint"]
+    assert detail["hint"].endswith(
+        "content_hash must be the envelope's provenance.input.content_hash "
+        "(the recorded input hash), not the hash of the evidence envelope file"
+    )
+
+
+def test_stale_pin_of_artifact_cited_envelope_other_pin_is_not_flagged(tmp_path):
+    envelope = tmp_path / "drc.json"
+    envelope.write_text("{}")
+    uri = f"artifact:sha256:{hashlib.sha256(envelope.read_bytes()).hexdigest()}"
+    detail = stale_pin(
+        {"content_hash": "sha256:stale-revision"},
+        {
+            "content_hash": "sha256:layoutA",
+            "envelope": {"provenance": {"input": {"content_hash": "sha256:layoutA"}}},
+            "file": uri,
+            "local_file": str(envelope),
+        },
+    )
+    assert "pin_is_envelope_file_hash" not in detail
+    assert detail["hint"].startswith("content_hash must be")
+
+
+def test_stale_pin_of_plain_path_resolution_is_unchanged(tmp_path):
+    """A plain-path citation resolves with ``local_file == file``; the flag
+    and the prose name that path exactly as before."""
+    envelope = tmp_path / "drc.json"
+    envelope.write_text("{}")
+    detail = stale_pin(
+        {"content_hash": _own_hash_pin(envelope)},
+        {
+            "content_hash": "sha256:layoutA",
+            "envelope": {"provenance": {"input": {"content_hash": "sha256:layoutA"}}},
+            "file": str(envelope),
+            "local_file": str(envelope),
+        },
+    )
+    assert detail["pin_is_envelope_file_hash"] is True
+    assert str(envelope) in detail["hint"]
+
+
+def test_stale_pin_of_command_sourced_evidence_no_flag_no_crash():
+    """Command-sourced evidence has no file at all (``local_file`` is
+    ``None``): no flag, and the generic hint still renders."""
+    detail = stale_pin(
+        {"content_hash": "sha256:a"},
+        {
+            "content_hash": "sha256:b",
+            "envelope": {"provenance": {"input": {"content_hash": "sha256:b"}}},
+            "file": None,
+            "local_file": None,
+            "command": "klt drc design.gds",
         },
     )
     assert "pin_is_envelope_file_hash" not in detail

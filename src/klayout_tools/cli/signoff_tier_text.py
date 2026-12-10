@@ -11,9 +11,11 @@ sub-blocks that supply their evidence.
 from __future__ import annotations
 
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
+from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
+from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from .color import Palette
 
 
@@ -158,6 +160,24 @@ def _print_justified_gaps(item: dict) -> None:
             )
 
 
+def _print_unmatched_evidence_keys(result: dict) -> None:
+    """One line per ``evidence`` key no graded row reads (issue #9617), or
+    nothing when every key is read.
+
+    The justified-gap finding is printed inline beside its gap; this one
+    belongs to no row -- the key matched none -- so it is printed once, in
+    the report header with the other manifest declarations, where a claimant
+    checking whether their citation counted will look. Reported only: the
+    verdict below it is unchanged by the key."""
+    for finding in result.get("findings") or []:
+        if finding.get("finding") == FINDING_UNMATCHED_EVIDENCE_KEY:
+            print(
+                f"finding: {FINDING_UNMATCHED_EVIDENCE_KEY} "
+                f"-- evidence key {finding['key']!r} matches no graded row; "
+                "it was not graded and cannot change the verdict"
+            )
+
+
 def _print_partition_boundary(result: dict) -> None:
     """Print a `"mixed-signal"` manifest's declared partition boundary (issue
     #2278) under the `block:`/`kind:` header, or nothing when it declared
@@ -180,6 +200,15 @@ def _print_partition_boundary(result: dict) -> None:
     print("partition boundary:")
     for partition, text in boundary.items():
         print(f"  {partition}: {text}")
+
+
+def _print_manifest_notes(result: dict) -> None:
+    """The report header's statements about the manifest itself, printed
+    ahead of the ``tier:`` line: the declared partition boundary, then any
+    ``evidence`` key no graded row reads (issue #9617). One call, so the
+    tier-report renderer gains no line for the second."""
+    _print_partition_boundary(result)
+    _print_unmatched_evidence_keys(result)
 
 
 def print_upstream_source(result: dict, label: str) -> None:
@@ -221,3 +250,66 @@ def print_unverified_graded_citations(item: dict) -> None:
                 f"        input CHANGED (member {position} of {len(graded)}): "
                 f"{entry.get('citation')} -- recorded hash no longer matches"
             )
+
+
+def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
+    """The ``deck_drift: stale`` line for one citation's ``deck_drift`` entry
+    (issue #9550); nothing for any other state. ``member`` qualifies the line
+    for a list member (``" (member 2 of 3: b.json)"``)."""
+    if drift.get("state") != "stale":
+        return
+    print(
+        f"        deck_drift: stale{member} -- the cited report ran against a deck "
+        "this klt does not ship "
+        f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
+        f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
+        f"cited_klt_version={drift.get('cited_klt_version')})"
+    )
+
+
+def _print_citation_deck_drift(
+    citation: dict, member: str = "", label: str | None = None
+) -> None:
+    parts = citation.get("parts") or []
+    if not parts:
+        where = f"{member}: {label}" if label else member
+        _print_stale_deck_drift(
+            citation.get("deck_drift") or {}, f" ({where})" if where else ""
+        )
+        return
+    # The lead part is also copied into the compound citation. Print each
+    # part once and identify its evidence, including within grouped item 11.
+    for part in parts:
+        source = part.get("file") or part.get("command")
+        where = member or part["kind"]
+        _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
+
+
+def print_citation_disclosures(citation: dict, item: dict | None = None) -> None:
+    """Print stale decks for DRC, LVS and ERC, plus DRC coverage and waivers.
+
+    ``coverage:`` (issue #2002) is the cited run's own coverage statement,
+    shown beside the "clean" it qualifies -- item 3's doc requires the claim
+    to disclose these and ``klt signoff`` does not grade them, so a reviewer
+    needs them in the artifact they read; absent for evidence committed
+    before ``klt drc`` reported coverage. ``waived:`` (issue #9549) follows
+    it for a citation whose ``klt drc`` run applied ``--waivers``; both come
+    from :func:`..signoff_coverage_disclosure.drc_citation_lines`, the one
+    renderer the ``detail.cited_evidence`` echo of a refusal shares.
+
+    ``deck_drift:`` prints one line per stale report. List members include
+    their position and evidence label. Compound citations identify each
+    stale part by its artifact. The JSON carries all three deck states.
+    """
+    members = (item or {}).get("citations") or []
+    if len(members) < 2:
+        _print_citation_deck_drift(citation)
+    else:
+        graded = (item or {}).get("citations_graded") or []
+        aligned = len(graded) == len(members)
+        for position, member in enumerate(members, start=1):
+            where = f"member {position} of {len(members)}"
+            label = graded[position - 1].get("citation") if aligned else None
+            _print_citation_deck_drift(member, where, label)
+    for line in drc_citation_lines(citation):
+        print(f"        {line}")

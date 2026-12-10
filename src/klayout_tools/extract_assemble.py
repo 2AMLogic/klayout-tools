@@ -12,8 +12,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance
-from ._provenance import build_provenance
+from . import env_provenance, env_provenance_repo
+from ._digest import content_hash
+from ._provenance import build_provenance, sha256_file
 from .decks import FinFETExtractionDeck, deck_source_path
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
@@ -92,8 +93,10 @@ def assemble_extract_report(
     # below covers -- is normalised against the repo root resolved from the
     # layout's own location, the same "walk up from the input" anchor
     # `klt pex` picks for its own `layout`. `netlist_path` below is an
-    # *output* path and stays a plain string (see `SCHEMA_VERSION`).
-    repo_root = env_provenance.repo_root_for(path)
+    # *output* path and stays the real path here: `klt pex` opens it. It is
+    # scoped to `{path, scope}` where the report is emitted (issue #9595; see
+    # `extract_output_paths.scope_output_paths` and `SCHEMA_VERSION`).
+    repo_root = env_provenance_repo.checkout_root_for(path)
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -324,9 +327,29 @@ def assemble_extract_report(
         parasitics_report["model"]["resistance_network"] = RESISTANCE_NETWORK_MODEL_NOTE
 
     # Additive field (issue #948): `null` unless `--spef` was given, the
-    # resolved SPEF path otherwise -- see `run_extract`'s `spef_output`
-    # docstring paragraph and `docs/cli/extract.md`'s "SPEF export" section.
-    result["spef_path"] = spef_path
+    # written SPEF otherwise -- see `run_extract`'s `spef_output` docstring
+    # paragraph and `docs/cli/extract.md`'s "SPEF export" section. Since
+    # `schema_version` 5 (issue #9586) it is the `{path, scope}` envelope
+    # against the same `repo_root` as `file` above, so a committed `--spef`
+    # report no longer carries its producing checkout's absolute path;
+    # `spef_content_hash` binds the report to the SPEF bytes instead of a
+    # location. The file was written moments ago by `write_spef_block`, so
+    # `content_hash` is `None` only when `--spef` was omitted.
+    result["spef_path"] = (
+        None
+        if spef_path is None
+        else env_provenance.repo_relative_path(spef_path, repo_root=repo_root)
+    )
+    result["spef_content_hash"] = None if spef_path is None else content_hash(spef_path)
+    # Additive field (issue #9587): the same SPEF bytes as bare SHA-256 hex,
+    # `null` exactly when `spef_path` is. `--backend batch` verifies the SPEF it
+    # collects from the runner against it (the `netlist_sha256` counterpart);
+    # `spef_content_hash` above is the `sha256:`-prefixed form `klt sta` records.
+    # The two are one digest in two encodings, kept on purpose for different
+    # consumers (issue #9611): see the `spef_content_hash` / `spef_sha256` rows
+    # of `docs/cli/extract.md`'s report-field table.
+    # The `*DATE` header is a fixed placeholder, so repeated runs on one build agree.
+    result["spef_sha256"] = None if spef_path is None else sha256_file(spef_path)
 
     # Additive, independently-optional field (issue #2245): `null` unless
     # `--subcircuit` was given, the sliced sub-circuit's own report otherwise

@@ -66,9 +66,15 @@ jobs:
       # (issue #5005: the file is no longer committed; the release badge
       # tracks the newest CHANGELOG heading at build time) before the npm
       # build, which needs uv for the generator's package imports.
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "latest"
+
+      # Populate pdks/cell-netlists/ (8.7 MB, SHA-256 verified) so
+      # site/scripts/stage-models.mjs stages the sky130 BSIM4 model decks
+      # that the in-browser WASM ngspice-45.2 StimulusPlayground fetches.
+      - name: Fetch pinned standard-cell SPICE models
+        run: scripts/fetch-cell-netlists.sh
 
       - name: Build and deploy
         # scripts/deploy-site.sh builds site/dist/ then runs

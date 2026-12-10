@@ -1497,8 +1497,20 @@ assert_doc_contains "$CHAMPION_MD" \
     "a failed/expired at-Doctor census read raises HELD_STRUCTURAL_UNAVAILABLE instead of reporting 0 as fact (#14011)"
 
 assert_doc_contains "$CHAMPION_MD" \
-    'if ! RELEASED=$("$GH_READ" pr list --label "loom:pr" --search "-label:loom:blocked -label:loom:operator -label:loom:frozen" --state open --limit 500 --json number,comments \' \
-    "a failed/expired released-holds read raises HELD_STRUCTURAL_UNAVAILABLE instead of reporting none as fact (#14011)"
+    'if ! RELEASED_PAGE_JSON=$("$GH_READ" api "repos/{owner}/{repo}/issues?state=open&labels=loom:pr&per_page=100&page=$RELEASED_PAGE"); then' \
+    "the released-holds census enumerates open loom:pr candidates via bounded, paginated REST pages (#16698)"
+
+assert_doc_contains "$CHAMPION_MD" \
+    'if ! RELEASED_COMMENTS=$(loom-daemon forge trusted-comments --fetch "$RELEASED_PR" </dev/null); then' \
+    "the released-holds census reads each surviving PR's trusted comments across all pages via forge trusted-comments (#16698)"
+
+assert_doc_contains "$CHAMPION_MD" \
+    'HELD_STRUCTURAL_UNAVAILABLE=1   # a candidate or comment page failed (#14011, #16698)' \
+    "a failed/expired released-holds candidate or comment page raises HELD_STRUCTURAL_UNAVAILABLE instead of reporting none as fact (#14011, #16698)"
+
+assert_doc_lacks "$CHAMPION_MD" \
+    'pr list --label "loom:pr" --search "-label:loom:blocked -label:loom:operator -label:loom:frozen" --state open --limit 500 --json number,comments' \
+    "the old bulk GraphQL released-holds comment fetch is gone (#16698)"
 
 assert_doc_contains "$CHAMPION_COMMON_MD" \
     "Merge-risk holds:" \

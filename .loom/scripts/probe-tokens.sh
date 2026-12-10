@@ -32,23 +32,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
 
-# ---------- repo root (mirrors loom-daemon-start.sh's find_repo_root) ----------
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then echo "$dir"; return 0; fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir main_repo
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then echo "$main_repo"; return 0; fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo "$PWD"
-}
+# ---------- repo root (the shared .loom walk in lib/repo-root.sh) ----------
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="$(find_repo_root)"
+REPO_ROOT="$(_find_workspace_root_from || echo "$PWD")"
 DAEMON_BIN="$(loom_locate_daemon_bin "$REPO_ROOT")"
 
 # Capability-probe before committing to the native path: a host mid-roll can

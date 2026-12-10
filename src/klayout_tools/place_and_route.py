@@ -38,7 +38,7 @@ import os
 import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
-from . import output_lock
+from . import env_provenance_repo, output_lock
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
@@ -62,8 +62,7 @@ from ._report_verify import (
     hash_check,
     load_committed_report,
 )
-from .env_provenance import find_repo_root, repo_relative_path
-from .evidence_canonicalize import rerun_result_for
+from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
@@ -134,7 +133,7 @@ from .place_and_route_fences import checked_fence_reports, fence_failure_context
 from .place_and_route_gds_merge import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
 )
-from .place_and_route_gds_merge import _merge_def_to_gds as _merge_def_to_gds
+from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -611,6 +610,7 @@ def run_place_and_route(
     threads: int | str | None = None,
     reuse_outputs_dir: bool = False,
     resume: bool = False,
+    capacity_wait_s: float | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the OpenROAD place-and-route flow declared by the request at
@@ -658,6 +658,13 @@ def run_place_and_route(
     under a host-default ``batch``; an explicit ``batch`` runs the whole
     flow as one job (issue #5799).
 
+    **Capacity wait (issue #9692).** ``capacity_wait_s`` (the CLI's
+    ``--wait-for-capacity``) overrides ``request.batch.capacity_wait_s``: a
+    launch the fleet refuses (``batch_no_capacity`` /
+    ``batch_concurrency_cap``) is retried with backoff for up to that many
+    seconds, per unit launch. A bad value, or one given when the resolved
+    backend is ``local``, raises :class:`PlaceAndRouteError` before any upload.
+
     **Resume (issue #4411).** ``resume`` (``--resume``) skips each leading
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
@@ -679,10 +686,17 @@ def run_place_and_route(
             "re-runs in full)"
         )
 
-    from . import place_and_route_batch, place_and_route_batch_single
+    from . import (
+        place_and_route_batch,
+        place_and_route_batch_job,
+        place_and_route_batch_single,
+    )
 
     selected = place_and_route_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
+    )
+    request = place_and_route_batch_job.with_capacity_wait_override(
+        request, capacity_wait_s, selected
     )
     if selected == "batch":
         assert _ownership is not None
@@ -942,8 +956,8 @@ def _run_single_corner(
     ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
-    repo_root = find_repo_root(request_dir)
+    # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
+    repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
     (
@@ -1008,7 +1022,7 @@ def _run_single_corner(
             macros,
             output_dir,
             cell_key="cell_name",
-            repo_root=repo_root,
+            repo_root=out_root,
             error_cls=PlaceAndRouteError,
         )
 
@@ -1138,7 +1152,7 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
             threads=threads,
             engine_logs=engine_logs,
-            repo_root=repo_root,
+            repo_root=out_root,
         )
         _check_multicycle_error(completed)
         with completed.diagnostics(PlaceAndRouteError):
@@ -1252,7 +1266,7 @@ def _run_single_corner(
                 hdl_toplevel=hdl_toplevel,
                 library=library,
                 macros=macros,
-                repo_root=repo_root,
+                repo_root=out_root,
             )
 
         stages.append(
@@ -1359,7 +1373,7 @@ def _run_single_corner(
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
-                    repo_root=repo_root,
+                    repo_root=out_root,
                 )
     else:
         def_path = None
@@ -1572,9 +1586,7 @@ def _run_single_corner(
     provenance = build_provenance(
         deck_name=deck_name,
         deck_path=liberty_path,
-        deck_path_envelope=repo_relative_path(
-            liberty_path, repo_root=find_repo_root(request_dir)
-        ),
+        deck_path_envelope=repo_relative_path(liberty_path, repo_root=repo_root),
         pdk=pdk_info,
         input_path=netlist_path,
         # Issue #2027: `klt place-and-route`'s single pinned input is the
@@ -1593,12 +1605,9 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.
-        # content_hash` pins, as the `{path, scope}` envelope (never an
-        # absolute path: an out-of-repo netlist is `scope: "external"`).
-        "netlist": repo_relative_path(
-            netlist_path, repo_root=find_repo_root(request_dir)
-        ),
+        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
+        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
         "status": "failed" if route_open else "ok",
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
@@ -1750,6 +1759,7 @@ def _run_single_corner(
         portable=portable_paths,
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         pdk_root=pdk_info["root"],
+        output_dir=output_dir,
     )
 
 
@@ -1759,10 +1769,13 @@ def _finish_response(
     portable: bool,
     request_dir: str,
     pdk_root: str | None = None,
+    output_dir: str | None = None,
 ) -> dict[str, Any]:
     """Apply the opt-in `portable_paths` rewrite; no-op when not requested."""
     if portable:
-        return portable_response(response, request_dir=request_dir, pdk_root=pdk_root)
+        return portable_response(
+            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
+        )
     return response
 
 
@@ -1892,6 +1905,7 @@ def _run_rebuild_corners(
         response,
         portable=_validate_portable_paths(request.get("portable_paths")),
         request_dir=request_dir,
+        output_dir=stage_root,
     )
 
 
@@ -1917,6 +1931,10 @@ __all__ = [
 _canonicalize_place_and_route_report_for_rerun_diff = (
     _place_and_route_rerun.canonicalize_place_and_route_report_for_rerun_diff
 )
+
+#: Moved to :mod:`place_and_route_rerun` (issue #9692) so this module's size
+#: ratchet stays green; re-exported under the same name.
+rerun_place_and_route_report = _place_and_route_rerun.rerun_place_and_route_report
 
 
 def _place_and_route_provenance_hashes(
@@ -2021,59 +2039,3 @@ def check_place_and_route_report(
         ),
     ]
     return build_check_result(report_path=report_path, checks=checks)
-
-
-def rerun_place_and_route_report(
-    report_path: str,
-    request_path: str,
-    *,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
-    backend: str | None = None,
-    threads: int | str | None = None,
-) -> dict[str, Any]:
-    """``klt place-and-route <request> --check <report> --rerun`` (full mode,
-    issue #2224): verify a committed report by actually re-running the
-    place-and-route flow the request declares and diffing the fresh report
-    against the committed one.
-
-    Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
-    excluding :data:`klayout_tools._report_verify.VOLATILE_FLOW_PATHS`
-    (``provenance.klt_version``/``klayout_version``/``pdk.version`` plus
-    ``engine_version``; ``pdk.source``, *how* the PDK was resolved, rides in
-    the shared set since issue #5863) and canonicalizing both sides first:
-    :data:`RERUN_BOOKKEEPING_KEYS` are stripped and every
-    :data:`RERUN_PATH_FIELD_KEYS` value is reduced to its file name, so a
-    committed report whose output paths were scrubbed repo-relative or to
-    `~/`-form (what ``env-provenance lint-envelope`` requires) still diffs
-    against the raw fresh envelope -- the file name is the identity; a
-    renamed, missing, or newly-appearing artifact still drifts.
-    ``status: "drifted"`` names every other field that changed -- a moved
-    ``worst_slack_ns``/``wirelength_um``/``setup_violation_count``, a
-    ``power.placed`` count that stopped being reported, a changed
-    ``provenance.input.content_hash``.
-
-    **Re-running overwrites this request's own artifacts.** Unlike ``klt
-    synthesize``'s retained per-``run_id`` directories, this verb writes to a
-    fixed ``.klt/place-and-route/`` next to the request (or the request's
-    ``outputs.dir``, issue #4231, which a re-run reuses in place rather than
-    refusing it as populated), so a ``--rerun`` rewrites the DEF/GDS/Verilog
-    the committed report names. That is the same
-    thing invoking the verb again would do, and is why ``--check`` (cheap
-    mode, which touches nothing) is the default.
-
-    Raises :class:`PlaceAndRouteError` for a missing/unparseable committed
-    report or any error the re-run itself raises -- never a traceback.
-    """
-    committed = load_committed_report(report_path, PlaceAndRouteError)
-    fresh = run_place_and_route(
-        request_path,
-        threads=threads,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-        backend=backend,
-        reuse_outputs_dir=True,
-    )
-    return rerun_result_for(
-        "place-and-route", report_path, committed=committed, fresh=fresh
-    )

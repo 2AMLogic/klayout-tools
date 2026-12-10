@@ -7833,8 +7833,7 @@ def test_text_summary_prints_pdk_stamp_basis(capsys):
 
 
 def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=None):
-    """Run a ``hosts``-shard batch fleet whose first ``refusals`` launches the
-    fake provisioner refuses; returns ``(runner, clock, result)``."""
+    """A ``hosts``-shard fleet whose first ``refusals`` launches are refused."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report(corner_ids=("tt_1.800_0",))}
@@ -7851,6 +7850,7 @@ def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=N
         "provision_script_path": str(_provision_script(tmp_path)),
         "poll_interval_s": 0.0,
         "max_concurrent_jobs": 1,
+        "capacity_retries": 0,  # retries off: a refused shard stays lost (#9725)
     }
     if wait_s:
         batch["capacity_wait_s"] = wait_s

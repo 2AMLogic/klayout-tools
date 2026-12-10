@@ -3571,6 +3571,14 @@ with no mode flag; a generator name alongside `--pdk-pcell`): under
 two mode flags at once — stay plain text in both formats, per the carve-out
 in [`docs/json-contract.md`](../json-contract.md).
 
+KLayout's stream reader also writes `Warning: ...` lines to file descriptor
+1 when it warns about a PDK library — the `sg13g2` HBT library behind
+`bjt_array`, the fixed-cell library behind `cap_vpp_array` and `pdk_cell`.
+`klt gen` forwards them to **stderr** for the duration of the read (issue
+#9539): they are diagnostics, not errors — the report on stdout and the
+exit code are unchanged, and under `--format text` the same lines are on
+stderr.
+
 ## Worked example
 
 ```bash

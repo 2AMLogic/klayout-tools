@@ -104,7 +104,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
-    from .lvs_include_closure import closure_environment
+    from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -191,9 +191,13 @@ def assemble_lvs_report(
             reference_pin_order_sources, (reference_pdk_info or {}).get("root")
         )
 
+    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
+    # field by git's verdict on that path (a `.git`-less copy of a checkout
+    # under an unrelated repository reports `external`); `common_repo_root`
+    # still picks the one root per report (#5631).
     repo_root = common_repo_root(
         [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_repo_root,
+        find_repo_root=env_provenance.find_checkout_root,
     )
     report = {
         "schema_version": SCHEMA_VERSION,
@@ -472,6 +476,7 @@ def assemble_lvs_report(
                 if prepared_reference is not None
                 else sha256_file(reference_netlist_path)
             ),
+            **reference_closure(reference_netlist_path, reference_form, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names

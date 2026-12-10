@@ -288,7 +288,7 @@ from .extract_flavour import (
     connect_flavour_gates,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
-from .extract_layer_coverage import capture_layout_coverage
+from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -323,6 +323,7 @@ from .extract_netlist_write import PIN_TIE_RESISTANCE as PIN_TIE_RESISTANCE
 from .extract_netlist_write import write_flat_netlist, write_spice_netlist
 from .extract_netselect import NetSelectors
 from .extract_orient import orient_asymmetric_mos
+from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
     SPICE_HIERARCHY_SEPARATOR,
     SPICE_SAFE_HIERARCHY_JOIN,
@@ -331,6 +332,7 @@ from .extract_parasitics import (
 )
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
+from .extract_parasitics_delay import attach_delays, parse_delay_drivers
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
 # module (issue #2419, split out of this one at ~10,000 lines). The
@@ -464,6 +466,8 @@ from .substrate_resistance import (
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .extract_net_locations import LayoutNetLocations
 
 SPICE_GLOBAL_GROUND_NODE = _SPICE_GLOBAL_GROUND_NODE
 
@@ -777,6 +781,7 @@ def run_extract(
     runset_timeout: float | None = None,
     klayout_binary: str | None = None,
     lvs_report: str | None = None,
+    parasitics_delay: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -829,6 +834,8 @@ def run_extract(
     contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
     the additive ``net_names_from_lvs`` block. ``None`` (the default) is byte-identical
     to before this parameter existed; refused by name under the runset engine.
+
+    ``parasitics_delay`` (#9674): driver terminals for ``--parasitics-delay``.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``). ``output`` overrides the written
@@ -1133,8 +1140,8 @@ def run_extract(
 
     ``spef_output`` (issue #948) writes the per-net R/C model as SPEF and
     requires ``parasitics=True``. See :func:`_write_spef` and "SPEF export"
-    in ``docs/cli/extract.md`` for details. The report's ``spef_path`` holds
-    the resolved path or ``null`` when omitted.
+    in ``docs/cli/extract.md`` for details. The report's ``spef_path`` (a
+    ``{path, scope}`` envelope) and ``spef_content_hash`` are ``null`` if omitted.
     ``report_parasitics="slim"`` (issue #5816) requires ``spef_output`` and
     reduces the JSON report after SPEF export and metrics calculation.
 
@@ -1415,12 +1422,12 @@ def run_extract(
     section 2a)::
 
         {
-            "schema_version": 4,
+            "schema_version": 7,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
             "top": <top cell name>,
             "dbu_um": <database unit in micrometres, float>,
-            "netlist_path": <resolved output path>,
+            "netlist_path": <resolved output path>,  # emitted as {path, scope}
             "netlist_sha256": <hex digest of the written netlist file>,
             "netlist_normalized_sha256": <hex digest of the devices[]/nets[]
                 connectivity with anonymous-net numbering normalized away>,
@@ -1514,7 +1521,7 @@ def run_extract(
                 {
                     "cell": str, "instance_count": int, "pin_count": int,
                     "resolution_source": "in_cell_labels" | "lef_abstract",
-                    "lef_path": str | None,
+                    "lef_path": str | None,  # emitted as {path, scope} | None
                     "nwell_body_pins": [str, ...],  # only when non-empty
                 },
                 ...
@@ -1610,7 +1617,9 @@ def run_extract(
                 "version": str | None,
             } | None,
             "parasitics": {...} | None,
-            "spef_path": <str | None>,  # populated only when `spef_output` was given
+            "spef_path": {"path", "scope"} | None,  # only when `spef_output` given
+            "spef_content_hash": <"sha256:<hex>" | None>,  # likewise (issue #9586)
+            "spef_sha256": <bare hex | None>,  # likewise (issue #9587)
             "provenance": {  # shared reproducibility block, see _provenance.py
                 "klt_version": <str | None>,
                 "klayout_version": <str | None>,
@@ -1641,11 +1650,9 @@ def run_extract(
     is cited verbatim in committed `klt signoff` evidence, and an absolute
     path there is re-verifiable only on the machine that wrote it. Same
     shape `klt sim`'s ``netlist`` and `klt pex`'s ``layout`` carry (issue
-    #1261). The *output*-artifact paths -- ``netlist_path``, ``spef_path``,
-    ``abstracted_cells[].lef_path`` -- deliberately stay plain strings (see
-    ``SCHEMA_VERSION`` and ``docs/json-contract.md``'s "Path fields:
-    envelope vs. plain string"), so a caller chaining on the written netlist
-    reads ``netlist_path`` exactly as it always did.
+    #1261). So is ``spef_path`` since ``schema_version`` 5 (issue #9586). The output
+    paths ``netlist_path``, ``abstracted_cells[].lef_path`` and ``subcircuit.path``
+    stay real here for ``klt pex``; ``extract_output_paths`` scopes them on emission.
 
     ``devices``/``nets`` are sorted by name for deterministic, diff-clean
     output (same discipline as ``drc.py``'s ``violations`` sort).
@@ -2185,13 +2192,7 @@ def run_extract(
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
             raise ExtractError(str(exc)) from exc
 
-    # `--mom-net` (issue #798) requires `--parasitics`: it cross-checks (and
-    # replaces) one net's lumped-RC ground capacitance, so there is nothing
-    # to cross-check against without the lumped-RC pass this flag piggybacks
-    # on. An explicit error here, before the (potentially expensive) real
-    # extraction runs, matches this module's existing "a flag naming
-    # something invalid is an error, not a silent no-op" convention (e.g.
-    # `--abstract-cell-lef` without `--abstract-cells` above).
+    # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
         substrate_tie_requested,
         critical_nets_set,
@@ -2248,6 +2249,7 @@ def run_extract(
     _validate_safe_spice_names_flags(
         safe_spice_names, no_netlist, subcircuit_cell, subcircuit_output
     )
+    delay_drivers = parse_delay_drivers(parasitics_delay, parasitics=parasitics)
     hierarchical_names = _normalize_hierarchical_cells(
         hierarchical_cells,
         parasitics=parasitics,
@@ -2451,12 +2453,14 @@ def run_extract(
         resistance_path_max_nodes=resistance_path_max_nodes,
         resistance_path_max_resistors=resistance_path_max_resistors,
         resistance_paths=resistance_paths,
+        safe_spice_names=safe_spice_names,
         subcircuit_cell=subcircuit_cell,
         substrate_spreading=substrate_spreading,
         substrate_tie_requested=substrate_tie_requested,
         variants=variants,
         warnings=warnings,
     )
+    attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
         circuit=circuit,
@@ -2484,12 +2488,11 @@ def run_extract(
         substrate_global_nets = [
             entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
         ]
-    # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live
-    # netlist now -- after every flat-view field above (devices[], nets[],
-    # counts) was computed and before the writer runs -- so the ordinary
-    # writer, model bindings and digest path stay authoritative. Every
-    # validation (placement identity, conservation) raises here, before any
-    # output file exists.
+    # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
+    # after every flat-view field above (devices[], nets[], counts) was computed and
+    # before the writer runs -- so the ordinary writer, model bindings and digest path
+    # stay authoritative. Every validation (placement identity, conservation) raises
+    # here, before any output file exists.
     hierarchy_report = _apply_hierarchical_cells(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
@@ -2971,7 +2974,7 @@ def check_extract_report(
             ),
         ),
         extract_runset.provenance_hash_check(
-            committed, deck_content_hash=deck_content_hash
+            committed, deck_content_hash=deck_content_hash, report_path=report_path
         ),
     ]
     return build_input_check_result(report_path=report_path, checks=checks)
@@ -3052,9 +3055,9 @@ def rerun_extract_report(
     exactly as before. A ``scope: "external"``/``"absent"`` entry names no
     path at all by construction, so there is nothing to re-run from: that is
     reported as the same clean "no 'file' field to rerun" error a report
-    missing the field entirely gets. ``committed["netlist_path"]`` is
-    untouched by #2659 -- still the plain output path the committed report
-    recorded, replayed as this rerun's own ``-o``.
+    missing the field entirely gets. ``committed["netlist_path"]`` is read only
+    for ``null`` (census-only); the re-run's netlist is scratch and the committed
+    value, in any shape, stands in for it (:func:`scope_rerun_fresh`, #9595).
 
     Raises :class:`ExtractError` for a missing/unparseable committed report,
     a report missing (or carrying an unresolvable) ``file``, a report
@@ -3158,8 +3161,7 @@ def rerun_extract_report(
     finally:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-    if scratch_dir is not None and fresh.get("netlist_path") is not None:
-        fresh["netlist_path"] = committed_netlist_path
+    fresh = scope_rerun_fresh(fresh, file_path, committed_netlist_path)
     return rerun_result_for("extract", report_path, committed=committed, fresh=fresh)
 
 
@@ -3207,6 +3209,7 @@ def extract_netlist_from_layout(
     detect_dead_metal: bool = True,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3389,11 +3392,11 @@ def extract_netlist_from_layout(
     is the ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
     returns: ``ground_nets`` a list of ``{"net", "resistance_ohm",
     "capacitance_ff"}`` dicts (one per net carrying ground-eligible
-    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b",
-    "capacitance_ff", "levels", "lateral_levels"}`` dicts (one per distinct
-    net pair with non-zero vertical-overlap coupling capacitance, issue
-    #760, and/or -- when ``critical_nets`` names one side of the pair --
-    lateral coupling capacitance, issue #976) -- both computed from
+    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b", "net_a_id",
+    "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` dicts (one
+    per distinct net pair, keyed by its ``net_id``s, issue #9516, with
+    non-zero vertical-overlap coupling capacitance, issue #760, and/or --
+    when ``critical_nets`` names one side -- lateral, issue #976) -- computed
     ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry. The
     caller (:func:`run_extract`) injects them into the netlist as ``R``/``C``
     devices before writing. The netlist itself is unchanged by this
@@ -3626,6 +3629,7 @@ def extract_netlist_from_layout(
         detect_dead_metal=detect_dead_metal,
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
+        net_locations=net_locations,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -4042,10 +4046,11 @@ def _unpromoted_def_pin_geometry(
     net" is *measured* against the live connectivity graph rather than
     inferred from the name miss alone. Only when that probe comes back empty
     is the same position tested against the stream layers
-    :func:`_unread_stream_layers` selects -- a *different purpose* (datatype)
-    of a GDS layer number this deck's connectivity graph does read -- and
-    only a non-``Text`` shape found there counts: that shape is the port
-    geometry the extraction cannot see.
+    :func:`~klayout_tools.extract_layer_coverage._unread_stream_layers`
+    selects -- a *different purpose* (datatype) of a GDS layer number this
+    deck's connectivity graph does read -- and only a non-``Text`` shape
+    found there counts: that shape is the port geometry the extraction
+    cannot see.
 
     Returns one entry per offending ``(layer, datatype)``, sorted, each
     ``{"layer": int, "datatype": int, "pins": [str, ...]}`` -- and ``[]``
@@ -4070,41 +4075,6 @@ def _unpromoted_def_pin_geometry(
         {"layer": pair[0], "datatype": pair[1], "pins": sorted(pins)}
         for pair, pins in sorted(pins_by_layer.items())
     ]
-
-
-def _unread_stream_layers(
-    layout: kdb.Layout, deck: ExtractionDeck
-) -> list[tuple[int, tuple[int, int]]]:
-    """Every ``(layer_index, (layer, datatype))`` present in ``layout`` that
-    is a **different purpose of a GDS layer number this deck does read** --
-    the candidate set :func:`_unpromoted_def_pin_geometry` tests a label's
-    position against (issue #2473).
-
-    Not simply "everything in ``run_extract``'s stream-side
-    ``ignored_layers``", deliberately. A real DEF->GDS merge always carries
-    at least one full-die marker polygon that the connectivity graph also
-    never reads -- open_pdks' own ``sky130A.map`` ends with ``DIEAREA ALL
-    235 4``, so ``235/4`` covers the whole die and therefore sits under
-    *every* pin label. Reporting it would attach a second, misleading
-    ``(layer, datatype)`` to the very scenario this check exists for.
-
-    Restricting to another datatype of a layer number already in
-    :attr:`ExtractionDeck.connectivity_layers` is exactly the mechanism
-    being diagnosed: the port rectangle lands on its own layer's LEF
-    ``PIN``/``LEFPIN`` *purpose* instead of its conductor purpose (sky130's
-    ``li1``: ``67/16`` rather than ``67/20``, both layer ``67``; the same
-    holds for ``met1``..``met5`` at ``68/16``..``72/16``). A die outline,
-    an ``areaid``, or any other marker on a layer number the deck has no
-    conductor on is excluded by construction."""
-    connectivity = deck.connectivity_layers
-    read_layer_numbers = {layer for layer, _datatype in connectivity}
-    unread: list[tuple[int, tuple[int, int]]] = []
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        pair = (info.layer, info.datatype)
-        if pair not in connectivity and info.layer in read_layer_numbers:
-            unread.append((layer_index, pair))
-    return unread
 
 
 def _probe_named_net(
@@ -5147,6 +5117,7 @@ def _extract_netlist(
     label_scope: str | None = None,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
+    net_locations: LayoutNetLocations | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -7430,6 +7401,12 @@ def _extract_netlist(
         if final_circuit_for_labels is not None
         else {}
     )
+
+    # Issue #9502: hand `l2n` to the caller's handle before the release
+    # described below, so `klt lvs` can read net shapes back after its
+    # compare (see `LayoutNetLocations`).
+    if net_locations is not None:
+        net_locations.bind(l2n, deck)
 
     # `l2n` (and the Region/Texts objects it owns) would otherwise be
     # garbage-collected once this function returns, which invalidates the

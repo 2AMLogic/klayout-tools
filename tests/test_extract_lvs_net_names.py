@@ -295,7 +295,9 @@ def test_a_report_that_renames_nothing_warns_and_still_exits_zero(
     assert [net["name"] for net in report["nets"]] == [
         net["name"] for net in baseline["nets"]
     ]
-    assert device_cards(report["netlist_path"]) == device_cards(
+    # The emitted report's `netlist_path` is a `{path, scope}` envelope since
+    # schema 6 (issue #9595); the netlist is the `-o` passed above.
+    assert device_cards(str(chain["root"] / "zero.spice")) == device_cards(
         baseline["netlist_path"]
     )
     zero_rename = [
