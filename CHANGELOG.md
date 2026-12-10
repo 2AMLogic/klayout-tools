@@ -15,6 +15,23 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`--check --format text` prints a drifted check's identity label on an
+  ASCII stdout, instead of a traceback** (#9718, 2026-12-10): the
+  `--attest ... --check` text report labels a drifted check's entry with its
+  identity (`attestation.checks.2.name  [audit command café]:`), and #9706
+  fitted only the two value lines under that heading. A passing audit check
+  renamed from `ci` to `café` (same `argv`) therefore still killed the report
+  with `UnicodeEncodeError` and exit 1 under a C locale (`LC_ALL=C
+  PYTHONUTF8=0`), where the drift exit 3 was owed. The label is now fitted
+  with the same helper as the values, so the heading reads `[audit command
+  caf\xe9]` on that stdout, keeps `café` on a UTF-8 one and prints `caf?`
+  under an explicit `PYTHONIOENCODING=ascii:replace`; the report is complete
+  with exit 3 in each case. The field name before the label, the report path
+  and the JSON report (which keeps `café` in both `check.name` and `fresh`)
+  are unchanged, and so is the layout of an entry that carries no check
+  label. This retires the "check labels ... are not escaped" clause of the
+  #9706 entry below: drift `field` names and the report path stay unescaped.
+
 - **`--check --format text` prints a drift report whose value is not ASCII on
   an ASCII stdout, instead of a traceback** (#9706, 2026-12-10): under a C
   locale with UTF-8 mode off (`LC_ALL=C PYTHONUTF8=0`) Python's stdout is
