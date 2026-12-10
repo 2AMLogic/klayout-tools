@@ -3,12 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-10T15:36:57Z (snapshot; compare against live labels)_
+_Generated: 2026-12-10T20:59:35Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#9459**: chore(loom): resync installed Loom to v0.20.112 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -50,8 +50,12 @@ Issues currently being built (`loom:building`).
 - **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
 - **#9182**: sim batch image: the 2026-11-13 image (ngspice-47) cannot start a transient that ngspice-46 started — transient op fails, gmin/source stepping hands the VBIC thermal limiter a NaN
 - **#9670**: klayout-runset report records two KLayout versions without saying which binary extracted
-- **#9715**: run_openroad: a termination signal delivered just before communicate() blocks is deferred until the engine exits
-- **#9718**: render_rerun_drift prints a drifted check's identity label raw: signoff --check still dies with UnicodeEncodeError on an ASCII stdout when a check is renamed to a non-ASCII name
+- **#9724**: klt sim --cancel marks a batch job cancelled but cannot terminate its instance; the shared vCPU budget stays held until the unit finishes
+- **#9725**: A one-unit-per-shard batch set over-subscribes BATCH_MAX_VCPU and loses shards (batch_no_capacity, lost_shard) while the client's own shards hold the budget
+- **#9728**: test flake: retry the recorded GF180 ingest-canary visibility error
+- **#9729**: klt sim: environment.remote does not record the capacity-wait setting for a batch submit
+- **#9731**: klt lvs (klayout-runset): a reference net tie needs a pre-derived reference, and the report then binds the derived file, not the schematic export
+- **#9734**: klt netlist: a read-only HOME aborts the export — xschem creates $HOME/.xschem before any rcfile is read
 
 ## PRs Awaiting Review
 
@@ -63,15 +67,17 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#9204**: fix(sim): say when a transient aborted at startup, not mid-run *(held)*
-- **#9720**: fix: fit the drift report's check label to what stdout can encode
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905
-- **#9459**: chore(loom): resync installed Loom to v0.20.112 *(held: champion merge-risk hold)*
-- **#9721**: fix: bound each OpenROAD wait to a second so signals are not deferred — closes #9715
+- **#9459**: chore(loom): resync installed Loom to v0.20.112
+- **#9727**: fix(sim): say a cancelled batch job can still hold its capacity — closes #9724
+- **#9730**: fix: retry capacity-refused batch shards by default in klt sim — closes #9725
+- **#9732**: feat(sim): report capacity_wait for launched batch jobs — closes #9729
+- **#9733**: test(ingest-canary): retry the recorded gh api decoder failure — closes #9728
 
 ## Proposed
 
@@ -117,7 +123,6 @@ Issues carrying `loom:curated`.
 - **#9437**: klt lvs klayout-runset + form subckt-call on sg13cmos5l.lvs: the IHP native-card conversion (#7836/#7855) is keyed on the sg13g2.lvs filename — MOS calls become nfet/pfet, poly-resistor cards keep the positional 0 the reader misreads, and pnpMPA X cards vanish with no finding *(curated)* *(held)*
 - **#9438**: klt lvs --engine klayout-runset: a layout whose ports are labelled on the curated deck's .pin layer extracts with zero pins (the runset reads its own text layer), so strict-port mode fails an otherwise-correct compare with port.name_mismatch on every port — no counterpart to klt pex's --pins *(curated)* *(held)*
 - **#9441**: klt sim monte_carlo: vary="mismatch" with the deck's model-level switch at its off default reports family_mismatch active: true, status pass and sigma = 0 on every row, with no warning *(curated)* *(held)*
-- **#9446**: place-and-route (asap7): via_pad_trim tests every via placement against the whole merged metal region, so a large block's DEF->GDS merge cannot finish *(curated)* *(held)*
 - **#9447**: place-and-route: min_area_repair is skipped for a PDK whose DRC deck is a KLayout script (asap7), although that deck states the *.A.1 area rules *(curated)* *(held)*
 - **#9449**: Friction: functional-verification artifacts embed absolute host paths while their sha256 digests cover the raw bytes, so committed evidence cannot be both path-free and verifiable *(curated)* *(held)*
 - **#9462**: klt sim --check is indeterminate when a deck includes the PDK's design.ngspice via $PDK_ROOT *(curated)* *(held)*
@@ -134,15 +139,14 @@ Issues carrying `loom:curated`.
 - **#9623**: docs: qualify the netlist_sha256 / spef_sha256 null conditions for the batch backend *(curated)* *(held)*
 - **#9629**: gen-compose: pins[].request with only direction_deg is refused on a port that connectivity[] routes, though a direction moves nothing *(curated)* *(held)*
 - **#9643**: docs(signoff): index-basis prose still says "the checkout it lies in", not the graded checkout *(curated)* *(held)*
-- **#9650**: signoff --manifest: deck_drift is carried by drc citations only, so an lvs or erc citation whose deck drifted grades met with no line to act on *(curated)* *(held)*
-- **#9652**: synthesize: --verify-equivalence fails to elaborate a design that synthesize accepts when the RTL instantiates a library cell or the macro is blackbox-only *(curated)* *(held)*
 - **#9653**: klt extract: the sg13g2 deck curates no metal_sidewalls, so --critical-net reports zero lateral coupling for every net *(curated)* *(held)*
-- **#9655**: klt sim monte_carlo: no per-parameter sampling diagnostic, so a parameter a malformed *_stat card freezes is drawn constant and the run still reports pass *(curated)* *(held)*
-- **#9657**: docs: two stale cross-references in the extraction design docs (roadmap Summary 2b row says "sky130 only"; erc-substrate-continuity cites MIM comments for taps) *(curated)* *(held)*
 - **#9670**: klayout-runset report records two KLayout versions without saying which binary extracted *(curated)*
-- **#9692**: place-and-route --backend batch has no capacity wait; request batch.capacity_wait_s is accepted and ignored *(curated)* *(held)*
-- **#9715**: run_openroad: a termination signal delivered just before communicate() blocks is deferred until the engine exits *(curated)*
-- **#9718**: render_rerun_drift prints a drifted check's identity label raw: signoff --check still dies with UnicodeEncodeError on an ASCII stdout when a check is renamed to a non-ASCII name *(curated)*
+- **#9724**: klt sim --cancel marks a batch job cancelled but cannot terminate its instance; the shared vCPU budget stays held until the unit finishes *(curated)*
+- **#9725**: A one-unit-per-shard batch set over-subscribes BATCH_MAX_VCPU and loses shards (batch_no_capacity, lost_shard) while the client's own shards hold the budget *(curated)*
+- **#9728**: test flake: retry the recorded GF180 ingest-canary visibility error *(curated)*
+- **#9729**: klt sim: environment.remote does not record the capacity-wait setting for a batch submit *(curated)*
+- **#9731**: klt lvs (klayout-runset): a reference net tie needs a pre-derived reference, and the report then binds the derived file, not the schematic export *(curated)*
+- **#9734**: klt netlist: a read-only HOME aborts the export — xschem creates $HOME/.xschem before any rcfile is read *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -157,15 +161,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
+| In Progress (`loom:building`) | 11 |
 | Held, no other bucket | 25 |
-| PRs awaiting review | 7 |
-| Approved PRs awaiting merge | 3 |
-| Curated | 66 |
+| PRs awaiting review | 6 |
+| Approved PRs awaiting merge | 6 |
+| Curated | 64 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->

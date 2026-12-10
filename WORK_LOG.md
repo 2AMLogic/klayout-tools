@@ -11,6 +11,17 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-10
 
+- **Issue #9692** (closed): place-and-route --backend batch has no capacity wait; request batch.capacity_wait_s is accepted and ignored
+- **Issue #9657** (closed): docs: two stale cross-references in the extraction design docs (roadmap Summary 2b row says "sky130 only"; erc-substrate-continuity cites MIM comments for taps)
+- **Issue #9655** (closed): klt sim monte_carlo: no per-parameter sampling diagnostic, so a parameter a malformed *_stat card freezes is drawn constant and the run still reports pass
+- **Issue #9652** (closed): synthesize: --verify-equivalence fails to elaborate a design that synthesize accepts when the RTL instantiates a library cell or the macro is blackbox-only
+- **Issue #9650** (closed): signoff --manifest: deck_drift is carried by drc citations only, so an lvs or erc citation whose deck drifted grades met with no line to act on
+- **Issue #9723** (closed): test flake: live ingest-canary visibility probes fail on Tests (Python 3.10)/(3.14) — gh api HTTP 503/504 (PR #9720, second occurrence after #9713)
+- **PR #9726**: test(ingest-canary): retry transient 503/504 visibility reads
+- **Issue #9718** (closed): render_rerun_drift prints a drifted check's identity label raw: signoff --check still dies with UnicodeEncodeError on an ASCII stdout when a check is renamed to a non-ASCII name
+- **PR #9720**: fix: fit the drift report's check label to what stdout can encode
+- **Issue #9715** (closed): run_openroad: a termination signal delivered just before communicate() blocks is deferred until the engine exits
+- **PR #9721**: fix: bound each OpenROAD wait to a second so signals are not deferred
 - **Issue #9674** (closed): klt extract --parasitics: no per-net extracted delay and no spread statistic across a set of matched nets
 - **Issue #9708** (closed): klt signoff --attest text render crashes on a non-ASCII description under an ASCII stdout (input_line)
 - **PR #9687**: feat(extract): add --parasitics-delay Elmore driver-to-sink delay and parasitics.set_statistics
