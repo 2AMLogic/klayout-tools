@@ -1706,9 +1706,9 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
-    a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
-    standalone ``klayout``. Both supplied paths override their echoed values."""
+    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``/``hints``
+    (#9731); a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the
+    same standalone ``klayout``. Both supplied paths override their echoed values."""
     layout_spec = _layout_abstraction_replay(committed)
     layout_spec["file"] = layout or committed.get("layout")
     if committed.get("top"):
@@ -1732,7 +1732,7 @@ def _reconstruct_runset_request(
     # (same helper as `_reconstruct_lvs_request`; the runset's `options`
     # echo carries no compaction knob, so without this a flagged runset
     # report reruns uncompacted and reports its own blanked list as drift).
-    request.update(_omit_mismatches_replay(committed))
+    request.update(_omit_mismatches_replay(committed) | _hints_replay(committed))
     return request
 
 

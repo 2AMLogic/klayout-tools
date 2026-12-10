@@ -379,9 +379,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
-        ref_sp, scan_top, source_top, passthrough, source_cards = prepare_reference(
-            reference, request, work_dir, deck_file
-        )
+        prepared = prepare_reference(reference, request, work_dir, deck_file)
+        ref_sp, scan_top, source_top, passthrough, source_cards, net_ties = prepared
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
@@ -488,8 +487,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "engine": RUNSET_ENGINE,
         **abstract_echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, source_cards.policy, deck_file
+            request["reference"], passthrough, source_cards.policy, deck_file, net_ties
         ),
+        **net_ties.echo,
         "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
         "reference": request["reference"]["netlist"],
         "top": top or verdict["top"],

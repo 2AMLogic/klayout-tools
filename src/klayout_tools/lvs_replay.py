@@ -230,14 +230,20 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     A recorded pair list is passed through as given (shallow-copied), so a
     malformed committed entry is rejected by the hint parser on replay rather
     than silently becoming a valid one. The other ``request.hints`` entries
-    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
-    echoed and stay best-effort. The ``options.derive_net_anchors`` pairs
+    (``equivalent_pins``, ``layout_short_nets``) are not echoed and stay
+    best-effort. Issue #9731: the ``klayout-runset`` engine echoes the
+    request's ``hints`` verbatim (its ``short_nets.nets`` groups) as a
+    top-level ``hints`` field, which is replayed here as given. The
+    ``options.derive_net_anchors`` pairs
     (issue #9146) are not declarations and are not replayed here: they live
     in ``derived_net_anchors``, name nets of one extraction, and are derived
     again by the opt-in that :func:`_derive_net_anchors_replay_options`
     re-asserts.
     """
     hints: dict[str, Any] = {}
+    echoed = committed.get("hints")
+    if isinstance(echoed, dict) and echoed:
+        hints.update(echoed)
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
         hints["constant_nets"] = dict(applied)
