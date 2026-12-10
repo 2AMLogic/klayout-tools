@@ -162,6 +162,8 @@ run_step2() {
         export HELD_STRUCTURAL_UNAVAILABLE=0 HELD_COUNT=0 HELD_CONFLICTING=0 HELD_ROTTING=0 \
             HELD_CONFLICTING_CLEAN=0 HELD_AT_DOCTOR=0 OLDEST_DAYS=0 HELD_NOTE="" RELEASED="" \
             ROT_THRESHOLD_DAYS=3 CONFLICT_SINCE_MARKERS="" DIGEST_ROWS="" \
+            AGED_COUNT_LINE="Aged bare sequencing holds: 0 open PR(s)" AGED_EVAL_NOTE="" \
+            AGED_TABLE="| _none_ | _none_ | _none_ | _none_ |" \
             DIGEST_TITLE="Champion: Merge-Risk Hold Digest" DIGEST_MARKER="$MARK"
         DIGEST_ISSUE="$1"
         eval "$STEP2" >/dev/null 2>&1

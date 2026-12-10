@@ -369,7 +369,12 @@ def test_a_run_that_leaves_a_shard_unlaunched_exits_non_zero_naming_the_shard(
     _write_body(tmp_path)
     path = _sharded_set_request(tmp_path, "req.json")
 
-    assert main(["sim", path, "--format", "json"]) == EXIT_CORNER_ERRORED
+    # ``--capacity-retries 0`` keeps the refusal final; the default (#9725)
+    # would recover the shard in a retry pass.
+    assert (
+        main(["sim", path, "--capacity-retries", "0", "--format", "json"])
+        == EXIT_CORNER_ERRORED
+    )
 
     captured = capsys.readouterr()
     report = json.loads(captured.out)
@@ -416,6 +421,7 @@ def _resume_two_launched_shards(tmp_path, monkeypatch, *, expire_shard_1, refuse
             "provision_script_path": str(_provision_script(tmp_path)),
             "poll_interval_s": 0.0,
             "max_concurrent_jobs": 1,
+            "capacity_retries": 0,  # a refused replacement stays unlaunched
         },
     }
     _, _, environment = fleet(resume=True, request=request)

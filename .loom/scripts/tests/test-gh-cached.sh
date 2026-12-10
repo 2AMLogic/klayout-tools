@@ -18,8 +18,8 @@
 #      destructive-command guard hooks still see them).
 #   7. Failed reads (non-zero exit) are never cached.
 #
-# Hermetic: a stub `gh` on PATH plus a temp GH_CACHE_DIR. No network, no forge,
-# no real `gh`. Requires python3 (the wrapper's runtime); skips cleanly without.
+# The suite pins its gh fixtures with LOOM_GH_BIN and uses a private cache.
+# Requires an executable TMPDIR and python3 (the wrapper's runtime).
 #
 # Usage:
 #   ./defaults/scripts/tests/test-gh-cached.sh
@@ -42,8 +42,18 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
-TMP_ROOT="$(mktemp -d)"
+TMP_ROOT="$(mktemp -d)" || exit 1
+TMP_ROOT="$(cd -- "$TMP_ROOT" && pwd -P)" || exit 1
 trap 'rm -rf "$TMP_ROOT"' EXIT
+
+# chmod can succeed on a noexec mount. Check each fixture before the wrapper
+# can select it (or look for a real daemon when the daemon mock is unusable).
+prepare_mock() {
+    if ! chmod +x "$1" || [[ ! -x "$1" ]]; then
+        echo "FAIL: cannot execute mock $1. Set TMPDIR to an executable directory." >&2
+        exit 1
+    fi
+}
 
 STUB_DIR="$TMP_ROOT/bin"
 STATE_DIR="$TMP_ROOT/state"
@@ -83,10 +93,17 @@ esac
 echo "stub: unhandled args: $*" >&2
 exit 64
 STUB
-chmod +x "$STUB_DIR/gh"
+prepare_mock "$STUB_DIR/gh"
 
 export GH_STUB_CALL_LOG="$CALL_LOG"
 export GH_STUB_STATE="$STATE_DIR"
+export LOOM_GH_BIN="$STUB_DIR/gh"
+if ! "$LOOM_GH_BIN" --version >/dev/null; then
+    echo "FAIL: cannot run the gh mock. Set TMPDIR to an executable directory." >&2
+    exit 1
+fi
+# Keep a verified recorder first on PATH in case the wrapper ignores its pin.
+export PATH="$STUB_DIR:$PATH"
 
 echo '{"name":"loom"}'                          > "$STATE_DIR/repo.txt"
 echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
@@ -101,7 +118,6 @@ CACHE_DIR="$TMP_ROOT/cache"
 # #5056 ETag/REST routing (which would otherwise front-run `issue/pr list` when
 # a loom-daemon is on PATH) has its own dedicated block at the end of this file.
 ghc() {
-    PATH="$STUB_DIR:$PATH" \
     GH_CACHE_DIR="$CACHE_DIR" \
     GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
     LOOM_ETAG_LIST_DISABLE=1 \
@@ -111,6 +127,17 @@ ghc() {
 call_count() { wc -l < "$CALL_LOG" | tr -d ' '; }
 reset_calls() { : > "$CALL_LOG"; }
 reset_cache() { rm -rf "$CACHE_DIR"; reset_calls; }
+
+# An unusable pin must fail even when PATH has a working gh. The fallback
+# here is the harmless recording stub, and the probe only asks for a version.
+reset_calls
+: > "$TMP_ROOT/non-executable-gh"
+if LOOM_GH_BIN="$TMP_ROOT/non-executable-gh" ghc --version >/dev/null 2>&1; then
+    fail "gh-cached accepted a non-executable gh fixture"
+else
+    pass "gh-cached rejects a non-executable gh fixture"
+fi
+assert_eq "0" "$(call_count)" "an unusable LOOM_GH_BIN makes zero calls to gh on PATH"
 
 # --- 1. Hot discovery reads are cached -------------------------------------
 echo "Testing cache hits on hot discovery reads..."
@@ -251,10 +278,9 @@ assert_eq "0" "$probe_rc" "'gh-cached --version' succeeds (the skills' resolutio
 
 # --- 9. ETag/REST routing (#5056) ------------------------------------------
 # `issue list` / `pr list` prefer loom-daemon's ETag-cached REST path when the
-# binary is present (free 304 on repeat, separate REST pool). Here a FAKE
-# loom-daemon on PATH proves: (a) a cacheable list shape is served by it, not
-# the stub gh; (b) a decline (non-zero exit) transparently falls through to the
-# normal gh path; (c) LOOM_ETAG_LIST_DISABLE=1 turns the whole layer off.
+# binary is present (free 304 on repeat, separate REST pool). The pinned daemon
+# mock serves cacheable lists. A declined shape or LOOM_ETAG_LIST_DISABLE=1
+# sends the request to the pinned gh stub.
 echo ""
 echo "Testing the #5056 ETag/REST cached-listing routing..."
 
@@ -291,18 +317,14 @@ if [[ "$1" == "forge" && "$3" == "list" ]]; then
 fi
 exit 3
 FAKE
-chmod +x "$FAKE_DAEMON_DIR/loom-daemon-mock"
+prepare_mock "$FAKE_DAEMON_DIR/loom-daemon-mock"
 
-# Runner with the fake daemon pinned via LOOM_DAEMON_BIN and the ETag layer
-# ENABLED. FAKE_DAEMON_DIR is still added to PATH as a belt-and-suspenders
-# safety net for any code path that falls through to a PATH search, but
-# LOOM_DAEMON_BIN is what locate_loom_daemon() actually resolves first.
+# Runner with the fake daemon pinned via LOOM_DAEMON_BIN and ETag enabled.
 FAKE_DAEMON_LOG="$TMP_ROOT/daemon-calls.log"
 : > "$FAKE_DAEMON_LOG"
 export FAKE_DAEMON_LOG
 
 ghc_etag() {
-    PATH="$STUB_DIR:$FAKE_DAEMON_DIR:$PATH" \
     GH_CACHE_DIR="$CACHE_DIR" \
     LOOM_DAEMON_BIN="$FAKE_DAEMON_DIR/loom-daemon-mock" \
       "$GH_CACHED" "$@"
@@ -375,7 +397,6 @@ echo "Testing multi-repo cache isolation (#5224)..."
 # repo-identity override for the test" per the issue's suggested test shape).
 ghc_repo() {
     local repo_id="$1"; shift
-    PATH="$STUB_DIR:$PATH" \
     GH_CACHE_DIR="$CACHE_DIR" \
     GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
     GH_CACHE_REPO_ID="$repo_id" \
@@ -428,7 +449,6 @@ if command -v git >/dev/null 2>&1; then
     ghc_cwd() {
         local dir="$1"; shift
         ( cd "$dir" && \
-          PATH="$STUB_DIR:$PATH" \
           GH_CACHE_DIR="$CACHE_DIR" \
           GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
           LOOM_ETAG_LIST_DISABLE=1 \
@@ -473,7 +493,7 @@ cat > "$ALT_BIN" <<'ALT'
 #!/usr/bin/env bash
 echo "ALT-GH-RAN $*"
 ALT
-chmod +x "$ALT_BIN"
+prepare_mock "$ALT_BIN"
 alt_out="$(LOOM_GH_BIN="$ALT_BIN" GH_CACHE_OUTCOME_LOG="$OUTCOME_LOG" ghc pr view 7 --json labels)"
 case "$alt_out" in
   *ALT-GH-RAN*) alt_ran="yes" ;;
@@ -533,10 +553,10 @@ printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
 sleep 5
 echo "never-reached"
 SLOW
-chmod +x "$SLOW_DIR/gh"
+prepare_mock "$SLOW_DIR/gh"
 
 ghc_slow() {
-    PATH="$SLOW_DIR:$PATH" \
+    LOOM_GH_BIN="$SLOW_DIR/gh" \
     GH_CACHE_DIR="$CACHE_DIR" \
     LOOM_ETAG_LIST_DISABLE=1 \
     LOOM_GH_TIMEOUT_S=1 \
@@ -737,9 +757,9 @@ cat > "$OK_DIR/gh" <<'OK'
 printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
 echo '{"ok":true}'
 OK
-chmod +x "$OK_DIR/gh"
+prepare_mock "$OK_DIR/gh"
 ghc_ok() {
-    PATH="$OK_DIR:$PATH" \
+    LOOM_GH_BIN="$OK_DIR/gh" \
     GH_CACHE_DIR="$CACHE_DIR" \
     GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
     LOOM_ETAG_LIST_DISABLE=1 \
@@ -780,10 +800,10 @@ if [[ -f "$GH_STUB_STATE/stall-once" ]]; then
 fi
 echo '{"labels":["retried-ok"]}'
 FLAKY
-chmod +x "$FLAKY_DIR/gh"
+prepare_mock "$FLAKY_DIR/gh"
 reset_cache
 touch "$GH_STUB_STATE/stall-once"
-flaky_out="$(PATH="$FLAKY_DIR:$PATH" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
+flaky_out="$(LOOM_GH_BIN="$FLAKY_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
     LOOM_ETAG_VIEW_DISABLE=1 LOOM_GH_TIMEOUT_S=1 "$GH_CACHED" pr view 4242 --json labels)"
 flaky_rc=$?
 assert_eq "0" "$flaky_rc" "a read that stalls once then succeeds completes on the retry"
@@ -797,9 +817,9 @@ cat > "$SLOW_DAEMON_DIR/loom-daemon-slowmock" <<'SD'
 #!/usr/bin/env bash
 sleep 5
 SD
-chmod +x "$SLOW_DAEMON_DIR/loom-daemon-slowmock"
+prepare_mock "$SLOW_DAEMON_DIR/loom-daemon-slowmock"
 reset_cache
-slowd_out="$(PATH="$STUB_DIR:$PATH" GH_CACHE_DIR="$CACHE_DIR" \
+slowd_out="$(GH_CACHE_DIR="$CACHE_DIR" \
     LOOM_DAEMON_BIN="$SLOW_DAEMON_DIR/loom-daemon-slowmock" LOOM_GH_TIMEOUT_S=1 \
     "$GH_CACHED" issue list --label "loom:issue" --state open --json number,title)"
 slowd_rc=$?
@@ -809,7 +829,7 @@ assert_eq "1" "$(call_count)" "…with exactly one real gh call after the daemon
 
 # LOOM_GH_TIMEOUT_S=0 restores the unbounded pre-#13930 behavior.
 reset_cache
-unbounded_out="$(PATH="$SLOW_DIR:$PATH" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
+unbounded_out="$(LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
     LOOM_GH_TIMEOUT_S=0 "$GH_CACHED" repo view --json name)"
 unbounded_rc=$?
 assert_eq "0" "$unbounded_rc" "LOOM_GH_TIMEOUT_S=0: the slow call is NOT killed"

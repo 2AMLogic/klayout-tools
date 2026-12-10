@@ -212,7 +212,8 @@ export LOOM_HOST_ID="tools-host"
 export SWEEP_LEASE_RENEW_INTERVAL_SECS=1
 unset LOOM_DAEMON_BIN LOOM_TOOLS_BIN LOOM_REPO GH_REPO GH_TOKEN GITHUB_TOKEN LOOM_TERMINAL_ID \
     LOOM_SWEEP_ID LOOM_SWEEP_RUN_ID LOOM_SWEEP_LEASE_RENEW_DISPATCHED LOOM_AGENT_SESSION_PID \
-    CLAUDE_PID CLAUDECODE CLAUDE_CODE_ENTRYPOINT LOOM_GH_GATEWAY_DIR LOOM_GH_READER_ROOT \
+    CLAUDE_PID CLAUDECODE CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID \
+    LOOM_GH_GATEWAY_DIR LOOM_GH_READER_ROOT \
     LOOM_LEASE_PUBLISH_HOSTNAME LOOM_FORCE_SCOPE LOOM_GUARD_DECISION_LOG GH_CONFIG_DIR \
     LOOM_TEST_PROFILES LOOM_READ_ROUTING LOOM_FACADE_CWD_ROUTING 2> /dev/null || true
 export LOOM_MODE=session
@@ -327,7 +328,8 @@ OUT2="$(ensure)"
 assert_eq 1 "$(posts)" "(b) the repeat posted no second lease"
 wait_for 5 sole_renewer_is "$FIRST_LOOP"
 assert_eq "$FIRST_LOOP" "$(renewer_pids)" "(b) the repeat left the original renewer as the only loop root"
-OWNERS="$(find "$LOOM_LEASE_RENEW_STATE_DIR" -type f ! -name '.lock' ! -name '*.tmp*' 2> /dev/null | wc -l | tr -d ' ')"
+# #16969: the directory also carries the renewer's heartbeat/ subdir, so count the owner records by name.
+OWNERS="$(find "$LOOM_LEASE_RENEW_STATE_DIR" -type f -name '*.owner' 2> /dev/null | wc -l | tr -d ' ')"
 assert_eq 1 "$OWNERS" "(b) exactly one owner record exists"
 assert_match "renewal loop $FIRST_LOOP is running" "$OUT2" "(b) the repeat re-attached to the same renewal loop ($FIRST_LOOP)"
 wait_for 10 has_patch
@@ -761,6 +763,72 @@ assert_eq 1 "$(grep -Fc "POST repos/acme/other/issues/$ISSUE/comments $LEASE_WRI
 kill "$SESSION_PID" 2> /dev/null
 wait_for 15 no_renewers
 wait_for 15 no_deferred_publishers
+
+echo "(p) Antigravity CLI (agy) ancestor watch-PID and conversation-scoped sweep ID"
+reset_forge
+AGY_DIR="$T/agy-sim"
+rm -rf "$AGY_DIR"
+mkdir -p "$AGY_DIR"
+cat > "$AGY_DIR/agy-body.sh" <<'AGY_SH'
+#!/usr/bin/env bash
+sleep 600 &
+/bin/bash -c 'sleep 600; :' &
+child=$!
+echo "$child" > "$1"
+wait
+AGY_SH
+chmod +x "$AGY_DIR/agy-body.sh"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    /bin/bash -c "exec -a agy /bin/bash '$AGY_DIR/agy-body.sh' '$AGY_DIR/child.pid'" > /dev/null 2>&1 &
+else
+    cp "$AGY_DIR/agy-body.sh" "$AGY_DIR/agy"
+    chmod +x "$AGY_DIR/agy"
+    "$AGY_DIR/agy" "$AGY_DIR/child.pid" > /dev/null 2>&1 &
+fi
+AGY_PID=$!
+wait_for 5 test -s "$AGY_DIR/child.pid"
+CHILD_PID="$(cat "$AGY_DIR/child.pid")"
+CONV_A="11111111-2222-3333-4444-555555555555"
+CONV_B="99999999-2222-3333-4444-555555555555"
+
+OUT="$(ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID="$CONV_A" \
+    loom-tools lease ensure "$ISSUE" --watch-pid "$AGY_PID" 2>&1)"
+assert_eq 0 "$?" "(p) ANTIGRAVITY_AGENT admits publication without CLAUDE_PID"
+assert_match "renewal loop" "$OUT" "(p) ensure starts a renewal loop for agy: $OUT"
+assert_eq 1 "$(posts)" "(p) direct agy call published one lease"
+AGY_SWEEP="$(jq -er '.[0].body | capture("sweep=(?<sweep>[^ ]+)").sweep' "$FORGE/comments.json")" || exit 1
+assert_match "sweep-insession-s${AGY_PID}-" "$AGY_SWEEP" "(p) sweep ID uses persistent agy PID ($AGY_SWEEP)"
+assert_match "-c11111111" "$AGY_SWEEP" "(p) sweep ID includes conversation tag ($AGY_SWEEP)"
+wait_for 10 has_renewer
+AGY_LOOP="$(sed -n 's/.*renewal loop \([0-9]*\) is running.*/\1/p' <<< "$OUT")"
+
+# Child-script call passes CHILD_PID; normalization must resolve AGY_PID + same sweep ID.
+RC_CHILD=0
+OUT_CHILD="$(ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID="$CONV_A" \
+    loom-tools lease ensure "$ISSUE" --require-ownership --watch-pid "$CHILD_PID" 2>&1)" || RC_CHILD=$?
+assert_eq 0 "$RC_CHILD" "(p) child-script call re-attaches as OWNED with normalized agy PID: $OUT_CHILD"
+assert_eq "OWNED" "$(printf '%s\n' "$OUT_CHILD" | grep -E '^(OWNED|PEER_OWNED|INDETERMINATE)$' | head -n1)" "(p) child-script call reports exact OWNED token"
+assert_eq 1 "$(posts)" "(p) child-script call did not post a duplicate lease"
+wait_for 5 sole_renewer_is "$AGY_LOOP"
+assert_eq "$AGY_LOOP" "$(renewer_pids)" "(p) child-script call keeps the same renewer"
+
+# Exiting the transient child shell must NOT stop the renewer watching AGY_PID.
+kill "$CHILD_PID" 2> /dev/null || true
+wait "$CHILD_PID" 2> /dev/null || true
+sleep 1
+assert_eq 1 "$(renewers)" "(p) renewer survives transient child-shell exit because it watches agy"
+
+# Parallel subagent conversation sharing the same AGY_PID must see PEER_OWNED.
+RC_PEER=0
+OUT_PEER="$(ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID="$CONV_B" \
+    loom-tools lease ensure "$ISSUE" --require-ownership --watch-pid "$AGY_PID" 2>&1)" || RC_PEER=$?
+assert_eq 4 "$RC_PEER" "(p) distinct conversation sharing agy PID is refused as PEER_OWNED (exit 4)"
+assert_match "PEER_OWNED" "$OUT_PEER" "(p) distinct conversation prints PEER_OWNED"
+
+# Ending the simulated agy process stops the renewer.
+kill "$AGY_PID" 2> /dev/null || true
+wait_for 15 no_renewers
+assert_eq 0 "$(renewers)" "(p) renewer stops when agy exits"
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"

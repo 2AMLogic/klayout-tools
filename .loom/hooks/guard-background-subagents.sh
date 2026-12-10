@@ -261,8 +261,16 @@
 trap 'exit 0' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
-MAIN_ROOT="$(cd "$(git -C "$SCRIPT_DIR" rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)" || \
-MAIN_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd 2>/dev/null || echo ".")"
+# The project root comes from lib/repo-root.sh — $LOOM_PROJECT_ROOT (set by the
+# hook wiring), else the cwd's git root — never from this hook's own location:
+# in a linked install that is the Loom payload, not the consuming repo (#16397).
+# Best-effort like every lib a guard sources; with the lib absent no root
+# resolves, the config-toggle lookup below is skipped and the guard stays on.
+if [[ -f "$SCRIPT_DIR/../scripts/lib/repo-root.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+fi
+MAIN_ROOT="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-.}")"
 
 # =============================================================================
 # Guard toggle — guards.backgroundSubagents / LOOM_GUARD_BACKGROUND_SUBAGENTS
