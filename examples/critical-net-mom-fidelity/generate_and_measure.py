@@ -273,11 +273,10 @@ def _committable(report: dict, layout_path: str) -> dict:
     output path fields scoped as ``{path, scope}`` envelopes against the
     checkout containing ``layout_path`` (the layout ``run_extract`` was given).
 
-    `run_extract` returns the `netlist_path` it wrote as a real filesystem
-    path -- `klt pex` and the other in-process callers open that file -- which
-    is absolute here (the calls below pass absolute paths so the script runs
-    from any cwd). Committing it verbatim embedded *this* machine's checkout
-    path in the artifact -- e.g.
+    `run_extract` returns the `netlist_path` it wrote as a real filesystem path
+    (`klt pex` and other in-process callers open it), absolute here because the
+    calls below pass absolute paths so the script runs from any cwd. Committing
+    it verbatim embedded *this* machine's checkout path in the artifact -- e.g.
     `/Users/<author>/.../worktrees/issue-978/examples/.../phase1-baseline.spice`
     -- which resolves nowhere else, makes a regeneration on another checkout
     byte-differ for a reason unrelated to the design, and discloses an author
@@ -288,19 +287,17 @@ def _committable(report: dict, layout_path: str) -> dict:
     difference is closed (issue #9595): the call `klt extract` itself applies
     wherever a report leaves the process. It turns `netlist_path` into
     `{"path": "examples/critical-net-mom-fidelity/<name>.spice", "scope":
-    "repo"}` -- repo-relative, never absolute -- the shape
-    `docs/json-contract.md`'s "Path fields: envelope vs. plain string" table
-    gives it from `schema_version` 6 on. That keeps `klt extract --check
-    <report>` / `--rerun` working when run from the repo root, and makes
-    `netlist_path` come out identical on another checkout.
+    "repo"}` -- repo-relative, never absolute, per `docs/json-contract.md`'s
+    "Path fields: envelope vs. plain string" table (`schema_version` 6 on) --
+    so `klt extract --check <report>` / `--rerun` keep working from the repo
+    root and `netlist_path` comes out identical on another checkout.
 
-    `file` needs no scoping here since issue #2659: `run_extract` already
-    emits it as the same `{path, scope}` envelope
-    `env_provenance.repo_relative_path` builds, so it is repo-relative
-    (`scope: "repo"`) and never absolute. Asserted rather than assumed, so a
-    regression that reintroduced a raw absolute path there would fail here
-    (and at the `klt env-provenance lint-envelope` CI gate #2230 added)
-    rather than silently re-committing an author path.
+    `file` needs no scoping since issue #2659: `run_extract` already emits it
+    as the same `{path, scope}` envelope `env_provenance.repo_relative_path`
+    builds, so it is repo-relative (`scope: "repo"`) and never absolute.
+    Asserted rather than assumed, so a regression that reintroduced a raw
+    absolute path there would fail here (and at the `klt env-provenance
+    lint-envelope` CI gate #2230 added), not silently re-commit an author path.
     """
     file_field = report["file"]
     if not (isinstance(file_field, dict) and file_field.get("scope") == "repo"):
