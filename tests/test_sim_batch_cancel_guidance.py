@@ -17,7 +17,6 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
-from klayout_tools.cli.sim_job_cancel import _print_job_cancel_text
 from test_sim_batch import (
     FAKE_BUCKET,
     _FakeRunner,
@@ -82,6 +81,16 @@ def _assert_capacity_warning(guidance: list[str], command: str, fleet: str) -> N
     ]
 
 
+def _run_printed_inventory(guidance: str, monkeypatch) -> None:
+    words = shlex.split(guidance.split("`")[1])
+    cli = words.index("klt")
+    with monkeypatch.context() as env:
+        for assignment in words[:cli]:
+            name, value = assignment.split("=", 1)
+            env.setenv(name, value)
+        assert main([*words[cli + 1 :], "--format", "json"]) == 0
+
+
 def test_cancel_warning_guidance_repeats_the_request_file(
     tmp_path, monkeypatch, capsys
 ):
@@ -99,7 +108,10 @@ def test_cancel_warning_guidance_repeats_the_request_file(
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert lines[: len(_HEADER)] == _HEADER
-    command = f"klt sim {shlex.quote(str(path))} --list-jobs"
+    command = (
+        "KLT_BATCH_PROFILE=fleet-west KLT_BATCH_REGION=eu-west-1 "
+        f"klt sim {shlex.quote(str(path))} --list-jobs"
+    )
     _assert_capacity_warning(
         lines[len(_HEADER) :], command, "fleet profile fleet-west, region eu-west-1"
     )
@@ -110,15 +122,15 @@ def test_cancel_warning_guidance_repeats_the_request_file(
     # Running the printed command reads the fleet the cancel just used.
     runner.calls.clear()
     runner.default = fake_completed(json.dumps(inventory()))
-    assert main([*shlex.split(command)[1:], "--format", "json"]) == 0
+    _run_printed_inventory(lines[-1], monkeypatch)
     assert runner.calls[0][-4:] == fleet
 
 
 def test_cancel_warning_guidance_is_requestless_and_json_neutral(
     tmp_path, monkeypatch, capsys
 ):
-    """Without a request the inventory command is bare and the handoff names
-    the fleet the ``KLT_BATCH_*`` environment resolved. The JSON envelope
+    """The inventory command and handoff name the fleet resolved from the
+    ``KLT_BATCH_*`` environment even without a request. The JSON envelope
     keeps its fields and the guidance costs no further fleet call."""
     runner = _unterminated(_FakeRunner())
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -131,7 +143,7 @@ def test_cancel_warning_guidance_is_requestless_and_json_neutral(
     assert lines[: len(_HEADER)] == _HEADER
     _assert_capacity_warning(
         lines[len(_HEADER) :],
-        "klt sim --list-jobs",
+        "KLT_BATCH_PROFILE=fleet-env KLT_BATCH_REGION=us-east-1 klt sim --list-jobs",
         "fleet profile fleet-env, region us-east-1",
     )
     # One cancel invocation only, on the fleet the handoff names: no
@@ -162,38 +174,44 @@ def test_cancel_warning_guidance_is_requestless_and_json_neutral(
 def _stub_fleet_config_change(tmp_path, monkeypatch, next_config, warnings):
     _requestless_batch_env(tmp_path, monkeypatch, bucket=None)
     monkeypatch.delenv(sb.PROFILE_ENV, raising=False)
+    monkeypatch.delenv(sb.REGION_ENV)
     config = tmp_path / "batch-fleet.env"
-    config.write_text(_JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-a\n")
+    config.write_text(
+        _JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-a\nBATCH_REGION=us-east-1\n"
+    )
 
-    def cancel(argv, timeout_s):
-        assert argv[1:] == [
-            "cancel",
-            JOB,
-            "--apply",
-            "--profile",
-            "fleet-a",
-            "--region",
-            "us-east-1",
-        ]
+    calls = []
+
+    def provision(argv, _timeout_s):
+        calls.append(argv)
+        if argv[1] == "status":
+            return fake_completed(json.dumps(inventory()))
+        assert argv[1:4] == ["cancel", JOB, "--apply"]
         config.write_text(next_config)
         return fake_completed(_CANCELLED_STDOUT, stderr="\n".join(warnings))
 
-    monkeypatch.setattr(sb, "_run_subprocess", cancel)
+    monkeypatch.setattr(sb, "_run_subprocess", provision)
+    return calls
 
 
-def test_cancel_handoff_uses_invoked_profile_after_config_change(
+def test_cancel_handoff_and_inventory_use_invoked_fleet_after_config_change(
     tmp_path, monkeypatch, capsys
 ):
-    _stub_fleet_config_change(
+    calls = _stub_fleet_config_change(
         tmp_path,
         monkeypatch,
-        _JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-b\n",
+        _JOB_STORE + "BATCH_SUBMIT_PROFILE=fleet-b\nBATCH_REGION=eu-west-1\n",
         _UNTERMINATED,
     )
 
     assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == _inventory_line(
-        "klt sim --list-jobs", "fleet profile fleet-a, region us-east-1"
+    guidance = capsys.readouterr().out.splitlines()[-1]
+    assert "fleet profile fleet-a, region us-east-1" in guidance
+    _run_printed_inventory(guidance, monkeypatch)
+    assert (
+        calls[0][-4:]
+        == calls[1][-4:]
+        == ["--profile", "fleet-a", "--region", "us-east-1"]
     )
 
 
@@ -249,21 +267,40 @@ def test_cancel_nothing_to_cancel_text_stays_the_plain_refusal(
 
 
 @pytest.mark.parametrize(
-    ("region", "fleet"),
-    [
-        ("eu-west-1", "fleet profile fleet-west, region eu-west-1"),
-        (None, "fleet profile fleet-west (its default region)"),
-    ],
-    ids=["region", "profile-default-region"],
+    "header", [f"== cancel job {JOB} (eu-west-1) ==\n", ""], ids=["reported", "unknown"]
 )
-def test_cancel_warning_quotes_the_request_path(capsys, region, fleet):
-    payload = {
-        "job_id": JOB,
-        "job_uri": f"s3://{FAKE_BUCKET}/jobs/{JOB}",
-        "region": region,
-        "unterminated_instances": ["i-0fake"],
-    }
-    _print_job_cancel_text(payload, "my request.json", "fleet-west")
-    lines = capsys.readouterr().out.splitlines()
-    assert "`klt sim 'my request.json' --list-jobs`" in lines[-1]
-    assert f"and the {fleet}, and ask for an authorized cancel." in lines[-1]
+def test_cancel_warning_uses_provisioner_region_when_reported(
+    tmp_path, monkeypatch, capsys, header
+):
+    runner = _FakeRunner()
+    runner.default = fake_completed(header, stderr="\n".join(_UNTERMINATED))
+    runner.queue("status --json", fake_completed(json.dumps(inventory())))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _requestless_batch_env(tmp_path, monkeypatch)
+    monkeypatch.delenv(sb.REGION_ENV)
+    monkeypatch.setenv(sb.PROFILE_ENV, "fleet-a")
+    (tmp_path / "batch-fleet.env").write_text(
+        _JOB_STORE + "FLEET_LOCATION=eu-west-1\nBATCH_REGION=$FLEET_LOCATION\n"
+    )
+
+    assert main(["sim", "--cancel", JOB, "--format", "text"]) == 0
+    guidance = capsys.readouterr().out.splitlines()[-1]
+    assert runner.calls[0][-2:] == ["--profile", "fleet-a"]
+    if header:
+        assert "fleet profile fleet-a, region eu-west-1" in guidance
+        _run_printed_inventory(guidance, monkeypatch)
+        assert json.loads(capsys.readouterr().out)["jobs"] == []
+        assert runner.calls[-1][-4:] == [
+            "--profile",
+            "fleet-a",
+            "--region",
+            "eu-west-1",
+        ]
+    else:
+        assert "confirm the fleet region" in guidance
+        assert "KLT_BATCH_REGION='<confirmed-region>'" in guidance
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["region"] is None
+    assert payload["unterminated_instances"] == list(INSTANCES)

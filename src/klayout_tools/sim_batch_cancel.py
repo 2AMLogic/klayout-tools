@@ -137,17 +137,17 @@ def cancel_job(
     fleet reports nothing live to cancel (its ``hint`` set when one status
     read then sees the job ``pending``, issue #8359), and the script's
     bucket-redacted stderr for any other failure."""
-    payload, _ = cancel_job_with_profile(request, job_id, runner=runner)
+    payload, _, _ = cancel_job_with_destination(request, job_id, runner=runner)
     return payload
 
 
-def cancel_job_with_profile(
+def cancel_job_with_destination(
     request: dict[str, Any],
     job_id: str,
     *,
     runner: remote_transport.CommandRunner | None = None,
-) -> tuple[dict[str, Any], str]:
-    """Return the cancel envelope and the fleet profile passed to the provisioner."""
+) -> tuple[dict[str, Any], str, str | None]:
+    """Return the cancel envelope and the provisioner's profile and region."""
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -213,7 +213,19 @@ def cancel_job_with_profile(
     instance_ids = _FAILED_TERMINATION.findall(stderr)
     if instance_ids:
         payload["unterminated_instances"] = list(dict.fromkeys(instance_ids))
-    return payload, config.profile
+    # With no --region override, the provisioner can resolve BATCH_REGION
+    # from shell config that klt cannot read as a literal. Its cancel header
+    # reports that region for text guidance while the envelope keeps its shape.
+    region = config.region
+    if region is None and instance_ids:
+        header = re.search(
+            rf"^== cancel job {re.escape(job_id)} \(([a-z][a-z0-9-]*-[0-9]+)\) ==$",
+            result.stdout or "",
+            re.MULTILINE,
+        )
+        if header:
+            region = header[1]
+    return payload, config.profile, region
 
 
 def _status_object_missing(stderr: str, uri: str) -> bool:

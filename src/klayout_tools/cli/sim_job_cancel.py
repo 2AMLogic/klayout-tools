@@ -21,7 +21,8 @@ import argparse
 import shlex
 
 from ..sim import SimError, load_request
-from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_profile
+from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_destination
+from ..sim_batch_contract import PROFILE_ENV, REGION_ENV
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_PASS = 0
@@ -62,7 +63,7 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
         )
     try:
         request = load_request(args.request) if args.request is not None else {}
-        result, profile = cancel_job_with_profile(request, args.cancel)
+        result, profile, region = cancel_job_with_destination(request, args.cancel)
     except BatchCancelNothingToCancel as exc:
         return emit_error(
             "sim",
@@ -76,31 +77,39 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
     emit_success(
         result,
         args.format,
-        lambda payload: _print_job_cancel_text(payload, args.request, profile),
+        lambda payload: _print_job_cancel_text(payload, args.request, profile, region),
     )
     return EXIT_PASS
 
 
-def _print_job_cancel_text(payload: dict, request: str | None, profile: str) -> None:
+def _print_job_cancel_text(
+    payload: dict, request: str | None, profile: str, region: str | None
+) -> None:
     print(f"cancelled: {payload['job_id']}")
     print(f"job: {payload['job_uri']}  (s3 prefix left in place)")
     for line in payload.get("warnings") or []:
         print(f"warning: {line}")
     if instances := payload.get("unterminated_instances"):
-        # ``--list-jobs`` takes its fleet profile and region from the request
-        # when given one, so the recovery command repeats the request file
-        # ``--cancel`` was run with; a bare one could query a different fleet.
-        list_jobs = (
-            "klt sim --list-jobs"
-            if request is None
-            else f"klt sim {shlex.quote(str(request))} --list-jobs"
-        )
+        # Keep request-level settings and pin the destination for any settings
+        # that would otherwise be re-resolved from the environment or config.
+        command = [
+            f"{PROFILE_ENV}={shlex.quote(profile)}",
+            f"{REGION_ENV}={shlex.quote(region or '<confirmed-region>')}",
+            "klt sim",
+        ]
+        if request is not None:
+            command.append(shlex.quote(request))
+        command.append("--list-jobs")
+        list_jobs = " ".join(command)
+        check_inventory = f"Check `{list_jobs}`."
+        fleet_region = f", region {region}"
+        if region is None:
+            check_inventory = (
+                "Ask a fleet captain or administrator to confirm the fleet region, "
+                f"then replace <confirmed-region> in `{list_jobs}` before running it."
+            )
+            fleet_region = " and the confirmed region"
         ids = ", ".join(instances)
-        region = (
-            f", region {payload['region']}"
-            if payload["region"]
-            else " (its default region)"
-        )
         print(
             "The job is marked cancelled, but the fleet could not terminate "
             f"{ids}. The job's cancellation record is written, but its "
@@ -112,8 +121,8 @@ def _print_job_cancel_text(payload: dict, request: str | None, profile: str) -> 
             "no reliable estimate for when that happens."
         )
         print(
-            f"Check `{list_jobs}`. If an instance is still listed and you need "
+            f"{check_inventory} If an instance is still listed and you need "
             "the capacity, give a fleet captain or administrator the job ID "
             f"{payload['job_id']}, the instance IDs {ids} and the fleet "
-            f"profile {profile}{region}, and ask for an authorized cancel."
+            f"profile {profile}{fleet_region}, and ask for an authorized cancel."
         )

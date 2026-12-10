@@ -1899,12 +1899,14 @@ it leaves the fleet's active inventory — the pending and running instances
 `klt sim --list-jobs` reports. Until then other jobs' launches can be refused
 with `batch_no_capacity`, and klt has no reliable estimate for when the
 instance leaves: it adds no polling or timeout of its own.
-Check the reported IDs with `klt sim --list-jobs`. If you gave `--cancel` a
-request file, pass the same file to `--list-jobs`
-(`klt sim request.json --list-jobs`): its `batch` profile and region select
-the fleet, and a bare `--list-jobs` can query a different one and show an
-empty inventory while the instance still runs. The text output prints this
-command with your request path filled in.
+Check the reported IDs with the printed `klt sim --list-jobs` command. It
+retains the original request path when supplied and sets `KLT_BATCH_PROFILE`
+and `KLT_BATCH_REGION` to carry the cancellation's destination into the
+inventory check even if the fleet config changes. If the client leaves
+region selection to the provisioner, the text uses the region from the
+provisioner's cancel header when available. Otherwise, ask a fleet captain
+or administrator to confirm the fleet region and substitute it for
+`<confirmed-region>` before running the command.
 
 If an instance is still listed and you need the capacity, the client cannot
 reclaim it: a submitting role is not permitted to terminate instances, and
@@ -1912,9 +1914,10 @@ the fleet's `cancel` stays an administrator or captain action
 ([2AMLogic/2am#7044](https://github.com/2AMLogic/2am/issues/7044)). Give a
 fleet captain or administrator the job ID, the instance IDs and the resolved
 fleet profile and region, and ask for an authorized cancel. The text output
-prints all four. Under `--format json` the envelope carries the job ID, the
-instance IDs and `region`; the profile is the one the same request,
-`KLT_BATCH_PROFILE` or the fleet config selects.
+prints the IDs, profile and any known region. Under `--format json` the
+envelope carries the job ID, instance IDs and the client-resolved `region`,
+which can be `null` when the provisioner selects the region. The profile is
+the one the same request, `KLT_BATCH_PROFILE` or the fleet config selects.
 
 **A cancelled job can come back `running`.** `cancelled` is a fleet-side
 marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
