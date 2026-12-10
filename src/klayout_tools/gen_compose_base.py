@@ -137,6 +137,26 @@ class LayerWidthError(LayerRuleError):
 _ORIENTATIONS = ORIENTATIONS
 
 
+def parse_direction_deg(raw: Any, where: str) -> int | None:
+    """Validate an optional ``direction_deg`` at ``where``: ``None`` when
+    ``raw`` is ``None`` (the field is omitted), else the direction as an
+    ``int``.
+
+    Every consumer of a port's ``direction_deg`` assumes an axis-facing port
+    (:data:`_DIRECTION_VECTORS`, :data:`_ORIENTATION_DIRECTION_MAP`), so a
+    hand-declared ``ports[]`` entry and a ``ports_from_labels`` name share
+    this one check and its wording.
+    """
+    if raw is None:
+        return None
+    if not is_finite_number(raw) or float(raw) not in (0.0, 90.0, 180.0, 270.0):
+        raise GenComposeError(
+            f"{where}.direction_deg must be one of 0, 90, 180, 270 "
+            "(a port faces an axis, never a diagonal)"
+        )
+    return int(raw)
+
+
 def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
     """One ``ports[]`` entry, transformed by a block's own ``orientation``
     (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors
@@ -161,6 +181,41 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
 
 
 _orient_port = orient_port
+
+
+def report_ports(report: dict[str, Any], where: str) -> list[Any]:
+    """``report["ports"]`` (default ``[]``) prepared for the readers a
+    ``blocks[].generator_report`` block's ``ports[]`` are handed to.
+
+    A `klt gen-compose` response reports ``direction_deg: null`` for every
+    port promoted from one that states no facing side (#9525), while each
+    reader of the field defaults only a *missing* key to east and raises on
+    ``None`` -- so the level above could not name such a port in
+    ``connectivity[]`` (#9527). An explicit ``null`` is dropped here, once,
+    so it behaves exactly like an absent field at every reader, and it is
+    dropped from a copy, never from the caller's own report. Any other value
+    ``int()`` cannot take raises :class:`GenComposeError` naming
+    ``where.ports[i]``, instead of a traceback from whichever reader met it
+    first. Everything else about a report's ports is trusted as-is: a stated
+    direction passes through untouched, and so does an entry that is not a
+    JSON object.
+    """
+    parsed: list[Any] = []
+    for index, port in enumerate(report.get("ports") or []):
+        if not isinstance(port, dict):
+            parsed.append(port)
+            continue
+        direction_deg = port.get("direction_deg")
+        if direction_deg is not None and not is_finite_number(direction_deg):
+            raise GenComposeError(
+                f"{where}.ports[{index}] (name {port.get('name')!r})"
+                f".direction_deg must be a finite number or null, got "
+                f"{direction_deg!r}"
+            )
+        if direction_deg is None:
+            port = {k: v for k, v in port.items() if k != "direction_deg"}
+        parsed.append(port)
+    return parsed
 
 
 def _nearest_grid_point_within(

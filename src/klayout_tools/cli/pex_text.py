@@ -166,6 +166,31 @@ def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -
     print(f"instance_params_not_carried: {listed}")
 
 
+def _print_device_delta(entries: list[dict] | None) -> None:
+    """One ``device_delta:`` line per entry (issue #9409), nothing when the
+    field is ``null`` (no reference netlist) or ``[]`` (every shared
+    parameter value agrees): the model, the parameter -- or, for a
+    ``--device-equivalence`` model, its expression -- the verdict, and each
+    side's values, as written for a parameter and as evaluated for an
+    expression (``-`` where a card's parameters could not evaluate it)."""
+    for entry in entries or ():
+        values = []
+        for side in ("reference", "extracted"):
+            listed = ", ".join(
+                "-"
+                if value is None
+                else value
+                if isinstance(value, str)
+                else f"{value:g}"
+                for value in entry[side]
+            )
+            values.append(f"{side}=[{listed}]")
+        print(
+            f"device_delta: {entry['model']}.{entry['parameter']}  "
+            f"[{entry['status']}]  " + "  ".join(values)
+        )
+
+
 def _print_tops(tops: list | None) -> None:
     """The text report's ``tops:`` section (issue #5494) -- nothing at all on
     a single-top run, where ``tops`` is ``null``.
@@ -272,6 +297,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #8196): only printed when the reference sets call-site
     # parameters the extracted cards of a shared model do not carry.
     _print_instance_params_not_carried(report.get("instance_params_not_carried"))
+    # Additive (issue #9409): only printed when a shared parameter's value
+    # differs or cannot be evaluated, or for a `--device-equivalence` model.
+    _print_device_delta(report.get("device_delta"))
 
     testbenches = report["testbenches"]
     if testbenches:

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .lvs_base import LvsError
+from .lvs_net_identity import NULL_NET_IDS
 
 DEFAULT_SUPPLY_NETS = ("GND", "VCC", "VDD", "VGND", "VPWR", "VSS")
 
@@ -90,17 +91,12 @@ def supply_fragmentation_findings(
                     "configure options.supply_nets for this design's domains. "
                     "A signal-topology match does not verify power delivery.",
                     "layout",
-                    # Issue #5833: a fragmented supply names a *group* of
-                    # nets (details.fragment_count of them), not one net,
-                    # so there is no single per-report id to report --
-                    # null on both sides, the same null-not-omitted
-                    # convention every other ``net`` object follows.
-                    net={
-                        "layout": supply,
-                        "layout_id": None,
-                        "reference": None,
-                        "reference_id": None,
-                    },
+                    # Issue #5833/#9342: a fragmented supply names a *group*
+                    # of nets (details.fragment_count of them), not one net,
+                    # so there is no single per-report id or attachment list
+                    # to report -- null on both sides, the same
+                    # null-not-omitted convention every other ``net`` follows.
+                    net={"layout": supply, "reference": None, **NULL_NET_IDS},
                     circuit={"layout": circuit.name, "reference": None},
                     details={"supply": supply, "fragment_count": count},
                 )

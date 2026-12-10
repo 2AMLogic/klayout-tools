@@ -14,7 +14,10 @@ ships: `cdac-array/` (sub-block exports only, no strict pick) sorts ahead of
 `sar-sequencer/`. The unit tests build the pointer fixtures synthetically in
 `tmp_path`; the live tests ingest the real sky130-bandgap (fresh directory
 and shipped card) and sky130-sar-adc (shipped card) at pinned upstream
-revisions, so they stay reproducible as the upstream repos move on.
+revisions, so they stay reproducible as the upstream repos move on. Both
+request the shared `transient_visibility_retry` fixture (`tests/conftest.py`),
+so a transiently refused `gh api` visibility read is retried (issues #9723,
+#9728; see `test_ingest_canary_visibility_retry.py`).
 """
 
 from __future__ import annotations
@@ -396,7 +399,7 @@ def _stage_shipped_card(blocks_dir: Path, slug: str) -> None:
 @_SKIP_NO_NETWORK
 @pytest.mark.parametrize("shipped_card", [False, True], ids=["fresh", "refresh"])
 def test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed(
-    tmp_path, canary_cache, shipped_card
+    tmp_path, canary_cache, shipped_card, transient_visibility_retry
 ):
     """The live filed case: at `BANDGAP_GDS_LESS_REF`, sky130-bandgap's own
     run (`layout/bandgap-core/reports/LATEST` -> `20261124-181030-d436ab4c`)
@@ -422,7 +425,9 @@ def test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed(
 
 
 @_SKIP_NO_NETWORK
-def test_live_sky130_sar_adc_refresh_keeps_the_sequencer(tmp_path, canary_cache):
+def test_live_sky130_sar_adc_refresh_keeps_the_sequencer(
+    tmp_path, canary_cache, transient_visibility_retry
+):
     """The shipped SAR card records the sequencer; at `SAR_CDAC_FIRST_REF` the
     earlier-sorting CDAC run has no strict pick, yet a refresh still stages
     the sequencer's own 19-cell, 34-layer `sar_sequencer.gds`."""

@@ -100,6 +100,24 @@ def _block_layout(envelope: dict[str, Any], exc: dict[str, Any]) -> str | None:
     return file if isinstance(file, str) else None
 
 
+def _input_content_hash(report: dict[str, Any]) -> tuple[bool, str | None]:
+    """``(readable, content_hash)`` from a report's optional ``provenance``
+    block (issue #9569). An absent or empty ``provenance`` / ``provenance.input``
+    reads as absent: ``(True, None)``. A non-empty one that is not an object,
+    or a ``content_hash`` that is neither a string nor ``null``, is a report
+    that cannot be read: ``(False, None)``."""
+    provenance = report.get("provenance") or {}
+    if not isinstance(provenance, dict):
+        return False, None
+    input_block = provenance.get("input") or {}
+    if not isinstance(input_block, dict):
+        return False, None
+    content_hash = input_block.get("content_hash")
+    if content_hash is not None and not isinstance(content_hash, str):
+        return False, None
+    return True, content_hash
+
+
 def _check_one(envelope: dict[str, Any], exc: dict[str, Any]) -> list[str]:
     lapses: list[str] = []
     layout = _block_layout(envelope, exc)
@@ -115,7 +133,10 @@ def _check_one(envelope: dict[str, Any], exc: dict[str, Any]) -> list[str]:
     if not isinstance(bare, dict) or bare.get("status") != "violations":
         lapses.append(LAPSE_BARE_REPORT_UNREADABLE)
         return lapses
-    input_hash = ((bare.get("provenance") or {}).get("input") or {}).get("content_hash")
+    readable, input_hash = _input_content_hash(bare)
+    if not readable:
+        lapses.append(LAPSE_BARE_REPORT_UNREADABLE)
+        return lapses
     actual = sha256_file(exc["bare_cell_layout"])
     if input_hash is None or actual is None or input_hash.split(":")[-1] != actual:
         lapses.append(LAPSE_BARE_REPORT_STALE)

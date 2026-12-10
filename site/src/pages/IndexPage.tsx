@@ -10,6 +10,8 @@ import {
   type StatusFilter,
 } from "@/lib/gallery";
 import { LayoutCard } from "@/components/LayoutCard";
+import { FeaturedDiesStrip } from "@/components/FeaturedDiesStrip";
+import { GdsDropInspector, TapeoutXrayBench } from "@/components/xray";
 
 /**
  * klayout-tools.org landing page (ported from `index.astro` in issue #92's
@@ -25,9 +27,9 @@ import { LayoutCard } from "@/components/LayoutCard";
  * Everything that drifts with the code — the release version, the verb
  * list and summaries, the MCP tool count and the built-in deck names —
  * comes from `cliData` (`src/data/cli.generated.json`), which
- * `scripts/gen_site_cli_data.py` generates from the CLI registry and
- * `tests/test_site_cli_data.py` keeps current. Do not hand-write those
- * facts here.
+ * `scripts/gen_site_cli_data.py` generates from the CLI registry at build time
+ * (the file is not committed; `tests/test_site_cli_data.py` keeps the
+ * generator honest). Do not hand-write those facts here.
  *
  * The vision statement is the one in `ROADMAP.md` / `docs/ARCHITECTURE.md`
  * / `README.md`; CLAUDE.md asks for it to be identical everywhere.
@@ -154,6 +156,22 @@ export function IndexPage({ layouts }: IndexPageProps) {
           explains how the pieces fit.
         </p>
       </div>
+
+      <GdsDropInspector />
+
+      <Section id="xray" title="12-Stage Agent Tapeout X-Ray">
+        <p className={`${prose} max-w-[52rem] text-fog-dim`}>
+          Step through a complete, hash-pinned analog tapeout loop from{" "}
+          <a href={`${REPO}/tree/main/examples/design-pipeline`}>
+            <code>examples/design-pipeline/</code>
+          </a>
+          : specification, coupled <code>gm/Id</code> sizing, schematic netlist, interactive{" "}
+          <code>06-layout.gds</code> stream, headless DRC &amp; LVS, 3D electrostatic field &amp;
+          Rust Method-of-Moments extraction, and live in-browser WASM{" "}
+          <code>ngspice-45.2</code> simulation.
+        </p>
+        <TapeoutXrayBench layouts={layouts} />
+      </Section>
 
       <div className="max-w-[44rem]">
         <Section id="quick-start" title="Quick start">
@@ -293,17 +311,20 @@ export function IndexPage({ layouts }: IndexPageProps) {
         </div>
       </Section>
 
-      <Section id="gallery" title="Gallery">
-        <p className={`${prose} max-w-[44rem] text-fog-dim`}>
-          Real layouts on open PDKs. Each page is built from the block's committed{" "}
-          <code>klt layout-metrics</code> output and shows layer and cell stats,
-          renders, and an in-browser GDS viewer.
+      <Section id="gallery" title="Silicon Signoff Bench">
+        <p className={`${prose} max-w-[48rem] text-fog-dim`}>
+          Real open-PDK dies and macros across ASAP7 (7 nm), SkyWater Sky130, GlobalFoundries
+          GF180MCU, IHP SG13G2 (SiGe BiCMOS), and IHP SG13CMOS5L — ranked by physical complexity
+          and verification evidence. Click <code>Inspect GDS</code> on any populated card to open
+          its raw stream directly in your browser.
         </p>
         <p className="text-[0.85rem] text-fog-dim">
           {canaries.length} canary block{canaries.length === 1 ? "" : "s"}
           {withData > 0 && ` · ${withData} with generated artifacts`}
           {shown.length !== canaries.length && ` · showing ${shown.length}`}
         </p>
+
+        {pdk === "all" && status === "all" && <FeaturedDiesStrip layouts={canaries} />}
 
         {canaries.length > 0 && (
           <div className="mt-3 flex flex-col gap-2" aria-label="Gallery filters">

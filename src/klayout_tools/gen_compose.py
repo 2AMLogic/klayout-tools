@@ -181,8 +181,10 @@ from functools import cache, partial
 from typing import Any
 
 from . import gen_compose_layer_suggest as _layer_suggest
+from . import gen_compose_pin_labels as _pin_labels
 from . import gen_compose_port_request as _pr
 from . import gen_compose_well_tap as _well_tap
+from ._c_stdout import read_layout
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
 from ._paths import load_request_json, resolve_relative
@@ -215,6 +217,8 @@ from .gen_compose_base import (
 from .gen_compose_base import (
     _nearest_grid_point_within,
     _port_probe_position_um,
+    parse_direction_deg,
+    report_ports,
 )
 from .gen_compose_base import (
     _orient_port as _orient_port,
@@ -222,6 +226,7 @@ from .gen_compose_base import (
 from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
+from .gen_compose_block_interiors import contact_warnings
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
 from .gen_compose_compact import compute_compact_placement
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
@@ -238,17 +243,20 @@ from .gen_compose_footprints import translate_bbox as translate_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
+from .gen_compose_ladder_floors import _resolve_minimal_ladder_pad_sizes
 from .gen_compose_landing_pads import (
     _landing_and_widen_pad_boxes,
     _make_landing_pad_side_um,
     _pad_other_block_contact_reason,
-    _parse_landing_pad_override,
+    _parse_pad_policy,
 )
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
+from .gen_compose_net_contact import leg_regions, net_pin_sets
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
+from .gen_compose_pin_labels import promote_composed_ports as promote_composed_ports
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
 
@@ -264,13 +272,12 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _drawn_leg_intermediate_pad_regions,
     _leg_block_spacing_violation_um,
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
     _ring_port_side,
-    drawn_leg_footprint_region,
+    drawn_leg_footprint_region,  # noqa: F401 -- re-export (tests import it here)
     min_width_um_for_layer,
     read_block_layer_geometry,
     resolve_label_layer,
@@ -682,12 +689,11 @@ def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
     gds_path = block["gds_path"]
     src_layout = kdb.Layout()
     try:
-        src_layout.read(gds_path)
+        read_layout(src_layout, gds_path)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise GenComposeError(
             f"block '{block_id}': could not read gds_path '{gds_path}': {exc}"
         ) from exc
-
     src_cell_name = block["cell_name"]
     src_cell = src_layout.cell(src_cell_name)
     if src_cell is None:
@@ -973,12 +979,11 @@ def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, fl
 
     layout = kdb.Layout()
     try:
-        layout.read(gds_path)
+        read_layout(layout, gds_path)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise GenComposeError(
             f"{where}: could not read cell.gds_path '{gds_path}': {exc}"
         ) from exc
-
     cell = layout.cell(cell_name)
     if cell is None:
         available = sorted(c.name for c in layout.each_cell())
@@ -1013,12 +1018,12 @@ def _bbox_edges_um(bbox: Any, dbu_um: float) -> dict[str, float]:
 def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
     """Validate a ``blocks[].cell.ports[]`` array (#1189).
 
-    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and
-    is trusted as-is (:func:`_parse_blocks` only filters for a string
-    ``name``); a ``cell`` block's ports are **hand-declared** by the caller,
-    who has no tool checking them, so they are validated here against the
-    exact same shape ``klt gen`` emits (``docs/cli/gen.md``, "``ports[]``
-    entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
+    A ``generator_report`` block's ``ports[]`` came out of a ``klt`` verb and is trusted
+    as-is (:func:`_parse_blocks` only filters for a string ``name`` and drops a null
+    ``direction_deg``, see :func:`report_ports`); a ``cell`` block's ports are
+    **hand-declared** by the caller, who has no tool checking them, so they are
+    validated here against the exact same shape ``klt gen`` emits (``docs/cli/gen.md``,
+    "``ports[]`` entries"): ``name`` (required, unique), and optional ``x_um``/``y_um``
     (both or neither), ``width_um`` (> 0), ``direction_deg`` (an orthogonal
     0/90/180/270 -- every consumer in this module assumes an axis-facing
     port), ``layer`` (``{layer, datatype}`` integers), ``net``.
@@ -1067,19 +1072,11 @@ def _parse_cell_ports(raw_ports: Any, where: str) -> list[dict[str, Any]]:
                 )
             port["width_um"] = float(width_um)
 
-        direction_deg = raw_port.get("direction_deg")
+        direction_deg = parse_direction_deg(
+            raw_port.get("direction_deg"), f"{at} (name '{name}')"
+        )
         if direction_deg is not None:
-            if not is_finite_number(direction_deg) or float(direction_deg) not in (
-                0.0,
-                90.0,
-                180.0,
-                270.0,
-            ):
-                raise GenComposeError(
-                    f"{at} (name '{name}').direction_deg must be one of 0, 90, "
-                    "180, 270 (a port faces an axis, never a diagonal)"
-                )
-            port["direction_deg"] = int(direction_deg)
+            port["direction_deg"] = direction_deg
 
         layer = raw_port.get("layer")
         if layer is not None:
@@ -1167,6 +1164,7 @@ def _merge_label_ports(
     parsed_cell: dict[str, Any],
     pdk_variant: str | None,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], Any]:
     """``(ports, derived_port_reports, warnings, label_nets)`` for a ``cell``
     block: its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
@@ -1192,6 +1190,7 @@ def _merge_label_ports(
         spec,
         pdk_variant,
         pad_override_um,
+        minimal_ladder,
     )
     return declared + derived, reports, warnings, label_nets
 
@@ -1201,6 +1200,7 @@ def _parse_blocks(
     request_dir: str | None = None,
     pdk_variant: str | None = None,
     pad_override_um: float | None = None,
+    minimal_ladder: bool = False,
 ) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_blocks, list) or not raw_blocks:
         raise GenComposeError("request.blocks must be a non-empty array")
@@ -1253,7 +1253,7 @@ def _parse_blocks(
             bbox_um = parsed_cell["bbox_um"]
             bbox_from_stream = raw_cell.get("bbox_um") is None
             ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
-                block_id, parsed_cell, pdk_variant, pad_override_um
+                block_id, parsed_cell, pdk_variant, pad_override_um, minimal_ladder
             )
             navigable_regions = parsed_cell["navigable_regions"]
             report: dict[str, Any] = {}
@@ -1286,15 +1286,12 @@ def _parse_blocks(
                     f"blocks[{index}] (id '{block_id}'): generator_report.gds_path "
                     "is required"
                 )
-            bbox_um = _require_bbox(
-                report.get("bbox_um"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
-            )
-            ports = report.get("ports") or []
+            where = f"blocks[{index}] (id '{block_id}').generator_report"
+            bbox_um = _require_bbox(report.get("bbox_um"), where=where)
+            ports = report_ports(report, where)
             derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
-                report.get("navigable_regions"),
-                where=f"blocks[{index}] (id '{block_id}').generator_report",
+                report.get("navigable_regions"), where=where
             )
         ports_by_name: dict[str, dict[str, Any]] = {
             p["name"]: p
@@ -2259,9 +2256,20 @@ def _parse_pins(
     ``kdb.Text`` (the router already labels the net). A different ``net`` is
     an ambiguous, conflicting label and is rejected (exit 1), naming both nets.
 
+    ``name`` (#9522) is optional: the name the promoted port is addressed by
+    in the composed cell's ``ports[]``, defaulting to ``net``. It is what
+    lets one net be promoted at more than one point of a composed cell (a
+    rail reachable from either side) and still have every point addressable
+    by name one level up. It names the port only -- the ``kdb.Text`` label
+    is still ``net``, so the points stay one net for ``klt extract``. A
+    ``name`` equal to the name another entry promotes (its own ``name``, or
+    its ``net`` when it has none) is an application error: one level up the
+    two would collapse to one addressable port again.
+
     Returns a list of ``{net, block, port}`` dicts (plus ``router_labelled``
-    for agreeing connectivity pins). ``None``/absent yields an
-    empty list (omitting ``pins[]`` entirely must not change any behavior).
+    for agreeing connectivity pins and ``name`` when given). ``None``/absent
+    yields an empty list (omitting ``pins[]`` entirely must not change any
+    behavior).
     """
     if raw_pins is None:
         return []
@@ -2297,11 +2305,13 @@ def _parse_pins(
         )
 
         pin_entry: dict[str, Any] = {"net": net, "block": block_id, "port": port}
+        _pin_labels.attach_pin_name(pin_entry, entry, net, index)
         if _check_pin_vs_connectivity(index, net, block_id, port, connectivity_pairs):
             pin_entry["router_labelled"] = True
         _attach_port_request(pin_entry, entry, index)
         pins.append(pin_entry)
 
+    _pin_labels.check_pin_names(pins)
     return pins
 
 
@@ -2310,19 +2320,15 @@ def _attach_port_request(
 ) -> None:
     """Parse ``entry["request"]`` (#3971) onto ``pin_entry`` when present.
 
-    A request on a port ``connectivity[]`` already routes is rejected: the
-    router owns that port's position, so a coordinate request cannot move it.
+    A request that would move or re-layer a port ``connectivity[]`` already
+    routes is rejected (the router owns it); a ``direction_deg``-only request
+    moves nothing and is accepted on a routed port (#9629).
     """
     if "request" not in entry:
         return
     where = f"request.pins[{index}] (net '{entry['net']}')"
     if pin_entry.get("router_labelled"):
-        raise GenComposeError(
-            f"{where} names port '{entry['port']}' on block '{entry['block']}', "
-            "which is wired by connectivity[]; a coordinate request cannot move "
-            "a routed port",
-            code=_pr.CODE_ON_CONNECTIVITY_PORT,
-        )
+        _pr.reject_router_owned_request(entry, where)
     pin_entry["request"] = _pr.parse_port_request(entry["request"], where)
 
 
@@ -2374,7 +2380,9 @@ def _label_promoted_pins(
     An entry with a planned ``request`` (#3971) is labelled at its achieved
     coordinate, its stub is appended to ``routed_geometry`` (drawn by
     :func:`_write_composed_gds` like any other path), and its response entry
-    reports ``requested`` / ``achieved``.
+    reports ``requested`` / ``achieved``. A plan with no stub (a request that
+    states only ``direction_deg``, #9522) reports the same two fields and
+    draws nothing.
     """
     pin_placements: list[dict[str, Any]] = []
     response_pins: list[dict[str, Any]] = []
@@ -2400,21 +2408,22 @@ def _label_promoted_pins(
             "labelled": labelled,
         }
         if plan is not None:
-            stub = plan["stub"]
-            routed_geometry.append(
-                {
-                    "net": entry["net"],
-                    "points_um": stub["points_um"],
-                    "width_um": stub["width_um"],
-                    "via_drops": [],
-                    "stub_widen": [],
-                    "route_layer": stub["layer"],
-                    "label_layer": None,
-                    "label": False,
-                }
-            )
             response_pin["requested"] = plan["requested"]
             response_pin["achieved"] = plan["achieved"]
+            stub = plan["stub"]
+            if stub is not None:
+                routed_geometry.append(
+                    {
+                        "net": entry["net"],
+                        "points_um": stub["points_um"],
+                        "width_um": stub["width_um"],
+                        "via_drops": [],
+                        "stub_widen": [],
+                        "route_layer": stub["layer"],
+                        "label_layer": None,
+                        "label": False,
+                    }
+                )
         response_pins.append(response_pin)
     return pin_placements, response_pins
 
@@ -2433,81 +2442,6 @@ _ALLOWED_PDK_KEYS = {"variant", "root"}
 #: i.e. what makes composition nest. Named after the verb, exactly as
 #: ``klt draw`` reports ``generator: "draw"`` for the same reason.
 COMPOSE_GENERATOR = "gen-compose"
-
-
-def promote_composed_ports(
-    promoted_pins: list[dict[str, Any]],
-    blocks: dict[str, dict[str, Any]],
-    offsets_um: dict[str, dict[str, float]],
-    port_request_plans: dict[int, dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Build the composed cell's own ``ports[]`` from the request's ``pins[]``
-    (#1189), in the composed (post-placement) coordinate frame.
-
-    ``pins[]`` (#210) is already exactly the statement "promote this
-    sub-block port to a top-level pin of the composed cell" -- it is what
-    writes the port's ``kdb.Text`` net label into the composed GDS. So it is
-    also the right, *declared* source for the composed cell's own ports: a
-    port a caller named in ``pins[]`` is addressable by name from the level
-    above (``connectivity[].pins[].port``), and nothing else is silently
-    exposed. Auto-promoting every sub-block port instead would both flood the
-    parent with internal terminals and collide names across blocks (two
-    ``mos_array`` blocks both report ``U0_D``).
-
-    Each promoted port carries the port's own ``layer``/``width_um``/
-    ``direction_deg`` (already orientation-corrected by :func:`_parse_blocks`)
-    with its ``x_um``/``y_um`` translated by its block's ``offset_um``, so the
-    shape matches ``klt gen``'s own ``ports[]`` entries exactly and needs no
-    translation to be consumed as a block one level up. ``name`` (and ``net``)
-    is the ``pins[]`` entry's own ``net`` -- the same string labelled into the
-    GDS, so the composed cell's port name, its drawn label, and the name
-    ``klt extract`` recovers all agree. ``block``/``port`` additionally record
-    which sub-block port each one came from.
-
-    A port with no reported ``{x_um, y_um, layer}`` geometry
-    (:func:`_port_has_geometry`) cannot be promoted -- there is no position to
-    report -- and is skipped with a note; the same note the label path already
-    emits covers why. Returns ``(ports, notes)``.
-    """
-    ports: list[dict[str, Any]] = []
-    notes: list[str] = []
-    seen: set[str] = set()
-    for pin_index, entry in enumerate(promoted_pins):
-        net_label = entry["net"]
-        block_id = entry["block"]
-        port_name = entry["port"]
-        port = blocks[block_id]["ports"].get(port_name)
-        if not _port_has_geometry(port):
-            continue  # the pins[] label path already noted the missing geometry
-        if net_label in seen:
-            notes.append(
-                f"pin '{net_label}' (block '{block_id}' port '{port_name}') "
-                "repeats a net name already promoted into the composed cell's "
-                "own ports[] -- only the first is addressable by name if this "
-                "response is reused as a blocks[].generator_report"
-            )
-        seen.add(net_label)
-        offset = offsets_um[block_id]
-        ports.append(
-            {
-                "name": entry.get("label_text", net_label),
-                "net": net_label,
-                "layer": port["layer"],
-                "x_um": port["x_um"] + offset["x"],
-                "y_um": port["y_um"] + offset["y"],
-                "width_um": port.get("width_um"),
-                "direction_deg": port.get("direction_deg"),
-                "block": block_id,
-                "port": port_name,
-            }
-        )
-        plan = (port_request_plans or {}).get(pin_index)
-        if plan is not None:  # pins[].request (#3971): report the achieved spot
-            ports[-1]["x_um"] = plan["achieved"]["x_um"]
-            ports[-1]["y_um"] = plan["achieved"]["y_um"]
-            ports[-1]["requested"] = plan["requested"]
-            ports[-1]["achieved"] = plan["achieved"]
-    return ports, notes
 
 
 # --- Post-route landing connectivity (issue #2210) ---------------------------
@@ -2889,41 +2823,17 @@ def compose(
             request, pdk_info["variant"], request_dir, interface_labels=interface_labels
         )
     routing = _layer_suggest.ordinary_routing(routing)
-    landing_pad_override_um = None
-    # Minimal ladders size intermediate pads at their per-pair floors.
-    # Reject conflicting pad policies before searching label-derived landings.
-    minimal_ladder = False
-    if request.get("connectivity") and routing:
-        landing_pad_override_um = _parse_landing_pad_override(
-            routing.get("landing_pad_size_um"), "request.routing.landing_pad_size_um"
-        )
-        raw_minimal_ladder = routing.get("minimal_ladder")
-        if raw_minimal_ladder is not None:
-            if not isinstance(raw_minimal_ladder, bool):
-                raise GenComposeError(
-                    "request.routing.minimal_ladder must be a boolean when given"
-                )
-            minimal_ladder = raw_minimal_ladder
-        if minimal_ladder and landing_pad_override_um is not None:
-            # Issue #6058: the two fields are competing pad-sizing policies
-            # -- the override replaces the fixed baseline for *every* pad,
-            # the mode drops the baseline from *intermediate* pads only --
-            # so honouring both would silently pick one per hop. Name both
-            # fields and let the caller choose.
-            raise GenComposeError(
-                "request.routing.minimal_ladder and "
-                "request.routing.landing_pad_size_um select two different "
-                "pad-sizing policies and cannot be combined -- "
-                "minimal_ladder sizes a ladder's intermediate hop pads at "
-                "their own per-pair enclosure/area floors while keeping "
-                "the terminal pads, landing_pad_size_um replaces the fixed "
-                "baseline for every pad; set one or the other"
-            )
+    # The two pad-sizing knobs, validated before any label-derived landing
+    # is searched: that search sizes its pads by the same policy.
+    landing_pad_override_um, minimal_ladder = _parse_pad_policy(
+        routing, bool(request.get("connectivity"))
+    )
     blocks = _parse_blocks(
         request.get("blocks"),
         request_dir or os.getcwd(),
         pdk_info["variant"],
         landing_pad_override_um,
+        minimal_ladder,
     )
     strategy, order, spacing_um, origins_um, target_bbox_um, array_params = (
         _parse_placement(request.get("placement"), set(blocks))
@@ -3296,25 +3206,8 @@ def compose(
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
 
-    def _leg_regions(
-        points: list[tuple[float, float]],
-        width: float,
-        drops: list[dict[str, Any]],
-        stub_widen: list[dict[str, Any]],
-        layer: tuple[int, int] | None,
-    ) -> dict[tuple[int, int] | None, Any]:
-        """Use the same drawn footprint to check a candidate and to register it."""
-        dbu = sources.dbu
-        side, cut = side_for_pair.drawn_side, side_for_pair.via_side_um
-        regions = {
-            layer: drawn_leg_footprint_region(
-                points, width, drops, stub_widen, dbu, layer, side, cut
-            )
-        }
-        regions.update(
-            _drawn_leg_intermediate_pad_regions(drops, dbu, layer, side, cut).items()
-        )
-        return regions
+    # One footprint builder for the check, the registration and the #9605 backstop.
+    _leg_regions = partial(leg_regions, dbu=sources.dbu, side_for_pair=side_for_pair)
 
     nets: list[dict[str, Any]] = []
     unrouted_nets: list[str] = []
@@ -3947,6 +3840,19 @@ def compose(
             unrouted_nets.append(net_label)
             notes.append(f"net '{net_label}' could not be routed: {result['reason']}")
 
+    warnings += contact_warnings(  # #9605/#9620/#9621: final geometry vs nets, blocks
+        routed_geometry,
+        net_pin_sets(connectivity),
+        _leg_regions,
+        sources.dbu,
+        route_layer,
+        width_um,
+        blocks,
+        offsets_um,
+        _own_block_layer_geometry,
+        pdk_info["variant"],
+    )
+
     # --- pins[] (#210): label a single port as a top-level pin, no routing --
     # Each entry gets one kdb.Text at its port's composed-frame position, on
     # the label layer for that port's OWN drawn layer (resolved per-entry); a
@@ -4050,19 +3956,19 @@ def compose(
         via_drop_size_um,
         override_um=landing_pad_override_um,
     )
-    # routing.minimal_ladder (issue #6058): the intermediate hop pads of the
-    # drawn ladders, sized at their own per-pair enclosure/area floors
-    # without the contact-derived baseline -- the same per-pair distinction
-    # ``side_for_pair`` already applied to the collision-check footprints
-    # above, resolved once more here for drawing so the two cannot disagree
-    # (#1197). ``None`` with the mode off: drawing reads only
-    # ``landing_pad_size_um`` and is byte-for-byte the pre-#6058 output.
-    intermediate_landing_pad_size_um = (
-        _resolve_intermediate_landing_pad_sizes(
+    # routing.minimal_ladder (issues #6058/#9526): the intermediate hop pads
+    # of the drawn ladders and the terminal pads on their ports' own layers,
+    # sized at their own per-pair deck floors without the contact-derived
+    # baseline -- the same per-pair distinction ``side_for_pair`` already
+    # applied to the collision-check footprints above, resolved once more
+    # here for drawing so the two cannot disagree (#1197). ``(None, None)``
+    # with the mode off: drawing is byte-for-byte the pre-#6058 output.
+    intermediate_landing_pad_size_um, port_landing_pad_size_um = (
+        _resolve_minimal_ladder_pad_sizes(
             routed_geometry, pdk_info["variant"], via_drop_size_um
         )
         if minimal_ladder
-        else None
+        else (None, None)
     )
     composed_dbu_um, dbu_rescale_warnings = _write_composed_gds(
         blocks,
@@ -4078,6 +3984,7 @@ def compose(
         via_drop_size_um=via_drop_size_um,
         landing_pad_size_um=landing_pad_size_um,
         intermediate_landing_pad_size_um=intermediate_landing_pad_size_um,
+        port_landing_pad_size_um=port_landing_pad_size_um,
         boundary_bbox_um=boundary_bbox_um,
         prepared_sources=sources,
     )
@@ -4297,6 +4204,7 @@ def _write_composed_gds(
     landing_pad_size_um: dict[tuple[tuple[int, int], tuple[int, int]], float]
     | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    port_landing_pad_size_um: dict[Any, float] | None = None,
     boundary_bbox_um: dict[str, float] | None = None,
     required_output_dbu_um: float | None = None,
     prepared_sources: _BlockCells | None = None,
@@ -4479,6 +4387,7 @@ def _write_composed_gds(
         via_drop_size_um,
         landing_pad_size_um,
         intermediate_landing_pad_size_um,
+        port_landing_pad_size_um,
     )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)

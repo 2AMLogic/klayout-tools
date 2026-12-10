@@ -96,6 +96,25 @@ def bare_name_ngspice_resolution(monkeypatch):
     monkeypatch.setattr(paths_module.shutil, "which", fake_which)
 
 
+@pytest.fixture
+def transient_visibility_retry(monkeypatch):
+    """The live ingest-canary cases re-read a visibility `gh api` refused
+    with a transient failure instead of failing the leg (issues #9723,
+    #9728): ``ingest_canary_helpers.retry_transient_visibility`` wraps
+    ``repo_visibility`` -- up to three reads, 0.25 s and 0.5 s apart -- for
+    ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1 decoder
+    failure. ``scripts/ingest-canary.py``'s own gate stays single-read: the
+    retry exists only where a test asks for it.
+
+    Opt in per test, by parameter or ``pytest.mark.usefixtures``.
+    """
+    from ingest_canary_helpers import ic, retry_transient_visibility
+
+    monkeypatch.setattr(
+        ic, "repo_visibility", retry_transient_visibility(ic.repo_visibility)
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_host_sim_backend_default(monkeypatch):
     """Keep the suite hermetic on fleet hosts that set ``KLT_SIM_BACKEND``.

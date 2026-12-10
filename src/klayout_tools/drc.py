@@ -26,13 +26,13 @@ top cell (via ``Cell.begin_shapes_rec``, the same flattening idiom used
 elsewhere in this repo) — there is no ``--top <cell>`` filter in this
 version. The flattened check still knows *which* top cell a violation was
 found under (the ``"cell"`` field), and — additively, without changing the
-flattened detection — each violation is also attributed back to the
-innermost placed instance whose bounding box contains it, via
-``Cell.begin_instances_rec_touching`` (see :func:`_attribute_to_instance`);
-that origin is reported in the ``"source_cell"`` / ``"source_path"`` fields
-so macro-scale, machine-generated layout (e.g. an OpenROAD place-and-route
-run with hundreds of standard-cell placements) can point at the offending
-instance rather than only the top cell.
+flattened detection — each violation is also attributed back to the innermost
+placed instance that owns it, among those whose bounding box contains it (it
+drew a shape the rule measures there; issue #9548, see
+:mod:`klayout_tools.drc_attribution`). That origin is reported in the
+``"source_cell"`` / ``"source_path"`` fields so macro-scale, machine-generated
+layout (e.g. an OpenROAD place-and-route run with hundreds of standard-cell
+placements) can point at the offending instance rather than only the top cell.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
@@ -80,7 +80,7 @@ from .decks import (
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
 from .decks.unmodeled_notes import unmodeled_coverage
-from .drc_attribution import attribute_to_instance as _attribute_to_instance
+from .drc_attribution import attribute_to_instance as _attribute_to_instance  # noqa: F401 -- re-exported
 from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
 from .drc_check_kinds import (
@@ -2101,7 +2101,7 @@ def _assemble_report(
         # Issue #2659: the committable `{path, scope}` shape, never the
         # producing host's absolute path -- see `env_provenance.repo_relative_path`.
         "file": env_provenance.repo_relative_path(
-            path, repo_root=env_provenance.repo_root_for(path)
+            path, repo_root=env_provenance_repo.checkout_root_for(path)
         ),
         "deck": setup.deck_name,
         "dbu_um": setup.layout.dbu,
@@ -2245,19 +2245,20 @@ def run_drc(
     flattened check (above) reports only the top ``cell`` a violation sits
     under; for a hierarchical, multi-instance macro that is rarely the
     actionable answer. After a violation's ``bbox`` is known, it is mapped
-    back to the *innermost* placed instance whose own bounding box fully
-    contains that bbox (see :func:`_attribute_to_instance`): ``source_cell``
-    is that instance's cell-definition name and ``source_path`` is the chain
-    of cell names from the top cell's direct child down to it (inclusive).
-    When no single instance contains the violation -- top-level geometry, or
-    a violation whose bbox straddles an instance boundary (e.g. a spacing
-    violation between two adjacent placements) -- both are ``None`` and the
-    top ``cell`` remains the only attribution, which is the honest answer
-    since the violation belongs to no one instance. A cell placed more than
-    once is not conflated: each placement's violations fall inside only that
-    placement's world bbox, so they attribute to the correct occurrence (the
-    shared ``source_cell``/``source_path`` name the reused definition; the
-    distinct ``bbox`` locates the specific placement).
+    back to the *innermost* placed instance that owns it -- whose bbox holds
+    it and whose subtree drew a shape the rule measures there -- or, if no
+    containing instance does, to the one under which all of them lie (issue
+    #9548; see :mod:`klayout_tools.drc_attribution`): ``source_cell`` is that
+    instance's cell-definition name and ``source_path`` is the chain of cell
+    names from the top cell's direct child down to it (inclusive). When no
+    instance is named -- top-level geometry, or a marker between two top-level
+    placements -- both are ``None`` and the top ``cell`` remains the only
+    attribution, which is the honest answer since the violation belongs to no
+    one instance. A cell placed more than once is not conflated: each
+    placement's violations fall inside only that placement's world bbox, so
+    they attribute to the correct occurrence (the shared
+    ``source_cell``/``source_path`` name the reused definition; the distinct
+    ``bbox`` locates the specific placement).
 
     The exception is a native physical-layer ``"ongrid"`` marker (issue
     #6447): a vertex of the *merged* region can land on a child's boundary
@@ -2419,8 +2420,7 @@ def run_drc(
     and ``unused_waivers`` alongside; ``provenance.waivers`` pins the file by
     content hash. All of these are absent when ``waivers_file`` is ``None``,
     so a default report is unchanged. A marker straddling two instances
-    carries the container's ``source_cell`` (see
-    :func:`_attribute_to_instance`), so waive it under that cell.
+    carries the container's ``source_cell`` (its subtree drew the shapes).
 
     ``negative_control`` (issue #4320, ``--negative-control``) names a
     known-bad layout the same deck is run over *first*, with the same
@@ -3454,7 +3454,7 @@ def _polygon_violations(
     records: list[dict[str, Any]] = []
     for polygon in region.each():
         bbox = polygon.bbox()
-        source_cell, source_path = _attribute_to_instance(cell, bbox)
+        source_cell, source_path = attribute_violation(rule, cell, bbox)
         record: dict[str, Any] = {
             "rule": rule.id,
             "description": rule.description,

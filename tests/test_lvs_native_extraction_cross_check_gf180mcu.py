@@ -29,9 +29,8 @@ as ``native_deck.kind: pdk_main_script``. Both engines completed a live
 ## Results (verified against a real, volare-fetched gf180mcuD install and a
 real KLayout binary)
 
-**9 of 12 provenanced device rules cross-checked; 8 agree exactly, 1 agrees
-with a documented refinement disagreement; 3 deferred (investigated, not
-executed).**
+**Every provenanced device rule has a verdict (21 as of #9403, whose three
+resistors agree in `test_extract_gf180mcu_unsalicided_resistors.py`).**
 
 - `gf180mcu_fd_pr__nfet_03v3` / `gf180mcu_fd_pr__pfet_03v3`: **exact** (L,
   W). The native deck's `mos4(...)` recognition needs an explicit
@@ -750,6 +749,7 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
         "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
         *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
+        *(f"gf180mcu_fd_pr__{n}" for n in ("npolyf_u", "nplus_u", "pplus_u")),  # agrees
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees

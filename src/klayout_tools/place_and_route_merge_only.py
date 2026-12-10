@@ -43,6 +43,9 @@ from typing import Any
 from . import output_lock
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._provenance import content_hash
+from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
+from .macro_lef_binding import bind_macro_lefs
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_cells import default_variant_shipping
 from .place_and_route import (
@@ -233,6 +236,14 @@ def run_merge_from_def(
     # evidence already sitting in that directory.
     with contextlib.ExitStack() as ownership:
         ownership.enter_context(output_lock.hold_output_dir(stage_root))
+        bindings = bind_macro_lefs(
+            macros,
+            stage_root,
+            cell_key="cell_name",
+            # The bound LEF is an output: it follows the request's directory.
+            repo_root=output_root(find_checkout_root(request_dir)),
+            error_cls=PlaceAndRouteError,
+        )
         merge_info = _merge_def_to_gds(
             def_path=from_def,
             tech_lef=tech_lef,
@@ -276,8 +287,13 @@ def run_merge_from_def(
         "pin_conductor": merge_info["pin_conductor"],
         "warnings": [],
     }
+    if bindings:
+        response["provenance"] = bindings
     if portable_paths:
         return portable_response(
-            response, request_dir=request_dir, pdk_root=pdk_info["root"]
+            response,
+            request_dir=request_dir,
+            pdk_root=pdk_info["root"],
+            output_dir=stage_root,
         )
     return response

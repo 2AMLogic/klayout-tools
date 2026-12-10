@@ -550,6 +550,11 @@ fi
 # caller parsing the URL needs no change) — echoed before the best-effort
 # footer step below, which only ever adds stderr.
 echo "$PR_URL"
+# Both successful transports reach this point. Adoption exits earlier, and
+# footer retries run independently of the creation that earned this number.
+if [[ -n "${LOOM_TRACE_CONTEXT_FILE:-}" && -n "$_cpr_loom_daemon" && "$PR_URL" =~ /pull/([0-9]+)/?$ ]]; then
+  "$_cpr_loom_daemon" forge journal-pr-opened "${BASH_REMATCH[1]}" >/dev/null || true
+fi
 
 # --- #9774: the opened PR's body ends with the dashboard footer -------------
 # Best-effort, via the daemon's --patch-created (fetch, footer, PATCH — the

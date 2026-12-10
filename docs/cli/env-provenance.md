@@ -314,8 +314,12 @@ one-document-per-line requirement).
   PDK root, simulator path, version banner and diagnostics describe the
   execution host. The linter skips `worker_environment` and
   `fleet.<j>.worker_environment` under the simulation report's
-  `environment.remote`. In a PEX report, it recognizes the same fields
-  under `testbenches.<i>.sides.schematic.environment.remote` and
+  `environment.remote`, and likewise `shards.<j>.worker_pdk`: a split
+  deck-list run (issue #9399) keeps each slice's observed PDK block, whose
+  `root` is the worker's, on its shard summary, so the worker's root is
+  skipped whether or not the run was sharded. In a PEX report, it recognizes the
+  `worker_environment` fields under
+  `testbenches.<i>.sides.schematic.environment.remote` and
   `testbenches.<i>.sides.extracted.environment.remote`. Other fields,
   including the client simulator path and the remote work directory, still
   receive the usual absolute-path checks.

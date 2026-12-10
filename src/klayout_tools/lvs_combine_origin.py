@@ -1,7 +1,8 @@
 """Device identity across a re-creation, for the fold lineage (issue #9208).
 
 KLayout names a nameless device after its id (``$3``), and a new id comes with
-a device re-created on another class (``lvs_combine._renew_conflicting_device_classes``,
+a device re-created on another class
+(``lvs_combine_ids._renew_conflicting_device_classes``,
 ``lvs_mos_options.split_layout_mos_flavours``) and with ``Netlist.assign()``
 (it compacts the ids of the netlist a retry adopts). The netlist
 ``options.keep_extracted`` retained, written before any of them, then names the

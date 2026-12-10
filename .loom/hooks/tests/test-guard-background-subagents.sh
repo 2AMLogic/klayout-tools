@@ -101,17 +101,21 @@
 # The hook under test is the canonical source at defaults/ (the version-
 # controlled source of truth), copied into an isolated temp git tree so the
 # hook's MAIN_ROOT (used only for the config-toggle lookup) resolves there.
+# MAIN_ROOT comes from lib/repo-root.sh (#16397), which a real install ships
+# beside the hook at .loom/scripts/lib/, so that lib is copied alongside.
 # Exit 0 = all pass, 1 = fail.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd)"
 # Prefer the installed hook (a Loom-installed consumer repo has no defaults/
 # directory at all); fall back to defaults/ for Loom's own source tree. See
 # issue #6496.
 SRC_HOOK="$REPO_ROOT/.loom/hooks/guard-background-subagents.sh"
 [[ -r "$SRC_HOOK" ]] || SRC_HOOK="$REPO_ROOT/defaults/hooks/guard-background-subagents.sh"
+SRC_LIB="$REPO_ROOT/.loom/scripts/lib/repo-root.sh"
+[[ -r "$SRC_LIB" ]] || SRC_LIB="$REPO_ROOT/defaults/scripts/lib/repo-root.sh"
 
 PASS=0
 FAIL=0
@@ -132,9 +136,10 @@ cleanup() {
 }
 trap cleanup EXIT
 git init -q "$TMPROOT"
-mkdir -p "$TMPROOT/.loom/hooks"
+mkdir -p "$TMPROOT/.loom/hooks" "$TMPROOT/.loom/scripts/lib"
 cp "$SRC_HOOK" "$TMPROOT/.loom/hooks/guard-background-subagents.sh"
 chmod +x "$TMPROOT/.loom/hooks/guard-background-subagents.sh"
+cp "$SRC_LIB" "$TMPROOT/.loom/scripts/lib/repo-root.sh"
 HOOK="$TMPROOT/.loom/hooks/guard-background-subagents.sh"
 
 pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); printf "${GREEN}PASS${NC} %s\n" "$1"; }

@@ -8,7 +8,7 @@ digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow").
 
 ```
-klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--format text|json]
+klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--format text|json]
 ```
 
 This is the build phase carried by two accepted Phase 1 documents — read
@@ -38,6 +38,10 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   search order.
 - `--backend` — where a `pdk.rebuild_corners` request's units run:
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
+- `--wait-for-capacity SECONDS` — with a `batch` backend, wait up to SECONDS
+  (≥ 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
+  `batch_concurrency_cap`) instead of failing at once. Overrides the request's
+  `batch.capacity_wait_s`. See "Capacity wait".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
   [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
@@ -700,6 +704,9 @@ Before resuming after a kill, check the newest
 * Refused with a clear error (exit 1): `--resume` together with
   `pdk.rebuild_corners` (each corner re-runs in full; resume is not applied
   per corner), and `--resume` together with `--check`.
+* A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
+  leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
+  merge without re-routing (`resume.resumed_stages` lists every stage).
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
 
 ## Merging a committed routed DEF (`--from-def`, issue #7721)
@@ -1252,6 +1259,17 @@ with the merge's own wall-clock time — running the same request twice in a
 row produces a byte-identical `gds_path`, not just a byte-identical
 `def_path`.
 
+**Reader diagnostics (issue #9539).** KLayout's stream reader writes its
+`Warning: ...` lines to file descriptor 1, outside Python's `sys.stdout`, so
+the merge forwards them to **stderr** for the duration of every read: the
+DEF read (issue #7202) and each standard-cell or macro GDS view read,
+including the scratch round trip that keeps the merged DBU (issue #1090).
+Under `--format json` stdout stays one JSON document, and the diagnostic is
+not dropped; under `--format text` the same lines are on stderr (they are
+diagnostics, not report content). A stream the reader reads silently prints
+nothing on either stream. See
+[`docs/json-contract.md`](../json-contract.md)'s "Error shape".
+
 **Downstream `klt extract`/`klt lvs` pin promotion (issues #1385, #1390).**
 The merge flattens the whole design into the top cell, so a subsequent `klt
 extract --top-cell-pins` cannot tell a genuine DEF `PINS`-section top-level
@@ -1281,13 +1299,20 @@ legal site). Never OpenROAD's automatic macro placer (`rtl_macro_placer`) —
 a socket-driven macro's location is a caller decision, not something to
 optimize away.
 
-Each macro's LEF is `read_lef`'d alongside the tech/cell LEF, **before**
-`read_verilog`/`link_design` — `link_design` needs every macro's physical
-view already loaded to resolve the netlist's own macro instance. The RTL's
-top module must therefore instantiate a module whose name matches the
-macro LEF's own `MACRO` name, with a matching port list (standard
-hierarchical-netlist convention); `link_design` fails with a clear OpenROAD
-error otherwise.
+OpenROAD reads each macro LEF before `read_verilog` and `link_design`.
+If the netlist instantiates module `Y` and the vendor LEF declares `MACRO X`,
+set `"cell": "Y"` on that instance's entry. Klt writes a copy in the run
+directory with `MACRO Y` and its closing `END Y`, preserving the vendor file,
+`FOREIGN`, and pin names. The netlist port list must match the LEF pins.
+Any supplied Liberty or GDS view must already name the cell used in the design.
+
+For each derived LEF, `provenance.derived_macro_lefs[]` records the vendor
+`lef_master`, netlist `cell`, `filename` in the run directory, and `sha256:`-prefixed
+`content_hash`. The accompanying `{path, scope}` locates the file relative
+to the request’s repository. The response’s `macros[].lef` identifies the source LEF.
+A request the joint floorplan/PDN pre-flight rejects removes the derived LEFs
+it wrote again, so a fresh `outputs.dir` stays as it was and the retry reports
+the request error.
 
 | `macros[]` field | Type | Description |
 | --- | --- | --- |
@@ -1296,8 +1321,8 @@ error otherwise.
 | `x_um` / `y_um` | number | The macro's lower-left corner, in micrometres, in `place_macro -location`'s own coordinate space. Both required. |
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
 | `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
-| `cell` | string \| omitted | Additive field (issue #2635), shared with `klt synthesize`/`klt sta`'s own `macros[].cell`. The macro's master name — derived from the LEF's own `MACRO` name when omitted; when given, must match it exactly. |
-| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs — a macro `lib` map with no entry for that corner (and no `"default"`) is a request error naming the macro, the corner, and the keys that are available. Omitted leaves every stage script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
+| `cell` | string \| null \| omitted | Netlist module name. Omitting it — or giving an explicit `null`, which means the same in all three verbs that take `macros` — uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
+| `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
 
@@ -1662,7 +1687,21 @@ The session declares the selected corners with `define_corners`, loads each
 deck with `read_liberty -corner`, and re-estimates parasitics
 (`estimate_parasitics -global_routing`, the same estimate the single-corner
 `worst_slack_ns` is already based on) before calling
-`report_worst_slack_metric -setup`/`-hold`. OpenSTA reports the worst value
+`report_worst_slack_metric -setup`/`-hold`. Right after each corner's deck it
+reads every `request.macros[].lib` resolved for that corner with the same
+`read_liberty -corner` form, in request order (issue #9340), so a hard macro
+is timed in every swept corner — in the combined session and in each
+corner's own single-corner session — instead of staying an untimed black box
+in that corner's slack, TNS and library-limit verdicts. A macro `lib` with
+no entry for a swept corner (and no `"default"`) is a `PlaceAndRouteError`
+raised at request validation, before any stage runs, naming the macro and
+the corner (issue #9346 — it used to surface only after `route`, so the
+minutes the stages had already run were spent on a request whose fix would
+invalidate every `--resume` commit; whatever `target_stage` is, nothing is
+run first): add that corner's macro liberty, key one entry `"default"`, or
+scope `pdk.sweep_corners` to the corners the macro is keyed for. A request with
+no `macros`, or none declaring a `lib`, gets the sweep script it got
+before #9340, byte for byte. OpenSTA reports the worst value
 across every **loaded** corner — confirmed live (against a real
 `openroad/orfs:latest` container over a real volare-fetched `sky130A`
 install, 2026-08-13) that this automatically worst-cases setup at the
@@ -1720,6 +1759,29 @@ classification is needed on the Python side.
   never reaches the sweep — `worst_setup_slack_ns`/`worst_hold_slack_ns`
   are `null`, the same convention `route_drc_violation_count` already
   follows for a route-stage-only metric.
+- **A hard macro is timed at a swept corner only once its `lib` is read
+  there** (issue #9340): the session reads each `request.macros[].lib` for
+  a corner right after that corner's standard-cell deck, with the same
+  `read_liberty -corner` form. Measured live on 2026-12-07 (OpenROAD
+  `26Q3-1510-g6cb3f2b704`, the pinned `openroad/orfs` image, sky130A). On a
+  three-cell design with one macro whose liberty declares a single arc of
+  0.5 ns at `tt_025C_1v80` and 1.0 ns at `ss_100C_1v60`, the setup slack of
+  a one-corner sweep dropped by 0.503 ns and 1.003 ns once the liberty was
+  read (`0.57555` ns at `tt`, `0.06326` ns at `ss`). The two-corner sweep
+  made two measurements, each checked against those: its per-corner
+  breakdown — one single-corner session per corner — reported the same two
+  numbers, and its combined session's own `worst_setup_slack_ns`, a
+  separate figure, was `0.06326` ns, the smaller of the two. The first
+  alone would not show the combined session read the right liberty at each
+  corner, since it does not come from that session. With the real
+  `sky130_sram_1kbyte_1rw1r_32x256_8`
+  keyed for `tt_025C_1v80`, its `clk0 → dout0[0]` arc (0.52 ns) decided that
+  corner's slack (`0.9788` → `-0.09142` ns) and its `max_capacitance` limit
+  entered the library-only verdict; sweeping all 16 shipped corners with
+  that one-corner `lib` is the hard error above. These are the sweep
+  sessions alone, over hand-written DEFs — the full flow was not run. The
+  one-arc form of both is the `live_openroad` test in
+  `tests/test_place_and_route_corner_sweep_macro_lib_live.py`.
 
 ### Per-corner breakdown (`corners`) and request-scoped sweeping (`pdk.sweep_corners`, issue #1092)
 
@@ -1759,9 +1821,9 @@ never operates at. Issue #1092 closes both gaps additively:
   per-corner breakdown to a caller-named subset of the shipped corners
   (see the request field table). For a library mapped by the PDK descriptor,
   use the descriptor's corner keys. For an unmapped library, use the unfiltered
-  `list_lib_corners` enumeration. After routing, the tool validates the names
-  before starting the timing sweep. An unknown name raises `PlaceAndRouteError`
-  listing the unknown names and all available corners.
+  `list_lib_corners` enumeration. The tool validates the names at request
+  validation, before any stage runs (issue #9346). An unknown name raises
+  `PlaceAndRouteError` listing the unknown names and all available corners.
 
 **Wall-clock cost, updated.** A `sweep_corners`-scoped or naturally
 single-corner run pays exactly the original #949 cost above (one combined
@@ -2167,6 +2229,24 @@ The extractor refuses to abstract such a cell, and leaving it flat would
 quietly put one cell's internal devices back into a SPEF whose nets are
 meant to carry none.
 
+When a macro's LEF is that pin source, the same extraction is also given the
+PDK the request already resolved — `--pdk <variant> --pdk-root <root>`, the
+install the liberty and the LEFs came from, never a re-search — so each
+`PORT` box is probed on its own declared `LAYER` (issue #2658) instead of
+bottom-up through the deck's metals. Without it a `PORT` on an upper metal
+whose centre sits over the macro's own interior `li1`/`met1` wiring resolves
+onto that wiring's synthesized net: in issue #9323's live run, a 123-pin
+sky130 SRAM with `met3`/`met4` ports had about 15 signal pins of its `X` card
+in `<top>_route_parasitics.spice` bound to `net25`..`net40` instead of their
+DEF nets. The SPEF's `*CONN` entries never had that fault; they come from the
+DEF. Two limits. A resolved PDK also binds device models, so on such a request
+the by-product deck's `M` cards become PDK-bound `X` cards, exactly as `klt
+extract --pdk` writes them (the SPEF and every `spef_sta` field are
+unchanged). The standard-cell library alone leaves device-model binding at
+the extractor's default. A hard macro with no resolvable pins also leaves
+that default in place. The pass withholds `--pdk` on `asap7`, because
+`klt extract` refuses it on a FinFET deck.
+
 What this does **not** change:
 
 - The top-level nets' `*D_NET` blocks and their `*CONN` entries. Both come
@@ -2419,7 +2499,7 @@ Neither geometry is `klt`'s to change — one is the foundry's tech LEF, the
 other OpenROAD's `pdngen` — so the DEF→GDS merge applies the same fix PR
 #2075 already shipped on the analog side for `klt gen-compose`'s via-drop
 landing pads: resolve the **landing layer's own** `*.area.*` rule out of the
-resolved PDK family's curated deck (the *same* rule set `klt drc` judges the
+resolved PDK family's deck (the *same* rule set `klt drc` judges the
 geometry with, never a private hard-coded threshold) and floor the drawn
 metal against it. `gen-compose` authors its landing pads itself and can
 simply draw them bigger; the digital flow receives finished geometry, so the
@@ -2428,10 +2508,22 @@ abutting patch drawn into the **top cell** (never into the shared via-cell
 or standard-cell definition, which would replicate it at every other
 instance).
 
+For a family with a curated rule table the rules are read straight from it.
+ASAP7's deck is a KLayout script instead (`klt drc --engine klayout`), which
+this pass cannot read, so until issue #9447 it answered `"status": "skipped"`
+for every ASAP7 block with a reason that read as "no deck" — although the
+script states `M1.A.1`–`M3.A.1` and `M8.A.1`/`M9.A.1`. The pass now reads
+those floors from a transcription of the script's own `*.A.1`, `*.W.1` and
+`*.S.*` values (`src/klayout_tools/decks/asap7_plain_limits.py`), which
+`tests/test_asap7_plain_limits.py` parses the deck to hold in step; the
+authoritative verdict remains the script itself.
+
 Scope is the intersection of two sets: the `(layer, datatype)` pairs the
 PDK's own KLayout layer map (`layer_map` above) names as *routed net*
-geometry, and the layers the resolved family's curated deck carries a plain
-`*.area.*` rule for. For sky130A that is exactly met1–met5. Standard-cell
+geometry, and the layers the resolved family's deck carries a plain
+`*.area.*` rule for. For sky130A that is exactly met1–met5; for asap7, M1–M3
+(`M{1,2,3}.A.1`, 504 nm²) and M8–M9 (`M{8,9}.A.1`, 7520 nm²) — M4–M7 state
+no area rule in the deck, so they are left alone. Standard-cell
 internals on non-routing layers are the foundry's already-signed-off
 geometry and are never touched; a `derived_layer` rule such as
 `met1.holes_area.1` is excluded too, since it checks an interior *void*,
@@ -2461,8 +2553,10 @@ patch narrower than the side it attaches to leaves a concave step, a *notch*
 geometry no rule modelled here scores — the same scoping trade-off PR
 #2075's `_landing_pad_floor_um` already makes for `gen-compose`'s landing
 pads. And because `status: "skipped"` is never reported as clean, a
-run with no resolvable layer map or no curated deck says so explicitly
-rather than implying geometry it did not measure. Run `klt drc` on
+run with no resolvable layer map, or whose family's deck states no area rule
+it can read, says so explicitly rather than implying geometry it did not
+measure — naming a script deck as such, never as "no curated deck". Run
+`klt drc` on
 `gds_path` for the authoritative verdict either way — note that the
 `met*.area.*` rules themselves only entered the curated `sky130` deck with
 issue #1989, so a `klt` release predating it reports `"status": "clean"` on
@@ -3004,7 +3098,7 @@ live re-measurement above.
 | `constraints.max_transition_ns` | number \| omitted | Additive field (issue #1709) → `set_max_transition <ns> [current_design]`. Positive number when given. Emitted right after the clock constraint (`create_clock`), before `repair_design`/`repair_timing`, aiming that already-generated optimiser at a caller-given max-slew target instead of only whatever limit the resolved liberty deck declares. Omitted (the default) emits no `set_max_transition` line, byte-identical to this command's behavior before this field existed. |
 | `constraints.max_capacitance_pf` | number \| omitted | Additive field (issue #1709) → `set_max_capacitance <pf> [current_design]`. Positive number when given; same emission point and omitted-default behavior as `max_transition_ns` above. |
 | `constraints.max_fanout` | number \| omitted | Additive field (issue #1709) → `set_max_fanout <n> [current_design]`. Positive number when given; same emission point and omitted-default behavior as `max_transition_ns` above. Useful for standard-cell libraries that declare no fanout limit of their own (`default_max_fanout`/per-pin `max_fanout` absent from the liberty), where `repair_design` would otherwise have nothing to aim at for fanout. Note the response reports **no** fanout violation count to go with it — see "Design-rule-check verdict" for the `sta::max_fanout_violation_count` SIGSEGV that rules one out. |
-| `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF). Omitted, the generated Tcl and every number are unchanged. |
+| `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF, and no `klt sta`-style `constraints.power_activity_pins` per-pin form, issue #9590). Omitted, the generated Tcl and every number are unchanged. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and the `cts` stage's `repair_timing -hold`. Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
@@ -4692,7 +4786,13 @@ concurrently. Per job:
   (`batch_input_outside_tree`, `batch_input_too_large`). An absolute path to
   one of these inputs inside the tree is staged in the unit request as its
   archive-relative name, so the worker finds it in its own extracted copy;
-  the request file and the caller's request are left unchanged.
+  the request file and the caller's request are left unchanged. **The PDK
+  deck comes from the fleet image, not the request** (issue #9421): the unit
+  command forwards `--pdk` but not `--pdk-root`, so a `--pdk-root` given to
+  the submitting `klt` is not forwarded, and the runner resolves the
+  corner's Liberty/LEF from the image's own PDK. There is no flag to forward
+  a deck; every input the request declares must live inside the request
+  directory tree, and one outside it is refused rather than uploaded.
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
   setting so the job cannot recursively submit another job. Its
@@ -4702,6 +4802,59 @@ concurrently. Per job:
 - A failed upload, launch, poll or worker run remains a batch failure. The
   submitting host never falls back to running OpenROAD locally.
 - `request.batch.job_timeout_s` (default 14400) bounds one job.
+
+#### Capacity wait (`--wait-for-capacity`, `request.batch.capacity_wait_s`, issue #9692)
+
+The fleet is vCPU-budgeted, so a launch into a full fleet is refused with
+`batch_no_capacity` (or `batch_concurrency_cap`). With a capacity wait the same
+launch is retried for the same job id, after a jittered, capped exponential
+backoff, until the budget runs out; the refusal is then raised with its
+original code. It is the budget `klt sim`, `klt drc` and `klt pex` take, read
+by the same resolver, and it applies to both batch shapes: each corner's
+launch of a `pdk.rebuild_corners` request, and the one launch of a single-unit
+run. The budget is **per launch**, so a many-corner request can wait up to
+that many seconds for each corner in turn.
+
+- `--wait-for-capacity SECONDS` sets it for this invocation and wins over the
+  request's `batch.capacity_wait_s`. `0` means one attempt, the default.
+- A negative, non-finite, boolean or non-numeric value is refused before any
+  upload.
+- A flag with nothing to wait for is refused rather than ignored: a run whose
+  resolved backend is `local` (an explicit `--backend local`, or a host-default
+  `batch` stepping back for a single unit), `--check` without `--rerun`, and
+  `--from-def`. `--check --rerun` applies it to the re-run.
+
+#### Fleet image profile (`request.batch.image_profile`, issue #9421)
+
+Every job names the fleet's `heavy` image profile in its `job.json`. That
+image carries `openroad`; the default `sim` image does not, so before this
+field existed each unit failed on the runner — after a Spot instance had
+already been launched for it — with `could not launch openroad: ... No such
+file or directory`. The launcher reads the profile from `job.json` (`klt`
+passes no `--image-profile`), so it also overrides the routing
+`pdk_variant` would otherwise select, an `ihp-*` variant's included.
+
+| `request.batch.image_profile` | Result |
+| --- | --- |
+| omitted | `heavy` |
+| `"heavy"` | `heavy` |
+| anything else — `"sim"` and `"simlong"` included | Refused before any upload or launch with `batch_image_profile_invalid`, the message naming `request.batch.image_profile`. |
+
+The refusal is by profile name only: whether the published image actually
+carries OpenROAD is not knowable from this repo. The fleet's own vocabulary
+is the authority — `heavy` is the one profile 2am's `repo-script-submit.py`
+documents as "yosys, OpenROAD, klt" — and the other profiles that run that
+image (`heavylong`, `stage`) are not accepted here. The profile's own job
+ceiling (`BATCH_HEAVY_MAX_JOB_SECONDS` in the fleet config, 7200 s in 2am's)
+still clamps a job regardless of `request.batch.job_timeout_s`; a route
+expected to outlive it needs a fleet-side change, not a larger
+`job_timeout_s`.
+
+The submit-side runner gates above read the **sim** image pointer. The
+heavy image publishes no pointer, so the job's own runner-side preflight is
+what checks the image the job actually runs on. The report records the
+selection as `environment.remote.image_profile` (`fleet[]` for a
+multi-corner run).
 
 The aggregated report keeps the shape above and adds:
 
@@ -4873,7 +5026,10 @@ The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
 failures retain empty streams and a `launch_failed` metadata record. No
-timeout is added. If a timeout or interrupt supplies partial captured data,
+stage timeout is added: the driver waits one second at a time and keeps
+waiting while OpenROAD runs, so a Ctrl-C, SIGTERM or SIGHUP that lands just
+as it starts waiting is acted on at the next interval instead of when the
+stage ends (#9715). If a timeout or interrupt supplies partial captured data,
 those bytes are retained; an interrupt remains an interrupt. Stdlib
 interrupts may supply no captured data, and abrupt process termination or
 power loss cannot guarantee retention. `openroad -version` probes are not
@@ -5022,7 +5178,7 @@ possible here. Full policy, library exceptions and platform scope:
 | Code | Meaning |
 | --- | --- |
 | `0` | Place-and-route reached the requested `target_stage` with no wholly unrouted signal nets or confirmed splits on wired nets. |
-| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, or an OpenROAD engine error that stops the run before reaching the requested `target_stage`. For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
+| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, an OpenROAD engine error that stops the run before reaching the requested `target_stage`, or a [failure in a step after the route stage](#failures-after-the-route-stage-issue-9493). For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 
@@ -5040,6 +5196,63 @@ Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
 should gate on the payload's own fields rather than assume the codes above
 are exhaustive forever.
+
+### Failures after the route stage (issue #9493)
+
+A large route costs about an hour, so a failure *after* it has to be
+unmistakable and must not cost the route. Every step that runs once the
+`route` stage has committed is named, and a failure in one is an error —
+exit `1`, the error envelope on stderr, **nothing on stdout** — never a
+report:
+
+| `error.step` | What stopped |
+| --- | --- |
+| `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
+| `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
+| `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |
+| `pin_connectivity_audit` | An *unexpected* failure of the audit (see below for the expected ones). |
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "place-and-route",
+    "message": "post-route step 'min_area_repair' failed: RuntimeError: …",
+    "step": "min_area_repair"
+  }
+}
+```
+
+`error.message` is `post-route step '<step>' failed: <cause>`; a cause that is
+not itself a flow error reads `<ExceptionType>: <text>`. `error.step` is an
+additive field. Under `pdk.rebuild_corners` the failing unit is recorded as
+`corner_runs[].error` and `corner_runs[].step`, and the aggregated report is
+still emitted (exit `1`).
+
+Three things are deliberately *not* failures of this kind:
+
+* **`pin_connectivity.status: "unchecked"`.** The audit's own expected
+  failures (an unreadable stream, a deck or DEF gap) end as an evidence gap
+  with a `reason`; the run completes and says so in its report.
+* **`post_route_spef`** failures keep their own messages and are not
+  step-named.
+* **`--from-def`** keeps the messages of its input checks (a stray `;` in the
+  DEF you passed, …); only the repair passes inside the merge are named there.
+
+A report that carries no `status` string is refused before anything is
+written to stdout: exit `1`, `error.code: "report_missing_status"`. So a
+`klt place-and-route` run cannot exit `0` after printing `{}`, or after
+leaving no merged GDS —
+`tests/test_place_and_route_post_route_failure.py` injects each failure. A
+caller that still sees exit `0`, `{}` and no DEF/GDS is looking at the layer
+around `klt` (for example a wrapper that reports its own `{}` when the child
+was killed or ran out of memory), not at `klt`'s own exit: check that
+wrapper's status, and which `<top>_<stage>.commit.json` records exist in the
+output directory to see how far the run got.
+
+Every stage commit is written before any post-route step runs, so after one of
+these failures `--resume` re-enters at the merge without re-routing; see
+[Resuming an interrupted run](#resuming-an-interrupted-run---resume-issue-4411).
 
 ### Diagnosed engine errors: `DRT-0305` (constant-tie nets)
 

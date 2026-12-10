@@ -32,6 +32,8 @@ mkdir -p "$STUB_DIR"
 #   LOOM_TEST_FAIL_MODE    hard (plain error, forever) | ratelimit (secondary
 #                          rate limit on the first LOOM_TEST_RL_TIMES tries,
 #                          counted in $LOOM_TEST_STATE)
+#   LOOM_TEST_RL_TEXT      the rate-limit message (default: the 403 secondary
+#                          rate limit text with `Retry-After: 1`)
 cat > "$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${LOOM_TEST_GH_LOG:?}"
@@ -50,7 +52,7 @@ case "$1" in
               n=$(cat "$LOOM_TEST_STATE" 2>/dev/null || echo 0)
               if [[ "$n" -lt "${LOOM_TEST_RL_TIMES:-1}" ]]; then
                 echo $((n + 1)) > "$LOOM_TEST_STATE"
-                echo "HTTP 403: You have exceeded a secondary rate limit. Retry-After: 1" >&2
+                echo "${LOOM_TEST_RL_TEXT:-HTTP 403: You have exceeded a secondary rate limit. Retry-After: 1}" >&2
                 exit 1
               fi ;;
           esac
@@ -130,6 +132,46 @@ LOOM_TEST_FAIL_LABEL="loom:pr" LOOM_TEST_FAIL_MODE=ratelimit LOOM_TEST_RL_TIMES=
 assert_eq "5" "$RC" "persistent rate limit exits 5"
 assert_eq "5" "$(grep -c '^label create loom:pr ' "$TMP/gh.log")" "1 try + 4 retries"
 assert_contains "$OUT" "1 of 3 label writes failed" "counted once"
+
+# The retry delay above is pinned to 0, so the Retry-After CAPTURE was never
+# observable. run_sls_captured_delay unpins it and puts a logging `sleep` stub
+# first on PATH instead: sleep.log then holds the delay the script chose.
+SLEEP_DIR="$TMP/sleep-bin"
+mkdir -p "$SLEEP_DIR"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$TMP/sleep.log" > "$SLEEP_DIR/sleep"
+chmod +x "$SLEEP_DIR/sleep"
+run_sls_captured_delay() {
+    : > "$TMP/gh.log"
+    echo 0 > "$TMP/state"
+    : > "$TMP/sleep.log"
+    OUT="$(
+        cd "$FIX" || exit 99
+        env -u SYNC_LABELS_RETRY_DELAY PATH="$SLEEP_DIR:$STUB_DIR:$PATH" \
+            LOOM_TEST_GH_LOG="$TMP/gh.log" \
+            LOOM_TEST_STATE="$TMP/state" \
+            LOOM_CONFIG_DEFAULTS_FILE="" \
+            LOOM_FORGE_TYPE="" \
+            bash "$SLS" --repo octocat/hello-world 2>&1
+    )"
+    RC=$?
+}
+
+echo ""
+echo "=== mixed-case rate-limit output (#16146): HTTP 429 detected, Retry-After captured ==="
+LOOM_TEST_FAIL_LABEL="loom:pr" LOOM_TEST_FAIL_MODE=ratelimit LOOM_TEST_RL_TIMES=1 \
+    LOOM_TEST_RL_TEXT="HTTP 429: Too Many Requests. Retry-After: 7" run_sls_captured_delay
+assert_eq "0" "$RC" "HTTP 429 output is recognised as a rate limit and clears on retry"
+assert_contains "$OUT" "retrying in 7s (1/4)" "Retry-After: 7 is captured from mixed-case output"
+assert_eq "7" "$(cat "$TMP/sleep.log")" "the retry slept the captured Retry-After delay"
+assert_eq "2" "$(grep -c '^label create loom:pr ' "$TMP/gh.log")" "create attempted twice"
+
+echo ""
+echo "=== mixed-case 429 without Retry-After (#16146): the default back-off ==="
+LOOM_TEST_FAIL_LABEL="loom:pr" LOOM_TEST_FAIL_MODE=ratelimit LOOM_TEST_RL_TIMES=1 \
+    LOOM_TEST_RL_TEXT="HTTP 429: Too Many Requests" run_sls_captured_delay
+assert_eq "0" "$RC" "HTTP 429 with no Retry-After clears on retry"
+assert_contains "$OUT" "retrying in 5s (1/4)" "no Retry-After in the output: the 5s first back-off"
+assert_eq "5" "$(cat "$TMP/sleep.log")" "the retry slept the default delay"
 
 echo ""
 echo "=== --dry-run unchanged ==="

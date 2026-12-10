@@ -38,7 +38,12 @@ from .extract_spef_def import (
     _unescape_spice_safe_net_name as _unescape_spice_safe_net_name,
 )
 from .extract_spef_def import def_net_instance_pins as def_net_instance_pins
-from .extract_spef_rc import _plan_coupling_and_hubs, _plan_net_nodes, _spef_d_net_block
+from .extract_spef_rc import (
+    _net_key,
+    _plan_coupling_and_hubs,
+    _plan_net_nodes,
+    _spef_d_net_block,
+)
 
 #: Standard Parasitic Exchange Format version this writer declares in its
 #: ``*SPEF`` header line (``klt extract --spef``, issue #948, Epic #700
@@ -372,11 +377,12 @@ def _write_spef(
     ``net`` name (or even the bare ``hub_net`` name) of a *non-port* net from
     a *different* ``*D_NET`` block's coupling ``*CAP`` line would both name
     an undeclared two-node endpoint (defect 2) and repeat the general
-    bare-name-as-two-node-endpoint defect PR #984 fixed. A ``net -> hub_node``
-    lookup built from every entry's own planned topology (first occurrence
-    wins for a duplicated net name, the same tolerance this function's other
-    duplicate-name handling already applies, and the same reason a
-    duplicated *port* name never gets
+    bare-name-as-two-node-endpoint defect PR #984 fixed. A ``net_id ->
+    hub_node`` lookup built from every entry's own planned topology (issue
+    #9516: each net *object* has its own entry, so a same-labelled island's
+    couplings are planned per island; a report without ``net_id``s keeps the
+    first-occurrence-wins tolerance this function's other duplicate-name
+    handling applies, the same reason a duplicated *port* name never gets
     :func:`~klayout_tools.extract_spef_def._spef_port_node_name`'s bare
     form) resolves each coupling partner to its real, SPEF-legal hub node
     before it is written -- live-verified this resolves correctly even when
@@ -476,7 +482,7 @@ def _write_spef(
                 net, spef_net, net in port_name_set, renamed_ports
             ),
             instance_pins=instance_pins,
-            own_coupling=coupling_by_net.get(net, []),
+            own_coupling=coupling_by_net.get(_net_key(entry), []),
             hub_by_net_name=hub_by_net_name,
             def_net_spellings=def_net_spellings,
         )

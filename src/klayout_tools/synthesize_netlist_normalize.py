@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 
 
 def normalize_source_paths(
@@ -48,7 +48,9 @@ def normalize_source_paths(
     dirs = {os.path.dirname(os.path.abspath(path)).rstrip("/") for path in paths}
     if repo_root is not None:
         for path in paths:
-            normalized = env_provenance.repo_relative_path(path, repo_root=repo_root)
+            normalized = env_provenance.repo_relative_path(
+                path, repo_root=env_provenance_repo.plain_root(repo_root)
+            )
             if normalized["scope"] == "repo" and isinstance(normalized["path"], str):
                 # POSIX separators; a source at the repo root has an empty
                 # dirname, which the guard below must never turn into a

@@ -17,9 +17,9 @@ from typing import Any
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
+from .lvs_portable import portable_lvs_response
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
-from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -72,12 +72,14 @@ def _reference_conversion_echo(
     ``source_cards`` (issue #9183) is the resolved ``request.reference.
     source_cards`` policy, echoed as ``source_cards`` inside the block so
     ``--rerun`` re-applies it -- without it a reference that only parses
-    because its source cards were filtered would fail the plain re-read. It
-    is the one reason a ``plain-element`` report carries the block at all:
-    with no policy every other form still emits ``{}``, byte-identical to
-    before.
+    because its source cards were filtered would fail the plain re-read. A
+    ``plain-element`` report carries the block only for that policy or for
+    ``request.reference.device_bulk`` (issue #9362), echoed the same way on
+    any form; with neither, every other form still emits ``{}``,
+    byte-identical to before.
     """
     echo: dict[str, Any]
+    device_bulk = reference_spec.get("device_bulk")
     if reference_form == "subckt-call":
         echo = {
             "form": reference_form,
@@ -92,12 +94,14 @@ def _reference_conversion_echo(
             "pdk_root": reference_spec.get("pdk_root"),
             "pin_order_files": list(pin_order_files) if pin_order_files else None,
         }
-    elif source_cards:
+    elif source_cards or device_bulk:
         echo = {"form": reference_form}
     else:
         return {}
     if source_cards:
         echo["source_cards"] = dict(source_cards)
+    if device_bulk:
+        echo["device_bulk"] = dict(device_bulk)
     return {"reference_conversion": echo}
 
 
@@ -119,26 +123,34 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     without one (any other form, and any committed before the echo existed
     -- those stay best-effort, as documented).
 
-    Issue #9183: the echoed ``source_cards`` policy is replayed too, and is
-    the only payload a ``plain-element`` echo carries."""
+    Issue #9183: the echoed ``source_cards`` policy is replayed too. Issue
+    #9362: so is ``device_bulk``, on any form -- and with no policy it is the
+    only payload a ``plain-element`` echo carries."""
     echoed = committed.get("reference_conversion")
     if not isinstance(echoed, dict):
         return {}
+    device_bulk = echoed.get("device_bulk")
+    spec: dict[str, Any]
     if echoed.get("form") == "gate-level-verilog":
-        return _replay_gate_level_conversion(echoed)
-    source_cards = echoed.get("source_cards")
-    if echoed.get("form") == "subckt-call":
-        spec: dict[str, Any] = {"form": "subckt-call"}
-        if echoed.get("deck") is not None:
-            spec["deck"] = echoed["deck"]
-        if isinstance(echoed.get("device_map"), dict):
-            spec["device_map"] = dict(echoed["device_map"])
-    elif echoed.get("form") == "plain-element" and isinstance(source_cards, dict):
-        spec = {"form": "plain-element"}
+        spec = _replay_gate_level_conversion(echoed)
     else:
-        return {}
-    if isinstance(source_cards, dict):
-        spec["source_cards"] = dict(source_cards)
+        source_cards = echoed.get("source_cards")
+        if echoed.get("form") == "subckt-call":
+            spec = {"form": "subckt-call"}
+            if echoed.get("deck") is not None:
+                spec["deck"] = echoed["deck"]
+            if isinstance(echoed.get("device_map"), dict):
+                spec["device_map"] = dict(echoed["device_map"])
+        elif echoed.get("form") == "plain-element" and (
+            isinstance(source_cards, dict) or isinstance(device_bulk, dict)
+        ):
+            spec = {"form": "plain-element"}
+        else:
+            return {}
+        if isinstance(source_cards, dict):
+            spec["source_cards"] = dict(source_cards)
+    if isinstance(device_bulk, dict):
+        spec["device_bulk"] = dict(device_bulk)
     return spec
 
 
@@ -164,8 +176,9 @@ def rerun_with_conversion_paths(
     run: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Resolve portable gate-level conversion inputs and compare in the
-    report's path convention, anchored to the repository that holds the report.
-    The reconstructed request is private to this rerun."""
+    report's path convention, anchored to the repository that holds the
+    report: the same walk, given the same artifacts directory, as the original
+    run's (issue #9514). The reconstructed request is private to this rerun."""
     ref = request["reference"]
     root = ref.get("pdk_root")
     files = ref.get("pin_order_files", [])
@@ -200,7 +213,7 @@ def rerun_with_conversion_paths(
         # Keep the original request echo. The selected library variant is
         # independently recorded and compared in provenance.pdk.name.
         fresh["reference_conversion"]["pdk"] = variant
-    return portable_response(
+    return portable_lvs_response(
         fresh,
         request_dir=os.path.dirname(os.path.abspath(report_path)),
         pdk_root=pdk_root,

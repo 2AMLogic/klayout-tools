@@ -46,6 +46,12 @@ class NetSelectors:
     # Filled by `resolve`.
     critical_nets: frozenset[str] | None = None
     parasitics_nets: frozenset[str] | None = None
+    #: ``{net_id: escaped name}`` of every net a ``--parasitics-net-pattern``
+    #: matched, keyed by the ``net_id`` its ``parasitics.nets[]`` row carries.
+    #: Unlike ``parasitics_nets`` it holds no exact ``--parasitics-net`` name
+    #: and no name absent from the layout, and it keeps each same-labelled
+    #: island apart (``set_statistics`` counts nets, not spellings).
+    parasitics_pattern_nets: dict[int, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -62,6 +68,7 @@ class NetSelectors:
         """Merge the exact names with the selector matches for ``circuit``."""
         named: list[str] = []
         anonymous: list[str] = []
+        identities: dict[int, str] = {}
         for net in circuit.each_net():
             name = net.expanded_name()
             if name == deck.substrate_net or name.startswith(
@@ -71,6 +78,7 @@ class NetSelectors:
             if net.cluster_id == 0:
                 continue
             escaped = spice_safe_net_name(_net_identity_name(net))
+            identities[net.cluster_id] = escaped
             (anonymous if name.startswith("$") else named).append(escaped)
 
         if self.has_critical:
@@ -91,6 +99,9 @@ class NetSelectors:
                 anonymous,
             )
             parasitics_nets = frozenset(parasitics_nets or ()) | matched
+            self.parasitics_pattern_nets = {
+                net_id: name for net_id, name in identities.items() if name in matched
+            }
         self.critical_nets = critical_nets
         self.parasitics_nets = parasitics_nets
         return critical_nets, parasitics_nets

@@ -38,7 +38,7 @@ from ._openroad_logs import (
     _LiveLogs,
     _track_container_id,
 )
-from ._openroad_process import _kill_openroad_run, _termination_signals
+from ._openroad_process import _communicate, _kill_openroad_run, _termination_signals
 from ._provenance import sha256_file
 from ._tcl import tcl_literal as _tcl_literal
 
@@ -372,7 +372,7 @@ def run_openroad(
             arm_signals()
             logs.write_launch_snapshot()
             with _track_container_id(logs, proc, container_id_wait_s):
-                stdout, stderr = proc.communicate()
+                stdout, stderr = _communicate(proc)
         except subprocess.TimeoutExpired as exc:
             stop(proc)
             _, record = retain("timed_out", None, exc.stdout, exc.stderr)

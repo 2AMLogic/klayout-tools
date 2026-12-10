@@ -1,6 +1,7 @@
 """Stable LVS mismatch categories, report constants, request errors, and the
 shared case-insensitive device-class lookup."""
 
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
@@ -70,6 +71,14 @@ CATEGORY_DEVICE_PARAMETER_TOLERATED = "device.parameter_tolerated"
 #: on a caller-scoped subset of that class's parameters, not the full set the
 #: class declares (see `lvs_compare_parameters.apply_compare_parameters`).
 CATEGORY_DEVICE_PARAMETER_EXCLUDED = "device.parameter_excluded"
+#: Issue #9361: `options.device_class_pairs` declared a layout device class
+#: and a reference device class to be the same device
+#: (`klayout.db.NetlistComparer.same_device_classes`) before the comparer ran
+#: -- the disclosure that the two classes paired on a caller's assertion, not
+#: on a class name the two netlists share, so a `"match"` on that pair does
+#: not confirm the two sides name the device alike (see
+#: `lvs_device_class_pairs.device_class_pair_disclosures`).
+CATEGORY_DEVICE_CLASS_PAIRED = "device.class_paired"
 #: Issue #2461: a resistor/capacitor device class took part in this compare
 #: with one or more of its own declared parameters *never compared* -- KLayout's
 #: `DeviceClassResistor` compares only its primary `R` (`L`/`W`/`A`/`P` are
@@ -426,3 +435,34 @@ def find_device_class(netlist: Any, name: str) -> Any:
         if candidate.name.lower() == lowered:
             return candidate
     return None
+
+
+def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
+    """``"mismatch"`` when ``findings`` is non-empty, else ``status``
+    unchanged (issue #2952's verdict override, factored out so the caller
+    adds no branch)."""
+    return "mismatch" if findings else status
+
+
+def same_device_class(
+    class_a: Any,
+    class_b: Any,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
+) -> bool:
+    """Whether ``class_a`` (the layout side) and ``class_b`` (the reference
+    side) are one device class to the compare (issue #9361): the same name,
+    or a pair ``options.device_class_pairs`` declared -- the two ways
+    ``NetlistComparer`` itself pairs classes, by name and through
+    ``same_device_classes``. ``equivalent_classes`` is
+    ``{(layout class name, reference class name)}``, both lower-cased.
+
+    The name test is case-folded (issue #2317): the inline-extraction request
+    shape keeps the deck's registered class name (e.g. ``nfet``) verbatim
+    while the SPICE-read reference side carries the reader's upper-cased
+    spelling (``NFET``), and an exact-name check silently declined every
+    inline-shape pair. The report-side recovery of a device pair the
+    comparer never made (``lvs_mismatch._degraded_param_pair``) matches on
+    this, so it pairs classes exactly as the compare just did."""
+    name_a = class_a.name.lower()
+    name_b = class_b.name.lower()
+    return name_a == name_b or (name_a, name_b) in (equivalent_classes or ())

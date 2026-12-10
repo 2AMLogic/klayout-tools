@@ -43,19 +43,19 @@ if TYPE_CHECKING:
 #: citation only there and reported drift from every other checkout even
 #: with every byte of evidence committed beside it.
 #:
-#: Only `file` -- the *output*-artifact paths this response also carries
-#: (`netlist_path`, `spef_path`, `abstracted_cells[].lef_path`) stay plain
-#: strings, per docs/json-contract.md's "Path fields: envelope vs. plain
-#: string" table and its #2073 disposition. The `{path, scope}` shape
-#: carries no repo root of its own, so a `scope: "repo"` entry is only
-#: resolvable against *one* root per envelope (here: the input layout's,
-#: which is the repo a cited envelope is committed in). An output written
-#: outside that repo would therefore degrade to `path: null` and leave a
-#: caller with no machine-readable handle on the file it just asked `klt` to
-#: write -- a real loss for an output path, and no gain at all for
-#: `input_verified`, which reads only `file` (`signoff.py`'s
-#: `_INPUT_ARTIFACT_FIELDS`). See `env_provenance.repo_relative_path`.
-SCHEMA_VERSION = 4
+#: At 4 the output paths stayed plain strings (#2073) so callers could
+#: locate files written outside the layout checkout.
+#:
+#: 5 (issue #9586): `spef_path` became a `{path, scope}` envelope (`null`
+#: unchanged without `--spef`) and `spef_content_hash` was added, as #9226
+#: did for `klt sim`'s `outdir` (#9187 ruling) -- a committed report carried
+#: its checkout's absolute path, and the caller chose `--spef`, so it knows
+#: where the file is. Schema-4 reports keep the string (#2073).
+#: 6 (issue #9595): `netlist_path`/`abstracted_cells[].lef_path` followed it,
+#: scoped on emission (`extract_output_paths`); schema 5 keeps the strings.
+#: 7 (issue #9639): `subcircuit.path` followed them; schema 6 keeps the string.
+#: 8 (issue #9677): both runset `deck_file` fields use the input-path envelope.
+SCHEMA_VERSION = 8
 
 
 _METRIC_NAME_BY_FIELD = {
@@ -399,6 +399,25 @@ def spice_safe_net_name(name: str) -> str:
     if escaped.startswith("$"):
         escaped = "\\" + escaped
     return escaped
+
+
+def net_attachment_id(net: Any) -> str | None:
+    """A net's attachment-list identity (issue #9342): its sorted
+    ``<device>.<terminal>`` list, comma-joined, for a named or anonymous
+    net alike. Read off the net's own device terminals, so it survives a
+    renumbering of anonymous ``\\$N`` names and separates same-named nets
+    whose wirings differ -- the derivation ``nets[].structural_id`` wraps as
+    ``\\$anon<...>`` for unnamed nets (``extract_report``). ``None`` for a
+    net with no device terminal, or a stand-in without ``each_terminal``.
+    """
+    each_terminal = getattr(net, "each_terminal", None)
+    if each_terminal is None:
+        return None
+    attachments = sorted(
+        f"{ref.device().expanded_name()}.{ref.terminal_def().name.lower()}"
+        for ref in each_terminal()
+    )
+    return ",".join(attachments) or None
 
 
 #: ``FEED`` parameter codes (issue #2445) -- the ``cap_cmomi`` PCell's

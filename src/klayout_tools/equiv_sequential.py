@@ -18,12 +18,12 @@ import re
 from typing import Any
 
 from ._provenance import yosys_version
-from ._yosys_error_messages import yosys_error_message
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
 from .equiv_errors import EquivError
+from .equiv_opaque import stage1_failure_report
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
 from .equiv_replay import (
@@ -388,16 +388,14 @@ def _run_sequential(
             )
 
         if stage1.returncode != 0:
-            # No `select -assert-none` sequential-cell guard exists in this
-            # engine's own script (unlike the combinational engine's -- this
-            # engine exists specifically *for* sequential designs), so a
-            # nonzero return here is always a genuine elaboration/build error,
-            # never the combinational engine's own scope-rejection shape.
             write_partial_stage_record(record_path, fingerprint, reason="yosys_error")
-            message = yosys_error_message(
-                stage1.stdout, stage1.stderr, stage1.returncode
+            return stage1_failure_report(
+                report_ctx,
+                stage1,
+                elapsed_s=total_elapsed_s,
+                diagnostics=refinement_diagnostics,
+                blacklist_path=active_blacklist_path,
             )
-            raise EquivError(message)
 
         if _EQUIV_NONE_FOUND_RE.search(stage1.stdout):
             write_partial_stage_record(

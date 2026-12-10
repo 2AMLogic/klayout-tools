@@ -243,6 +243,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             compare_timeout_s=None,
             netgen_setup_echo=None,
             compare_parameters=None,
+            device_class_pairs=None,
             source_cards=None,
             power_connectivity_echo=None,
             anchor_top_level_pins_echo=None,

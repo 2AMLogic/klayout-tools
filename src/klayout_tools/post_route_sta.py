@@ -289,7 +289,7 @@ from ._paths import (
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
 from ._power_activity import power_basis_block as _power_basis_block
-from ._power_activity import validate_power_activity
+from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
@@ -345,6 +345,8 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
+from .env_provenance_repo import output_root
+from .macro_lef_binding import bind_macro_lefs
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
@@ -757,18 +759,20 @@ def run_sta(
     assert input_path is not None
     basename = os.path.splitext(os.path.basename(input_path))[0]
 
-    # Build the report's path envelopes once. Hashing and OpenROAD use the
-    # original absolute paths, including when the report redacts them.
     report_paths = _ReportPaths.build(
         def_path=def_path,
         verilog_path=verilog_path,
         spef_path=spef_path,
         spef_map=spef_map,
-        repo_root=env_provenance.find_repo_root(request_dir),
+        repo_root=env_provenance.find_checkout_root(request_dir),
     )
-    # Issue #7712: everything below that does not vary per corner travels
-    # together as one record; only the per-corner/dispatch-varying values
-    # (corner selection, clock period/extras, SPEF choice) stay explicit.
+    bindings = bind_macro_lefs(
+        macros,
+        output_dir,
+        cell_key="cell",
+        repo_root=report_paths._repo_root,
+        error_cls=PostRouteStaError,
+    )
     run = _StaRunConfig(
         report_paths=report_paths,
         cell_library=cell_library,
@@ -809,6 +813,8 @@ def run_sta(
             spef_map=spef_map,
             clock_extras=clock_extras,
         )
+        if bindings:
+            response.setdefault("provenance", {}).update(bindings)
         _sta_spef_inputs.attach_hashes(response, spef_hashes)
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
@@ -873,12 +879,11 @@ class _ReportPaths:
         # `request.spef` (`None` otherwise); `spef_path` is `None` then.
         self.spef_paths = spef_paths
         self._replacements = replacements
-        self._repo_root = repo_root
+        self._repo_root = output_root(repo_root)
 
     def output_envelope(self, engine_path: str) -> dict[str, Any]:
         """The ``{path, scope}`` identity of a file this command *wrote*
-        (issue #2886's per-corner SDF), resolved against the same repo root
-        as the three inputs above -- never an absolute host path."""
+        (issue #2886's per-corner SDF): the request's checkout, as an output (#9460)."""
         return env_provenance.repo_relative_path(engine_path, repo_root=self._repo_root)
 
     @classmethod
@@ -1019,7 +1024,7 @@ class _StaRunConfig:
     wire_load_mode: str | None
     macros: list[dict[str, Any]]
     propagated_clock: bool
-    power_activity: dict[str, float] | None
+    power_activity: dict[str, Any] | None
     clock_uncertainty: dict[str, float | None] | None
     clock_transition: float | None
     multicycle: list[dict[str, Any]] | None
@@ -1375,7 +1380,9 @@ def _run_corner_session(
         _check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
-                _engine_error_message(completed, pdk_info, verilog_mode=not has_def)
+                _engine_error_message(
+                    completed, pdk_info, verilog_mode=not has_def, macros=macros
+                )
             )
 
         metrics = read_metrics(metrics_path, label="sta", error_cls=PostRouteStaError)
@@ -2364,9 +2371,9 @@ def _validate_geometry_source(geometry_source: Any) -> str:
     return geometry_source
 
 
-def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, float] | None:
-    """``klt sta`` binding of :func:`validate_power_activity` (issue #3744)."""
-    return validate_power_activity(constraints, PostRouteStaError)
+def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, Any] | None:
+    """``klt sta`` binding of :func:`validate_sta_power_activity` (#3744, #9590)."""
+    return validate_sta_power_activity(constraints, PostRouteStaError)
 
 
 def _sdf_record(
@@ -2450,19 +2457,15 @@ def _validate_wire_load_estimate(
 def _validate_macros(
     macros: Any, request_dir: str, *, has_def: bool = False
 ) -> list[dict[str, Any]]:
-    """Validate the optional ``request.macros`` array (issue #2635) -- the
-    same shared hard-macro declaration ``klt synthesize`` accepts, field for
-    field, documented once in :mod:`klayout_tools.macros`. Returns ``[]``
-    when the field is omitted, so every request written before this field
-    existed analyses exactly as it did. A thin wrapper rather than a second
-    validator: only the exception class differs per verb. Issue #5707: a
-    LEF-less entry is a verilog-mode-only untimed black box (see
-    :mod:`klayout_tools._macros_blackbox`); ``def`` mode rejects it.
-    """
+    """Bind physical macro views and permit LEF-less black boxes in Verilog mode."""
     if has_def:
         macro_blackbox.reject_lefless_in_def(macros, error_cls=PostRouteStaError)
     return macro_spec.validate_macros(
-        macros, request_dir, error_cls=PostRouteStaError, allow_blackbox=not has_def
+        macros,
+        request_dir,
+        error_cls=PostRouteStaError,
+        allow_blackbox=not has_def,
+        allow_lef_binding=True,
     )
 
 
@@ -2944,7 +2947,7 @@ def _build_sta_session_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     clock_extras: dict[str, Any] | None = None,
-    power_activity: dict[str, float] | None = None,
+    power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
@@ -3102,6 +3105,7 @@ def _engine_error_message(
     pdk_info: dict[str, Any] | None = None,
     *,
     verilog_mode: bool = False,
+    macros: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build an actionable error message from a failed OpenROAD run.
 
@@ -3118,14 +3122,10 @@ def _engine_error_message(
         hints=(
             container_runtime_hint(completed),
             mount_namespace_hint(completed, pdk_info),
-            # Issue #2635: `ORD-2013` names the instance and the LEF master
-            # but nothing about which request field would have supplied it --
-            # the one failure mode a caller with a hard macro and no
-            # `request.macros` entry hits first. Appended as a further `--`
-            # clause, the same recognized-hint structure the hints above use.
             macro_spec.missing_lef_master_hint(
                 (completed.stdout or "") + "\n" + (completed.stderr or ""),
                 blackbox_form=verilog_mode,
+                macros=macros,
             ),
         ),
     )

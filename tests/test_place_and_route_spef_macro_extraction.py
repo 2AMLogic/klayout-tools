@@ -191,22 +191,39 @@ _FIXTURE_DEF = (
 )
 
 
-def _run_real_spef_pass(tmp_path, monkeypatch, *, lef_shape="RECT", pin_labels=False):
+def _run_real_spef_pass(
+    tmp_path,
+    monkeypatch,
+    *,
+    lef_shape="RECT",
+    pin_labels=False,
+    layout=None,
+    def_text=_FIXTURE_DEF,
+    lef_layers=None,
+    with_macro=True,
+    pdk_info=None,
+    cell_lef=None,
+):
     """`_post_route_spef_metrics` over the macro fixture with the **real**
     `run_extract` (recorded, not stubbed); only the OpenSTA session that
     turns the SPEF into an SDF is stubbed. Returns the arguments the pass
     gave `run_extract`, its report, the pass's `spef_sta` block and the
-    written SPEF text."""
+    written SPEF text. ``layout``/``def_text``/``lef_layers`` swap in another
+    fixture. ``with_macro=False`` omits the hard macro from the request,
+    ``cell_lef`` supplies the standard cells, and ``pdk_info`` is the caller's PDK."""
     gds_path = tmp_path / "TOP.gds"
-    _make_routed_macro_layout(macro_pin_labels=pin_labels).write(str(gds_path))
+    if layout is None:
+        layout = _make_routed_macro_layout(macro_pin_labels=pin_labels)
+    layout.write(str(gds_path))
     lef_path = _write_macro_lef_with_ports(
         tmp_path / "macro_block.lef",
         "macro_block",
         {"A": (0.2, 0.2, 0.8, 0.8), "Y": (3.2, 3.2, 3.8, 3.8)},
         shape=lef_shape,
+        layers=lef_layers,
     )
     def_path = tmp_path / "TOP.def"
-    def_path.write_text(_FIXTURE_DEF, encoding="utf-8")
+    def_path.write_text(def_text, encoding="utf-8")
 
     extractions = []
     real_run_extract = extract_module.run_extract
@@ -231,12 +248,17 @@ def _run_real_spef_pass(tmp_path, monkeypatch, *, lef_shape="RECT", pin_labels=F
         clocks=ClockConstraints(port="clk", period_ns=1.1),
         checkpoint_in=str(tmp_path / "TOP_route.odb"),
         write_sdf=True,
-        macros=[{"cell_name": "macro_block", "lef": str(lef_path)}],
+        macros=[{"cell_name": "macro_block", "lef": str(lef_path)}]
+        if with_macro
+        else [],
+        pdk_info=pdk_info,
+        cell_lef=cell_lef,
     )
 
     ((kwargs, extraction),) = extractions
     spef_text = Path(spef_sta["spef_path"]).read_text(encoding="utf-8")
-    return kwargs, extraction, spef_sta, spef_text, lef_path
+    spice_text = (output_dir / "TOP_route_parasitics.spice").read_text(encoding="utf-8")
+    return kwargs, extraction, spef_sta, spef_text, lef_path, spice_text
 
 
 def test_post_route_spef_abstracts_the_macro_and_keeps_its_pins_in_the_spef(
@@ -248,7 +270,7 @@ def test_post_route_spef_abstracts_the_macro_and_keeps_its_pins_in_the_spef(
     is -- everything else stays flat), and the SPEF still carries the
     top-level nets with the macro's pins among their `*CONN` entries. The SDF
     is written by the OpenSTA session that reads exactly this SPEF."""
-    kwargs, extraction, spef_sta, spef_text, lef_path = _run_real_spef_pass(
+    kwargs, extraction, spef_sta, spef_text, lef_path, _spice = _run_real_spef_pass(
         tmp_path, monkeypatch
     )
 
@@ -305,7 +327,7 @@ def test_post_route_spef_abstracts_a_macro_whose_pins_are_gds_labels_only(
     whose GDS cell is labelled `A`/`Y` must still be abstracted -- dropping it
     on the LEF alone left the macro flat, three devices extracted where the
     abstraction gives two, and the stall issue #9312 fixes."""
-    kwargs, extraction, _spef_sta, spef_text, lef_path = _run_real_spef_pass(
+    kwargs, extraction, _spef_sta, spef_text, lef_path, _spice = _run_real_spef_pass(
         tmp_path, monkeypatch, lef_shape="PATH", pin_labels=True
     )
 
@@ -332,7 +354,7 @@ def test_post_route_spef_leaves_a_macro_with_no_resolvable_pins_flat(
     extractor would refuse to abstract it (after device recognition has run),
     so the pass leaves it out and completes as before this issue: the macro's
     interior transistor is extracted with the rest."""
-    kwargs, extraction, _spef_sta, spef_text, _lef_path = _run_real_spef_pass(
+    kwargs, extraction, _spef_sta, spef_text, _lef_path, _spice = _run_real_spef_pass(
         tmp_path, monkeypatch, lef_shape="PATH", pin_labels=False
     )
 

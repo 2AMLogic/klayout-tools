@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ._digest import content_hash
-from ._report_verify import get_path, hash_check
+from ._report_verify import get_path, hash_check, resolve_committed_path
 from .extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_FLAGS
 from .extract_spef import ExtractError
 from .runset_deck_vars import (
@@ -153,6 +153,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "parasitics_net_patterns": "--parasitics-net-pattern",
     "strict_net_patterns": "--strict-net-patterns",
     "parasitics_top_cell_only": "--parasitics-top-cell-only",
+    "parasitics_delay": "--parasitics-delay",
     "resistance_graph": "--resistance-graph",
     "resistance_graph_r_cut_ohm": "--resistance-graph-r-cut",
     "resistance_graph_caps": RESISTANCE_GRAPH_CAP_FLAGS,
@@ -163,6 +164,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "resistance_path_max_nodes": "--resistance-path-max-nodes",
     "resistance_path_max_resistors": "--resistance-path-max-resistors",
     "def_net_connections": "--def-net-connections",
+    "lvs_report": "--net-names-from-lvs",
     "mom_rlc_net": "--mom-rlc-net",
     "mom_rlc_resistance_ohm": "--mom-rlc-resistance-ohm",
     "mom_rlc_capacitance_ff": "--mom-rlc-capacitance-ff",
@@ -255,6 +257,8 @@ def refuse_unsupported(given: Mapping[str, Any]) -> None:
 def provenance_hash_check(
     committed: Mapping[str, Any],
     deck_content_hash: Callable[[str], str | None],
+    *,
+    report_path: str | None = None,
 ) -> dict[str, Any]:
     """The engine-aware provenance entry ``check_extract_report`` appends
     for a committed report.
@@ -264,17 +268,21 @@ def provenance_hash_check(
     no curated deck -- its ``provenance.deck.name`` is the runset's own
     filename, which no curated deck module resolves, so hashing it would
     grade every pristine runset report ``"drifted"``. It hashes the runset
-    itself via the committed ``deck_file`` instead, the same branch
+    itself via the committed ``deck_file`` (repo paths relative to the
+    report's checkout, legacy strings as recorded), the same branch
     ``check_lvs_report`` has carried since issue #2849: a changed runset
     changes the extraction exactly as a changed deck does.
 
     ``deck_content_hash`` is injected so this module, whose engine never
     resolves a curated deck, stays free of the ``decks`` import."""
     if committed.get("engine") == RUNSET_ENGINE:
+        deck_file = resolve_committed_path(
+            committed.get("deck_file"), report_path=report_path
+        )
         return hash_check(
             "provenance.runset.content_hash",
             get_path(committed, ("provenance", "runset", "content_hash")),
-            content_hash(committed.get("deck_file")),
+            content_hash(deck_file),
         )
     deck_name = get_path(committed, ("provenance", "deck", "name"))
     return hash_check(

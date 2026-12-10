@@ -50,6 +50,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from ._stdout_encoding import encodable_on_stdout
 
 #: Application-level error exit code (as opposed to argparse's usage-error 2).
 ERROR_EXIT_CODE = 1
@@ -71,7 +72,9 @@ def _printable_stdout() -> Iterator[None]:
     render, an unencodable character prints as a ``\\uXXXX`` escape instead
     (the JSON, ASCII-escaped, keeps the original string). A handler the caller
     or runtime already chose (``replace``, ``surrogateescape``) is left alone,
-    and the stream's own handler is restored afterwards."""
+    and the stream's own handler is restored afterwards.
+
+    A renderer of payload *values* fits them with ``encodable_on_stdout``."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if reconfigure is None or getattr(sys.stdout, "errors", None) != "strict":
         yield
@@ -306,9 +309,10 @@ def render_rerun_drift(result: dict) -> None:
         print()
         print("drift:")
         for entry in drift:
-            print(f"  {entry['field']}{_drift_check_label(entry)}:")
-            print(f"      committed: {entry['committed']!r}")
-            print(f"      fresh:     {entry['fresh']!r}")
+            label = encodable_on_stdout(_drift_check_label(entry))
+            print(f"  {entry['field']}{label}:")
+            print(f"      committed: {encodable_on_stdout(repr(entry['committed']))}")
+            print(f"      fresh:     {encodable_on_stdout(repr(entry['fresh']))}")
     not_compared = result.get("not_compared") or []
     if not_compared:
         print()
@@ -348,14 +352,15 @@ def _print_build_skew(skew: dict | None) -> None:
 
 
 def _hash_check_label(check: dict) -> str:
-    if check.get("status") == "unverifiable":
-        return "UNVERIFIABLE"
+    if check.get("status") in ("unverifiable", "not_recorded"):
+        return check["status"].replace("_", " ").upper()
     return "OK" if check["match"] else "DRIFTED"
 
 
 def _print_check_file(check: dict) -> None:
-    """Issue #8424: name the recorded file a failing check covers (``klt lvs``'s
-    per-include ``layout_netlist_closure`` entries); silent without ``file``."""
+    """Issues #8424/#9551: name the recorded file a failing check covers (``klt
+    lvs``'s per-include ``layout_netlist_closure`` / ``reference_netlist_closure``
+    entries); silent without ``file``."""
     if check.get("file"):
         print(f"      file:     {check['file']}")
 

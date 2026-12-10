@@ -35,7 +35,9 @@ fi
 
 # Navigate to repository root (handle being called from worktree)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$SCRIPT_DIR/../..")"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 
 # Handle worktrees - find the main workspace
 if [ -f "$REPO_ROOT/.git" ]; then

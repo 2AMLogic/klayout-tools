@@ -18,8 +18,8 @@
       "description": "REQUIRED. The shell command the harness runs under `bash -c` in the job directory. For `klt sim` this is always a `klt sim \"$EDA_INPUT_DIR/request.json\" --backend local-parallel --format json` invocation whose stdout is redirected to \"$EDA_OUTPUT_DIR/report.json\" -- the redirect is load-bearing, not cosmetic: the harness merges its own log lines and the job command's into one harness.log, so stdout is not a clean channel back to the submitter (only outputs/** and status.json are). Stderr is additionally teed into \"$EDA_OUTPUT_DIR/stderr.log\" (still forwarded to harness.log) because klt writes its --format json error envelope to stderr; the command ends with `; rc=$?; wait $! 2>/dev/null; exit $rc` so the job keeps klt's own exit code. When options.keep_artifacts is set, `--outdir \"$EDA_OUTPUT_DIR/artifacts\"` is appended so per-corner logs/rawfiles land inside the collected tree too."
     },
     "image_profile": {
-      "enum": ["simlong"],
-      "description": "Opt-in simulation fleet profile. The default sim path omits this field."
+      "enum": ["simlong", "heavy"],
+      "description": "A named fleet profile the launcher applies in place of the one it would derive from `pdk_variant` (the launcher reads it from this document; klt's submitter passes no --image-profile). Omitted for the default `sim` path, which keeps the fleet's PDK-based selection. `simlong`: the sim image with its longer whole-job ceiling, opt-in for `klt sim`. `heavy`: the OpenROAD-capable image, which every `klt place-and-route` batch job names (issue #9421) because the sim image has no openroad; a request naming anything else for that verb is refused with `batch_image_profile_invalid` before upload."
     },
     "pdk_variant": {
       "type": "string",

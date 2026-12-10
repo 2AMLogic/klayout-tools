@@ -11,6 +11,11 @@ them across a wrapper testbench (:func:`_mismatch_scan_closure`, issue
 rows. The runner-side glue that attaches that report to ``monte_carlo_info``
 stays in ``sim.py`` (``_with_family_mismatch``).
 
+The ihp-sg13g2 section-selected family table and its resolver
+(:data:`_SG13G2_SECTION_FAMILIES`, :func:`_sg13g2_section_activity`) live in
+``sim_mismatch_sg13g2`` (issue #9494, same ratchet) and are re-exported
+here.
+
 A strict leaf: nothing here imports ``sim.py``, which re-exports the names
 its own code or an outside caller still reaches so
 ``klayout_tools.sim.<name>`` keeps working.
@@ -24,6 +29,8 @@ from typing import Any
 
 from . import sim_staging
 from .pdk_families import pdk_variant_family
+from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES as _SG13G2_SECTION_FAMILIES
+from .sim_mismatch_sg13g2 import _sg13g2_section_activity as _sg13g2_section_activity
 
 #: Per-``(pdk_family, device_family)`` mismatch-activity table consulted by
 #: :func:`_mismatch_family_report` (issue #355). A vendor model deck's global
@@ -114,8 +121,8 @@ _MISMATCH_ACTIVITY: dict[tuple[str, str], dict[str, Any]] = {
             "shared term. See issue #3032."
         ),
     },
-    # Section-dependent: the static entry is only the "section unknown"
-    # fallback; `_sg13g2_mosfet_activity` refines it per selected section.
+    # Section-dependent: the static entries are only the "section unknown"
+    # fallback; `_sg13g2_section_activity` refines them per selected section.
     ("sg13g2", "mosfet"): {
         "active": None,
         "note": (
@@ -123,6 +130,50 @@ _MISMATCH_ACTIVITY: dict[tuple[str, str], dict[str, Any]] = {
             "active only in a *_mismatch process-corner section (e.g. "
             "mos_tt_mismatch); the selected section could not be determined "
             "(set corners.process). See issue #2961."
+        ),
+    },
+    ("sg13g2", "resistor"): {
+        "active": None,
+        "note": (
+            "Resistor per-instance mismatch (the rsil/rppd/rhigh "
+            "subcircuits) is active only in a *_mismatch process-corner "
+            "section (e.g. res_typ_mismatch); the selected section could not "
+            "be determined (set corners.process). See issue #9479."
+        ),
+    },
+    ("sg13g2", "capacitor"): {
+        "active": None,
+        "note": (
+            "MIM-capacitor per-instance mismatch (the cap_cmim/cap_rfcmim "
+            "subcircuits) is active only in a *_mismatch process-corner "
+            "section (e.g. cap_typ_mismatch); the selected section could not "
+            "be determined (set corners.process). See issue #9494."
+        ),
+    },
+    ("sg13g2", "bipolar"): {
+        "active": None,
+        "note": (
+            "HBT per-instance mismatch (the npn13G2* subcircuits) is active "
+            "only in a *_mismatch process-corner section (e.g. "
+            "hbt_typ_mismatch); the selected section could not be determined "
+            "(set corners.process). See issue #9494."
+        ),
+    },
+    # Static: no section of any kind turns diode mismatch on, so the answer
+    # does not depend on `corners.process`. Checked against IHP-Open-PDK
+    # v0.3.0 (the release `scripts/fetch-ihp-sg13g2.sh` pins); re-check the
+    # model files when that pin moves.
+    ("sg13g2", "diode"): {
+        "active": False,
+        "note": (
+            "IHP-Open-PDK v0.3.0 ships no per-instance mismatch model for "
+            "diodes: cornerDIO.lib has no *_mismatch section (only dio_tt, "
+            "dio_ss, dio_ff and dio_tt_stat, which adds global process "
+            "statistics for the Schottky device only), sg13g2_esd.lib models "
+            "the ESD diodes as plain level-1 .MODEL cards with no "
+            "statistics, and diodes.lib states 'NO statistics' on the "
+            "antenna diodes. A run with mismatch enabled samples no diode "
+            "mismatch. See issue #9479."
         ),
     },
 }
@@ -245,7 +296,7 @@ def _mismatch_scan_closure(
     not_scanned)``; ``not_scanned`` lists directives left to the executing
     host (``env_var``/``pdk_root``) or the whole closure when it cannot be
     resolved -- the top-level file is still scanned in that case."""
-    from . import env_provenance
+    from . import env_provenance, env_provenance_repo
 
     top = (
         env_provenance.repo_relative_path(netlist_path, repo_root=repo_root),
@@ -263,6 +314,9 @@ def _mismatch_scan_closure(
             [{"target": "<include closure>", "reason": f"unresolved: {exc}"}],
         )
     files: list[tuple[str, str]] = []
+    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
+        repo_root, [item.source_path or item.local_path for item in staged.files]
+    )
     for item in staged.files:
         source = item.source_path or item.local_path
         # stage_netlist always sets one of the two (source_path whenever
@@ -285,40 +339,6 @@ def _scan_label(info: dict[str, Any], source: str = "") -> str:
         info.get("path")
         or f"<{info.get('scope', 'external')}>/{os.path.basename(source)}"
     )
-
-
-def _sg13g2_mosfet_activity(sections: list[str] | None) -> dict[str, Any] | None:
-    """Section-dependent ``("sg13g2", "mosfet")`` activity (issue #2961), or
-    ``None`` to keep the static table entry. IHP's ``cornerMOSlv/hv.lib``
-    include the per-instance ``agauss()`` mismatch subcircuits only in
-    ``mos_<corner>_mismatch`` sections; plain ``mos_<corner>`` and
-    ``mos_tt_stat`` sections carry none."""
-    if not sections:
-        return None
-    flags = {name.lower().endswith("_mismatch") for name in sections}
-    if flags == {True}:
-        return {
-            "active": True,
-            "note": (
-                "MOS per-instance mismatch is active: every selected "
-                "process section is a *_mismatch section "
-                f"({', '.join(sorted(set(sections)))}), which includes the "
-                "agauss() mismatch subcircuits (see docs/cli/sim.md's "
-                "'Known-good mismatch mechanisms')."
-            ),
-        }
-    if flags == {False}:
-        return {
-            "active": False,
-            "note": (
-                "No selected process section "
-                f"({', '.join(sorted(set(sections)))}) is a *_mismatch "
-                "section; plain mos_<corner> and mos_tt_stat sections carry "
-                "no per-instance mismatch, so no MOS mismatch is sampled -- "
-                "select e.g. mos_tt_mismatch via corners.process."
-            ),
-        }
-    return None
 
 
 def _mismatch_family_report(
@@ -371,8 +391,8 @@ def _mismatch_family_report(
     report: list[dict[str, Any]] = []
     for family in families:
         entry = _MISMATCH_ACTIVITY.get((pdk_family, family)) if pdk_family else None
-        if (pdk_family, family) == ("sg13g2", "mosfet"):
-            entry = _sg13g2_mosfet_activity(process_sections) or entry
+        if pdk_family == "sg13g2" and family in _SG13G2_SECTION_FAMILIES:
+            entry = _sg13g2_section_activity(family, process_sections) or entry
         if entry is not None:
             report.append(
                 {"family": family, "active": entry["active"], "note": entry["note"]}

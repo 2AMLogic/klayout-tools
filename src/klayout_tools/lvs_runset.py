@@ -23,14 +23,16 @@ from typing import Any
 
 from . import runset_launch
 from ._c_stdout import read_netlist
-from ._provenance import build_provenance, sha256_file
-from .env_provenance import repo_relative_path, repo_root_for
+from ._provenance import build_provenance
+from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
+from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,
     _device_label,
+    _first_circuit_name,
     _net_correspondence,
     _pair_counts,
 )
@@ -68,14 +70,12 @@ RUNSET_ENGINE = "klayout-runset"
 #: block can run for minutes); override via ``options.runset_timeout_s``.
 RUNSET_DEFAULT_TIMEOUT_S = 600.0
 
+#: Options only this engine reads; other engines refuse them (#9697).
+RUNSET_ONLY_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
+
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = (
-    "runset_timeout_s",
-    "klayout_binary",
-    NAME_BINDING_OPTION,
-    "power_connectivity",
-)
+_ALLOWED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"
@@ -327,13 +327,6 @@ def read_lvsdb_verdict(
     }
 
 
-def _first_circuit_name(xref: Any, side: str) -> str | None:
-    """Name of the first top circuit on the given side of the comparison."""
-    netlist = xref.netlist_a() if side == "first" else xref.netlist_b()
-    tops = list(netlist.top_circuits()) if netlist is not None else []
-    return tops[0].name if tops else None
-
-
 _DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
 _DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
 
@@ -433,7 +426,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             raise LvsError(
                 runset_launch.nonzero_exit_message(binary, completed)
             ) from exc
-        augment_verdict(verdict, lvsdb_path)
+        augment_verdict(verdict, lvsdb_path, layout, deck_file, top or verdict["top"])
         _attach_reference_source(verdict, ref_sp, deck_file)
         record = read_name_binding(script, deck_file)
         unresolved = (
@@ -495,9 +488,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "engine": RUNSET_ENGINE,
         **abstract_echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, source_cards.policy
+            request["reference"], passthrough, source_cards.policy, deck_file
         ),
-        "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
+        "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
         "reference": request["reference"]["netlist"],
         "top": top or verdict["top"],
         "reference_top": source_top or verdict["reference_top"],
@@ -517,17 +510,11 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "category_counts": dict(sorted(category_counts.items())),
         "category_error_counts": dict(sorted(category_error_counts.items())),
         "counts": verdict["counts"],
+        "warnings": verdict.get("warnings", []),
         "device_classes": verdict["coverage"]["declared_device_classes"]["layout"],
-        "environment": {
-            "engine": RUNSET_ENGINE,
-            "engine_version": runset_block["klayout_application_version"],
-            # Issue #5795: basename in both modes; version in engine_version.
-            "klayout_binary": os.path.basename(binary),
-            "netgen_binary": None,
-            "layout_sha256": sha256_file(layout),
-            "reference_sha256": sha256_file(reference),
-            "extracted_netlist": None,
-        },
+        "environment": runset_environment(
+            binary, runset_block, layout, reference, request["reference"]
+        ),
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],

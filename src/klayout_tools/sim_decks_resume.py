@@ -3,9 +3,10 @@
 
 Split out of `sim_decks.py` when that module reached its per-file size
 ceiling (scripts/check_file_size_baseline.py, issue #2766); the resume
-lookup, the fold-back into a partial report, and the backend gate live
-here. Unit completion records (`unit.json`) are written by
-`sim_decks.run_deck_unit` and read back by `_find_resumable`.
+lookup, the fold-back into a partial report, the backend gate and the
+refusals that precede any submission live here. Unit completion records
+(`unit.json`) are written by `sim_decks.run_deck_unit` and read back by
+`_find_resumable`.
 """
 
 from __future__ import annotations
@@ -13,7 +14,31 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from . import sim_batch_pdk
 from .sim_errors import SimError
+
+
+def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
+    """Refuse ``--resume``/``options.resume`` for a deck-list request before
+    anything is submitted or written: on ``remote``, which has no resume, and
+    combined with a required PDK revision match (issue #9399) -- a completion
+    record does not say which PDK revision its worker used, so a skipped unit
+    could not be graded."""
+    if not resume:
+        return
+    if backend == "remote":
+        raise SimError(
+            "--resume/options.resume is not yet supported for deck-list "
+            "requests on backend 'remote' -- use backend 'local', "
+            "'local-parallel' or 'batch'"
+        )
+    if sim_batch_pdk.require_pdk_match_requested(request):
+        raise SimError(
+            "--resume/options.resume cannot be combined with "
+            "--require-pdk-match/options.require_pdk_match for a deck-list "
+            "request -- a completion record does not say which PDK revision "
+            "its worker used"
+        )
 
 
 def _find_resumable(
@@ -72,12 +97,22 @@ def _apply_resume(
 
 
 def _recount(report: dict[str, Any]) -> None:
+    """Recompute the counts and ``status`` over ``report["units"]``. ``status``
+    never turns from ``"error"`` into ``"pass"``: an error the units show
+    survives (the resume fold keeps every unit that ran, and the PDK gate only
+    adds errors), so the rule changes nothing for them, and a job killed at
+    its ceiling after all of its decks verified (issue #9412) stays the run's
+    failure."""
     filled = report["units"]
     errored = sum(1 for item in filled if item["status"] == "error")
     timed_out = sum(1 for item in filled if item["status"] == "timeout")
     report.update(
         {
-            "status": "error" if (errored or timed_out) else "pass",
+            "status": (
+                "error"
+                if (errored or timed_out or report["status"] == "error")
+                else "pass"
+            ),
             "unit_count": len(filled),
             "passed": sum(1 for item in filled if item["status"] == "pass"),
             "errored": errored,

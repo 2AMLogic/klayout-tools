@@ -315,10 +315,24 @@ def merged_runset_extract(
 
     Returns the runset extract report, enriched in memory with the
     ``net_correspondence`` block, the curated model name, and the final netlist hash.
+    ``provenance.deck`` stays the runset's and ``provenance.runset`` is
+    untouched; the curated deck every parasitic card came from is pinned
+    separately under ``provenance.curated_deck`` (issue #9391) -- the same
+    ``{name, content_hash, released}`` block a default-engine run puts at
+    ``provenance.deck``, present only on this route so a plain runset leg is
+    byte-identical to before the key existed.
     Options requiring a richer parasitic model are refused by name here,
     from the same table as ``klt extract``, apart from the options
     the merged route supports. The curated leg selects port names and the
-    geometric correspondence binds their physical clusters to runset nodes."""
+    geometric correspondence binds their physical clusters to runset nodes.
+
+    The three pin-promotion controls ``--top-cell-pins`` / ``--def-pins`` /
+    ``--pin-source-cells`` (issue #9556) are refused too: a merged leg's top
+    ports are the runset's own, or the ``--pins`` set
+    :func:`~klayout_tools.pex_merged_pins.bind_declared_ports` binds by
+    correspondence. A control applied to the curated side would change which
+    curated nets are pins without changing the ports the leg declares, so
+    accepting it would be the silent drop refusal exists to prevent."""
     from . import extract_runset
     from .extract_preflight import require_declared_set_for_rename
 
@@ -331,6 +345,9 @@ def merged_runset_extract(
             "pdk_root": options.pdk_root,
             "deck_options": options.deck_options,
             "tie_declared_pins": options.tie_declared_pins,
+            "top_cell_pins_only": options.top_cell_pins_only,
+            "def_pins": options.def_pins,
+            "pin_source_cells": options.pin_source_cells,
             "critical_nets": options.critical_nets,
             "critical_net_patterns": options.critical_net_patterns,
             "critical_net_all": options.critical_net_all,
@@ -382,6 +399,7 @@ def merged_runset_extract(
             rename_declared_pins=options.rename_declared_pins,
             no_netlist=True,
         )
+        report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
 
         parasitics = curated.get("parasitics") or {}
         corr = correspondence(

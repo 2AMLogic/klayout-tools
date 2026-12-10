@@ -65,6 +65,7 @@ FIX_LIB="$FIXTURE/defaults/scripts/lib"
 mkdir -p "$FIX_TESTS" "$FIX_LIB" "$FIX_TESTS/lib"
 cp "$RUNNER" "$SCRIPT_DIR/check-ci-suite-manifest.sh" "$FIX_TESTS/"
 cp "$REPO_ROOT/defaults/scripts/lib/live-daemon-guard.sh" \
+   "$REPO_ROOT/defaults/scripts/lib/repo-root.sh" \
    "$REPO_ROOT/defaults/scripts/lib/cpu-budget.sh" \
    "$REPO_ROOT/defaults/scripts/lib/ci-suite-excerpt.sh" "$FIX_LIB/"
 cp "$SCRIPT_DIR/lib/live-state-sandbox.sh" "$FIX_TESTS/lib/"

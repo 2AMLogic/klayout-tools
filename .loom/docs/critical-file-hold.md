@@ -201,7 +201,11 @@ The handoff is gated, each leg failing closed:
 | `held`, `none`, `stands`, `rearm`, `defer` (untrusted or unreadable marker read) | no handoff |
 | `loom:blocked` present (it is shared with the `merge-risk` hold) | no handoff |
 | head moved after the release and not provably equivalent | re-armed hold, no handoff; Step 3 also re-reads the head and refuses a mismatch |
+| the step draw's Champion re-evaluation ladder: a `champion_merge` rung not yet due, for the evaluated head | no Champion step is dispatched, so no row above runs: no handoff and no comment. The daemon log names the PR, its head and the due time, once per rung: `champion_merge not drawn at head <sha>: re-evaluation ladder rung <n> holds until <time> (#16798)` |
+| a rung for an earlier head | the draw checks the remaining gates. Its log names the blocking reason, or records dispatch when Champion receives the PR |
 | direct mode, an older daemon, an unreadable `mode` answer | no handoff; the operator merges with `merge-pr.sh`, as before |
+
+The two ladder rows are a gate **before** the tick: nothing in `champion-critical-file-hold.md` runs until the step draw dispatches the PR. Every Champion step that ends `held` writes its next rung into the PR body, beside the park record: `<!-- loom:reeval step=champion_merge rung=<n> next=<time> head=<sha> -->`, 1 h doubling to 7 d. Before #16798, a PR on rung 7 waited until the next day even after approval at a new head and an operator release. Champion reports the commit it evaluated on its final `held` line. A later push lifts that rung and its local mirror. Other cooldowns and queue checks still apply. An outcome or marker without a head keeps its time-based delay. A release at the same head waits for `next`.
 
 Step 3 never merges a handed-off PR directly: a `DIRECT` answer from `merge-queue step`
 is not a merge for it. Who may release and the hold criteria are unchanged.

@@ -12,7 +12,7 @@ keeps, about 20 s of device recognition either way -- see
 
 Three tiers:
 
-- **`abstract_cell_args` itself**: the library's `MACRO`s follow the macros'
+- **`abstract_cell_kwargs` itself**: the library's `MACRO`s follow the macros'
   patterns, their LEF follows the macros' LEFs, and a cell LEF that declares
   no `MACRO` adds nothing (neither a pattern nor a LEF path, which `run_extract`
   would otherwise refuse).
@@ -37,7 +37,7 @@ from klayout_tools import place_and_route_sta as pnr_sta
 from klayout_tools._openroad_engine import write_sdf_line
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
-from klayout_tools.place_and_route_spef_macros import abstract_cell_args
+from klayout_tools.place_and_route_spef_macros import abstract_cell_kwargs
 from test_place_and_route import (
     _setup_success_env,
     _stub_merge_def_to_gds,
@@ -88,7 +88,7 @@ def _macro(lef_path: Path) -> dict:
     return {"cell_name": "macro_block", "lef": str(lef_path)}
 
 
-def test_abstract_cell_args_adds_every_library_macro_after_the_macros(tmp_path):
+def test_abstract_cell_kwargs_adds_every_library_macro_after_the_macros(tmp_path):
     """Issue #9324: with the platform's cell LEF, every ``MACRO`` it declares
     follows the macros' patterns -- in LEF order, each escaped as the literal
     a cell name is -- and the LEF itself follows the macros' LEFs, so a macro
@@ -101,15 +101,17 @@ def test_abstract_cell_args_adds_every_library_macro_after_the_macros(tmp_path):
         {_INVERTER: _INVERTER_PINS, "sky130_fd_sc_hd__bank[0]": _FILLER_PINS},
     )
 
-    patterns, lef_paths = abstract_cell_args(
-        [_macro(macro_lef)], cell_lef=str(library_lef)
+    kwargs = abstract_cell_kwargs([_macro(macro_lef)], cell_lef=str(library_lef))
+
+    assert kwargs["abstract_cell_patterns"] == (
+        "macro_block",
+        _INVERTER,
+        "sky130_fd_sc_hd__bank[[]0]",
     )
-
-    assert patterns == ("macro_block", _INVERTER, "sky130_fd_sc_hd__bank[[]0]")
-    assert lef_paths == (str(macro_lef), str(library_lef))
+    assert kwargs["abstract_cell_lef_paths"] == (str(macro_lef), str(library_lef))
 
 
-def test_abstract_cell_args_leaves_a_cell_lef_with_no_macro_out(tmp_path):
+def test_abstract_cell_kwargs_leaves_a_cell_lef_with_no_macro_out(tmp_path):
     """A cell LEF that declares no ``MACRO`` contributes nothing at all:
     `run_extract` refuses a `--abstract-cell-lef` without `--abstract-cells`,
     so an empty library must not leave a lone LEF path behind. Without
@@ -120,22 +122,25 @@ def test_abstract_cell_args_leaves_a_cell_lef_with_no_macro_out(tmp_path):
         tmp_path / "macro_block.lef", "macro_block", {"A": (0.2, 0.2, 0.8, 0.8)}
     )
 
-    assert abstract_cell_args([], cell_lef=str(empty_lef)) == ((), ())
-    assert abstract_cell_args([_macro(macro_lef)], cell_lef=str(empty_lef)) == (
-        ("macro_block",),
-        (str(macro_lef),),
+    assert abstract_cell_kwargs([], cell_lef=str(empty_lef)) == {
+        "abstract_cell_patterns": (),
+        "abstract_cell_lef_paths": (),
+    }
+    expected = {
+        "abstract_cell_patterns": ("macro_block",),
+        "abstract_cell_lef_paths": (str(macro_lef),),
+    }
+    assert (
+        abstract_cell_kwargs([_macro(macro_lef)], cell_lef=str(empty_lef)) == expected
     )
-    assert abstract_cell_args([_macro(macro_lef)]) == (
-        ("macro_block",),
-        (str(macro_lef),),
-    )
+    assert abstract_cell_kwargs([_macro(macro_lef)]) == expected
 
 
 def _run_stubbed_spef_route(tmp_path, monkeypatch, library_lef, **request_overrides):
     """The stubbed-`run_extract` route of `tests/test_place_and_route_spef_macro.py`
     with the fake PDK install's cell LEF replaced by ``library_lef`` first.
     Returns the pass's single `run_extract` call and the install's cell LEF
-    path, and the install's cell LEF path."""
+    path."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     request_path = _setup_success_env(
         tmp_path, monkeypatch, post_route_spef=True, **request_overrides
@@ -169,6 +174,8 @@ def test_post_route_spef_forwards_the_resolved_cell_lef_and_its_macros(
 
     assert call["abstract_cell_patterns"] == (_INVERTER, _FILLER)
     assert call["abstract_cell_lef_paths"] == (str(cell_lef),)
+    assert "pdk_variant" not in call
+    assert "pdk_root" not in call
 
     with_macro = tmp_path / "with_macro"
     with_macro.mkdir()
@@ -186,6 +193,8 @@ def test_post_route_spef_forwards_the_resolved_cell_lef_and_its_macros(
 
     assert call["abstract_cell_patterns"] == ("macro_block", _INVERTER, _FILLER)
     assert call["abstract_cell_lef_paths"] == (str(macro_lef), str(cell_lef))
+    assert call["pdk_variant"] == "sky130A"
+    assert call["pdk_root"] == str(with_macro / "install")
 
 
 def _spef_connections(spef_text: str) -> dict[str, list[str]]:

@@ -118,7 +118,7 @@ def _fleet(
     }
     if wait_s:
         batch["capacity_wait_s"] = wait_s
-    if retries:
+    if retries is not None:
         batch["capacity_retries"] = retries
     result = sb._run_batch_fleet(
         corner_points=_corner_points(hosts),
@@ -181,7 +181,7 @@ def test_a_shard_refused_on_every_pass_is_lost_after_n_passes(tmp_path, monkeypa
     assert environment["unlaunched_shards"] == 1  # still resumable
 
 
-def test_zero_retries_is_todays_behaviour(tmp_path, monkeypatch):
+def test_zero_retries_is_the_opt_out(tmp_path, monkeypatch):
     runner, sleeps, (corners, _, environment) = _fleet(
         tmp_path, monkeypatch, hosts=2, refusals=[_NO_CAPACITY], retries=0
     )
@@ -190,13 +190,48 @@ def test_zero_retries_is_todays_behaviour(tmp_path, monkeypatch):
     assert len(runner.argvs_matching("launch")) == 2
 
 
-def test_a_shard_lost_for_another_reason_is_never_retried(tmp_path, monkeypatch):
+def test_an_unset_request_recovers_a_refused_shard_by_default(tmp_path, monkeypatch):
+    runner, sleeps, (corners, _, environment) = _fleet(
+        tmp_path, monkeypatch, refusals=[_NO_CAPACITY], retries=None
+    )
+
+    assert _lost(corners) == [False, False, False]
+    assert all(entry is not None for entry in environment["fleet"])
+    assert sleeps == [5.0]
+    assert len(runner.argvs_matching("launch")) == 4  # 1 refused + 3 launched
+    assert not environment.get("unlaunched_shards")
+    # The report is that of a run that never lost the shard, and a run with
+    # no refusal makes no retry pass.
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    _, clean_sleeps, (never_lost, _, _) = _fleet(clean, monkeypatch, retries=None)
+    assert corners == never_lost
+    assert clean_sleeps == []
+
+
+def test_the_default_is_bounded_at_three_passes(tmp_path, monkeypatch):
+    runner, sleeps, (corners, _, environment) = _fleet(
+        tmp_path, monkeypatch, hosts=2, stubborn=_NO_CAPACITY, retries=None
+    )
+
+    assert sb.DEFAULT_CAPACITY_RETRIES == 3
+    assert _lost(corners) == [True, False]
+    assert "batch_no_capacity" in corners[0]["diagnostics"][0]["message"]
+    assert sleeps == [5.0, 10.0, 20.0]
+    assert len(runner.argvs_matching("launch")) == 5  # shard 0: 4 refusals; shard 1: 1
+    assert environment["unlaunched_shards"] == 1  # still resumable
+
+
+@pytest.mark.parametrize("retries", [3, None], ids=["explicit", "default"])
+def test_a_shard_lost_for_another_reason_is_never_retried(
+    tmp_path, monkeypatch, retries
+):
     runner, sleeps, (corners, _, _) = _fleet(
         tmp_path,
         monkeypatch,
         hosts=2,
         refusals=["error: create-fleet exploded for an unrelated reason"],
-        retries=3,
+        retries=retries,
     )
     assert _lost(corners) == [True, False]
     assert sleeps == []
@@ -236,7 +271,8 @@ def test_negative_retries_is_refused(tmp_path):
         sb.resolve_capacity_retries({"capacity_retries": -1})
     with pytest.raises(sim.SimError):
         sb.resolve_capacity_retries({"capacity_retries": True})
-    assert sb.resolve_capacity_retries({}) == 0
+    assert sb.resolve_capacity_retries({}) == sb.DEFAULT_CAPACITY_RETRIES == 3
+    assert sb.resolve_capacity_retries({"capacity_retries": 0}) == 0
 
 
 def test_cli_forwards_capacity_retries_on_a_single_request(tmp_path, monkeypatch):
@@ -254,6 +290,8 @@ def test_cli_forwards_capacity_retries_on_a_single_request(tmp_path, monkeypatch
 
     main(["sim", str(request), "--capacity-retries", "2", "--format", "json"])
     assert seen["capacity_retries"] == 2
+    main(["sim", str(request), "--capacity-retries", "0", "--format", "json"])
+    assert seen["capacity_retries"] == 0  # the opt-out is forwarded, not dropped
     main(["sim", str(request), "--format", "json"])
     assert seen["capacity_retries"] is None
 
@@ -265,6 +303,7 @@ def test_capacity_retries_override_folds_into_the_batch_config():
     out = _with_capacity_retries_override(request, 2)
     assert out["batch"]["capacity_retries"] == 2
     assert request["batch"] == {"bucket": "fake-bucket"}  # not mutated
+    assert _with_capacity_retries_override(request, 0)["batch"]["capacity_retries"] == 0
 
 
 def test_capacity_retries_override_unset_returns_the_request_itself():

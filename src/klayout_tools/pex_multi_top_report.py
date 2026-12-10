@@ -259,6 +259,7 @@ def _extraction_block(
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    pin_controls: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The report's ``extraction`` block for one ``run_extract`` report.
 
@@ -273,6 +274,13 @@ def _extraction_block(
     because a ``--tie-net`` rewrite re-hashes the file after extraction (see
     :func:`run_pex`), so the extract-time hash no longer identifies the file
     the report points at.
+
+    ``pin_controls`` is :func:`klayout_tools.pex_runset.pin_control_fields`
+    of the run's options -- the echo of the three pin-promotion controls
+    (issue #9556), merged verbatim. The caller's own flags rather than
+    anything the report carries, like ``resistance_graph`` above: they are
+    identical for every top, so the top-level block and each ``tops[]``
+    entry report the same values.
     """
     from .pex_asap7 import netlist_adaptation_for_deck
     from .pex_resistance_graph import _resistance_graph_echo
@@ -359,6 +367,7 @@ def _extraction_block(
             if resistance_graph
             else {}
         ),
+        **(pin_controls or {}),
     }
 
 
@@ -372,6 +381,7 @@ def _tops_block(
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None = None,
     repo_root: str | None,
+    pin_controls: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
     """The additive ``tops`` field (issue #5494).
 
@@ -414,6 +424,7 @@ def _tops_block(
                     resistance_graph=resistance_graph,
                     resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                     resistance_graph_caps=resistance_graph_caps,
+                    pin_controls=pin_controls,
                 ),
                 # `--tie-net` is refused with two or more tops, so no tie
                 # can apply to a per-top block: `_body_bias_report`'s second

@@ -40,6 +40,7 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -72,6 +73,30 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
     is already self-contained RTL (the common case for two independent RTL
     implementations, or two synthesised netlists sharing the same
     already-resolved liberty on the *other* side).
+
+    Three more optional fields declare modules ``sources`` leave undefined
+    (issue #9652) -- the ones ``klt synthesize`` itself loads before
+    ``hierarchy``, so its ``--verify-equivalence`` gate sees the same design.
+    Each is carried into the resolved side **only when given**, so a request
+    that does not use them resolves, hashes and reports exactly as before:
+
+    - ``liberty_fallback`` (a path): a standard-cell liberty read **after**
+      ``sources``, expanded into real logic exactly like ``liberty``, but with
+      ``-ignore_redef`` -- a cell the RTL itself defines (a legacy stub) keeps
+      the RTL's definition, every other cell resolves from the liberty. This
+      is what lets RTL instantiate a library cell by name with no stub. It is
+      a separate field from ``liberty`` because ``liberty`` is read *first*,
+      where a stub for the same cell fails as a module re-definition.
+    - ``blackbox_verilog`` (an array of paths): opaque module declarations
+      (e.g. a hard macro's ``(* blackbox *)`` stub), each read with
+      ``read_verilog -lib``.
+    - ``blackbox_liberty`` (an array of paths): liberty files whose cells are
+      opaque (a macro's own timing liberty), each read with
+      ``read_liberty -lib``.
+
+    The blackbox lists must be given for **both** sides when the design
+    instantiates the macro on both: a side that instantiates a module nothing
+    declares fails ``hierarchy -check``.
     """
     if not isinstance(spec, dict):
         raise EquivError(f"request.{label} must be a JSON object")
@@ -115,13 +140,59 @@ def _resolve_side(spec: Any, request_dir: str, label: str) -> dict[str, Any]:
     defines = validate_defines(
         spec.get("defines"), EquivError, f"request.{label}.defines"
     )
-    return {
+    side: dict[str, Any] = {
         "top": top,
         "sources": resolved,
         "liberty": resolved_liberty,
         "parameters": parameters,
         "defines": defines,
     }
+    # Issue #9652: only present when given, so an unchanged request's report
+    # (and every consumer that iterates a side's keys) is byte-identical.
+    side.update(_resolve_declarations(spec, request_dir, label))
+    return side
+
+
+def _resolve_declarations(
+    spec: dict[str, Any], request_dir: str, label: str
+) -> dict[str, Any]:
+    """The resolved ``liberty_fallback`` / ``blackbox_verilog`` /
+    ``blackbox_liberty`` of a side (see :func:`_resolve_side`) -- only the
+    ones the request gave, so ``{}`` for a side that declares none."""
+    declared: dict[str, Any] = {}
+    fallback = spec.get("liberty_fallback")
+    if fallback is not None:
+        declared["liberty_fallback"] = _resolve_declared_file(
+            fallback, request_dir, label, "liberty_fallback"
+        )
+    for key in ("blackbox_verilog", "blackbox_liberty"):
+        entries = spec.get(key)
+        if entries is None:
+            continue
+        if not isinstance(entries, list) or not entries:
+            raise EquivError(
+                f"request.{label}.{key} must be a non-empty array of paths when given"
+            )
+        declared[key] = [
+            _resolve_declared_file(entry, request_dir, label, key, index=index)
+            for index, entry in enumerate(entries)
+        ]
+    return declared
+
+
+def _resolve_declared_file(
+    value: Any, request_dir: str, label: str, key: str, *, index: int | None = None
+) -> str:
+    """The absolute path of one declaration file (``liberty_fallback`` or one
+    ``blackbox_*`` entry), raising :class:`EquivError` naming the field for a
+    non-string, empty, or missing file."""
+    field = f"request.{label}.{key}" + ("" if index is None else f"[{index}]")
+    if not isinstance(value, str) or not value:
+        raise EquivError(f"{field} must be a non-empty string path")
+    path = _rpath(value, request_dir, field)
+    if not os.path.isfile(path):
+        raise EquivError(f"{field} not found: {value}")
+    return os.path.abspath(path)
 
 
 def _build_report(
@@ -153,6 +224,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
+    provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -283,6 +355,37 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return combined_content_hash(all_sources)
 
 
+#: The per-side request values a run echoes into its ``gold``/``gate`` block
+#: and cheap mode compares directly (issue #9668): unlike ``sources`` and
+#: ``liberty`` they are values, not files, so no content hash covers them.
+_SIDE_VALUE_FIELDS: tuple[str, ...] = ("defines", "parameters")
+
+
+def _side_value_check(
+    committed: dict[str, Any],
+    label: str,
+    field: str,
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """One cheap-mode comparison entry for a per-side request value (issue
+    #9668): ``<label>.<field>`` as the committed report's ``gold``/``gate``
+    echo recorded it, against the value this request resolves to.
+
+    A recorded value that is absent -- a report predating the echo, or a
+    side that gave no override -- counts as ``{}``, the rule
+    ``synthesize``'s ``_defines_check``/``_parameters_check`` set: no
+    override on either side is a match, and an override the report never
+    recorded is ``drifted`` naming ``<label>.<field>``."""
+    recorded = get_path(committed, (label, field))
+    expected = {} if recorded is None else recorded
+    return {
+        "field": f"{label}.{field}",
+        "expected": expected,
+        "actual": current,
+        "match": expected == current,
+    }
+
+
 def check_equiv_report_with(
     report_path: str,
     request: str,
@@ -297,14 +400,25 @@ def check_equiv_report_with(
     :func:`_resolve_side` a real run uses, so an unreadable source is the
     same clean :class:`EquivError` a run would raise) and re-hashes them
     (:func:`_equiv_input_hash`), comparing against the committed report's
-    ``provenance.input.content_hash``. Returns the shared ``--check``
-    payload built by
+    ``provenance.input.content_hash``. Returns the shared ``--check`` payload built by
     :func:`klayout_tools._report_verify.build_check_result` -- ``status:
-    "match"`` when the hash agrees, ``"drifted"`` otherwise -- the same
+    "match"`` when every check agrees, ``"drifted"`` otherwise -- the same
     contract every other ``--check`` verb shares. A recorded hash that is
     itself ``None`` never counts as a match (see
     :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
     never a pass" rule).
+
+    A side's ``defines`` and ``parameters`` are request values, not files,
+    so the content hash does not cover them (issue #9668): each is compared
+    directly (:func:`_side_value_check`) as four more ``checks[]`` entries
+    appended after the content hash, so no earlier position moves --
+    ``gold.defines``, ``gate.defines``, ``gold.parameters``,
+    ``gate.parameters``. A dropped, added or changed value reports
+    ``drifted`` naming ``<side>.<field>``.
+
+    A side's liberty, fallback and blackbox files are compared on
+    ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
+    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -332,7 +446,12 @@ def check_equiv_report_with(
             _equiv_input_hash(gold, gate),
         )
     ]
-    return build_check_result(report_path=report_path, checks=checks)
+    for field in _SIDE_VALUE_FIELDS:
+        for label, side in (("gold", gold), ("gate", gate)):
+            checks.append(_side_value_check(committed, label, field, side[field]))
+    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
+    checks.extend(aux_checks)
+    return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 
 def rerun_equiv_report_with(

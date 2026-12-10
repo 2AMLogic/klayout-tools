@@ -61,16 +61,14 @@ def abstract_cell_args(
     macros: Sequence[Mapping[str, Any]],
     gds_path: str | None = None,
     deck_name: str | None = None,
-    cell_lef: str | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(abstract_cell_patterns, abstract_cell_lef_paths)`` for the
-    ``request.macros`` records ``macros`` and the platform's cell LEF
-    ``cell_lef``: every macro the extraction can resolve a black box's pins
-    for, as ``(glob.escape(<master name>), <LEF path>)`` pairs in request
-    order, then every ``MACRO`` the cell LEF declares (issue #9324) and that
-    LEF. Empty tuples when there is nothing to abstract.
+    ``request.macros`` records ``macros``: every macro the extraction can
+    resolve a black box's pins for, as ``(glob.escape(<master name>), <LEF
+    path>)`` pairs in request order. Empty tuples when there is nothing to
+    abstract.
 
-    Each macro record carries ``cell_name`` and ``lef`` as
+    Each record carries ``cell_name`` and ``lef`` as
     :func:`~klayout_tools.place_and_route._validate_macros` resolved them:
     the master name is cross-checked against the LEF's own ``MACRO`` name
     and the path is absolute, so the two lists stay index-aligned and a
@@ -106,20 +104,6 @@ def abstract_cell_args(
 
     The common case -- a LEF that declares readable ``PORT`` boxes -- never
     reads the GDS.
-
-    A standard cell is held to the opposite rule. Every ``MACRO`` of
-    ``cell_lef`` -- the merged library LEF the flow already linked and merged
-    against, so the set is exactly the platform's standard cells, whatever
-    their naming convention -- becomes a pattern whether or not its LEF
-    settles it, and none is ever left flat on this function's say-so: a cell
-    the extractor cannot resolve fails the pass by name
-    (:func:`~klayout_tools.place_and_route_sta._post_route_spef_metrics`).
-    The extractor refuses to abstract such a cell, and leaving it flat would
-    quietly put one cell's internal devices back into a SPEF whose nets are
-    meant to carry none. Most of a library draws its own pin labels anyway,
-    which the extractor reads first. A cell LEF that declares no ``MACRO``
-    adds no LEF path either: ``run_extract`` refuses a ``--abstract-cell-lef``
-    with no ``--abstract-cells`` to apply it to.
     """
     patterns: list[str] = []
     lef_paths: list[str] = []
@@ -137,14 +121,65 @@ def abstract_cell_args(
                 continue
         patterns.append(glob.escape(cell_name))
         lef_paths.append(lef_path)
+    return tuple(patterns), tuple(lef_paths)
+
+
+def abstract_cell_kwargs(
+    macros: Sequence[Mapping[str, Any]] | None,
+    gds_path: str | None = None,
+    deck_name: str | None = None,
+    pdk_info: Mapping[str, Any] | None = None,
+    *,
+    cell_lef: str | None = None,
+) -> dict[str, Any]:
+    """Build the abstraction keyword arguments for ``run_extract``.
+
+    Start with the hard macros from :func:`abstract_cell_args` and append
+    every ``MACRO`` and the LEF path from the platform's ``cell_lef`` (#9324).
+    The extractor fails by name if it cannot resolve an instantiated standard
+    cell's pins. A library LEF with no ``MACRO`` adds neither patterns nor a path.
+
+    ``pdk_info`` is the ``variant``/``root`` record ``_run_single_corner``
+    resolved the liberty and the LEFs against -- never the raw ``--pdk``
+    flags, whose ``None`` resolves nothing here and whose default search can
+    land on another PDK family. It reaches ``run_extract`` as
+    ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source
+    and only for a deck ``klt extract`` takes ``--pdk`` on. Given the PDK,
+    ``run_extract`` builds its LEF layer-role lookup and probes each ``PORT`` on
+    its own declared ``LAYER`` (``lef_layer_probe_roles``, issue #2658) rather
+    than bottom-up, which on a macro whose ports sit on an upper metal over
+    its own interior wiring bound signal pins to synthesized nets in the
+    by-product deck. Withheld otherwise, because a resolved PDK is more than
+    that lookup: it also binds the deck's device models to PDK subcircuits
+    (the ``M`` cards of the same by-product deck become ``X`` cards, as ``klt
+    extract --pdk`` writes them; the SPEF and every field the pass returns
+    are unchanged). A standard-cell LEF alone leaves device-model binding
+    at the extractor's default. A FinFET deck (asap7) is refused ``--pdk`` by
+    ``run_extract`` and never consults the lookup, so the PDK is withheld
+    there rather than failing the pass.
+    """
+    patterns, macro_lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
+    lef_paths = macro_lef_paths
     if cell_lef is not None:
-        library = tuple(
+        library_patterns = tuple(
             glob.escape(name) for name in read_lef_macro_pin_ports(cell_lef)
         )
-        if library:
-            patterns.extend(library)
-            lef_paths.append(cell_lef)
-    return tuple(patterns), tuple(lef_paths)
+        if library_patterns:
+            patterns += library_patterns
+            lef_paths += (cell_lef,)
+    kwargs: dict[str, Any] = {
+        "abstract_cell_patterns": patterns,
+        "abstract_cell_lef_paths": lef_paths,
+    }
+    if macro_lef_paths and pdk_info is not None:
+        # Lazy, like `_masters_with_pin_labels`: this module is imported on
+        # every `klt place-and-route` run, the FinFET registry on very few.
+        from .extract_finfet import is_finfet_deck_name
+
+        if not is_finfet_deck_name(deck_name):
+            kwargs["pdk_variant"] = pdk_info["variant"]
+            kwargs["pdk_root"] = pdk_info["root"]
+    return kwargs
 
 
 def _masters_with_pin_labels(

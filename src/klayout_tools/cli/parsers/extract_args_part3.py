@@ -53,11 +53,9 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "byte-identical to today's output."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--pin-source-cells",
-        dest="pin_source_cells",
-        default=None,
-        metavar="CELL[,CELL...]",
         help=(
             "comma-separated cell name(s) whose own drawn pin-name labels "
             "(anywhere in the hierarchy, at any depth) declare genuine "

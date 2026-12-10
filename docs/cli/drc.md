@@ -1118,6 +1118,16 @@ deck still runs on the real paths — so the envelope lints clean with no
 | `native_deck.deck_file`, `deck_artifacts.dir`, the `--engine both` envelope's own `file` | as emitted | the same string forms as `deck` — the response schema types each one `string` |
 | every other absolute path (`negative_control.file`, `provenance.waivers.file`, paths embedded in `deck_output` or `engine_deck_errors`) | as emitted | the `{path, scope}` envelope, a `$PDK_ROOT/<relative>` token or `<external>` in text — the forms `klt lvs` writes |
 
+Which repository places a path is the layout's *checkout*, the one that
+decides `file` (issue #9514; see [`docs/json-contract.md`](../json-contract.md)
+→ "Which checkout …"): git decides each input, so a deck, a control or a
+waivers file the repository excludes — above all anything in a `.git`-less
+copy of a checkout staged under an unrelated repository — is its basename or
+`{"path": null, "scope": "external"}`, never a path carrying that
+repository's sandbox prefix. `deck_artifacts.dir` is the run's output and
+follows the layout's directory, so the conventional ignored `.klt/` keeps
+its handle. Every tracked or un-ignored path is byte-identical to before.
+
 The report also gains `portable_paths: true`. With the field absent or
 `false` nothing changes: no new key, no changed value. The string leaves
 stay strings because `klt drc --check` reads `deck` as one and the response
@@ -1839,15 +1849,18 @@ real open_pdks install never pays for the extra probe.
   report's `<category>` has no structured `width`/`space`/... check-kind
   identity or separate layer name the way this repo's own `DrcRule` does —
   only whatever the deck's own `report(...)`/`.output(...)` calls named.
-- **Per-instance attribution matches the curated engine.** `source_cell`/
-  `source_path` are filled by the same instance-tree walk the curated engine
-  uses (see "Per-instance attribution" below): a marker whose `bbox` lies
-  wholly inside one placed instance carries that instance's cell name and
-  placement path. Markers contained in no single instance — top-level
+- **Per-instance attribution is the containment rule alone.** `source_cell`/
+  `source_path` are filled by the instance-tree walk the curated engine
+  starts from (see "Per-instance attribution" below): a marker whose `bbox`
+  lies wholly inside one placed instance carries that instance's cell name
+  and placement path. Markers contained in no single instance — top-level
   geometry, or a `bbox` straddling an instance boundary — stay `null`/`null`
   with the top `cell` as the only honest attribution, and so do markers the
   deck reported under an RDB `<cell>` other than the selected top cell
-  (their coordinates are in another frame than the walk's).
+  (their coordinates are in another frame than the walk's). An RDB item
+  carries no rule or layer identity, so the curated engine's ownership test
+  is not available here: a marker that merely lands inside an instance is
+  filed under it, even when that instance drew none of it.
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -4936,24 +4949,57 @@ For a hierarchical, machine-generated layout — an OpenROAD place-and-route
 run with hundreds of placed standard cells, say — knowing only that a
 violation is "somewhere under the top cell" is rarely actionable. So, after
 each violation's `bbox` is computed on the flattened geometry, `klt drc`
-maps that bbox back to the **innermost placed instance whose own bounding
-box fully contains it** (via `Cell.begin_instances_rec_touching`, spatially
-restricted so it stays cheap even for very large macros):
+maps that bbox back to the **innermost placed instance that owns the
+violation** (via `Cell.begin_instances_rec_touching`, spatially restricted
+so it stays cheap even for very large macros):
 
-- `source_cell` — the cell-definition name of that innermost instance (e.g.
+- `source_cell` — the cell-definition name of that instance (e.g.
   `"sky130_fd_sc_hd__inv_2"`).
 - `source_path` — the chain of cell names from the top cell's direct child
   down to `source_cell`, inclusive (e.g. `["block_a",
   "sky130_fd_sc_hd__inv_2"]`).
 
-Both are `null` when the violation is contained in **no single** instance —
-top-level routing/geometry, or a `bbox` that straddles an instance boundary
-(a spacing or enclosure violation *between* two adjacent placements belongs
-to neither, so the top `cell` remains the only honest attribution). A cell
-placed more than once is **not conflated**: each placement's violations fall
-inside only that placement's world bounding box, so they attribute to the
-correct occurrence — the shared `source_cell`/`source_path` name the reused
-definition, while the distinct `bbox` locates the specific placement.
+**A placement owns a violation when it drew part of it** (issue #9548): a
+shape on one of the layers the rule measures — the checked layer, a derived
+layer's inputs, the `other_layer` of a two-layer rule — touches the
+violation's `bbox`. Containment alone only says where the marker *landed*,
+so it is applied to owners only:
+
+- Among the instances whose own bounding box fully contains the `bbox`, the
+  innermost one (deepest instance path; smallest bbox, then lexicographic
+  path as a deterministic tie-break) **that owns a source shape of the
+  marker** is named. An instance that drew none of it is skipped, however
+  well its bbox fits: a child whose bbox spans a gap, or a sibling
+  container that a stray marker landed in.
+- That instance gives way to a deeper one that owns **all** of the marker's
+  source shapes, and when no containing instance owns any of the marker,
+  that single owner is named on its own. A marker on a *derived* polygon can
+  leave the bbox of the instance that drew it: sky130's
+  `poly.endcap.diff.1` probe zones reach 0.13 um past the diffusion, so a
+  macro's endcap marker can hang outside the macro and inside a guard-ring
+  container around the core. It is the macro's own marker, and it is now
+  filed under the macro.
+- A source shape drawn elsewhere — a top-level wire over a macro's via —
+  means no instance owns all of the marker, and the containing instance
+  stays the answer, as before.
+
+The test is per bounding box and per rule layer: a shape that merely abuts
+the `bbox` on a layer the rule measures counts as its placement's own, so a
+neighbour that does draw there is not skipped (see "Known limit —
+straddling markers" under [Waivers](#waivers)).
+
+Both are `null` when no placement is named: the marker's source shapes are
+drawn in the checked cell itself (top-level routing/geometry), or they lie
+under more than one of its direct child placements and no containing
+instance drew any of them (a spacing or enclosure violation *between* two
+adjacent placements belongs to neither, so the top `cell` remains the only
+honest attribution), or nothing on the rule's layers touches the `bbox`. No
+bounding-box fallback is applied: a marker is never filed under an instance
+that drew none of it. A cell placed more than once is **not conflated**: each
+placement's violations fall inside only that placement's world bounding box,
+so they attribute to the correct occurrence — the shared
+`source_cell`/`source_path` name the reused definition, while the distinct
+`bbox` locates the specific placement.
 
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
@@ -4982,12 +5028,15 @@ are told apart by transform, not by cell name):
 
 Detection is unchanged — the same markers are reported at the same
 coordinates; only who they are filed under differs. Spacing, enclosure and
-other rule kinds, and derived-layer rules, keep the bounding-box rule above.
+other rule kinds, and derived-layer rules, use the ownership rule above.
 
 These two fields are **purely additive** to the JSON contract — the existing
 `cell` field keeps its meaning (the top cell) and the sort key is unchanged
-— so this did not bump `drc`'s `schema_version` (see
-[`docs/json-contract.md`](../json-contract.md)).
+— so neither rule bumped `drc`'s `schema_version`. The ownership rule
+changes only the *value* of the two existing fields, and only for markers
+that were filed under an instance which drew none of them; what that can
+change in a report on upgrade is stated in
+[`docs/json-contract.md`](../json-contract.md).
 
 ### Re-deriving a deck rule natively over a routed GDS (issue #7715)
 
@@ -5177,10 +5226,52 @@ The same PCell also draws geometry the native deck additionally reports as
 miss.
 
 **Known limit — straddling markers.** A marker whose bbox spans two instances
-(a filler abutting a tap cell, say) carries the *container's* `source_cell`,
-so it is waived under that cell, which is why waivers are rule-scoped.
-Telling a cell's own geometry from its neighbour's per marker is not
-implemented.
+inside a block (a filler abutting a tap cell, say) carries the *container's*
+`source_cell`, so it is waived under that cell, which is why waivers are
+rule-scoped. Telling a cell's own geometry from its neighbour's per marker is
+not implemented. Since issue #9548 the container is named only when its own
+subtree drew, on the rule's layers, at the marker: a marker that merely
+*lands* inside an instance — a macro's endcap marker hanging into a guard-ring
+container, say — is never waived under it, and a marker no instance owns is
+never waived at all. A container that drew nothing there, such as the cell
+holding the parent's own wiring, therefore matches no waiver for a macro's
+markers: they are waived under the macro's own cell or a cell below it.
+
+**Known limit — cell-definition-name keyed.** A waiver names a cell
+*definition*, never a placed instance: `cell` is compared with `source_cell`
+alone, and no instance-scoped key exists — `source_path` is not consulted,
+and it is a chain of definition names too (issue #9572). On a composed
+stream that leaves two things a waiver cannot say:
+
+- **Only this placement.** Placements of one definition are waived together:
+  where one `diff_pair` definition is placed more than once in the stream, a
+  waiver on it accepts the matching markers under every placement.
+- **Every block carrying this name.** One entry does not reach the
+  same-named cells of several blocks, either: blocks never share a definition
+  on a `klt gen-compose` stream, which copies each block's tree as its own
+  copy. A cell *below* a block's top cell — a macro's own sub-cell such as
+  `route__ROUTE`, or a generator's `<cell_name>__core` when two blocks share
+  a `cell_name` — is kept by the first block carrying it in
+  `placement.order` and written with KLayout's native `$n` suffix in each
+  later one (`route__ROUTE$1`, `route__ROUTE$2`, …). The response's
+  `warnings[]` reports a colliding requested `blocks[].placed_cell_name`, but
+  not this rename. A bare name therefore reaches only the block that kept it,
+  and which block that is changes with the order.
+
+A block's own top cell is never in that class. It is placed as
+`<block_id>__<cell_name>`, or under a requested `blocks[].placed_cell_name`;
+the name actually written is echoed as `blocks[].placed_cell_name` in the
+compose response, and that is the name to waive. A waiver keyed on the
+top-cell name `klt gen` wrote (`mos_array_0` by default) matches nothing and
+is listed in `unused_waivers`.
+
+A waiver file is thus pinned to one composition of its input. After
+recomposing, re-check every waiver that names a composed-stream cell, taking
+the name from `violations[].source_cell` of a run made without `--waivers`.
+`unused_waivers` lists a waiver that matched no marker, which is how a waiver
+naming a definition the new composition no longer writes becomes visible. It
+does not catch a bare sub-cell name that has passed to a different block
+carrying markers on the rule: the waiver accepts *those* and is not listed.
 
 **Are library cells expected to be DRC-clean under the curated deck?** Not
 necessarily. The curated deck is a transcription of the open rule manual, not
@@ -5372,7 +5463,7 @@ zero-violation case (where `drc__error__count` is `0`).
 | `check`       | string               | The check kind (`"width"`, `"space"`, `"enclosing"`, `"net_space"`, etc.). For `"enclosing"`/`"enclosed"`, `check` does not distinguish a marginal-distance violation from a zero-overlap escape violation — both are reported under the same `check` string; see "`\"enclosing\"`/`\"enclosed\"` also catch zero-overlap escapes" above. |
 | `layer`       | string               | The deck's own layer name (e.g. sky130's `"poly.drawing"` or gf180mcu's `"Poly2"`) if the deck names the layer, else `"<layer>/<datatype>"`. |
 | `cell`        | string               | Name of the top cell the violation was found under. (The check is flattened per top cell — see "Limitation: whole-layout, flattened" — so this is always a top cell, never a sub-instance.) |
-| `source_cell` | string \| null       | Cell-definition name of the *innermost placed instance* whose bounding box fully contains this violation's `bbox` — the originating standard cell for a hierarchical, machine-generated layout. `null` when the violation is contained in no single instance: top-level geometry, or a `bbox` that straddles an instance boundary (a violation *between* two placements belongs to neither). For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null` — never a mere bounding-box match. See "Per-instance attribution" below. |
+| `source_cell` | string \| null       | Cell-definition name of the placed instance that *owns* this violation: the innermost one whose bounding box fully contains its `bbox` **and** that drew a shape the rule measures there, or the deeper instance under which all of its source shapes lie (curated engine, issue #9548) — the originating standard cell for a hierarchical, machine-generated layout. `null` when no placement is named: top-level geometry, or source shapes under more than one placement with no containing instance that drew any of them. For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null`. `--engine klayout`: the innermost containing instance, with no ownership test. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
@@ -5919,9 +6010,12 @@ step (2) first places that token on the verifying host, in order: against the
 `--pdk-root` this invocation passes; then against the install `klt pdk find`
 resolves for the variant the report's own `provenance.pdk.name` records
 (`$PDK_ROOT`, then the store search); then against the host's `$PDK_ROOT` and
-the store install of the variant the token's first path segment names. The
-first placement that exists is hashed, and the check carries it as an
-additive `resolved` key so a mismatch names the file that was actually read.
+the store install of the variant the token's path names -- the first segment
+that names one, which on a version-manager store
+(`$PDK_ROOT/ciel/sky130/versions/<rev>/sky130A/...`; issue #9543) is not
+the first of all. The first placement that exists is hashed, and the check
+carries it as an additive `resolved` key so a mismatch names the file that
+was actually read.
 A token no root can place is the `deck_not_found` case above with `recorded`
 holding the token; reports written before #8493 carry the producing host's
 absolute path and keep verifying exactly as before (a `--rerun` of one reports

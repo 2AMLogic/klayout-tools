@@ -1,16 +1,30 @@
-"""KLayout netlist comparison and the results passed to LVS report assembly."""
+"""KLayout netlist comparison and the results passed to LVS report assembly.
+
+Per-pass ``NetlistComparer`` construction lives in
+:mod:`klayout_tools.lvs_comparer_setup` (issue #9361's size split).
+"""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
-from .lvs_timeout import CompareBudget, CompareTimeout
+from .lvs_combine_ids import drop_renewed_device_class_mismatches
+from .lvs_comparer_setup import _setup_comparer
+from .lvs_device_class_pairs import (
+    device_class_pair_disclosures,
+    equivalent_class_names,
+    resolve_device_class_pairs,
+)
+from .lvs_placeholder_values import _apply_layout_placeholder_values
+from .lvs_resistor_bends import enable_bend_parameter_comparison
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks.extraction import ExtractionDeck
+    from .extract_net_locations import LayoutNetLocations
     from .lvs import _ConstantNetBinding
     from .lvs_derived_anchors import _DerivedAnchors
     from .lvs_pin_anchors import _TopLevelPinAnchor
@@ -33,6 +47,8 @@ class _CompareResult:
     short_nets_warnings: list[dict[str, Any]] = field(default_factory=list)
     tolerance_warnings: list[dict[str, Any]] = field(default_factory=list)
     compare_parameter_warnings: list[dict[str, Any]] = field(default_factory=list)
+    #: Issue #9361: one `device.class_paired` warning per declared pair.
+    class_pair_warnings: list[dict[str, Any]] = field(default_factory=list)
     ignore_mos_bulk_warnings: list[dict[str, Any]] = field(default_factory=list)
     geometry_warnings: list[dict[str, Any]] = field(default_factory=list)
     anchor_warnings: list[dict[str, Any]] = field(default_factory=list)
@@ -44,135 +60,6 @@ class _CompareResult:
     constant_bindings: list[_ConstantNetBinding] = field(default_factory=list)
     passive_pairing: dict[str, Any] | None = None
     derived_anchors: _DerivedAnchors | None = None
-
-
-class _ComparerSetup(NamedTuple):
-    """One pass's fresh ``NetlistComparer`` and the disclosures its setup
-    produced (issue #8811): what a pass hands its ``compare()`` and the
-    report assembly afterwards. ``budget`` (issue #9163) is what is left of
-    the pass's ``options.compare_timeout_s`` after anchor derivation."""
-
-    comparer: Any
-    logger: Any
-    budget: CompareBudget
-    same_nets_hints: list[tuple[str, str]]
-    equivalent_pins_applied: dict[str, list[list[str]]]
-    constant_bindings: list[_ConstantNetBinding]
-    constant_warnings: list[dict[str, Any]]
-    anchored_pins: list[_TopLevelPinAnchor]
-    anchor_warnings: list[dict[str, Any]]
-    derived: _DerivedAnchors | None = None
-
-
-def _setup_comparer(
-    hints: dict[str, Any],
-    layout_circuit: kdb.Circuit,
-    reference_circuit: kdb.Circuit,
-    *,
-    anchor_top_level_pins: bool,
-    derive_net_anchors: bool = False,
-    compare_timeout_s: float | None = None,
-) -> _ComparerSetup:
-    """Build one pass's fresh ``NetlistComparer`` and apply the request's
-    explicit pairings to it in the one order every pass of the ``klayout``
-    engine's compare shares (issue #8811): the top circuits, then the
-    ``hints.same_nets``/``equivalent_pins`` declarations, then the
-    ``hints.constant_nets`` bindings, then the top-level pin anchors, then
-    the connectivity-derived anchors (issue #9146).
-
-    That order is a precedence rule, not a list of independent steps: a
-    hand-written ``hints.same_nets`` pair is the authority on the nets it
-    names, so it goes first and each automatic step after it is told what was
-    already declared (``declared=``) and leaves those nets alone.
-
-    Every pass calls this -- the first compare, the
-    ``options.parameter_tolerance`` re-pass and the repeated-label retry
-    alike -- because hints, bindings and anchors are *comparer* state, not
-    netlist state. A fresh comparer that skipped this setup would silently
-    drop the caller's hints, compare on topology alone, and could reach a
-    ``match`` the anchored first pass had already refused (#2692, #3014).
-
-    ``compare_timeout_s`` (issue #9163) starts the pass's budget right
-    before the derivation; a derivation that outlives it leaves that budget
-    spent on the returned setup instead of raising (see ``CompareBudget``).
-    """
-    import klayout.db as kdb
-
-    from . import lvs
-    from .lvs_derived_anchors import apply_derived_net_anchors
-
-    logger = lvs._make_compare_logger(layout_circuit, reference_circuit)
-    comparer = kdb.NetlistComparer(logger)
-    # `select_circuit` + `_prune_extra_top_circuits` above already guarantee
-    # `layout_circuit`/`reference_circuit` are each netlist's *sole*
-    # remaining top circuit, so these two are unambiguously the pair the
-    # request declared -- pin that pairing explicitly instead of leaving it
-    # to `NetlistComparer`'s default name-based matching, which silently
-    # degrades to a generic "could not be matched to a counterpart" finding
-    # on both sides whenever `layout.top`/`reference.top` name different
-    # circuits (issue #231). Safe unconditionally: there is no other
-    # circuit either one could be confused with post-pruning.
-    comparer.same_circuits(layout_circuit, reference_circuit)
-    same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
-        comparer, hints, layout_circuit, reference_circuit
-    )
-    # Issue #2692: applied *after* `_apply_hints` so a hand-written
-    # `hints.same_nets` pair stays the authority on the nets it names (see
-    # `_apply_top_level_pin_anchors`'s `declared` argument), and before
-    # `compare()` for the same reason `same_nets` itself must be: the
-    # assertions are comparer state read during the compare, not netlist
-    # state.
-    # Issue #3014: applied after `_apply_hints` (a hand-written
-    # `hints.same_nets` pair stays the authority on the nets it names) and
-    # before the pin anchors, which then leave a bound net alone.
-    constant_bindings, constant_warnings = lvs._apply_constant_nets(
-        comparer,
-        hints,
-        layout_circuit,
-        reference_circuit,
-        declared=same_nets_hints,
-    )
-    anchored_pins, anchor_warnings = lvs._apply_top_level_pin_anchors(
-        comparer,
-        layout_circuit,
-        reference_circuit,
-        enabled=anchor_top_level_pins,
-        declared=[
-            *same_nets_hints,
-            *lvs._constant_binding_pairs(constant_bindings),
-        ],
-    )
-    budget = CompareBudget(compare_timeout_s)
-    derived = None
-    if derive_net_anchors:
-        try:
-            derived = apply_derived_net_anchors(
-                comparer,
-                layout_circuit,
-                reference_circuit,
-                hints=hints,
-                occupied=[
-                    *same_nets_hints,
-                    *lvs._constant_binding_pairs(constant_bindings),
-                    *[(pin.layout_net, pin.reference_net) for pin in anchored_pins],
-                ],
-                check=budget.check,
-            )
-            budget.check()
-        except CompareTimeout:  # the checkpoint recorded the expiry on `budget`
-            pass
-    return _ComparerSetup(
-        comparer,
-        logger,
-        budget,
-        same_nets_hints,
-        equivalent_pins_applied,
-        constant_bindings,
-        constant_warnings,
-        anchored_pins,
-        anchor_warnings,
-        derived,
-    )
 
 
 def _run_klayout_compare(
@@ -188,8 +75,16 @@ def _run_klayout_compare(
     layout_deck: ExtractionDeck | None,
     reference_deck_name: str | None,
     combine_lineage: Any = None,
+    layout_placeholder_classes: Mapping[str, str] | None = None,
+    layout_net_locations: LayoutNetLocations | None = None,
 ) -> _CompareResult:
-    """Apply the request hooks, compare the circuits and classify mismatches."""
+    """Apply the request hooks, compare the circuits and classify mismatches.
+
+    ``layout_net_locations`` (issue #9502) is the inline extraction's
+    net-shape handle, handed to the classification so its ``net.merged``/
+    ``net.split`` entries can say where in the layout they are; ``None``
+    for every layout shape but an inline ``layout.file``.
+    """
     from . import lvs
     from .lvs_derived_anchors import derived_anchor_warnings
     from .lvs_passive_pairing import curated_pairing
@@ -237,12 +132,37 @@ def _run_klayout_compare(
     # `NetlistComparer` reads each class's `equal_parameters` when it seeds
     # device equivalence. Runs after `combine_devices()` for the same
     # reason, and returns the `warning` disclosures appended further down.
+    # Issue #9361: the layout-side twin, for a placeholder a
+    # `layout.form: "subckt-call"` conversion wrote (an empty spec on every
+    # other layout shape, so those requests are unchanged).
     placeholder_warnings = lvs._apply_reference_placeholder_values(
         reference.reference_placeholder_classes,
         layout_netlist,
         reference_netlist,
         placeholder_excluded,
+    ) + _apply_layout_placeholder_values(
+        layout_placeholder_classes,
+        layout_netlist,
+        reference_netlist,
+        placeholder_excluded,
     )
+
+    # Issue #9361: `options.device_class_pairs` -- validated here, where
+    # both netlists are resolved, and applied to every comparer pass below
+    # (comparer state, like the hints and anchors). A typo is a request
+    # error, never a class that silently pairs by name again.
+    class_pairs = resolve_device_class_pairs(
+        opts.device_class_pairs, layout_netlist, reference_netlist
+    )
+    # The same declarations as bare lower-cased name pairs: what the
+    # report-side recovery of a device pair the comparer never made (issue
+    # #282) reads, so it pairs classes exactly as the comparer just did.
+    equivalent_classes = equivalent_class_names(class_pairs)
+
+    # Issue #9428: a reference resistor card that states `b=`/`ps=` puts the
+    # folded-body measurements in the compare for that class -- before the
+    # scopes below, so an explicit `compare_parameters` still wins.
+    enable_bend_parameter_comparison(layout_netlist, reference_netlist)
 
     # Issues #1928, #4312: same placement rationale -- `enable_parameter` has
     # to run before the comparer is built, after `combine_devices()`. The
@@ -262,6 +182,7 @@ def _run_klayout_compare(
         reference_netlist,
         excluded_parameters,
         compare_scoped_narrowed,
+        class_pairs,
     )
 
     ignore_mos_bulk_warnings = lvs.apply_ignore_mos_bulk(
@@ -301,6 +222,7 @@ def _run_klayout_compare(
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
+        device_class_pairs=class_pairs,
     )
 
     # 2-arg overload: `logger` is already bound to the comparer by `_setup_comparer`.
@@ -321,7 +243,10 @@ def _run_klayout_compare(
         # byte-identical to before.
         for _pass in range(lvs._MAX_TOLERANCE_PASSES):
             snaps = lvs._collect_tolerance_snaps(
-                logger, opts.parameter_tolerance, excluded_parameters
+                logger,
+                opts.parameter_tolerance,
+                excluded_parameters,
+                equivalent_classes,
             )
             if not snaps:
                 break
@@ -352,6 +277,7 @@ def _run_klayout_compare(
                 anchor_top_level_pins=reference.anchor_top_level_pins,
                 derive_net_anchors=opts.derive_net_anchors,
                 compare_timeout_s=opts.compare_timeout_s,
+                device_class_pairs=class_pairs,
             )
             compare_result, compare_timeout = compare_budget.guarded_compare(
                 comparer, layout_netlist, reference_netlist, compare_context
@@ -394,7 +320,11 @@ def _run_klayout_compare(
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
         compare_context=compare_context,
+        device_class_pairs=class_pairs,
     )
+    # Issue #9451: a device class rebuilt before combining leaves its emptied
+    # original in the netlist; it is not a class the layout extracted.
+    drop_renewed_device_class_mismatches(logger)
 
     mismatches = lvs._build_mismatches(
         logger,
@@ -409,6 +339,8 @@ def _run_klayout_compare(
         derived_pairs=None if derived is None else derived.pairs,
         excluded_parameters=excluded_parameters,
         combine_lineage=combine_lineage,
+        equivalent_classes=equivalent_classes,
+        layout_net_locations=layout_net_locations,
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.
@@ -485,6 +417,9 @@ def _run_klayout_compare(
         short_nets_warnings=short_nets_warnings,
         tolerance_warnings=tolerance_warnings,
         compare_parameter_warnings=compare_parameter_warnings,
+        class_pair_warnings=device_class_pair_disclosures(
+            class_pairs, layout_netlist, reference_netlist
+        ),
         ignore_mos_bulk_warnings=ignore_mos_bulk_warnings,
         geometry_warnings=geometry_warnings,
         anchor_warnings=[*anchor_warnings, *derived_anchor_warnings(derived)],

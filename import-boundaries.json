@@ -79,12 +79,14 @@
         "klayout_tools.cli._arg_types",
         "klayout_tools.cli._argv_flags",
         "klayout_tools.cli._batch_parser_args",
+        "klayout_tools.cli._declared_pin_parsing",
         "klayout_tools.cli._deck_hash_parser_args",
         "klayout_tools.cli._doc_paths",
         "klayout_tools.cli._extract_passthrough_args",
         "klayout_tools.cli._parsing",
         "klayout_tools.cli._request_document",
         "klayout_tools.cli._request_file",
+        "klayout_tools.cli._stdout_encoding",
         "klayout_tools.cli.color",
         "klayout_tools.cli.output",
         "klayout_tools.cli.parser",
@@ -119,6 +121,15 @@
       "modules": [
         "klayout_tools.cli.corner_matrix_cmd",
         "klayout_tools.corner_matrix"
+      ]
+    },
+    "cut": {
+      "kind": "verb",
+      "description": "`klt cut` implementation: core module plus CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.cut_cmd",
+        "klayout_tools.cli.parsers.cut",
+        "klayout_tools.cut"
       ]
     },
     "deck": {
@@ -253,6 +264,7 @@
         "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_render",
+        "klayout_tools.env_provenance_repo",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
       ]
@@ -263,8 +275,10 @@
       "modules": [
         "klayout_tools.cli.equiv_cmd",
         "klayout_tools.equiv",
+        "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
+        "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_report",
@@ -288,6 +302,7 @@
         "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
+        "klayout_tools.erc_antenna_supply",
         "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
         "klayout_tools.erc_keepouts",
@@ -332,6 +347,7 @@
         "klayout_tools.cli.parsers.extract_args_part2",
         "klayout_tools.cli.parsers.extract_args_part3",
         "klayout_tools._drawn_shape_index",
+        "klayout_tools._touching_region_index",
         "klayout_tools.extract",
         "klayout_tools.extract_abstract",
         "klayout_tools.extract_abstract_pin_join",
@@ -343,6 +359,7 @@
         "klayout_tools.extract_validate",
         "klayout_tools.extract_base",
         "klayout_tools.extract_batch",
+        "klayout_tools.extract_batch_files",
         "klayout_tools.extract_bipolar",
         "klayout_tools.extract_finfet",
         "klayout_tools.extract_flavour",
@@ -357,8 +374,10 @@
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
         "klayout_tools.extract_parasitics_coupling",
+        "klayout_tools.extract_parasitics_delay",
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
+        "klayout_tools.extract_star_leg_spread",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
         "klayout_tools.extract_detect_diode_near_miss",
@@ -369,6 +388,7 @@
         "klayout_tools.extract_runset_flags",
         "klayout_tools.extract_runset_labels",
         "klayout_tools.extract_runset_spice",
+        "klayout_tools.extract_net_locations",
         "klayout_tools.extract_netlist_target",
         "klayout_tools.extract_pdk_resolve",
         "klayout_tools.extract_pin_clusters",
@@ -376,6 +396,7 @@
         "klayout_tools.extract_pin_source",
         "klayout_tools.extract_netselect",
         "klayout_tools.extract_orient",
+        "klayout_tools.extract_output_paths",
         "klayout_tools.extract_cap_top_plate",
         "klayout_tools.extract_cut_resistance",
         "klayout_tools.extract_mom_capacitor",
@@ -386,6 +407,7 @@
         "klayout_tools.extract_label_scope",
         "klayout_tools.extract_layer_coverage",
         "klayout_tools.extract_report",
+        "klayout_tools.extract_resistor_bends",
         "klayout_tools.extract_report_checks",
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
@@ -408,7 +430,9 @@
         "klayout_tools.extract_preflight",
         "klayout_tools.extract_rerun_replay",
         "klayout_tools.spice_safe_names",
-        "klayout_tools.cli._extract_request"
+        "klayout_tools.cli._extract_request",
+        "klayout_tools.extract_net_renames",
+        "klayout_tools.extract_dotted_rename_warnings"
       ]
     },
     "formal": {
@@ -442,6 +466,7 @@
         "klayout_tools.functional_verification_run_results",
         "klayout_tools.functional_verification_hdl_units",
         "klayout_tools.functional_verification_sdf",
+        "klayout_tools.functional_verification_sdf_cond_twin",
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_output_concat",
@@ -534,18 +559,23 @@
         "klayout_tools.cli.gen_compose_cmd",
         "klayout_tools.gen_compose",
         "klayout_tools.gen_compose_base",
+        "klayout_tools.gen_compose_block_attribution",
+        "klayout_tools.gen_compose_block_interiors",
         "klayout_tools.gen_compose_boundary",
         "klayout_tools.gen_compose_compact",
         "klayout_tools.gen_compose_dbu",
         "klayout_tools.gen_compose_derived_frame",
         "klayout_tools.gen_compose_draw",
         "klayout_tools.gen_compose_footprints",
+        "klayout_tools.gen_compose_label_candidates",
         "klayout_tools.gen_compose_ladder_floors",
         "klayout_tools.gen_compose_landing_pads",
+        "klayout_tools.gen_compose_landing_warning",
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
         "klayout_tools.gen_compose_layer_suggest",
         "klayout_tools.gen_compose_layer_suggest_closest",
+        "klayout_tools.gen_compose_net_contact",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
@@ -573,6 +603,15 @@
         "klayout_tools.route_request"
       ]
     },
+    "inspect": {
+      "kind": "verb",
+      "description": "`klt inspect` implementation: core module plus CLI adapter. The core module is `stream_inspect`, not `inspect`, so no package module can shadow the standard library's.",
+      "modules": [
+        "klayout_tools.cli.inspect_cmd",
+        "klayout_tools.cli.parsers.inspect",
+        "klayout_tools.stream_inspect"
+      ]
+    },
     "interface_check": {
       "kind": "verb",
       "description": "`klt interface_check` implementation: core modules plus CLI adapter.",
@@ -588,6 +627,16 @@
         "klayout_tools.cli.kb_cmd",
         "klayout_tools.kb",
         "klayout_tools.kb_recheck"
+      ]
+    },
+    "liberty": {
+      "kind": "verb",
+      "description": "`klt liberty` implementation: the standalone Liberty check (issue #9384) plus its CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.liberty_cmd",
+        "klayout_tools.cli.parsers.liberty",
+        "klayout_tools.liberty_check",
+        "klayout_tools.liberty_check_tables"
       ]
     },
     "array_check": {
@@ -670,12 +719,16 @@
         "klayout_tools.lvs_combine_attempts",
         "klayout_tools.lvs_combine_cross_class",
         "klayout_tools.lvs_combine_evidence",
+        "klayout_tools.lvs_combine_ids",
         "klayout_tools.lvs_combine_lineage",
         "klayout_tools.lvs_combine_origin",
         "klayout_tools.lvs_compare_parameters",
+        "klayout_tools.lvs_comparer_setup",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_derived_anchors",
+        "klayout_tools.lvs_device_bulk_replay",
+        "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
@@ -694,17 +747,21 @@
         "klayout_tools.lvs_layout_short_nets",
         "klayout_tools.lvs_layout_stage",
         "klayout_tools.lvs_mismatch",
+        "klayout_tools.lvs_mismatch_params",
         "klayout_tools.lvs_mismatch_tolerance",
         "klayout_tools.lvs_mos_options",
         "klayout_tools.lvs_net_identity",
+        "klayout_tools.lvs_net_merge_split",
         "klayout_tools.lvs_netgen",
         "klayout_tools.lvs_netgen_branch",
         "klayout_tools.lvs_netgen_includes",
         "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
+        "klayout_tools.lvs_placeholder_values",
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_interface",
         "klayout_tools.lvs_pin_options",
+        "klayout_tools.lvs_portable",
         "klayout_tools.lvs_power",
         "klayout_tools.lvs_power_domains",
         "klayout_tools.lvs_power_pins",
@@ -713,6 +770,7 @@
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
         "klayout_tools.lvs_run_options",
+        "klayout_tools.lvs_resistor_bends",
         "klayout_tools.lvs_runset",
         "klayout_tools.lvs_runset_abstract",
         "klayout_tools.lvs_runset_name_binding",
@@ -721,7 +779,9 @@
         "klayout_tools.lvs_runset_sg13g2_cards",
         "klayout_tools.lvs_runset_top",
         "klayout_tools.lvs_runset_census",
+        "klayout_tools.lvs_runset_environment",
         "klayout_tools.lvs_runset_findings",
+        "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_ports",
         "klayout_tools.lvs_runset_power",
         "klayout_tools.lvs_same_nets",
@@ -742,6 +802,7 @@
       "description": "`klt mcp` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mcp_cmd",
+        "klayout_tools.cli.parsers.mcp",
         "klayout_tools.mcp_doc_links",
         "klayout_tools.mcp_resources",
         "klayout_tools.mcp_server",
@@ -781,6 +842,7 @@
         "klayout_tools.netlist_instances",
         "klayout_tools.netlist_inputs",
         "klayout_tools.netlist_normalize",
+        "klayout_tools.netlist_normalize_includes",
         "klayout_tools.netlist_normalize_scan",
         "klayout_tools.netlist_paths",
         "klayout_tools.netlist_plain_r_cards",
@@ -803,6 +865,7 @@
         "klayout_tools.pdk_osdi",
         "klayout_tools.decks",
         "klayout_tools.decks.asap7",
+        "klayout_tools.decks.asap7_plain_limits",
         "klayout_tools.decks.asap7_rules",
         "klayout_tools.decks.asap7_v0_gaps",
         "klayout_tools.decks.asap7_v123_gaps",
@@ -816,6 +879,7 @@
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
+        "klayout_tools.decks.gf180mcu_unsalicided_resistors",
         "klayout_tools.decks.gf180mcu_untranscribed",
         "klayout_tools.decks.parasitics",
         "klayout_tools.decks.plain_rules",
@@ -824,6 +888,7 @@
         "klayout_tools.decks.sg13g2",
         "klayout_tools.decks.sg13g2_cont_grid",
         "klayout_tools.decks.sg13g2_inductor",
+        "klayout_tools.decks.sg13g2_parasitics",
         "klayout_tools.decks.sg13g2_runset_notes",
         "klayout_tools.decks.sg13g2_svaricap",
         "klayout_tools.decks.sg13g2_unmodeled",
@@ -861,6 +926,7 @@
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_pcell_params",
         "klayout_tools.pdk_pcell_variant",
         "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
@@ -879,7 +945,11 @@
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_errors",
+        "klayout_tools.pex_device_delta",
+        "klayout_tools.pex_delta_rows",
         "klayout_tools.pex_measure_command",
+        "klayout_tools.pex_model_mismatch",
+        "klayout_tools.pex_net_map",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
@@ -906,7 +976,6 @@
       "modules": [
         "klayout_tools.cli.place_and_route_cmd",
         "klayout_tools.netlist_construct_scan",
-        "klayout_tools._c_stdout",
         "klayout_tools.place_and_route",
         "klayout_tools.place_and_route_cell_libraries",
         "klayout_tools.place_and_route_clock",
@@ -936,6 +1005,7 @@
         "klayout_tools.place_and_route_macro_halo",
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
+        "klayout_tools.place_and_route_min_area_limits",
         "klayout_tools.place_and_route_pdn_fit",
         "klayout_tools.place_and_route_pdn_presets",
         "klayout_tools.place_and_route_pin_conductor",
@@ -944,6 +1014,7 @@
         "klayout_tools.place_and_route_pins",
         "klayout_tools.place_and_route_preplaced_pins",
         "klayout_tools.place_and_route_portable",
+        "klayout_tools.place_and_route_post_route",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_pins",
@@ -959,6 +1030,7 @@
         "klayout_tools.place_and_route_spef_macros",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_root",
         "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
@@ -1001,7 +1073,12 @@
       "modules": [
         "klayout_tools.cli.render_cmd",
         "klayout_tools.render",
-        "klayout_tools.render_fit"
+        "klayout_tools.render_exclude",
+        "klayout_tools.render_fit",
+        "klayout_tools.render_output",
+        "klayout_tools.render_palette",
+        "klayout_tools.render_preset",
+        "klayout_tools.render_tops"
       ]
     },
     "report": {
@@ -1053,6 +1130,7 @@
         "klayout_tools._batch_common",
         "klayout_tools._batch_tree",
         "klayout_tools._check_result",
+        "klayout_tools._c_stdout",
         "klayout_tools._deck_hash",
         "klayout_tools._devices",
         "klayout_tools._digest",
@@ -1113,6 +1191,7 @@
         "klayout_tools.lef_header",
         "klayout_tools.liberty_parse",
         "klayout_tools.macro_blackbox",
+        "klayout_tools.macro_lef_binding",
         "klayout_tools.macros",
         "klayout_tools.metrics",
         "klayout_tools.op_sanity",
@@ -1176,6 +1255,7 @@
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
+        "klayout_tools.signoff_deck_drift",
         "klayout_tools.signoff_derived_bounds",
         "klayout_tools.signoff_derived_rows",
         "klayout_tools.signoff_details",
@@ -1201,21 +1281,26 @@
         "klayout_tools.signoff_nothing_checked",
         "klayout_tools.signoff_output",
         "klayout_tools.signoff_pex_disclosure",
+        "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
         "klayout_tools.signoff_power_delivery_substrate",
+        "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
+        "klayout_tools.signoff_reference_drift",
         "klayout_tools.signoff_repin",
         "klayout_tools.signoff_corner_box",
         "klayout_tools.signoff_report_diff",
         "klayout_tools.signoff_row_extent",
         "klayout_tools.signoff_require_build",
         "klayout_tools.signoff_runset",
+        "klayout_tools.signoff_sdf_delay",
         "klayout_tools.signoff_sim_closure",
         "klayout_tools.signoff_spec_row_table",
         "klayout_tools.signoff_sta_constraints",
         "klayout_tools.signoff_sta_geometry",
         "klayout_tools.signoff_store_pin",
         "klayout_tools.signoff_timing_margin",
+        "klayout_tools.signoff_unmatched_evidence",
         "klayout_tools.signoff_unmet_reasons",
         "klayout_tools.signoff_upstream_source",
         "klayout_tools.signoff_yield_disclosure"
@@ -1260,6 +1345,7 @@
         "klayout_tools.sim_model_digests",
         "klayout_tools.sim_model_paths",
         "klayout_tools.sim_batch_async",
+        "klayout_tools.sim_batch_stale",
         "klayout_tools.sim_batch_transport",
         "klayout_tools.sim_batch_cancel",
         "klayout_tools.sim_batch_capacity_retry",
@@ -1279,6 +1365,7 @@
         "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
+        "klayout_tools.sim_batch_failure",
         "klayout_tools.sim_batch_fleet_status",
         "klayout_tools.sim_batch_pdk",
         "klayout_tools.sim_batch_corner_libs",
@@ -1318,7 +1405,9 @@
         "klayout_tools.sim_deck_expand",
         "klayout_tools.sim_decks",
         "klayout_tools.sim_decks_attach",
+        "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_split",
         "klayout_tools.sim_decks_split_failure",
@@ -1342,12 +1431,14 @@
         "klayout_tools.sim_injected",
         "klayout_tools.sim_list_report",
         "klayout_tools.sim_local_closure",
+        "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_declarations",
         "klayout_tools.sim_mismatch_gate",
         "klayout_tools.sim_mismatch_scale",
         "klayout_tools.sim_mismatch_scan",
+        "klayout_tools.sim_mismatch_sg13g2",
         "klayout_tools.sim_measurement_grading",
         "klayout_tools.sim_measurement_kind",
         "klayout_tools.sim_measurement_results",
@@ -1414,6 +1505,7 @@
         "klayout_tools.sim_stress",
         "klayout_tools.sim_subckt_override",
         "klayout_tools.sim_supply_relative",
+        "klayout_tools.sim_supply_targets",
         "klayout_tools.sim_supply_waveform",
         "klayout_tools.sim_tian",
         "klayout_tools.sim_transfer",
@@ -1525,6 +1617,7 @@
         "klayout_tools.synthesize_arithmetic_stages",
         "klayout_tools.synthesize_constrained_timing",
         "klayout_tools.synthesize_driving_cell",
+        "klayout_tools.synthesize_equiv_declarations",
         "klayout_tools.synthesize_library_hint",
         "klayout_tools.synthesize_memory",
         "klayout_tools.synthesize_netlist_normalize",
@@ -1723,6 +1816,11 @@
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
     {
+      "consumer": "cut",
+      "exporter": "cli-infra",
+      "reason": "Issue #9567: the verb's adapter uses the shared output envelope and --region-style box parser, as every verb does."
+    },
+    {
       "consumer": "components",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
@@ -1864,11 +1962,6 @@
     },
     {
       "consumer": "extract",
-      "exporter": "place_and_route",
-      "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
-    },
-    {
-      "consumer": "extract",
       "exporter": "power",
       "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver."
     },
@@ -1898,9 +1991,19 @@
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
     {
+      "consumer": "inspect",
+      "exporter": "cli-infra",
+      "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
+    },
+    {
       "consumer": "interface_check",
       "exporter": "cli-infra",
       "reason": "Verb adapter uses the shared output envelope (issue #4024), as every verb does."
+    },
+    {
+      "consumer": "liberty",
+      "exporter": "cli-infra",
+      "reason": "`klt liberty check` adapter emits the check report through the shared output envelope (emit_success/emit_error), like every verb adapter (issue #9384)."
     },
     {
       "consumer": "kb",
@@ -2016,6 +2119,11 @@
       "consumer": "lvs",
       "exporter": "socket_check",
       "reason": "Issue #2971: klt lvs power findings reuse the verb's public classify_pin_by_name ground/power name heuristic to decide which pins get the substrate-continuity caveat, so lvs and socket-check never disagree about what a ground pin is."
+    },
+    {
+      "consumer": "lvs",
+      "exporter": "drc",
+      "reason": "Issue #9438: the klayout-runset LVS engine's zero-layout-pin disclosure reads the runset deck's `labels(l, d)` declarations across the deck's `# %include`/`require` closure, reusing the DRC engine's include walker (drc_deck_includes._deck_script_files, see shared_private_permissions) rather than a second resolver; imported lazily."
     },
     {
       "consumer": "mcp",
@@ -2196,6 +2304,11 @@
       "consumer": "signoff",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "drc",
+      "reason": "Issue #9550: a drc citation's report-only deck_drift places and hashes the cited report's deck with drc_report_check.resolve_report_deck -- the resolver and per-engine hashing klt drc --check's provenance.deck.content_hash row uses -- so 'stale' agrees with that row by construction instead of through a second resolver kept in step."
     },
     {
       "consumer": "signoff",
@@ -2428,5 +2541,12 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": []
+  "shared_private_permissions": [
+    {
+      "consumer": "klayout_tools.lvs_runset_label_layers",
+      "exporter": "klayout_tools.drc_deck_includes",
+      "symbol": "_deck_script_files",
+      "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    }
+  ]
 }

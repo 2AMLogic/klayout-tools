@@ -177,6 +177,105 @@ so the decision lives once, in `loom-daemon worktree-closed-pr-branch`. A
 daemon predating the subcommand degrades to the pre-#9083 reuse behavior
 rather than surfacing a clap usage error.
 
+### Builder worktree ownership is not ready — recovering a refused Builder checkout (#14438)
+
+**Symptom**: every Builder on this host refuses issue N before touching
+anything, from either entry point. The shell helper
+(`./.loom/scripts/worktree.sh N --require-ownership`) prints `Builder worktree
+ownership is not ready: <path> …; refusing reuse`; the daemon's native Builder
+prelaunch (`loom-daemon/src/worker_spawn/phase_run.rs`) fails with the same
+sentence and the same path. Nothing was removed and no lease was taken, and
+re-running refuses again: the issue is unbuildable on this host until an
+operator frees the checkout. `worktree.sh remove N` is not that path — on this
+checkout it exits 1 with `lacks .loom-managed sentinel`, by design.
+
+**Cause**: `.loom/worktrees/issue-N` exists but is not a checkout a Builder may
+be handed. The refusal names which of two shapes it found, and they mean
+different things:
+
+- **`has no .loom-managed sentinel`.** `git worktree add` materialises the
+  directory before `worktree.sh` writes the sentinel, so a *competing creator*
+  can simply still be mid-setup — a sentinel-less directory on its own is not
+  evidence of abandonment. The same shape is a user-provisioned checkout
+  somebody made by hand.
+- **`carries a .loom-unclaimed marker`.** `worktree.sh` writes that marker in
+  exactly one case: it had just created the checkout for a Builder claim that
+  was then refused (a peer published the issue's lease first, #14376) **and**
+  `git worktree remove --force` failed, so the directory and its branch stayed
+  behind. That is a failed handoff, not an ownership record. No cleanup path
+  reads the marker, and it authorizes nothing.
+
+Neither fact says who owns the directory *now*, so nothing removes it for you:
+`loom-clean` and the daemon's reaper leave sentinel-less directories alone as
+user-owned, and the marker alone never widens that. Recovery is an operator
+action, and an unconditional `rm -rf` is the wrong one — a refused checkout can
+carry work (a prior cycle's branch, an in-progress creator's files), and
+deletion is irreversible.
+
+**Recovery**, from the main checkout:
+
+1. **Establish that the checkout is abandoned.** Hold new dispatches for the
+   issue while you check. Read the issue's `loom:lease` comments for a live
+   record, and look for local worker activity around the path (a tmux session,
+   an editor, a process with the directory open). Three outcomes, only one of
+   which proceeds:
+   - a live peer, or a creator still establishing ownership — *wait* for its
+     handoff and do nothing here;
+   - a user-owned checkout, or ownership you cannot settle — leave the
+     directory in place and ask its owner;
+   - confirmed abandoned — continue.
+2. **Inspect before moving anything.** Take `$wt` from the path the refusal
+   printed:
+
+   ```bash
+   wt=/abs/path/.loom/worktrees/issue-N        # as the refusal printed it
+   git worktree list --porcelain
+   git -C "$wt" status --short --branch
+   git worktree list --porcelain | grep -Fx "worktree $(cd "$wt" && pwd -P)"
+   ```
+
+   Confirm it is a registered linked worktree (the `grep` above matches) on
+   the expected branch (`branch refs/heads/feature/issue-N`). The `pwd -P`
+   matters: `git worktree list` prints each checkout's physical path with
+   symlinks resolved, while the refusal echoes the path as this host spells
+   it — on macOS a checkout under `/tmp` or `/var` is listed under
+   `/private/tmp` or `/private/var` — so a literal `worktree $wt` matches
+   nothing there. Then choose `$saved`, an unused path **outside** Loom's
+   worktree root, and a new, unused `$recovery_branch`.
+3. **Move it aside, work intact — no force flags.** `git worktree move` is a
+   rename(2): it fails on a missing parent or across filesystems, so create
+   the parent first and keep it on the main checkout's filesystem.
+
+   ```bash
+   saved=../loom-recovered/issue-N              # unused, outside the worktree root
+   recovery_branch=recovery/issue-N-unclaimed   # unused
+   mkdir -p "$(dirname "$saved")"
+   git worktree move "$wt" "$saved"
+   git -C "$saved" switch -c "$recovery_branch"
+   ```
+
+   The move frees the original path; the switch frees `feature/issue-N`, which
+   stays at its prior tip. Index and working files travel with the checkout.
+   If either git command refuses, stop and inspect the checkout wherever it
+   currently sits — do not add `--force`.
+4. **Verify, then retry the normal claim.**
+
+   ```bash
+   git -C "$saved" status --short --branch
+   git rev-parse feature/issue-N                 # the prior tip, unchanged
+   ./.loom/scripts/worktree.sh N --require-ownership
+   ```
+
+   Once the claim is eligible, the ownership-checked retry opens a managed
+   checkout on the original path and branch. `$saved` keeps the staged,
+   unstaged and untracked work for its owner; delete it only once that work
+   has been collected.
+
+`defaults/scripts/tests/test-worktree-unclaimed-recovery.sh` runs this
+procedure against a real Git worktree carrying staged, unstaged and untracked
+work: the retry reopens the original path and branch at the prior tip, and the
+saved checkout retains all three.
+
 ### An existing worktree still aliases `node_modules` on a pnpm workspace (#9152)
 
 **Symptom**: on a pnpm workspace, `ls -l .loom/worktrees/issue-N/node_modules`
@@ -674,27 +773,33 @@ that Loom removes itself, and can otherwise build into its worktree's
 `target/` (#8370, `cargo-target-isolation.md`). This section is for an
 interactive session that has neither.
 
-**Fix**: put the private target dir at the one out-of-repo path the guard can
-prove you own — `<scratch-root>/<your session id>`, marked with a
-`.loom-session-scratch` file naming that session — and it becomes removable by
-*your* session and by no other:
+**Fix**: `loom-daemon scratch dir cargo-target` (#16718). It creates the one
+out-of-repo location the guard can prove you own — `<scratch-root>/<your
+session id>/cargo-target`, with the `.loom-session-scratch` marker naming your
+session — prints its absolute path, and lets the Cargo guard build there. It
+becomes removable by *your* session and by no other:
 
 ```bash
-# Read-only: print your session's scratch dir, then use the printed value
-# LITERALLY below (the rm-scope check fails closed on an unexpanded variable).
-echo "${LOOM_GUARD_SCRATCH_ROOT:-$HOME/.cache/loom/session-scratch}/$CLAUDE_CODE_SESSION_ID"
+loom-daemon scratch dir cargo-target
+# → /home/you/.cache/loom/session-scratch/<session-id>/cargo-target
 
-mkdir -p <printed-path>
-printf 'session=%s\n' '<session-id>' > <printed-path>/.loom-session-scratch
-CARGO_TARGET_DIR=<printed-path> cargo test --workspace
-rm -rf <printed-path>        # admitted — this session owns it
+# Shell-quote the printed path so spaces stay in one argument. The rm-scope
+# check requires a literal path here.
+CARGO_TARGET_DIR='/home/you/.cache/loom/session-scratch/<session-id>/cargo-target' cargo test --workspace
+rm -rf '/home/you/.cache/loom/session-scratch/<session-id>/cargo-target'   # admitted — this session owns it
 ```
 
-The root defaults to `$HOME/.cache/loom/session-scratch` and is overridable per
-repo (`guards.scratchRoot`) or per host (`LOOM_GUARD_SCRATCH_ROOT`). Only your
-own directory is removable: not the root itself, not another session's
-directory under the same root, and not anything a symlink inside yours points
-at. Full admission rule, the rejected-root shapes, and why this is a guard
+It exits 1 and creates nothing when it has no `CLAUDE_CODE_SESSION_ID`, the
+name is not one path segment, or the root is unusable; `loom-daemon guards
+status` shows the effective root, where it came from, and how much space is
+left on it. The root defaults to `$HOME/.cache/loom/session-scratch` and is
+overridable per repo (`guards.scratchRoot`) or per host
+(`LOOM_GUARD_SCRATCH_ROOT`). Only your own directory is removable: not the root
+itself, not another session's directory under the same root, and not anything a
+symlink inside yours points at. If your hook supplies no session identity,
+use your worktree's `target/` for Cargo builds. If the helper is unavailable
+and you know your hook's session id, use the four-step hand recipe.
+Full admission rule, the rejected-root shapes, and why removal is a guard
 carve-out rather than a `loom-daemon` subcommand:
 [`guard-hooks.md` → Session-owned scratch directories](guard-hooks.md#session-owned-scratch-directories-8460).
 
@@ -930,6 +1035,38 @@ no-op rather than an error. The full config surface —
 `autonomous.tmpfsScratchGc.{enabled,stalenessSecs,minIntervalSecs,namePatterns}`
 and their `LOOM_TMPFS_SCRATCH_GC*` env overrides — is tabulated in
 [`daemon-reference.md`](daemon-reference.md) → "tmpfs scratch reclaim (#8512)".
+
+### The daemon's RSS climbs into gigabytes on Linux (#16591)
+
+**Symptom**: `loom-daemon` on a Linux worker grows by hundreds of MB an hour
+for as long as it dispatches (one host reached 11.86 GB of anonymous memory),
+and a restart only resets the clock.
+
+**Read the in-process and `/proc` counters.** The Linux daemon binary runs on
+jemalloc (#16587, #16645) with `--enable-stats` (#16591); glibc's `MALLOC_*` /
+`mallopt` knobs do not govern its Rust heap. Every ten minutes (and at startup;
+`LOOM_DAEMON_ALLOCATOR_MONITOR_SECS=0` disables it) the daemon logs `/proc/self`
+figures next to refreshed jemalloc byte counters:
+
+```bash
+grep '\] allocator: ' ~/.loom/daemon.log | tail -2
+```
+
+For a continuous 5-second series on one PID, run:
+
+```bash
+loom-daemon allocator-probe --duration-secs 1800 --out /tmp/alloc-probe.tsv
+```
+
+It writes RSS, PSS, anonymous memory, thread count and a per-region breakdown,
+pairs fresh `jemalloc_allocated_bytes`, `jemalloc_active_bytes`,
+`jemalloc_resident_bytes` and `jemalloc_retained_bytes` over the daemon socket
+when the target PID matches (`NA` on daemons predating `--enable-stats` or
+non-daemon PIDs), and exits `4` if the PID changes mid-window. Compare
+`allocated_bytes` (live Rust heap) against `resident_bytes` and `anon_kb`;
+`retained_bytes` is decommitted virtual address space (`MADV_DONTNEED`), not
+resident RAM. The measurements and remaining live verification are in
+[`docs/notes/linux-daemon-memory-attribution-16591.md`](https://github.com/2AMLogic/loom/blob/main/docs/notes/linux-daemon-memory-attribution-16591.md).
 
 ### A worktree vanished mid-session — who removed it? (#5950)
 
@@ -2423,14 +2560,15 @@ kill notification:
 **Loom's own internal precedent for this pattern** (worked examples, not a
 reusable shared primitive external callers can import — they solve Loom's own
 coordination problems, not a general-purpose external-mutex library):
-- `heartbeat_claim` (`loom-daemon/src/activity/claims.rs`, wired into the IPC
-  layer at `loom-daemon/src/ipc.rs:2712-2741`) keeps the `issue_claims` table's
-  `last_heartbeat` column current for a live claim holder; `claim_issue` in the
-  same file breaks a claim as stale only when `age_secs > stale_threshold` at
-  the moment of the **next acquire attempt** — the "on next acquire, not
-  scheduled" half of the pattern above, which is exactly why a resource nobody
-  else ever tries to (re-)claim can stay stale-held indefinitely under this
-  model alone.
+- `claim_issue` (`loom-daemon/src/script_helpers/claim.rs:157`, the writer
+  behind `loom-daemon claim`) breaks an existing claim as stale — an expired
+  `expires_at` or a heartbeat gone stale, via `claim_is_expired` /
+  `claim_is_abandoned` (`loom-daemon/src/worktree_ops/claim_file.rs`) — only
+  when the **next acquire attempt** finds the lock directory already present:
+  the "on next acquire, not scheduled" half of the pattern above, which is
+  exactly why a resource nobody else ever tries to (re-)claim can stay
+  stale-held indefinitely under this model alone. (The SQLite `issue_claims`
+  registry once cited here was retired in #15410.)
 - The scheduled-reaper half is now the forge lease record
   ([`lease-record.md`](lease-record.md)): a lease expires by its own
   forge-assigned `updated_at`, and a still-live holder renews it. (The safehouse

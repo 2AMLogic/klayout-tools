@@ -200,7 +200,8 @@ def test_json_contract(tmp_path, capsys):
     assert exit_code == 0
     data = json.loads(capsys.readouterr().out)
 
-    assert set(data.keys()) - {"labels", "fit"} == {  # those two: #8729 tests
+    echoed = {"labels", "fit", "oversampling", "margin_um", "preset", "pdk"}
+    assert set(data.keys()) == {
         "schema_version",
         "file",
         "output_dir",
@@ -214,7 +215,7 @@ def test_json_contract(tmp_path, capsys):
         "requested_bbox",
         "actual_extent",
         "layers",
-    }
+    } | echoed | {"exclude_cells", "exclude_datatypes"}
     assert isinstance(data["background"], str)
     assert isinstance(data["overview"], str)
     assert data["schema_version"] == 1
@@ -223,8 +224,7 @@ def test_json_contract(tmp_path, capsys):
     assert isinstance(data["height"], int)
     assert isinstance(data["layer_count"], int)
     assert isinstance(data["rendered_count"], int)
-    assert data["requested_layers"] is None
-    assert data["requested_bbox"] is None
+    assert data["requested_layers"] is None and data["requested_bbox"] is None
     assert set(data["actual_extent"].keys()) == {"left", "bottom", "right", "top"}
 
     for entry in data["layers"]:

@@ -431,7 +431,7 @@ def sdc_drift_block(
         or mismatch["command"] not in unchecked_commands
     ]
     envelope = env_provenance.repo_relative_path(
-        sdc_path, repo_root=env_provenance.find_repo_root(request_dir)
+        sdc_path, repo_root=env_provenance.find_checkout_root(request_dir)
     )
     return {
         "path": {

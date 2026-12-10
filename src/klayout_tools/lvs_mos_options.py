@@ -90,8 +90,9 @@ def split_layout_mos_flavours(netlist: kdb.Netlist, enabled: bool) -> None:
     class (``nfet`` -> ``nfet__nvt``), the same names the reference conversion
     uses, so ``NetlistComparer`` pairs flavours only with their own kind. A new
     class is built per (base class, flavour) the way
-    :func:`_renew_conflicting_device_classes` builds them, and each device is
-    re-created on it with the same circuit, name, parameters and nets.
+    :func:`klayout_tools.lvs_combine_ids._renew_conflicting_device_classes`
+    builds them, and each device is re-created on it with the same circuit,
+    name, parameters and nets.
     """
     if not enabled:
         return

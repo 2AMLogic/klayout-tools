@@ -204,3 +204,60 @@ The release is scoped to the (PR, predecessor) pair. An edge to a different
 predecessor, such as an ADR-0023 consolidation reservation, is unaffected.
 Removing the label is the supported way to release an order. `merge-pr.sh`
 still has no flag that bypasses a label that is present.
+
+## An aged bare hold reaches the operator digest (#17035)
+
+The human-hold contract above is unchanged: a bare `loom:sequenced` label, and
+a trusted marker without `source=pass`, are never written, re-planned or
+released by the pass. What was missing is a signal when such a hold had
+outlived its subject. On one consumer repository a stacked PR stayed held for
+33 hours after the parent it named had merged, labelled `loom:review-requested`
+the whole time, because the work finder passes a sequenced PR over before it
+reaches Judge.
+
+Champion's pinned Merge-Risk Hold Digest now lists them
+(`champion-pr-merge.md` → "Per-PR Digest" → Step 1c).
+`loom-daemon merge-pr aged-holds` is the read-only scan behind that table. It
+visits every open PR carrying the label and reports one once it is:
+
+- **aged** — its newest `labeled loom:sequenced` event is older than the
+  sequencing stall window (`LOOM_MERGE_SEQUENCE_STALL_HOURS`, 12 h by default),
+  measured from that latest application;
+- **bare** — no trusted sequence marker. A hold with one is the pass's to
+  evaluate, and `merge-pr sequence-plan` says why it is kept;
+- **and one reason holds, on positive evidence:**
+  - **Predecessor gone.** The PR body names its parent with `Stacked on #N`
+    (the phrase `builder-pr.md` tells a conflict-stacked Builder to write) and
+    that PR has merged or closed.
+  - **Base rewritten.** The PR's base branch was force-pushed after the label
+    was applied (the repository activity feed's `force_push`) and the push is
+    not an ordinary fast-forward: a compare of its two tips says `behind` or
+    `diverged`. A force push whose compare cannot be read still counts, as
+    unverified.
+
+A fresh hold, an unrelated `#N` mention, a predecessor still open, and a base
+that only advanced never qualify. A read that fails where it decides age or
+bareness is reported under `unreadable`, a failed evidence read under
+`evidence_unreadable`; neither is guessed past, and a failed open-PR listing is
+an error rather than an empty report.
+
+The scan makes only `GET` reads, so a digest refresh leaves `loom:sequenced`
+and every review label as it found them. Once a human lifts the hold the PR is
+no longer visited and its row disappears on the next refresh. A row is a prompt
+to look, never a release: removing the label is still the supported way to
+release an order.
+
+## A stale `loom:merge-conflict` at re-review is removed (#17035)
+
+A Doctor hand-back restores `loom:review-requested` but does not touch the
+`loom:merge-conflict` it found beside it. The review-conflict pass
+(`claim_reconciliation/review_conflict.rs`) removes that label, and nothing
+else, when GitHub reports the head `MERGEABLE` — the label-only cleanup the
+approved-PR path already did, reached from the review queue. A second pass
+finds nothing to edit. An `UNKNOWN` or still-`CONFLICTING` head keeps the
+label, the hold and in-flight guards still apply, and a current-head
+`<!-- loom:orphan-stack flagged … -->` recovery signal (#12760) is never
+cleared as stale.
+
+Clearing the label is not clearing a hold: a sequenced PR still waits for a
+human, which is what the digest table above is for.

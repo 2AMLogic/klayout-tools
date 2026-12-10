@@ -87,6 +87,32 @@ def apply_interface_labels(
     return emitted_label_nets(routed_geometry, default_label_layer)
 
 
+def _minimal_ladder_side_um(
+    drop: dict[str, Any],
+    landing_pair: tuple[int, int],
+    via_pair: tuple[int, int],
+    intermediate_landing_pad_size_um: dict[Any, float] | None,
+    port_landing_pad_size_um: dict[Any, float] | None,
+) -> float | None:
+    """The side a ``routing.minimal_ladder`` request draws for one landing
+    of ``drop``, or ``None`` when the mode leaves it at today's terminal
+    size (the mode off, or the route-side terminal of a marked drop).
+
+    The two dicts are keyed by ``(landing, via)`` pair only, so the role
+    comes from the drop's own markings, never from the pair: the same pair
+    can be one endpoint's port-layer terminal (#9526), another ladder's
+    intermediate plane (#6058) and a third leg's route-side terminal. A
+    marked landing the dicts do not carry falls back to ``None`` -- the
+    conservative, never-smaller terminal size.
+    """
+    if landing_pair == drop.get("port_layer"):
+        return (port_landing_pad_size_um or {}).get((landing_pair, via_pair))
+    terminal_layers = drop.get("terminal_landing_layers")
+    if terminal_layers is not None and landing_pair not in terminal_layers:
+        return (intermediate_landing_pad_size_um or {}).get((landing_pair, via_pair))
+    return None
+
+
 def draw_routed_entry(
     layout: Any,
     top: Any,
@@ -97,17 +123,20 @@ def draw_routed_entry(
     via_drop_size_um: dict[tuple[int, int], float] | None = None,
     landing_pad_size_um: dict[Any, float] | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    port_landing_pad_size_um: dict[Any, float] | None = None,
     drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] | None = None,
 ) -> None:
     """Draw one ``routed_geometry`` entry into ``top`` (the per-route half of
     :func:`_write_composed_gds`, shared with ``klt route``).
 
     ``intermediate_landing_pad_size_um`` (issue #6058) carries
-    ``routing.minimal_ladder``'s per-pair intermediate sides; a drop whose
-    own ``terminal_landing_layers`` marking classifies one of its
-    ``landing_layers`` as intermediate draws that pad at the intermediate
-    side. ``None``/unmarked (the default, ``klt route``, and every
-    pre-#6058 caller) keeps today's terminal sizing, unchanged.
+    ``routing.minimal_ladder``'s per-pair intermediate sides, and
+    ``port_landing_pad_size_um`` (issue #9526) the mode's per-pair sides for
+    the terminal pad on each endpoint's own port layer: a drop whose own
+    ``terminal_landing_layers``/``port_layer`` markings classify one of its
+    ``landing_layers`` as either draws that pad at the matching side.
+    ``None``/unmarked (the default, ``klt route``, and every pre-#6058
+    caller) keeps today's terminal sizing, unchanged.
 
     ``drawn_landing_boxes`` (issue #8616) is the caller's record of the
     landing-pad boxes already inserted, as ``(landing layer, left, bottom,
@@ -203,30 +232,31 @@ def draw_routed_entry(
         # rows x cols cut array centred on the pin; pads below grow
         # to enclose it.
         _insert_via_cuts(top.shapes(via_layer_index), drop, cx, cy, via_half_dbu, dbu)
-        # Issue #6058: which of this hop's two landing layers are terminal
-        # planes for the endpoint this drop serves -- recorded by
+        # Issue #6058/#9526: which of this hop's two landing layers the
+        # ``routing.minimal_ladder`` request sizes at a deck floor instead
+        # of the contact-derived baseline -- recorded by
         # ``_resolve_via_drops`` when it still knew the endpoint's port
-        # layer and the leg's effective route layer. A layer outside that
-        # marking is an intermediate plane of the ladder and, in a
-        # ``routing.minimal_ladder`` request, draws at its own per-pair
-        # enclosure/area floor instead of the contact-derived baseline
-        # (falling back to the terminal side for any pair the intermediate
-        # dict does not carry -- the conservative, never-smaller answer).
-        terminal_layers = drop.get("terminal_landing_layers")
+        # layer and the leg's effective route layer. A layer outside the
+        # ``terminal_landing_layers`` marking is an intermediate plane of
+        # the ladder; the one named by ``port_layer`` is the terminal pad on
+        # the endpoint's own port layer. Both draw at their own per-pair
+        # floor (falling back to the terminal side for any pair the dicts
+        # do not carry -- the conservative, never-smaller answer).
         for landing_pair in drop.get("landing_layers", ()):
-            if (
-                terminal_layers is not None
-                and landing_pair not in terminal_layers
-                and intermediate_landing_pad_size_um is not None
-                and (landing_pair, via_pair) in intermediate_landing_pad_size_um
-            ):
-                landing_size_um = intermediate_landing_pad_size_um[
-                    (landing_pair, via_pair)
-                ]
-            else:
-                landing_size_um = (landing_pad_size_um or {}).get(
+            minimal_side = _minimal_ladder_side_um(
+                drop,
+                landing_pair,
+                via_pair,
+                intermediate_landing_pad_size_um,
+                port_landing_pad_size_um,
+            )
+            landing_size_um = (
+                minimal_side
+                if minimal_side is not None
+                else (landing_pad_size_um or {}).get(
                     (landing_pair, via_pair), _VIA_LANDING_SIZE_UM
                 )
+            )
             landing_box = drawn_landing_box(drop, landing_size_um, via_size_um, dbu)
             if drawn_landing_boxes is not None:
                 key = (
@@ -279,6 +309,7 @@ def draw_routed_entries(
     via_drop_size_um: dict[tuple[int, int], float] | None = None,
     landing_pad_size_um: dict[Any, float] | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    port_landing_pad_size_um: dict[Any, float] | None = None,
 ) -> None:
     """Draw all ``routed_geometry`` entries into ``top`` (#8616).
 
@@ -310,5 +341,6 @@ def draw_routed_entries(
             via_drop_size_um,
             landing_pad_size_um,
             intermediate_landing_pad_size_um,
+            port_landing_pad_size_um,
             drawn_landing_boxes,
         )

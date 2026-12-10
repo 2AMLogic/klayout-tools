@@ -10,7 +10,9 @@ item 11: reading and hash-verifying a cited ERC supply spec
 and place-and-route halves of the item's two branches
 (:func:`_pdn_branch_reason`, :func:`_lvs_reference_carries_supplies`), and
 rendering the item's final report entry (:func:`_build_power_delivery_item`,
-via :func:`_grade_power_delivery`).
+via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
+:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), as the
+substrate and tie-coverage readers live in theirs.
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -45,12 +47,16 @@ from ._provenance import content_hash
 from .signoff_artifact import report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
-from .signoff_malformed_coverage import power_delivery_part_refusal
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
     erc_ties_checked_by_assertion,
     substrate_undecidable_gate,
+)
+from .signoff_power_delivery_supply_pairing import (
+    _closed_over_tie_groups,
+    _erc_spec_same_net_as,
+    _lvs_reference_carries_supplies,
 )
 from .signoff_power_delivery_tie_coverage import (
     _REASON_TIE_COVERAGE_INCOMPLETE,
@@ -58,6 +64,7 @@ from .signoff_power_delivery_tie_coverage import (
     _erc_missing_tie_skipped,
     _erc_ties_checked_by_well_assertion,
 )
+from .signoff_reference_drift import power_delivery_part_refusal
 from .signoff_runset import check_runset, runset_disclosure
 from .signoff_store_pin import _companion_candidates
 from .signoff_unmet_reasons import (
@@ -164,7 +171,9 @@ from .signoff_unmet_reasons import (
 #:   ``power_connectivity.status`` is not ``"match"`` (``"unchecked"`` does
 #:   not satisfy item 11, unlike item 4); otherwise, its
 #:   ``net_correspondence`` does not pair every declared supply net to a
-#:   reference-side net, so the supplies were not part of the compare.
+#:   reference-side net -- itself or any name in its declared
+#:   ``nets[].same_net_as`` tie group (issue #9563) -- so the supplies were
+#:   not part of the compare.
 #: - :data:`_REASON_LVS_DID_NOT_PASS` -- the ERC half of the item *is*
 #:   complete (every declared supply resolved to its declared island count,
 #:   every declared tie was computed and found, no supply-side finding), and
@@ -411,8 +420,8 @@ def _erc_supply_spec(
 
     Returns ``({"supply_nets": [<name>, ...], "stackup": {<name/layer>,
     ...}, "tie_count": <int>, "tie_names": [<name>, ...],
-    "ties_disclosure_reason": <str> | None}, None)``
-    on success:
+    "ties_disclosure_reason": <str> | None, "same_net_as": {<name>:
+    <name>}}, None)`` on success:
 
     - ``supply_nets`` -- every ``nets[]`` entry declared ``"kind":
       "supply"``, by name. Item 11 requires at least one: `klt erc` computes
@@ -421,6 +430,12 @@ def _erc_supply_spec(
       zero supply findings for the same reason a DRC deck with no rules
       reports zero violations -- it never asked. That must never read as a
       clean supply.
+    - ``same_net_as`` -- the spec's ``nets[].same_net_as`` declarations as
+      ``{name: the entry it is one net with}`` (issue #9563): the tie group
+      both halves read -- the LVS half proves a supply through the tied name
+      (:func:`_lvs_reference_carries_supplies`), the findings gate grades an
+      undrawn tie for the whole group (issue #9576). Never folded into
+      ``supply_nets``, which the port and PDN checks read by name.
     - ``stackup`` -- every ``stackup[]`` entry's ``name`` *and* ``layer``,
       in one set, so a strap layer named either way (a role name like
       ``"met4"``, or a raw ``"71/20"``) matches.
@@ -528,57 +543,58 @@ def _erc_supply_spec(
         # disclosure was made is decided by the envelope's own recorded
         # coverage reason, never by re-reading the spec.
         "ties_disclosure_reason": disclosure_reason,
+        "same_net_as": _erc_spec_same_net_as(document),
     }, None
 
 
 def _erc_supply_findings(
-    envelope: dict[str, Any], supply_nets: list[str]
+    envelope: dict[str, Any], supply_spec: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Every ``erc_findings[]`` entry that contradicts T1 item 11's own
-    supply-continuity rule -- ``[]`` when the run reports none.
+    supply-continuity rule -- ``[]`` when the run reports none. Exactly five
+    of `klt erc`'s seven rules are graded here (``docs/cli/erc.md`` → "ERC
+    finding checks"): two outright, and the three name-graded rules for the
+    declared supplies' whole ``nets[].same_net_as`` tie groups (below):
 
-    Exactly five of `klt erc`'s seven rules are graded here
-    (``docs/cli/erc.md`` → "ERC finding checks"), and only for the *declared
-    supply* nets:
-
-    - ``erc.unconnected_net`` naming a declared supply -- that supply matched
-      zero islands (nothing carries its label) or more than one (the rail is
-      split into pieces that never touch). Either way it is not the "exactly
-      one island per declared supply" the item requires.
-    - ``erc.unlabelled_conductor`` naming a declared supply (issue #2524) --
-      the case ``erc.unconnected_net`` structurally cannot see. That rule
-      counts islands *carrying the declared label*, so a single-label supply
-      rail severed into a labelled piece and an unlabelled orphan grades
-      clean (``docs/cli/erc.md`` → "`erc.unconnected_net` counts labelled
-      islands, not conductor islands"): before this rule existed, item 11
-      could not cite a severed-rail negative for such a block at all. A
-      supply whose declared owned roles (``nets[].roles``) carry conductor
-      reachable from no label is not delivered to everything the spec says
-      it owns, which is this item's own question. Graded under the same
-      declared-name filter ``erc.unconnected_net`` uses, and reachable only
-      for a spec that opted into ``nets[].roles`` -- a spec that declares
-      none never acquires this blocker.
+    - ``erc.unconnected_net`` -- the named net matched zero islands (nothing
+      carries its label) or a count other than its own ``nets[].islands``
+      (default 1: the rail is split into pieces that never touch), not the
+      "exactly one island per declared supply" the item requires.
+    - ``erc.unlabelled_conductor`` (issue #2524) -- the case
+      ``erc.unconnected_net`` structurally cannot see: that rule counts
+      islands *carrying the declared label*, so a single-label supply rail
+      severed into a labelled piece and an unlabelled orphan grades clean
+      (``docs/cli/erc.md`` → "`erc.unconnected_net` counts labelled
+      islands, not conductor islands"). Conductor on a named net's declared
+      owned roles (``nets[].roles``) reachable from no label is a supply
+      not delivered to everything the spec says it owns. Reachable only for
+      a spec that opted into ``nets[].roles``.
     - ``erc.supply_short`` -- two declared supplies resolved to the *same*
       island, which is likewise not one island per supply.
-    - ``erc.expected_short_missing`` naming a declared supply (issue #2463)
-      -- the spec declared two names as intentionally one net
-      (``nets[].same_net_as``) and the layout does not draw the tie, so that
-      supply is delivered to only part of what the spec says it feeds. Graded
-      under the same declared-name filter ``erc.unconnected_net`` uses, since
-      unlike ``erc.supply_short`` this rule can also name two *signal* nets,
-      which item 11 says nothing about.
+    - ``erc.expected_short_missing`` (issues #2463, #9576) -- a declared
+      ``nets[].same_net_as`` tie the layout does not draw, so that supply is
+      delivered to only part of what the spec says it feeds.
     - ``erc.missing_tie`` -- a well/tub with no tap drawn inside it, or a tap
       wired to the wrong net.
 
+    **The three name-graded rules read the tie group, whatever the ``kind``
+    of its other names** (issue #9582): the LVS half proves a supply through
+    any paired name of its group (#9563), so a spec declaring the supply's
+    alias ``"kind": "signal"`` must not grade ``met`` over the split or
+    severed alias the ``"kind": "supply"`` spec grades. A group reaching no
+    declared supply is still not graded (these rules also name *signal*
+    nets), and the finding still gates: `klt erc` reports
+    ``erc.unconnected_net`` against a name's *own* ``nets[].islands``, so an
+    alias resolving to its declared island count is not newly blocked.
+
     The other two rules (``erc.floating_gate`` and the signal-side
     ``erc.multiply_driven_net``) and every antenna verdict are deliberately
-    **not** graded: they are real defects, but they are not power delivery,
-    and item 11 must not be blocked by an unrelated signal-net finding (nor
-    by the tie-cell antenna false positives issue #1994 tracks). This is why
-    item 11 does not simply require the ERC envelope's own
-    ``status == "clean"``.
+    **not** graded: real defects, but not power delivery -- item 11 must not
+    be blocked by an unrelated signal-net finding or a tie-cell antenna false
+    positive (issue #1994), so it never requires ``status == "clean"``.
     """
-    declared = {name.upper() for name in supply_nets}
+    declared = {name.upper() for name in supply_spec["supply_nets"]}
+    graded = _closed_over_tie_groups(declared, supply_spec["same_net_as"])
     offending: list[dict[str, Any]] = []
     for finding in envelope.get("erc_findings") or []:
         if not isinstance(finding, dict):
@@ -595,7 +611,7 @@ def _erc_supply_findings(
             continue
         for field in ("net", "other_net"):
             value = finding.get(field)
-            if isinstance(value, str) and value.upper() in declared:
+            if isinstance(value, str) and value.upper() in graded:
                 offending.append(finding)
                 break
     return offending
@@ -614,66 +630,6 @@ def _strap_layers(envelope: dict[str, Any]) -> list[str]:
         for strap in straps
         if isinstance(strap, dict) and isinstance(strap.get("layer"), str)
     ]
-
-
-def _lvs_reference_carries_supplies(
-    envelope: dict[str, Any], supply_nets: list[str]
-) -> bool:
-    """Whether an LVS report proves its **reference netlist carried the
-    supply nets**, i.e. that the supplies were part of the compare rather
-    than absent from it (T1 item 11's analog/full-custom branch).
-
-    True only when ``options.power_connectivity`` was not explicitly
-    disabled (``False``) *and* every declared supply appears in the report's
-    own ``net_correspondence`` (``docs/cli/lvs.md``) paired to a non-``None``
-    reference-side net. A SPICE reference satisfies both by construction --
-    it declares its own supply nets and pins, which is exactly why item 4's
-    ``power_connectivity`` reports ``"unchecked"`` for it, and it has no
-    reason to ever disable the option. A signal-only ``gate-level-verilog``
-    reference does not: its supplies normally exist on the layout side
-    alone, so they never pair, and such a block must instead prove item 11
-    through the PDN branch (the `klt place-and-route` response plus
-    ``power_connectivity``). Rejecting an explicit ``options.power_connectivity:
-    false`` closes the remaining gap -- a gate-level-verilog reference that
-    *does* declare explicit power ports could otherwise pair here even
-    though the caller turned the power/ground check off, letting a block
-    reach ``"met"`` with power delivery never actually verified.
-
-    Name comparison is case-insensitive, matching how `klt lvs` itself
-    matches power pin/net names (``NetlistSpiceReader`` upper-cases what it
-    reads -- see ``docs/cli/lvs.md``'s ``options.power_connectivity``).
-
-    A row's ``layout`` is `klt lvs`'s own ``expanded_name()``-derived alias
-    string (``_build_net_correspondence`` in ``lvs_mismatch.py``): for a
-    label-merged net -- the ordinary shape a routed supply grid extracts as,
-    with per-cell rail labels, strap labels, and the promoted pin label all
-    landing on one electrical net -- every alias is joined with ``|``, e.g.
-    ``"G_VDDR_M1|MNT_G|VDDR|VDDR1"``. A declared supply name is proven when
-    it is *any one* of a row's ``|``-split aliases, not only when it equals
-    the row's full joined string -- exact-string equality would reject
-    exactly the shape `klt lvs` produces for a real supply grid (issue
-    #2405). This mirrors the alias-membership interpretation
-    ``match_net_clusters`` already applies on the erc side of item 11
-    (``erc.py``), keeping the two halves' notion of "the declared name
-    matches this net" consistent -- ``match_net_clusters`` splits
-    ``expanded_name()`` on KLayout's own ``,`` separator (the raw,
-    un-escaped spelling ERC reads directly from ``pya``), while this
-    function splits on ``|`` (the ``spice_safe_net_name``-escaped spelling
-    `klt lvs` writes into its JSON envelope) -- different separators for the
-    same underlying alias set, each matching the convention of the string
-    it actually receives.
-    """
-    if (envelope.get("options") or {}).get("power_connectivity") is False:
-        return False
-    paired: set[str] = set()
-    for row in envelope.get("net_correspondence") or []:
-        if not isinstance(row, dict):
-            continue
-        layout = row.get("layout")
-        reference = row.get("reference")
-        if isinstance(layout, str) and isinstance(reference, str) and reference:
-            paired.update(alias.upper() for alias in layout.split("|") if alias)
-    return all(name.upper() in paired for name in supply_nets)
 
 
 def _resolve_power_delivery_parts(
@@ -1020,7 +976,7 @@ def _resolve_erc_supply_spec(
     if ties_unchecked:
         return None, _REASON_TIE_COVERAGE_INCOMPLETE, {"ties_unchecked": ties_unchecked}
 
-    if _erc_supply_findings(erc["envelope"], supply_spec["supply_nets"]):
+    if _erc_supply_findings(erc["envelope"], supply_spec):
         return None, _REASON_SUPPLY_NOT_CONTINUOUS, {}
 
     undecidable = substrate_undecidable_gate(erc["envelope"])  # issue #5346
@@ -1771,7 +1727,9 @@ def _grade_power_delivery(
     par = by_kind.get("place-and-route")
     if par is not None:
         reason = _pdn_branch_reason(par, lvs, supply_spec)
-    elif _lvs_reference_carries_supplies(lvs["envelope"], supply_spec["supply_nets"]):
+    elif _lvs_reference_carries_supplies(
+        lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
+    ):
         reason = None
     else:
         reason = _REASON_LVS_SUPPLY_UNPROVEN

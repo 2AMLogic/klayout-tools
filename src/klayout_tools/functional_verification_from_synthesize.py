@@ -188,9 +188,11 @@ def resolve_sources_with_synthesize(
     *,
     pdk_input: Any = None,
     verify_synthesis_pin: bool = True,
-) -> tuple[list[str], dict[str, Any] | None]:
-    """The effective ``sources`` and the response block, or ``(sources,
-    None)`` when ``options.from_synthesize`` is unused.
+) -> tuple[list[str], dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    """The effective ``sources``, the response block, the PDK install the cell
+    models came from, and one of those models: ``(sources, block, pdk_info,
+    pdk_model_path)``. ``block`` is ``None`` when ``options.from_synthesize`` is
+    unused.
 
     Composition order (issue #5782): ``[verified netlist, *resolved PDK cell
     models, *caller sources]`` -- netlist and models both precede the
@@ -199,7 +201,20 @@ def resolve_sources_with_synthesize(
     caller lists in ``sources`` through a symlink also compiles once.
 
     ``pdk_input`` is the merged :class:`~.functional_verification_pdk.PdkInput`
-    or ``None`` (no pdk input: byte-identical to before the issue)."""
+    or ``None`` (no pdk input: byte-identical to before the issue).
+
+    ``pdk_info`` (issue #9591) is :func:`klayout_tools.pdk.find_pdk`'s own
+    dict for the install the models were resolved from -- the one lookup the
+    run makes, so ``provenance.pdk`` names the install whose models ran and
+    never a second resolution that could land elsewhere. ``None`` exactly
+    when ``pdk_input`` is ``None`` (nothing was resolved).
+
+    ``pdk_model_path`` (issue #9600) is the first resolved model file -- the one
+    the shared formatter realpath-resolves to learn whether the models live in
+    a *different* PDK variant tree than ``pdk_info`` names (``linked_trees``).
+    ``None`` exactly when ``pdk_info`` is. A resolver never returns an empty
+    model list (the convention path always yields ``<lib>.v``; a descriptor's
+    ``views.<lib>.verilog`` must be non-empty), so ``models[0]`` always exists."""
     synth = resolve_from_synthesize(
         request_doc.get("options"),
         request_dir,
@@ -213,11 +228,11 @@ def resolve_sources_with_synthesize(
     )
     if pdk_input is None:
         if synth is None:
-            return sources, None
-        return [synth[0], *sources], synth[1]
+            return sources, None, None, None
+        return [synth[0], *sources], synth[1], None, None
     from .functional_verification_pdk import resolve_pdk_cell_models
 
-    models, _info = resolve_pdk_cell_models(pdk_input)
+    models, pdk_info = resolve_pdk_cell_models(pdk_input)
     # A model the caller already listed in ``sources`` compiles once, in the
     # resolver's dependency order -- the caller's copy moves to the model
     # block rather than staying put (which would leave ``<lib>.v`` compiling
@@ -227,8 +242,8 @@ def resolve_sources_with_synthesize(
         source for source in sources if os.path.realpath(source) not in model_paths
     ]
     if synth is None:
-        return [*models, *sources], None
-    return [synth[0], *models, *sources], synth[1]
+        return [*models, *sources], None, pdk_info, models[0]
+    return [synth[0], *models, *sources], synth[1], pdk_info, models[0]
 
 
 def with_from_synthesize(

@@ -6,6 +6,9 @@ dist/
 .venv.foreign-*/
 site/node_modules/
 site/dist/
+# Landing-page capability data, regenerated at site-build time by
+# scripts/deploy-site.sh (issue #5005) -- never committed anymore.
+site/src/data/cli.generated.json
 .pytest_cache/
 .ruff_cache/
 
@@ -136,6 +139,7 @@ native/*/target/
 .loom/account-health.json
 .loom/account-health.lock
 .loom/account-ranking.codex
+.loom/codex-quota-releases.json
 .loom/CANARY
 .loom/*.log
 .loom/*.sock
