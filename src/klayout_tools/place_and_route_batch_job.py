@@ -71,6 +71,41 @@ def resolve_fleet_config(
         ) from exc
 
 
+def with_capacity_wait_override(
+    request: dict[str, Any], capacity_wait_s: float | None, backend: str
+) -> dict[str, Any]:
+    """Fold ``--wait-for-capacity`` into a copy of ``request.batch.capacity_wait_s``
+    (issue #9692), leaving the loaded request untouched.
+
+    The flag wins over the request field. The value goes through the one
+    resolver the field uses (:func:`sim_batch.resolve_capacity_wait_s`), so a
+    negative, non-finite, boolean or non-numeric value is refused before any
+    upload, and :func:`resolve_fleet_config` then
+    reads it exactly as it reads the request field. ``backend`` is the
+    *resolved* backend: a flag with nothing to wait for (``local``, including
+    a host-default ``batch`` that stepped back for a single unit) is refused,
+    as ``klt sim`` refuses it, rather than accepted and ignored.
+    """
+    if capacity_wait_s is None:
+        return request
+    try:
+        value = sim_batch.resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
+    except SimError as exc:
+        raise PlaceAndRouteError(str(exc), code=getattr(exc, "code", None)) from exc
+    if backend != "batch":
+        raise PlaceAndRouteError(
+            f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
+        )
+    batch = request.get("batch")
+    return {
+        **request,
+        "batch": {
+            **(batch if isinstance(batch, dict) else {}),
+            "capacity_wait_s": value,
+        },
+    }
+
+
 def declared_input_fields(
     request: dict[str, Any],
 ) -> Iterator[tuple[dict[str, Any], str]]:
