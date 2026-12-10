@@ -328,30 +328,39 @@ def _drc_verdict(tmp_path, drop):
 
 
 @pytest.mark.parametrize(
-    ("label", "drop"),
+    ("label", "drop", "violates"),
     [
-        ("far outside", _parity_drop(-0.2, 5.0)),
-        ("gap 0.15", _parity_drop(0.15, 5.0)),
-        ("gap exactly 0.14", _parity_drop(0.16, 5.0)),
-        ("gap 0.13", _parity_drop(0.17, 5.0)),
-        ("gap 0.01", _parity_drop(0.29, 5.0)),
-        ("touching the edge", _parity_drop(0.30, 5.0)),
-        ("straddling the edge", _parity_drop(0.40, 5.0)),
-        ("enclosure 0.13", _parity_drop(0.63, 5.0)),
-        ("enclosure exactly 0.14", _parity_drop(0.64, 5.0)),
-        ("deep inside", _parity_drop(4.0, 5.0)),
-        ("diagonal past a corner", _parity_drop(0.25, 0.38)),
-        ("diagonal just clear of a corner", _parity_drop(0.2, 0.3)),
-        # A label-derived port's cut array is measured whole, not by its centre.
+        ("far outside", _parity_drop(-0.2, 5.0), False),
+        ("gap 0.15", _parity_drop(0.15, 5.0), False),
+        ("gap exactly 0.14", _parity_drop(0.16, 5.0), False),
+        ("gap 0.13", _parity_drop(0.17, 5.0), True),
+        ("gap 0.01", _parity_drop(0.29, 5.0), True),
+        ("touching the edge", _parity_drop(0.30, 5.0), True),
+        ("straddling the edge", _parity_drop(0.40, 5.0), True),
+        ("enclosure 0.13", _parity_drop(0.63, 5.0), True),
+        ("enclosure exactly 0.14", _parity_drop(0.64, 5.0), False),
+        ("deep inside", _parity_drop(4.0, 5.0), False),
+        ("diagonal past a corner", _parity_drop(0.25, 0.38), True),
+        ("diagonal just clear of a corner", _parity_drop(0.2, 0.3), False),
+        # A label-derived port's cut array is measured whole, not by its
+        # centre: both arrays' centre cut is 0.5um or more from the plate, so
+        # only the cut nearest the edge (0.1um away, then 0.2um) decides.
         (
-            "array reaching toward the edge",
-            _parity_drop(-0.3, 5.0, {"rows": 1, "cols": 3, "pitch_um": 0.4}),
+            "array whose end cut is 0.1um from the plate",
+            _parity_drop(-0.2, 5.0, {"rows": 1, "cols": 3, "pitch_um": 0.4}),
+            True,
         ),
         (
-            "array clear of the edge",
-            _parity_drop(-1.3, 5.0, {"rows": 1, "cols": 3, "pitch_um": 0.4}),
+            "array whose end cut is 0.2um from the plate",
+            _parity_drop(-0.3, 5.0, {"rows": 1, "cols": 3, "pitch_um": 0.4}),
+            False,
         ),
     ],
 )
-def test_the_compose_time_verdict_is_what_klt_drc_says(tmp_path, label, drop):
-    assert set(_compose_time_verdict(drop)) == _drc_verdict(tmp_path, drop), label
+def test_the_compose_time_verdict_is_what_klt_drc_says(tmp_path, label, drop, violates):
+    verdict = _compose_time_verdict(drop)
+
+    # Each case states what it must be, so none can pass by both sides being
+    # empty; then the two verdicts must agree rule for rule.
+    assert bool(verdict) is violates, label
+    assert set(verdict) == _drc_verdict(tmp_path, drop), label
