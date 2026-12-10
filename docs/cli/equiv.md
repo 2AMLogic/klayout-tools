@@ -433,7 +433,7 @@ before `equiv_make` runs.
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's) a combined, order-independent one — because `content_hash` does not see them, and a gate-level verdict depends on the liberty's `function` strings as much as on the sources. `content_hash` itself is unchanged by a liberty. Additive; no `schema_version` bump. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, and every `blackbox_*` entry) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, and a blackbox file decides which modules are opaque. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -704,22 +704,26 @@ reproduce *from this request*".
   local copies of the same sources (see
   [`guides/remote-evidence-runs.md`](../guides/remote-evidence-runs.md)'s
   round-trip).
-  - **A side's `liberty` is checked the same way** (issue #9665). A
-    gate-level verdict is a function of the liberty's `function` strings,
-    which `content_hash` does not cover, so the report also records
+  - **A side's other input files are checked the same way** (issue
+    #9665): its `liberty`, its `liberty_fallback` and its
+    `blackbox_verilog` / `blackbox_liberty` entries. A gate-level verdict
+    is a function of a liberty's `function` strings (a fallback is read as
+    logic too) and of which modules a blackbox file makes opaque, and
+    `content_hash` covers none of them, so the report also records
     `provenance.input.aux_content_hash` and `--check` compares it: an
-    edited liberty reports `status: "drifted"` naming that field in
+    edited file reports `status: "drifted"` naming that field in
     `checks[]`, while `content_hash` still matches. Before #9665 that
     case read `"match"`. A report that recorded the digest is always
     compared against the request as it stands now, so a request that has
-    since dropped its liberty drifts too.
-  - **A report written before #9665** records no liberty digest. There is
-    nothing to compare, which is not drift: the sources still verify,
-    `status` stays `"match"` and the payload carries a `skipped` list
-    naming `provenance.input.aux_content_hash`. Read that `match` as a
-    partial verification — the liberty is unverified — and regenerate the
-    report to pin it. A request with no liberty gets no such entry, and
-    its payload is unchanged.
+    since dropped such a file drifts too.
+  - **A report written before #9665** records no digest of those files.
+    There is nothing to compare, which is not drift: the sources still
+    verify, `status` stays `"match"` and the payload carries a `skipped`
+    list naming `provenance.input.aux_content_hash`. Read that `match` as
+    a partial verification — the liberty, fallback and blackbox files are
+    unverified — and regenerate the report to pin them. A request that
+    declares none of them gets no such entry, and its payload is
+    unchanged.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -738,9 +742,10 @@ reproduce *from this request*".
   cross-host path, full mode answers "does this reproduce *here*". Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
   response does not echo them). A report written before #9665 lacks
-  `provenance.input.aux_content_hash`, so for a request with a liberty a
-  full-mode re-run names that field in `drift[]` once — the fresh report
-  grew it. Regenerate the report to clear it.
+  `provenance.input.aux_content_hash`, so for a request that declares a
+  liberty, fallback or blackbox file a full-mode re-run names that field
+  in `drift[]` once — the fresh report grew it. Regenerate the report to
+  clear it.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,

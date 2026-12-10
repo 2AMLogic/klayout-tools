@@ -1038,9 +1038,10 @@ The HDL-flow verbs `synthesize`, `equiv`, and `functional-verification` (issue
 resolved them — for those, `input.content_hash` (role `source`) pins the
 design *sources* the run checked, binding a committed report to the RTL it
 was built from rather than to its own bytes. `klt equiv` (issue #9665) adds
-`input.aux_content_hash` beside it when a side of its request declares a
-liberty — the input-file kind that hash is defined not to cover; see
-`aux_content_hash` under `input` below.
+`input.aux_content_hash` beside it when a side of its request declares an
+input file besides `sources` (a `liberty`, `liberty_fallback`,
+`blackbox_verilog` or `blackbox_liberty`) — the file kinds that hash is
+defined not to cover; see `aux_content_hash` under `input` below.
 
 **Build drift in `klt signoff` (issue #4223).** `klt signoff` compares each
 cited check's `provenance.klt_version` with the running build and reports an
@@ -2092,7 +2093,8 @@ stability statement, concrete precedents, and drift-detection guidance, and
     this note — not a reason to add it speculatively today.
   - `aux_content_hash` (issue #9665, `klt equiv` only) — present **only**
     when a side of the request declares an input file besides `sources`
-    (`gold.liberty`/`gate.liberty`), and absent otherwise, so a request
+    (a side's `liberty`, `liberty_fallback`, `blackbox_verilog` or
+    `blackbox_liberty`), and absent otherwise, so a request
     without one keeps a byte-identical block. A `sha256:`-prefixed digest of
     those files, built the way `content_hash` is built for sources — a
     single file's own hash, several files' combined order-independent one —
@@ -2135,8 +2137,9 @@ payload, naming checks deliberately not run; the key is absent otherwise. It is
 an additive field — no `schema_version` bump. A consumer must treat a `match`
 with a non-empty `skipped` as a partial verification. `klt equiv <request>
 --check <report>` (issue #9665) emits the same list when the request declares
-a liberty and the committed report predates `provenance.input.aux_content_hash`
-— the sources verified, the liberty could not — and the same reading applies.
+a liberty, fallback or blackbox file and the committed report predates
+`provenance.input.aux_content_hash` — the sources verified, those files could
+not — and the same reading applies.
 
 `klt extract --check <report.json> --rerun` additionally normalizes every
 **bookkeeping** field (issue #1559 — see `docs/cli/extract.md`'s "Field

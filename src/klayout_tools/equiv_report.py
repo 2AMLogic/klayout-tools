@@ -355,12 +355,12 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return combined_content_hash(all_sources)
 
 
-_AUX_FILE_KEYS: tuple[str, ...] = ("liberty",)
+_AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
 _AUX_HASH_FIELD = f"provenance.input.{_AUX_HASH_KEY}"
 _AUX_UNRECORDED_REASON = (
-    "committed report predates the field (issue #9665); gold/gate liberty "
-    "inputs are unverified -- rerun klt equiv to record their digest"
+    "committed report predates the field (issue #9665); the gold/gate liberty, "
+    "fallback and blackbox inputs are unverified -- rerun klt equiv to pin them"
 )
 
 
@@ -379,10 +379,10 @@ def _equiv_aux_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     """The report's ``provenance.input.aux_content_hash`` (issue #9665), or
     ``None`` when the request has no aux input file.
 
-    A gate-level verdict depends on the liberty as much as on the sources,
-    but :func:`_equiv_input_hash` is not widened -- every committed report
-    re-hashes under it -- so the aux files get a digest of their own: one
-    file is its own content hash, several the combined digest."""
+    A verdict depends on the liberty, fallback and blackbox files as much as
+    on the sources, but :func:`_equiv_input_hash` is not widened -- every
+    committed report re-hashes under it -- so the aux files get a digest of
+    their own: one file is its own content hash, several the combined digest."""
     files = _equiv_aux_files(gold, gate)
     if not files:
         return None
@@ -411,9 +411,9 @@ def check_equiv_report_with(
     :func:`klayout_tools._report_verify.hash_check`'s "nothing recorded is
     never a pass" rule).
 
-    A side's liberty (:data:`_AUX_FILE_KEYS`) is compared on
-    ``provenance.input.aux_content_hash`` too (issue #9665): a report that
-    carries it drifts once the liberty is gone (``actual: null``); one that
+    A side's liberty, fallback and blackbox files (:data:`_AUX_FILE_KEYS`) are
+    compared on ``provenance.input.aux_content_hash`` too (issue #9665): a
+    report carrying it drifts once one is gone (``actual: null``); one that
     predates it gets a ``skipped`` entry, partial not drift (``docs/json-contract.md``).
 
     Because the hash is content-derived and path-independent, this is the
