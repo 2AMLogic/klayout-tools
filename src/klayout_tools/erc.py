@@ -912,59 +912,25 @@ def _gate_is_floating(
 def _declared_net_entry(
     decl: dict[str, Any], matched: int, remainder: dict[str, Any]
 ) -> dict[str, Any]:
-    """One report ``nets[]`` entry (issue #2497): the island count
-    ``erc.unconnected_net`` actually graded this declared net on, retained
-    whether or not it produced a finding.
+    """Record the labelled island count and the geometry this net asserted.
 
-    ``matched_islands`` is ``len(match_net_clusters(...))`` -- the number of
-    disconnected electrical islands **carrying this net's declared label**,
-    which is the number of islands its conductor geometry forms only when
-    the stream labels every piece. A stream that draws one text per net (the
-    ordinary hand-built or generated analog block, where the label names a
-    port rather than annotating every rail segment) whose rail is severed
-    therefore still reports ``1``: the orphaned piece is unlabelled, so it is
-    not a match and the rule cannot see it. Before this field the number
-    existed only on the *failing* path (as the finding's ``islands[]``
-    length), so a clean verdict carried no evidence of what it was measured
-    over -- "exactly one island per supply" silently rested on an undeclared,
-    unreported stream property. See ``docs/cli/erc.md``,
-    "`erc.unconnected_net` counts labelled islands, not conductor islands".
-
-    ``expected_islands`` echoes the entry's own ``nets[].islands``
-    declaration (issue #2400, default 1) beside it, so a committed report can
-    be graded -- ``3 == 3`` is clean, ``3 != 1`` is the finding -- without the
-    spec document in hand. Reporting only; neither value is an input to any
-    finding or roll-up, both are re-derived from the same ``matched`` the
-    rule already computed.
-
-    ``roles`` / ``unlabelled_islands`` / ``unlabelled_area_um2`` /
-    ``unlabelled_bbox`` (issue #2510) are the measurement that closes the
-    bound above for a net that declares the roles it owns
-    (``nets[].roles``): the conductor on those roles reachable from **no**
-    label at all -- see :func:`_unlabelled_state`. ``roles`` echoes the
-    declaration (``[]`` when omitted); the others are ``None`` when no
-    role was declared (not measured -- deliberately not ``0``, which would
-    read as "checked and clean").
-
-    Unlike the two island counts above, these are **not** reporting only
-    since issue #2524: a remainder that survives the entry's declared
-    ``unlabelled_allowed_boxes`` carve-out is ``erc.unlabelled_conductor``.
-    The three ``unlabelled_*`` values here stay the **raw** measurement
-    regardless -- ``unlabelled_islands: 0`` goes on meaning "every piece of
-    conductor on the owned roles is reachable from a label", exactly as
-    #2510 documented it, rather than quietly weakening to "...or was
-    excluded". What the carve-out removed is reported separately, as
-    ``unlabelled_allowed_islands`` (issue #2524): how many of those raw
-    islands fell entirely inside the declared boxes and so did not gate.
-    ``0`` for a net that declared ``roles`` and no boxes; ``None`` alongside
-    the rest when no role was declared."""
-    return {
+    A severed strap with a single port label still has one matched island.
+    Whole-role owners have a raw unlabelled remainder and a separate count
+    of excluded islands. Footprint declarations report the checked boxes
+    even when every region is present and reachable.
+    """
+    report = {
         "name": decl["name"],
         "matched_islands": matched,
         "expected_islands": decl["islands"],
         "roles": list(decl["roles"]),
         **remainder,
     }
+    if footprint := decl["expected_conductor_boxes"]:
+        report["expected_conductor_boxes"] = {
+            role: [list(box) for box in boxes] for role, boxes in footprint.items()
+        }
+    return report
 
 
 def _unlabelled_by_role(
@@ -1401,68 +1367,80 @@ def _cross_name_short_findings(
     return findings
 
 
+def _expected_conductor_region(
+    kdb: Any, boxes: list[tuple[float, float, float, float]], dbu: float, field: str
+) -> Any:
+    from ._layout import clip_box
+
+    region = kdb.Region()
+    for index, box_um in enumerate(boxes):
+        try:
+            box = clip_box(kdb, box_um, dbu)
+        except (TypeError, OverflowError) as exc:
+            raise ErcError(f"{field}[{index}] exceeds the layout grid range") from exc
+        if box.left == box.right or box.bottom == box.top:
+            raise ErcError(f"{field}[{index}] collapses on the layout grid")
+        region.insert(box)
+    return region.merged()
+
+
+def _expected_conductor_findings(
+    l2n: Any, layer_index: dict[str, int], decl: dict[str, Any], matched: list[Any]
+) -> list[dict[str, Any]]:
+    """Measure per-role geometry after resolving the label on the full graph."""
+    import klayout.db as kdb
+
+    findings = []
+    name = decl["name"]
+    for role, boxes in decl["expected_conductor_boxes"].items():
+        field = f"net {name!r} expected_conductor_boxes.{role}"
+        expected = _expected_conductor_region(
+            kdb, boxes, l2n.internal_layout().dbu, field
+        )
+        index = layer_index[role]
+        drawn = l2n.polygons_by_index(index)
+        reachable = kdb.Region()
+        for net in matched:
+            reachable += l2n.polygons_of_net(net, index)
+        for rule, region, description in (
+            ("erc.missing_conductor", expected - drawn, "missing conductor"),
+            (
+                "erc.unreachable_conductor",
+                (expected & drawn) - reachable,
+                "conductor unreachable from label",
+            ),
+        ):
+            for polygon in region.each_merged():
+                findings.append(
+                    _finding(
+                        rule,
+                        f"{description} for net {name!r} on {role}",
+                        net=name,
+                        layer=role,
+                        bbox=_bbox_dict(polygon.bbox()),
+                    )
+                )
+    return findings
+
+
 def _net_connectivity_findings(
     l2n: Any,
     circuit: Any,
     layer_index: dict[str, int],
     nets_decl: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """``erc.unconnected_net`` / ``erc.multiply_driven_net`` /
-    ``erc.supply_short`` findings (issue #861), driven by the optional
-    ``nets`` spec section -- plus, since issue #2497, the per-declared-net
-    island counts those findings were graded from (the report's own
-    ``nets[]`` section, see :func:`_declared_net_entry`), and since issue
-    #2524 the ``provenance.net_exclusions`` echo of every declared
-    ``unlabelled_allowed_boxes`` carve-out. All three are returned together
-    because all three come from the same single pass over ``nets_decl``.
+    """Grade the declared nets against the full-layout label matches.
 
-    ``erc.unlabelled_conductor`` (issue #2524) is emitted here too: the
-    unlabelled remainder on a net's owned ``roles`` (issue #2510) that
-    survives that net's declared carve-out. #2510 shipped the remainder as
-    reporting only and left promoting it to a finding as an explicit open
-    decision; #2524 takes it, with the carve-out as the escape hatch that
-    makes gating safe. It stays opt-in by construction -- the measurement
-    exists only for an entry that declares ``roles``, so no spec written
-    before either issue can acquire the finding. See
-    :func:`_unlabelled_state`.
+    Each match represents one labelled electrical island. Check its count
+    against ``nets[].islands`` (default one) and locate the islands on a
+    mismatch. Compare shared clusters across declared names to detect
+    accidental shorts or missing intentional ties (``same_net_as``).
 
-    A declared net matching zero, or a number other than the count its
-    entry declares (``nets[].islands``, issue #2400 -- default 1), of
-    disconnected electrical islands is ``erc.unconnected_net`` (nothing
-    carries that name at all, or the intended net is split into a
-    different number of pieces than the spec says to expect -- including
-    the pre-#2400 "more than one" case, which is simply the default
-    declaration of 1).
-
-    A multi-island finding carries **where** each island is (issue #2194):
-    an ``islands[]`` entry per island in the same ``cluster_id`` order
-    :func:`match_net_clusters` returns (see :func:`_island_entry` for the
-    per-island shape), plus a top-level ``bbox`` spanning all of them. The
-    count alone is only the alarm -- without per-island locations a caller
-    has to rebuild this module's own connectivity graph by hand just to find
-    out which piece of a multi-hundred-micron block to look at, and two
-    reports of the same net cannot be diffed to see *which* island a fix
-    resolved. The zero-match case has no geometry to point at and is
-    unchanged (``islands`` stays ``None``).
-
-    Two *different* declared net names whose matched nets share a
-    ``cluster_id`` are electrically the very same net regardless of their
-    separate labels -- a short (:func:`_cross_name_short_findings`).
-    Reported per unordered pair (deterministic, sorted):
-    ``erc.supply_short`` when both are declared ``"kind": "supply"``, else
-    the more general ``erc.multiply_driven_net``.
-
-    Unless the spec declared that pair as *intentionally* one net
-    (``nets[].same_net_as``, issue #2463): a sub-block port name and an
-    assembly name meeting on one deliberate conductor is a measurement, not
-    a defect, and before this key the only two options were a permanent
-    false ``erc.supply_short`` (declare both names) or no coverage of the
-    second name at all (declare one). A declared pair therefore reports no
-    short -- and, so the declaration adds a check instead of removing one,
-    its *absence* becomes ``erc.expected_short_missing``
-    (:func:`_expected_short_findings`): the tie is asserted to be drawn and
-    graded both ways, exactly as ``nets[].islands`` made the island count
-    falsifiable rather than silenceable.
+    A net may also own whole roles or declare an expected footprint on
+    shared roles. Whole-role checks count islands reachable from no label.
+    Footprint checks measure drawn conductor and reachability from this
+    particular name. Return the findings, the per-net measurements and
+    the exclusions used to grade the whole-role checks.
     """
     if not nets_decl:
         return [], [], []
@@ -1488,6 +1466,7 @@ def _net_connectivity_findings(
             clusters_by_name[decl["name"]] = set()
             continue
         matched = match_net_clusters(circuit, decl["name"])
+        findings.extend(_expected_conductor_findings(l2n, layer_index, decl, matched))
         matches[decl["name"]] = matched
         clusters_by_name[decl["name"]] = {net.cluster_id for net in matched}
         state = _unlabelled_state(l2n, decl, unlabelled, device_connected)
@@ -1880,7 +1859,11 @@ def _extract_connectivity(
         raise ErcError(f"connectivity extraction failed: {exc}") from exc
 
     circuit = l2n.netlist().circuit_by_name(top_cell.name)
-    if circuit is None and not allow_empty:
+    if circuit is None and allow_empty:
+        # KLayout omits the top circuit when the graph has no conductors.
+        # A footprint can still be measured: every expected region is missing.
+        circuit = kdb.Circuit()
+    if circuit is None:
         raise ErcError(
             f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
         )
@@ -2478,7 +2461,8 @@ def run_erc(
         device_cuts,
         verb="klt erc",
         label_layers=label_layers,
-        allow_empty=geometry_checks_requested and not nets_decl and not ties,
+        allow_empty=(geometry_checks_requested and not nets_decl and not ties)
+        or any(decl["expected_conductor_boxes"] for decl in nets_decl),
     )
 
     gate_role = stackup[0]["name"]
