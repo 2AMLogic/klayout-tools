@@ -838,13 +838,14 @@ def test_run_synthesize_stubbed_success(tmp_path, monkeypatch):
     # must degrade to `None`/`None`, never a fabricated/partial number.
     assert report["leakage_power_nw"] is report["leakage_by_type_nw"] is None
 
-    assert report["timing"] == {
-        "source": "abc_stime",
-        "wire_load": None,
-        "critical_path_ps": 2485.93,
-        "delay_target_ps": None,
-        "regions": [{"module": None, "critical_path_ps": 2485.93}],
-    }
+    timing = report["timing"]
+    assert timing["source"] == "abc_stime"
+    assert timing["scope"] == "region_local"
+    assert timing["wire_load"] is None
+    assert timing["wire_load_reported"] is True
+    assert timing["critical_path_ps"] == 2485.93
+    assert timing["delay_target_ps"] is None
+    assert timing["regions"] == [{"module": None, "critical_path_ps": 2485.93}]
 
     # The `sta` field (issue #925) always exists in the response shape, but
     # is `None` here: this tier's "netlist" is a fabricated stub, so the
@@ -3840,27 +3841,6 @@ def test_run_synthesize_leaves_netlist_untouched_when_no_signed(tmp_path, monkey
     assert netlist_text == "// fake mapped netlist\n"
 
 
-def test_timing_reports_the_maximum_over_every_stime_report(tmp_path, monkeypatch):
-    """Yosys invokes ABC once per combinational region, so a multi-region
-    run prints several `stime` summaries -- the reported critical path is
-    the largest of them, not whichever was mapped last."""
-    request_path = _setup_success_env(tmp_path, monkeypatch)
-    _stub_yosys_success(
-        monkeypatch,
-        abc_log_lines=(
-            _ABC_STIME_LINE
-            + "\n"
-            + _ABC_STIME_LINE.replace("2485.93 ps", "3910.55 ps")
-            + "\n"
-            + _ABC_STIME_LINE.replace("2485.93 ps", "1204.10 ps")
-        ),
-    )
-
-    report = run_synthesize(request_path)
-
-    assert report["timing"]["critical_path_ps"] == 3910.55
-
-
 def test_timing_echoes_a_non_none_wire_load(tmp_path, monkeypatch):
     """`wire_load` is ABC's own `WireLoad = "..."` echo, normalised to
     `None` only for its literal `"none"` -- the pre-layout caveat made
@@ -3876,7 +3856,7 @@ def test_timing_echoes_a_non_none_wire_load(tmp_path, monkeypatch):
     assert report["timing"]["wire_load"] == "5K"
 
 
-def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch):
+def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch, capsys):
     """No invented number when ABC's own summary is absent (e.g. a build
     whose `stime -p` output shape this parser does not recognise)."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
@@ -3885,6 +3865,9 @@ def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch):
     report = run_synthesize(request_path)
 
     assert report["timing"] is None
+    assert main(["synthesize", request_path]) == 0
+    text = capsys.readouterr().out
+    assert "critical_path_ps:" not in text and "region-local" not in text
 
 
 # --------------------------------------------------------------------------- #

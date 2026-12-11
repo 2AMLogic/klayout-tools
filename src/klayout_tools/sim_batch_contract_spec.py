@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import (
@@ -28,14 +28,10 @@ from . import (
     sim_transfer_meas,
     sim_twoport,
 )
-from .sim_batch_contract import (
-    REQUEST_FEATURE_MIN_RUNNER_VERSION,
-)
+from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
 from .sim_crossings_reduce import pulse_width_measurements
 
-# --------------------------------------------------------------------------- #
 # job.json (2am's shell-command contract)
-# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -117,6 +113,10 @@ class BatchJobSpec:
     inputs: tuple[BatchJobInput, ...] = ()
     image_profile: str | None = None
     max_launch_attempts: int | None = None
+    # Client-side provenance for kept netlists. Never serialized into job.json.
+    include_sources: dict[str, str] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     def to_job_json(self) -> dict[str, Any]:
         """The ``job.json`` document, in ``batch-fleet.md``'s own field
