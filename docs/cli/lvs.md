@@ -609,7 +609,9 @@ For either IHP runset, `device_census.reference_source` and the unresolved-call
 scan now read the converted reference with a reader that keeps the valueless
 `R`/`C`/`L` cards the runset's own reader keeps (a stand-in value, a varactor
 or `inductor3` read as an `M` card, any other card KLayout refuses as a device
-of a generic class named by its model). The plain reader raised on such a card,
+of a generic class named by its model) and the native three-terminal ESD clamp
+`D` cards `diodevdd_2kv` and `diodevss_2kv` (issue #9814), kept as devices of a
+generic class with all three nets. The plain reader raised on such a card,
 which made `reference_source` `null` (so `klt signoff` failed closed on a
 matching report) and hid any unresolved `X` call in the same file. A reference
 that cannot be read even so is still `null` / unscanned, and every other deck
@@ -964,12 +966,13 @@ a compared circuit, say) still yields `mismatch`, and a run with a
 
 - `device_census` — `{layout: {class: n}, reference: {class: n}}`, plus
   `reference_source` (issue #6902): `{NAME: n}` — instance counts, keyed by
-  upper-cased name (a CDL `$[model]` wrapper, as on a few of the PDK's own
-  `rppd`/`rhigh`/`rsil`/`cap_cmim` cards, is folded into `MODEL`, so those
-  cards count with their siblings), over the reference *source* netlist re-read with the
+  upper-cased name (a CDL `$[model]` wrapper on supported cards, including
+  ESD clamps, counts under the same `MODEL` as the bare spelling), over
+  the reference *source* netlist re-read with the
   plain SPICE reader (hierarchy intact, no deck delegate; for the IHP
   `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
-  valueless `R`/`C`/`L` cards, issues #7855 and #9437),
+  valueless `R`/`C`/`L` cards, issues #7855 and #9437, and the three-terminal
+  `diodevdd_2kv`/`diodevss_2kv` ESD clamp `D` cards, issue #9814),
   one count per card per circuit definition. In scope are exactly the cards the runset's
   reader delegate is responsible for keeping: subcircuit calls whose callee
   is in the deck's `DEVICE_LIST` (the ones the delegate converts to devices,
@@ -977,15 +980,15 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   keeps (`M`/`Q`/`D`/`C`/`R`/`L`..., keyed by the model name the plain
   reader gives the class). `null` when the reference cannot be re-read.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
-  folded the way the runset folds its reference (issue #9753): unless
-  `deck_vars.no_simplify` is `true` (or `deck_vars.combine_devices` is `true`),
+  folded the way the runset folds its reference (issue #9753). When
+  simplification is enabled or `deck_vars.combine_devices` is `true`,
   N cards identical in device class, nets and `key=value` parameters count
-  once, as the one multiplied device the runset made of them does in
-  `device_census.reference`. The fold is narrower than the runset's: series
-  chains, cards that differ in a parameter, the reader's generic RF classes
-  (varactors, inductors) and a call the runset cannot convert are never folded,
-  so a genuinely lost card is still counted. Every other deck keeps one count
-  per card.
+  once in `reference_source`, including identical parallel ESD clamps.
+  Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
+  disabled to count each card separately. Series chains, cards that differ
+  in a parameter, generic RF varactors and inductors, and calls the runset
+  cannot convert keep their individual counts. Every other deck counts
+  each card separately.
   `reference_source_subcircuits` counts the subset read as in-scope
   subcircuit calls, using the same upper-cased names. This distinguishes a
   model the pinned SKY130 delegate renames on an X card from a primitive

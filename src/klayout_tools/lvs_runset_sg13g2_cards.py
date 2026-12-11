@@ -52,7 +52,8 @@ from the generic conversion as well (issue #8983)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .lvs_base import LvsError
 
@@ -90,6 +91,15 @@ PASSIVE_CARD_SHAPES = {
     "SG13_HV_SVARICAP": ("C", 4),
 }
 
+#: The native three-terminal ESD clamp ``D`` models (issue #9814):
+#: ``D<n> vdd pad vss <model> [m=]``, the form the PDK's xschem symbols and the
+#: foundry ``esd_ptap`` CDL use. KLayout's own ``D`` handler takes two nodes.
+_ESD_CLAMPS = frozenset({"DIODEVDD_2KV", "DIODEVSS_2KV"})
+_ESD_CLAMP_TERMINALS = 3
+
+#: IHP CDL permits a standalone slash between the pins and the model.
+_CDL_SEPARATOR = re.compile(r"\s+/\s+")
+
 #: A bare micrometre value: a unit suffix would scale it a second time.
 _PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 
@@ -108,6 +118,104 @@ def sg13g2_model_name(name: object, element: str | None = None) -> str:
     if element == "R" and PASSIVE_CARD_SHAPES.get(bare) == ("R", 3):
         return bare
     return text
+
+
+def stand_in_card(card: str, element: str) -> tuple[str, str]:
+    """``(card, element)`` to re-parse a valueless ``R``/``C``/``L`` card the
+    plain parse refused: the retries of IHP's ``CustomReader#parse_element``
+    (``rule_decks/custom_reader.lvs``), in its order. A varactor is read as an
+    ``M`` card, a four-net ``inductor3`` as an ``M`` card with a stand-in
+    ``L=0``, anything else with a stand-in ``C=0``/``R=0``/``L=0``.
+
+    Moved verbatim out of ``lvs_runset_reference`` (file-size ratchet, #9814)."""
+    low = card.lower()
+    if element == "C" and "varicap" in low:
+        return card, "M"
+    if element == "L" and "inductor3" in low:
+        return f"{card} L=0", "M"
+    return f"{card} {element}=0", element
+
+
+def is_esd_clamp(element: str, model: str, terminals: Sequence[object]) -> bool:
+    """Whether a card is one of the known three-terminal ESD clamps: a ``D``
+    card of exactly :data:`_ESD_CLAMP_TERMINALS` nets naming a known model.
+    Any other three-terminal ``D`` card is unsupported and stays refused."""
+    return (
+        element == "D"
+        and model in _ESD_CLAMPS
+        and len(terminals) == _ESD_CLAMP_TERMINALS
+    )
+
+
+def _esd_clamp_card(reader: Any, s: str, element: str) -> Any | None:
+    """The parsed card for a native ESD clamp ``D`` card ``s``, else ``None``
+    (so the caller defers to KLayout's own parse).
+
+    KLayout refuses a three-node ``D`` card inside ``parse_element``, before
+    the delegate's ``element`` is reached, so the card is built here from the
+    reader's own component split. Preserve the nets and parameters and
+    normalize the CDL model wrapper and pin/model slash before recognition."""
+    import klayout.db as kdb
+
+    if element != "D":
+        return None
+    try:
+        parts = reader.parse_element_components(
+            _CDL_SEPARATOR.sub(" ", s), reader.variables()
+        )
+    except RuntimeError:
+        return None
+    *nets, model = parts.strings or [""]
+    model = sg13g2_model_name(model, element)
+    if not is_esd_clamp(element, model, nets):
+        return None
+    card = kdb.ParseElementData()
+    card.net_names, card.model_name = nets, model
+    card.parameters, card.value = parts.parameters, 0.0
+    return card
+
+
+def with_esd_clamps(
+    delegate: Any,
+    create_device: Callable[[Any, str, str, Sequence[Any], dict[str, Any]], None],
+    registry: dict[str, Any],
+) -> Any:
+    """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to keep
+    the native ESD clamp ``D`` cards (issue #9814); any other card is read as
+    ``delegate`` reads it, so an unsupported three-terminal ``D`` card still
+    raises.
+
+    A clamp is added with ``create_device(circuit, name, model, nets,
+    registry)``: a device of a generic class with one terminal per net. It
+    never reaches KLayout's own ``D`` handler, which would first register a
+    two-terminal class under the clamp's name and then refuse the third net.
+
+    A wrapper rather than branches in the delegate it extends, which sits at
+    the complexity ceiling (``check_complexity_baseline.py``)."""
+
+    class _EsdClamps(delegate):
+        def parse_element(self, s: str, element: str) -> Any:
+            clamp = _esd_clamp_card(self, s, element)
+            return super().parse_element(s, element) if clamp is None else clamp
+
+        def element(
+            self,
+            circuit: Any,
+            element: str,
+            name: str,
+            model: str,
+            value: float,
+            nets: Sequence[Any],
+            params: dict[str, Any],
+        ) -> bool:
+            if not is_esd_clamp(element, model, nets):
+                return super().element(
+                    circuit, element, name, model, value, nets, params
+                )
+            create_device(circuit, name, model, nets, registry)
+            return True
+
+    return _EsdClamps
 
 
 def native_primitive_names() -> frozenset[str]:
