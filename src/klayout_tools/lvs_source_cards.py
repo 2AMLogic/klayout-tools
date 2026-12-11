@@ -24,9 +24,10 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from ._spice_text import strip_spice_inline_comment
 from .lvs_base import LvsError
 from .netlist_normalize import quote_spice_includes, tokenize
 
@@ -175,26 +176,25 @@ def _short_refusal(policy: Mapping[str, str], engine: str) -> str:
     )
 
 
-def _logical_line(lines: Sequence[str], start: int) -> tuple[int, str]:
-    """``(index past the card, card text)`` for the logical line that begins
-    at ``lines[start]``: every following ``+`` continuation is folded onto it
-    with a single space, the way :func:`fold_spice_continuations` does."""
+def _logical_line(lines: Sequence[str], start: int, strip: bool) -> tuple[int, str]:
+    """The card's end index and folded text, folded as
+    :func:`fold_spice_continuations` does; ``strip`` drops each line's comment."""
     end = start + 1
     while end < len(lines) and lines[end].strip().startswith("+"):
         end += 1
-    return end, " ".join(
-        [lines[start].strip(), *(lines[i].strip()[1:] for i in range(start + 1, end))]
-    )
+    parts = [lines[start].strip(), *(ln.strip()[1:] for ln in lines[start + 1 : end])]
+    return end, " ".join(map(strip_spice_inline_comment, parts) if strip else parts)
 
 
 def scoped_element_cards(
-    lines: Sequence[str],
+    lines: Sequence[str], *, strip_comment_letters: Container[str] = ()
 ) -> Iterator[tuple[int, int, str | None, str]]:
-    """Yield physical spans, original circuit names and logical element cards."""
+    """Yield scoped card spans, stripping selected letters' comments before folding."""
     scope: list[str] = []
     start = 0
     while start < len(lines):
-        end, card = _logical_line(lines, start)
+        selected = lines[start].lstrip()[:1].upper() in strip_comment_letters
+        end, card = _logical_line(lines, start, selected)
         first = card[:1]
         if first == ".":
             keyword = card.split(None, 1)[0].lower()
@@ -260,7 +260,8 @@ def strip_source_cards(
     """
     lines = text.split("\n")
     records: list[SourceCard] = []
-    for start, end, circuit, card in scoped_element_cards(lines):
+    cards = scoped_element_cards(lines, strip_comment_letters=policy)
+    for start, end, circuit, card in cards:
         if _take_source_card(card, policy, circuit, start + 1, path, records):
             lines[start:end] = [""] * (end - start)
     return "\n".join(lines), records

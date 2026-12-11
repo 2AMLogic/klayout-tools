@@ -229,14 +229,14 @@ def _side_prep_lines(
     lines += [f"read_liberty -lib {path}" for path in side.get("blackbox_liberty", ())]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
-    lines += [
-        "proc",
-        *(["memory_map"] if extra_opt else []),  # #5369: equiv_make rejects $mem
-        "opt_clean",
-        f"hierarchy -check -top {side['top']}",
-        "flatten",
-        "opt_clean",
-    ]
+    hierarchy = f"hierarchy -check -top {side['top']}"
+    if extra_opt:
+        # Module-qualified overrides defer elaboration. Materialize the design
+        # before lowering processes and memories for equiv_make.
+        lines += [hierarchy, "proc", "memory_map", "opt_clean"]
+    else:
+        lines += ["proc", "opt_clean", hierarchy]
+    lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:

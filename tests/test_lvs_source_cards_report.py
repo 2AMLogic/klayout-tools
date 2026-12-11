@@ -23,7 +23,11 @@ import test_lvs as base
 from klayout_tools import lvs
 from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, run_lvs
-from klayout_tools.lvs_source_cards import CATEGORY_REFERENCE_SOURCE_CARD_APPLIED
+from klayout_tools.lvs_source_cards import (
+    CATEGORY_REFERENCE_SOURCE_CARD_APPLIED,
+    SourceCard,
+    strip_source_cards,
+)
 from test_lvs_source_cards import (
     _REPRO_REFERENCE,
     _dut_reference,
@@ -50,6 +54,36 @@ def _source_disclosures(report: dict) -> list[dict]:
         for m in report["mismatches"]
         if m["category"] == CATEGORY_REFERENCE_SOURCE_CARD_APPLIED
     ]
+
+
+def test_source_card_inline_comment_cannot_supply_a_missing_node():
+    text = ".subckt TOP a b\nR1 a b 1k\nV1 a ; the supply\n.ends TOP\n"
+
+    with pytest.raises(LvsError) as error:
+        strip_source_cards(text, {"V": "open"}, "ref.sp")
+
+    assert str(error.value) == (
+        "request.reference.source_cards: card 'V1' at ref.sp, line 3 "
+        "names fewer than two nodes"
+    )
+
+
+@pytest.mark.parametrize(
+    ("card", "blank_lines"),
+    [
+        ("V1 a b; the supply\n", "\n"),
+        ("V1 a ; first node\n+ b DC 1\n", "\n\n"),
+        ("V1 a\n+ ; comment on continuation\n+ b; the supply\n", "\n\n\n"),
+    ],
+)
+def test_source_card_inline_comment_ends_at_its_physical_newline(card, blank_lines):
+    prefix = ".subckt TOP a b\nI1 a b 1m ; keep this comment\n"
+    stripped, records = strip_source_cards(
+        prefix + card + ".ends TOP\n", {"V": "open"}, "ref.sp"
+    )
+
+    assert stripped == prefix + blank_lines + ".ends TOP\n"
+    assert records == [SourceCard("V", "V1", ("a", "b"), "TOP", 3, "open")]
 
 
 # --------------------------------------------------------------------------- #

@@ -978,6 +978,7 @@
       "kind": "verb",
       "description": "`klt place_and_route` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.cli.place_and_route_async_cmd",
         "klayout_tools.cli.place_and_route_cmd",
         "klayout_tools.netlist_construct_scan",
         "klayout_tools.place_and_route",
@@ -986,6 +987,7 @@
         "klayout_tools.place_and_route_asap7",
         "klayout_tools.place_and_route_base",
         "klayout_tools.place_and_route_batch",
+        "klayout_tools.place_and_route_batch_async",
         "klayout_tools.place_and_route_batch_job",
         "klayout_tools.place_and_route_batch_single",
         "klayout_tools.place_and_route_deck_warnings",

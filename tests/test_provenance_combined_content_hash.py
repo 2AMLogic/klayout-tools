@@ -134,6 +134,15 @@ def test_legacy_combined_content_hash_sorts_paths_not_digests(tmp_path):
     assert _digest.legacy_combined_content_hash(paths[::-1]) == legacy
 
 
+def test_legacy_match_requires_the_same_bytes_as_the_fresh_run(tmp_path):
+    paths = _write_pair(tmp_path, digests_follow_paths=False)
+    current = _provenance.combined_content_hash(paths)
+    Path(paths[0]).write_text("module edited; endmodule\n")
+    recorded = _legacy_digest(*(Path(path) for path in paths))
+
+    assert not _digest.matches_legacy_source_hash(paths, recorded, current)
+
+
 def test_legacy_combined_content_hash_agrees_when_digests_follow_paths(tmp_path):
     """The half #9036 left unchanged: digests already sorted in path order,
     so the two algorithms record the same value."""

@@ -42,6 +42,39 @@ def test_declared_alias_is_scoped_to_converted_calls_in_the_pinned_deck(
     assert (gaps == []) == passes
 
 
+@pytest.mark.parametrize(
+    ("source", "reference", "passes"),
+    [
+        (69, 69, True),  # parallel unit cards folded into one multiplied device
+        (69, 68, False),  # a card the reference lost, beside a folded pair
+        (67, 66, False),  # the one swapped X call of issue #7836
+    ],
+)
+def test_a_lost_card_is_still_reported_after_parallel_cards_are_folded(
+    source, reference, passes
+):
+    """Issue #9753: the engine now counts folded unit cards once, so a source
+    class that still exceeds the reference's is a card genuinely lost."""
+    envelope = {
+        "coverage": {},
+        "device_census": {
+            "layout": {"CAP_CMIM": reference},
+            "reference": {"CAP_CMIM": reference},
+            "reference_source": {"CAP_CMIM": source},
+        },
+    }
+
+    gaps = signoff_runset.unrecognised_device_gaps(envelope)
+
+    assert (gaps == []) == passes
+    if not passes:
+        assert gaps == [
+            f"source class 'CAP_CMIM' requires {source} converted device cards, "
+            f"but the reference accounts for {reference}. Devices may have been "
+            "dropped on both sides or converted under an unverified class name"
+        ]
+
+
 def test_missing_census_cannot_establish_class_correspondence():
     assert signoff_runset.unrecognised_device_gaps({"coverage": {}}) == [
         "report carries no coverage/device_census to prove recognition"

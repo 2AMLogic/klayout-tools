@@ -425,7 +425,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 runset_launch.nonzero_exit_message(binary, completed)
             ) from exc
         augment_verdict(verdict, lvsdb_path, layout, deck_file, top or verdict["top"])
-        _attach_reference_source(verdict, ref_sp, deck_file)
+        _attach_reference_source(verdict, ref_sp, deck_file, deck_vars)
         record = read_name_binding(script, deck_file)
         unresolved = (
             _unresolved_reference_calls(

@@ -9,6 +9,76 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-11
+
+- **PR #9764**: fix: elaborate sequential equivalence designs before memory lowering
+- **PR #9732**: feat(sim): report capacity_wait for launched batch jobs
+- **PR #9744**: feat: join runset reference nets with hints.short_nets.nets
+- **PR #9758**: test(sim): wait on the real sleep in the batch-set capacity-retry test
+- **PR #9754**: docs: evaluate OpenROAD pre-placement repair for high-fanout nets
+- **PR #9752**: feat: report klt sta electrical checks for Verilog netlists
+- **PR #9492**: feat(mom): read 45-degree windings as drawn on the PEEC path
+- **PR #9373**: feat(place-and-route): abstract the standard cells in the post_route_spef extraction
+- **PR #9750**: fix(lvs): stop the source-card filter crashing on $ comment lines
+- **PR #9748**: feat(signoff): add require_measured_hold_slack opt-in for sta citations
+- **PR #9746**: fix(synthesize): accept the pre-#9036 multi-source digest in --check
+- **PR #9685**: fix: record the application version in klayout-runset provenance.klayout_version
+- **PR #9743**: fix(netlist): give xschem a scratch HOME when HOME is unwritable
+- **PR #9727**: fix(sim): say a cancelled batch job can still hold its capacity
+- **PR #9730**: fix: retry capacity-refused batch shards by default in klt sim
+- **PR #9459**: chore(loom): resync installed Loom to v0.20.112
+- **PR #9733**: test(ingest-canary): retry the recorded gh api decoder failure
+- **Issue #9756** (closed): klt synthesize --verify-equivalence: yosys-sequential still aborts on a gold module with an inferred memory on 0.9.2 and 0.10.0 (after #5369 closed)
+- **Issue #9729** (closed): klt sim: environment.remote does not record the capacity-wait setting for a batch submit
+- **Issue #9731** (closed): klt lvs (klayout-runset): a reference net tie needs a pre-derived reference, and the report then binds the derived file, not the schematic export
+- **Issue #9755** (closed): Batch-set capacity-retry test can spin through backoff and report a lost shard
+- **Issue #9741** (closed): synthesize: evaluate pre-placement buffering for hierarchical high-fanout nets
+- **Issue #9740** (closed): sta: report electrical limit checks for Verilog netlists
+- **Issue #9434** (closed): klt mom: PEEC inductance cannot read a winding with 45-degree segments (octagonal spiral) as drawn -- shapes are read as axis-aligned bounding boxes
+- **Issue #9324** (closed): place-and-route: post_route_spef still spent 44 minutes in extraction on a 120-cell top with one 1 kB SRAM after abstracting the macro
+- **Issue #9747** (closed): lvs: reference.source_cards raises IndexError on a standalone $ comment
+- **Issue #9742** (closed): signoff: an sta citation with a null hold slack grades the setup-and-hold item met; no opt-in to require a measured hold slack
+- **Issue #9738** (closed): synthesize --check: provenance.input.content_hash changed value after 0.10.0, so an unchanged committed report reads drifted under main
+- **Issue #9670** (closed): klayout-runset report records two KLayout versions without saying which binary extracted
+- **Issue #9734** (closed): klt netlist: a read-only HOME aborts the export — xschem creates $HOME/.xschem before any rcfile is read
+- **Issue #9724** (closed): klt sim --cancel marks a batch job cancelled but cannot terminate its instance; the shared vCPU budget stays held until the unit finishes
+- **Issue #9653** (closed): klt extract: the sg13g2 deck curates no metal_sidewalls, so --critical-net reports zero lateral coupling for every net
+- **Issue #9643** (closed): docs(signoff): index-basis prose still says "the checkout it lies in", not the graded checkout
+- **Issue #9629** (closed): gen-compose: pins[].request with only direction_deg is refused on a port that connectivity[] routes, though a direction moves nothing
+- **Issue #9623** (closed): docs: qualify the netlist_sha256 / spef_sha256 null conditions for the batch backend
+- **Issue #9612** (closed): docs/json-contract.md: the netlist_normalized_sha256 'null exactly when netlist_sha256 is' coupling does not hold for the batch backend
+- **Issue #9548** (closed): drc --waivers: a waiver is keyed on a cell-definition name only, so it cannot be scoped to one placed instance, and a marker whose polygon leaves its instance bbox must be waived under an ancestor cell
+- **Issue #9543** (closed): lvs --check: the $PDK_ROOT/<relative> token in provenance.pin_order_sources[].path does not resolve on a store laid out <root>/ciel/<family>/versions/<rev>/<variant>, so a fresh gate-level-verilog report is unverifiable (exit 4) on its own host
+- **Issue #9542** (closed): lvs: a subckt-call reference does not follow .include — device cards in included files are left unconverted (reference.unresolved_subckt_call), and a quoted relative include is read against the temp dir
+- **Issue #9539** (closed): Direct kdb.Layout.read sites under other receiver names (src, scratch, main_layout) still put KLayout reader warnings on stdout
+- **Issue #9534** (closed): Direct layout.read() sites that bypass load_layout still put KLayout reader warnings on stdout
+- **Issue #9496** (closed): klt sim batch: fleet runner version ahead of the pinned client rejects every unit (exit 87)
+- **Issue #9466** (closed): CI: run the native-extraction cross-check on KLayout >= 0.30.9 so the unsalicided-resistor SUB bulk net is evidenced
+- **Issue #9465** (closed): klt sim --check --format text prints every [SKIPPED] row twice
+- **Issue #9463** (closed): klt sim: supply_v rail names that match no source are accepted; the deck then fails with an unlocated ngspice_fatal
+- **Issue #9462** (closed): klt sim --check is indeterminate when a deck includes the PDK's design.ngspice via $PDK_ROOT
+- **Issue #9449** (closed): Friction: functional-verification artifacts embed absolute host paths while their sha256 digests cover the raw bytes, so committed evidence cannot be both path-free and verifiable
+- **Issue #9447** (closed): place-and-route: min_area_repair is skipped for a PDK whose DRC deck is a KLayout script (asap7), although that deck states the *.A.1 area rules
+- **Issue #9441** (closed): klt sim monte_carlo: vary="mismatch" with the deck's model-level switch at its off default reports family_mismatch active: true, status pass and sigma = 0 on every row, with no warning
+- **Issue #9438** (closed): klt lvs --engine klayout-runset: a layout whose ports are labelled on the curated deck's .pin layer extracts with zero pins (the runset reads its own text layer), so strict-port mode fails an otherwise-correct compare with port.name_mismatch on every port — no counterpart to klt pex's --pins
+- **Issue #9437** (closed): klt lvs klayout-runset + form subckt-call on sg13cmos5l.lvs: the IHP native-card conversion (#7836/#7855) is keyed on the sg13g2.lvs filename — MOS calls become nfet/pfet, poly-resistor cards keep the positional 0 the reader misreads, and pnpMPA X cards vanish with no finding
+- **Issue #9428** (closed): Friction: the curated sg13g2/sg13cmos5l resistor classes have no bend model — a folded poly body is valued as a straight bar of area/W with no b/ps, so a PCell-convention serpentine fails LVS against its own card and an area/W-sized one is over-valued by the PDK model
+- **Issue #9426** (closed): klt yield: document that sigma_target.corners[] can carry a corner source_corners does not name
+- **Issue #9408** (closed): klt yield: no per-corner sigma_target gate; pooled estimate is described as a worst-case envelope
+- **Issue #9391** (closed): klt pex: a merged runset leg's envelope carries no content hash for the curated parasitic deck (provenance.deck is the runset's)
+- **Issue #9383** (closed): klt render: built-in --preset showcase palettes per open-PDK deck (split from #9380)
+- **Issue #9377** (closed): test: cover reference.device_bulk replay on a gate-level-verilog reference
+- **Issue #9351** (closed): macros[].cell: an explicit JSON null is now accepted by klt synthesize but rejected by klt sta / klt place-and-route
+- **Issue #9333** (closed): extract: nets[].spice_name is not the deck's node for an escaped repeated label under --safe-spice-names
+- **Issue #9326** (closed): place-and-route: a hard macro whose netlist module name differs from its LEF MACRO name cannot be bound, and the ORD-2013 hint recommends a cell value its own validation rejects
+- **Issue #9314** (closed): klt extract: a label drawn on several disconnected nets stays the bare label in the JSON (nets[].name, parasitics.nets[].hub_net) while the written SPICE disambiguates it
+- **Issue #9310** (closed): klt sim --batch-set: a Spot-reclaimed member ends as a terminal error after interrupted_grace_s; no in-client retry, so a programmatic client must re-run the whole set
+- **Issue #9305** (closed): pr-worktree.sh pin drift: test-pr-worktree-isolation.sh fails 8/44 and aborts before the new hook-lookup cases (pin retirement condition looks met)
+- **Issue #9285** (closed): klt signoff --attest 2: with inventory inputs, a bare stream --regenerated-hash passes --attest and --check but can only grade unmet/stale_artifact
+- **Issue #9725** (closed): A one-unit-per-shard batch set over-subscribes BATCH_MAX_VCPU and loses shards (batch_no_capacity, lost_shard) while the client's own shards hold the budget
+- **Issue #9728** (closed): test flake: retry the recorded GF180 ingest-canary visibility error
+- **Issue #9446** (closed): place-and-route (asap7): via_pad_trim tests every via placement against the whole merged metal region, so a large block's DEF->GDS merge cannot finish
+
 ### 2026-12-10
 
 - **Issue #9692** (closed): place-and-route --backend batch has no capacity wait; request batch.capacity_wait_s is accepted and ignored
@@ -6694,21 +6764,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2720** (closed): Repoint SG13CMOS5L PDK fetch to IHP-Open-PDK (the ihp-sg13cmos5l repo is archived)
 - **Issue #2490** (closed): sim: document that monte_carlo.seed is reproducible per engine build, not across them
 - **Issue #1779** (closed): Epic: ship unscored sky130 VCO/PLL variants alongside behavioral benchmark references
-
-### 2026-10-11
-
-- **PR #3116**: docs(synthesize): observability negative-control design spike (#2746)
-- **PR #3114**: feat(design-agent): unscored sky130 device-level charge-pump PLL (#2744)
-- **PR #3098**: feat(yield): klt yield-samples -- derive negative-control sample set from two sim reports
-- **PR #3096**: feat(extract): opt-in hierarchical .SUBCKT extraction (--hierarchical-cells)
-- **Issue #3112** (closed): Auditor Capability Request: provision runnable Python and uv on audit host
-- **Issue #3104** (closed): klt functional-verification fails from a pinned tool install unless cocotb is already installed
-- **Issue #3080** (closed): test_asap7_finfet fin_count_and_gate_length_recovered_exactly fails on main (blocks pre-PR gate)
-- **Issue #3058** (closed): Auditor Capability Request: Python runtime for klt CLI smoke validation
-- **Issue #3047** (closed): Guard decision review: keep main-checkout stash operations flagged
-- **Issue #2888** (closed): Same version specifier can resolve to builds with different klt --version / build identity
-- **Issue #2746** (closed): Design spike: define a reproducible synthesis observability negative control
-- **Issue #2744** (closed): design-agent: assemble and validate the unscored sky130 device charge-pump PLL
-- **Issue #2722** (closed): Friction: klt extract has no hierarchical (per-cell subcircuit) output, so per-circuit LVS options cannot scope a composed layout
-- **Issue #2563** (closed): Friction: klt yield grades a negative_control, but klt sim cannot express one
 

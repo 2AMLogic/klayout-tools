@@ -2,6 +2,23 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-11
+
+- **PR #3116**: docs(synthesize): observability negative-control design spike (#2746)
+- **PR #3114**: feat(design-agent): unscored sky130 device-level charge-pump PLL (#2744)
+- **PR #3098**: feat(yield): klt yield-samples -- derive negative-control sample set from two sim reports
+- **PR #3096**: feat(extract): opt-in hierarchical .SUBCKT extraction (--hierarchical-cells)
+- **Issue #3112** (closed): Auditor Capability Request: provision runnable Python and uv on audit host
+- **Issue #3104** (closed): klt functional-verification fails from a pinned tool install unless cocotb is already installed
+- **Issue #3080** (closed): test_asap7_finfet fin_count_and_gate_length_recovered_exactly fails on main (blocks pre-PR gate)
+- **Issue #3058** (closed): Auditor Capability Request: Python runtime for klt CLI smoke validation
+- **Issue #3047** (closed): Guard decision review: keep main-checkout stash operations flagged
+- **Issue #2888** (closed): Same version specifier can resolve to builds with different klt --version / build identity
+- **Issue #2746** (closed): Design spike: define a reproducible synthesis observability negative control
+- **Issue #2744** (closed): design-agent: assemble and validate the unscored sky130 device charge-pump PLL
+- **Issue #2722** (closed): Friction: klt extract has no hierarchical (per-cell subcircuit) output, so per-circuit LVS options cannot scope a composed layout
+- **Issue #2563** (closed): Friction: klt yield grades a negative_control, but klt sim cannot express one
+
 ### 2026-10-10
 
 - **PR #3075**: refactor(extract): split passive-device geometry and MoM extraction into extract_passive_regions.py

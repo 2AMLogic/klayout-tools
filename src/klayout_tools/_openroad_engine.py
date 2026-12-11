@@ -43,6 +43,7 @@ from ._provenance import sha256_file
 from ._tcl import tcl_literal as _tcl_literal
 
 _OPENROAD_VERSION_RE = re.compile(r"OpenROAD\s+(\S+)")
+_OPENROAD_VERSION_TIMEOUT_S = 5.0
 
 #: Slack magnitude (ns) at or above which a reported value is OpenSTA's own
 #: *unconstrained-design sentinel* rather than a measurement (issue #1865).
@@ -320,11 +321,21 @@ def run_openroad(
     Keep partial logs; anchor on ``repo_root``; raise ``error_cls`` if launch fails."""
     invocation_id = uuid.uuid4().hex
     script_hash = sha256_file(script_path)
+    argv = [
+        "openroad",
+        "-no_init",
+        "-exit",
+        *([] if threads is None else ["-threads", str(threads)]),
+        "-metrics",
+        metrics_path,
+        script_path,
+    ]
     logs = _LiveLogs(
         script_path,
         metrics_path,
         invocation_id=invocation_id,
         script_hash=script_hash,
+        argv=argv,
         repo_root=repo_root,
     )
 
@@ -341,16 +352,6 @@ def run_openroad(
         container_id = logs.record["container_id"] or logs.read_container_id()
         _kill_openroad_run(proc, container_id, invocation_id)
 
-    thread_args = [] if threads is None else ["-threads", str(threads)]
-    argv = [
-        "openroad",
-        "-no_init",
-        "-exit",
-        *thread_args,
-        "-metrics",
-        metrics_path,
-        script_path,
-    ]
     with _termination_signals() as arm_signals:
         try:
             proc = Popen(
@@ -403,26 +404,24 @@ def run_openroad(
 
 
 def openroad_version() -> str | None:
-    """The resolved OpenROAD build string, or ``None`` if unresolvable --
-    never raises.
+    """The OpenROAD build string, or ``None`` if the probe fails, times out,
+    or produces undecodable output.
 
-    ``openroad -version`` prints a **bare** version token on its own stdout
-    line (e.g. ``26Q3-771-g7cfb2105c9``) -- confirmed live for issue #425's
-    own worked example against a real OpenROAD build, distinct from the
-    ``OpenROAD <version>`` banner a no-flag/``-no_init`` script invocation
-    prints before running. The banner form is matched first (defensively,
-    in case a future build changes ``-version``'s own output shape); the
-    bare first-token form is the fallback that matches today's real
-    behavior.
+    ``openroad -version`` prints a bare token such as ``26Q3-771-g7cfb2105c9``
+    (issue #425). Also accept the ``OpenROAD <version>`` banner printed by
+    script invocations if a build uses that form for its version probe.
     """
     try:
         completed = subprocess.run(
-            ["openroad", "-version"], capture_output=True, text=True
+            ["openroad", "-version"],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=_OPENROAD_VERSION_TIMEOUT_S,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return None
     stdout = completed.stdout.strip()
-    if not stdout:
+    if completed.returncode != 0 or not stdout:
         return None
     banner_match = _OPENROAD_VERSION_RE.search(stdout)
     return banner_match.group(1) if banner_match else stdout.split()[0]
