@@ -19,7 +19,7 @@ _CLAMP_SETS = [
 ]
 
 
-def _source_census(tmp_path, models) -> dict[str, int]:
+def _source_census(tmp_path, models, *, deck_vars=None) -> dict[str, int]:
     """The reference-source evidence the engine records for a clamp-only pad
     cell, from the real census rather than a hand-written count."""
     deck = tmp_path / "sg13g2.lvs"
@@ -27,21 +27,28 @@ def _source_census(tmp_path, models) -> dict[str, int]:
     cards = "".join(f"D{i} vdd pad vss {m} m=1\n" for i, m in enumerate(models, 1))
     ref = tmp_path / "ref.spice"
     ref.write_text(f".subckt pad_cell vdd pad vss\n{cards}.ends\n")
-    counts = lvs_runset_census._reference_source_census(str(ref), str(deck))
+    counts = lvs_runset_census._reference_source_census(
+        str(ref), str(deck), deck_vars=deck_vars
+    )
     assert counts is not None, "the clamp reference must carry source evidence"
     return counts
 
 
 @pytest.mark.parametrize("models", _CLAMP_SETS)
-def test_matching_report_with_consistent_clamp_counts_is_met(tmp_path, runset, models):
-    source = _source_census(tmp_path, models)
-    assert source == {m.upper(): 1 for m in models}
+@pytest.mark.parametrize(
+    ("deck_vars", "expected"), [({}, 1), ({"no_simplify": "true"}, 2)]
+)
+def test_matching_report_with_consistent_clamp_counts_is_met(
+    tmp_path, runset, models, deck_vars, expected
+):
+    source = _source_census(tmp_path, models * 2, deck_vars=deck_vars)
+    assert source == {m.upper(): expected for m in models}
     envelope = _runset_envelope(
         LVS_MATCH_ENVELOPE,
         runset,
         device_census={
-            "layout": {m: 1 for m in models},
-            "reference": {m.upper(): 1 for m in models},
+            "layout": {m: expected for m in models},
+            "reference": {m.upper(): expected for m in models},
             "reference_source": source,
         },
     )
@@ -53,9 +60,9 @@ def test_matching_report_with_consistent_clamp_counts_is_met(tmp_path, runset, m
 
 @pytest.mark.parametrize("models", _CLAMP_SETS)
 def test_clamps_dropped_from_both_sides_stay_unrecognised(tmp_path, runset, models):
-    """The source still names the clamps, so layout and converted reference
-    agreeing on ``NMOS`` alone is the both-sides-drop case of issue #6902."""
-    source = _source_census(tmp_path, models)
+    """Even after parallel clamps fold, the source counts still expose a drop
+    from both layout and converted reference (issue #6902)."""
+    source = _source_census(tmp_path, models * 2)
     envelope = _runset_envelope(
         LVS_MATCH_ENVELOPE,
         runset,

@@ -324,6 +324,8 @@ def _clamp_reference(tmp_path, *cards: str, pins: str = "vdd pad vss") -> str:
         # CDL spells the pin/model separator as a standalone slash, and SPICE
         # is case-insensitive; neither changes the class.
         (["D1 Vdd PAD vss / DiodeVdd_2kV m=1"], {"DIODEVDD_2KV": 1}),
+        (["D1 Vdd PAD vss / $[DiodeVdd_2kV] m=1"], {"DIODEVDD_2KV": 1}),
+        (["D1 vdd pad vss $[diodevss_2kv] m=1"], {"DIODEVSS_2KV": 1}),
     ],
 )
 def test_native_three_terminal_esd_clamps_count_as_their_own_class(
@@ -360,6 +362,35 @@ def test_esd_clamp_keeps_all_three_nets_on_the_circuits_own_pins(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("model", ["diodevdd_2kv", "diodevss_2kv"])
+@pytest.mark.parametrize(
+    ("deck_name", "deck_vars", "expected"),
+    [
+        ("sg13g2.lvs", {}, 4),
+        ("sg13cmos5l.lvs", {}, 4),
+        ("sg13g2.lvs", {"no_simplify": "true"}, 5),
+        ("sg13g2.lvs", {"no_simplify": "true", "combine_devices": "true"}, 4),
+    ],
+)
+def test_only_identical_parallel_clamps_fold(
+    tmp_path, model, deck_name, deck_vars, expected
+):
+    deck = _write_spice(tmp_path / deck_name, _DECK_TEXT)
+    ref = _clamp_reference(
+        tmp_path,
+        f"D1 vdd pad vss {model} m=1",
+        f"D2 vdd pad vss $[{model}] m=1",
+        f"D3 vdd other vss {model} m=1",
+        f"D4 vss pad vdd {model} m=1",
+        f"D5 vdd pad vss {model} m=2",
+        pins="vdd pad vss other",
+    )
+
+    counts = lvs_runset_census._reference_source_census(ref, deck, deck_vars=deck_vars)
+
+    assert counts == {model.upper(): expected}
+
+
 @pytest.mark.parametrize(
     ("cards", "expected"),
     [
@@ -386,6 +417,7 @@ def test_ordinary_two_terminal_diode_still_counts_beside_a_clamp(
     [
         # An unknown model is not guessed at, whatever its terminal count.
         "D1 vdd pad vss diodefoo m=1",
+        "D1 vdd pad vss $[diodefoo] m=1",
         # A known model on another terminal count is not the clamp shape.
         "D1 vdd pad vss x diodevdd_2kv m=1",
         # A card KLayout cannot split still raises its own error.

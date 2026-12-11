@@ -136,11 +136,15 @@ def stand_in_card(card: str, element: str) -> tuple[str, str]:
     return f"{card} {element}=0", element
 
 
-def _is_esd_clamp(element: str, model: str, nets: Sequence[object]) -> bool:
+def is_esd_clamp(element: str, model: str, terminals: Sequence[object]) -> bool:
     """Whether a card is one of the known three-terminal ESD clamps: a ``D``
     card of exactly :data:`_ESD_CLAMP_TERMINALS` nets naming a known model.
     Any other three-terminal ``D`` card is unsupported and stays refused."""
-    return element == "D" and model in _ESD_CLAMPS and len(nets) == _ESD_CLAMP_TERMINALS
+    return (
+        element == "D"
+        and model in _ESD_CLAMPS
+        and len(terminals) == _ESD_CLAMP_TERMINALS
+    )
 
 
 def _esd_clamp_card(reader: Any, s: str, element: str) -> Any | None:
@@ -149,9 +153,8 @@ def _esd_clamp_card(reader: Any, s: str, element: str) -> Any | None:
 
     KLayout refuses a three-node ``D`` card inside ``parse_element``, before
     the delegate's ``element`` is reached, so the card is built here from the
-    reader's own component split: every net, the model and the parameters
-    exactly as KLayout read them. This runs ahead of the delegate's own
-    ``parse_element``, so the CDL pin/model slash is dropped here as well."""
+    reader's own component split. Preserve the nets and parameters and
+    normalize the CDL model wrapper and pin/model slash before recognition."""
     import klayout.db as kdb
 
     if element != "D":
@@ -163,7 +166,8 @@ def _esd_clamp_card(reader: Any, s: str, element: str) -> Any | None:
     except RuntimeError:
         return None
     *nets, model = parts.strings or [""]
-    if not _is_esd_clamp(element, model, nets):
+    model = sg13g2_model_name(model, element)
+    if not is_esd_clamp(element, model, nets):
         return None
     card = kdb.ParseElementData()
     card.net_names, card.model_name = nets, model
@@ -204,7 +208,7 @@ def with_esd_clamps(
             nets: Sequence[Any],
             params: dict[str, Any],
         ) -> bool:
-            if not _is_esd_clamp(element, model, nets):
+            if not is_esd_clamp(element, model, nets):
                 return super().element(
                     circuit, element, name, model, value, nets, params
                 )

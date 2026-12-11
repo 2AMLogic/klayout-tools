@@ -966,9 +966,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
 
 - `device_census` — `{layout: {class: n}, reference: {class: n}}`, plus
   `reference_source` (issue #6902): `{NAME: n}` — instance counts, keyed by
-  upper-cased name (a CDL `$[model]` wrapper, as on a few of the PDK's own
-  `rppd`/`rhigh`/`rsil`/`cap_cmim` cards, is folded into `MODEL`, so those
-  cards count with their siblings), over the reference *source* netlist re-read with the
+  upper-cased name (a CDL `$[model]` wrapper on supported cards, including
+  ESD clamps, counts under the same `MODEL` as the bare spelling), over
+  the reference *source* netlist re-read with the
   plain SPICE reader (hierarchy intact, no deck delegate; for the IHP
   `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
   valueless `R`/`C`/`L` cards, issues #7855 and #9437, and the three-terminal
@@ -980,16 +980,15 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   keeps (`M`/`Q`/`D`/`C`/`R`/`L`..., keyed by the model name the plain
   reader gives the class). `null` when the reference cannot be re-read.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
-  folded the way the runset folds its reference (issue #9753): unless
-  `deck_vars.no_simplify` is `true` (or `deck_vars.combine_devices` is `true`),
+  folded the way the runset folds its reference (issue #9753). When
+  simplification is enabled or `deck_vars.combine_devices` is `true`,
   N cards identical in device class, nets and `key=value` parameters count
-  once, as the one multiplied device the runset made of them does in
-  `device_census.reference`. The fold is narrower than the runset's: series
-  chains, cards that differ in a parameter, the reader's generic classes
-  (RF varactors and inductors, ESD clamps) and a call the runset cannot convert
-  are never folded,
-  so a genuinely lost card is still counted. Every other deck keeps one count
-  per card.
+  once in `reference_source`, including identical parallel ESD clamps.
+  Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
+  disabled to count each card separately. Series chains, cards that differ
+  in a parameter, generic RF varactors and inductors, and calls the runset
+  cannot convert keep their individual counts. Every other deck counts
+  each card separately.
   `reference_source_subcircuits` counts the subset read as in-scope
   subcircuit calls, using the same upper-cased names. This distinguishes a
   model the pinned SKY130 delegate renames on an X card from a primitive

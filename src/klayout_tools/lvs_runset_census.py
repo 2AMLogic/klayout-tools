@@ -9,10 +9,13 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
+from .lvs_runset_sg13g2_cards import is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+_CardSignature = tuple[str, tuple[str, ...]]
 
 
 def _class_census(
@@ -67,12 +70,12 @@ def _deck_combines_reference_devices(
     return not flag("no_simplify") or flag("combine_devices")
 
 
-def _card_parameters(
+def _card_signatures(
     reference_path: str,
-) -> dict[tuple[str, str], tuple[str, ...] | None]:
-    """``(circuit, device name) -> the card's sorted, lower-cased ``key=value``
-    tokens`` for every device card of the plain SPICE file, ``None`` where two
-    cards would read under one name.
+) -> dict[tuple[str, str], _CardSignature | None]:
+    """Map each ``(circuit, device name)`` to the card's element letter
+    and its sorted, lower-cased ``key=value`` tokens. Store ``None``
+    where two cards would read under one name.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
@@ -94,7 +97,7 @@ def _card_parameters(
         elif line and not line.startswith("*"):
             lines.append(line)
     scope, outer = ".TOP", []
-    cards: dict[tuple[str, str], tuple[str, ...] | None] = {}
+    cards: dict[tuple[str, str], _CardSignature | None] = {}
     for line in lines:
         words = line.split()
         head = words[0].lower()
@@ -106,32 +109,35 @@ def _card_parameters(
         elif head[0].isalpha() and head[0] != "x":
             key = (scope, words[0][1:].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
-            cards[key] = None if key in cards else tokens
+            cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
 
 
 def _parallel_unit_key(
-    device: Any, cards: dict[tuple[str, str], tuple[str, ...] | None]
+    device: Any, cards: dict[tuple[str, str], _CardSignature | None]
 ) -> tuple[Any, ...] | None:
     """What makes ``device`` a duplicate of another card in its circuit:
     the device class, the net on every terminal, every parameter the reader
-    kept and the card's own ``key=value`` tokens (:func:`_card_parameters`).
+    kept and the card's own ``key=value`` tokens (:func:`_card_signatures`).
     The two terminals of a resistor, capacitor or inductor are
     interchangeable, so their nets are ordered. ``None`` -- never a duplicate
-    -- for the generic fallback class, when a terminal is unconnected (two
-    floating terminals share no net) or when the card cannot be looked up."""
+    -- when a terminal is unconnected (two floating terminals share no net)
+    or when the card cannot be looked up. Of the generic classes, only native
+    three-terminal ESD clamps are combined by the deck."""
     import klayout.db as kdb
 
     card = cards.get((device.circuit().name, str(device.name or "").upper()))
     if card is None:
         return None
+    element, tokens = card
     device_class = device.device_class()
-    if type(device_class) is kdb.DeviceClass:
-        # The reader's generic fallback (RF varactors and inductors): the
-        # runset has no combiner for it and keeps identical cards apart.
+    terminals = device_class.terminal_definitions()
+    if type(device_class) is kdb.DeviceClass and not is_esd_clamp(
+        element, device_class.name, terminals
+    ):
         return None
     nets: list[str] = []
-    for terminal in device_class.terminal_definitions():
+    for terminal in terminals:
         net = device.net_for_terminal(terminal.id())
         if net is None:
             return None
@@ -147,13 +153,13 @@ def _parallel_unit_key(
         device.parameter(definition.id())
         for definition in device_class.parameter_definitions()
     )
-    return (device_class.name, tuple(nets), parameters, card)
+    return (device_class.name, tuple(nets), parameters, tokens)
 
 
 def _count_devices(
     circuit: Any,
     class_key: Callable[[str], str],
-    cards: dict[tuple[str, str], tuple[str, ...] | None] | None,
+    cards: dict[tuple[str, str], _CardSignature | None] | None,
     counts: dict[str, int],
 ) -> None:
     """Add one count per device of ``circuit`` to ``counts``, keyed by
@@ -233,7 +239,7 @@ def _reference_source_census(
     except Exception:
         return None
     fold = _deck_combines_reference_devices(deck_file, deck_vars)
-    cards = _card_parameters(reference_path) if fold else None
+    cards = _card_signatures(reference_path) if fold else None
     device_list = _deck_device_list(deck_file)
     class_key = _device_class_key if is_sg13g2_runset(deck_file) else str.upper
     counts: dict[str, int] = {}
