@@ -4745,8 +4745,10 @@ that many seconds for each corner in turn.
   upload.
 - A flag with nothing to wait for is refused rather than ignored: a run whose
   resolved backend is `local` (an explicit `--backend local`, or a host-default
-  `batch` stepping back for a single unit), `--check` without `--rerun`, and
-  `--from-def`. `--check --rerun` applies it to the re-run.
+  `batch` stepping back for a single unit), `--check` without `--rerun`,
+  `--from-def`, and `--attach` or `--job-status` (they launch nothing).
+  `--check --rerun` applies it to the re-run, and `--submit-only` to its one
+  launch.
 
 #### Fleet image profile (`request.batch.image_profile`, issue #9421)
 
@@ -4843,6 +4845,84 @@ above, with these differences:
   `batch_*` code in its error envelope; OpenROAD is never run on this host.
 - `--resume` and `request.outputs.dir` are refused with the batch backend: the
   fleet runs the whole flow and copies its artifacts back.
+- The submitting `klt` polls until the job ends. To hand the run off instead,
+  see "Submit now, collect later" below.
+
+#### Submit now, collect later (`--submit-only`, `--attach`, `--job-status`, issue #9761)
+
+A single-unit batch run moves the route off this host, but the submitting
+`klt` still polls until the job ends (`request.batch.job_timeout_s`, default
+4 h), so a session that ends first never collects the runner's
+`.klt/place-and-route/`. Three flags split the run the way `klt sim` splits its
+own ([`sim.md`](sim.md), "Asynchronous submit, status and cancel"):
+
+```bash
+# 1. Upload and launch, write the manifest, exit at once.
+klt place-and-route request.json --backend batch --submit-only --format json
+
+# 2. Any later session, any time: one status read by job id.
+klt place-and-route request.json --job-status klt-par-21e626e21a04 --format json
+
+# 3. Wait for the job, install its artifacts, report as a blocking run would.
+klt place-and-route request.json --backend batch \
+    --attach .klt/place-and-route/par-submit.json
+```
+
+| Flag | Does | Never |
+| --- | --- | --- |
+| `--submit-only` | The blocking run's preflight, upload and launch (and `--wait-for-capacity`), then writes `.klt/place-and-route/par-submit.json` and exits `0`. | Poll, collect or install anything. |
+| `--job-status JOB_ID` | One `status.json` read. The payload is `klt sim --job-status`'s (`state`, `terminal`, `instance`, `stale`, ...). Exit `0` whenever the read succeeded, whatever state the *job* is in. | Submit, launch or collect. |
+| `--attach MANIFEST` | Waits for the manifest's job (bounded by `request.batch.poll_timeout_s`), installs its artifacts into `.klt/place-and-route/` and emits the report a blocking run emits, `environment.remote` included; the exit code is the blocking run's (`0` ok, `1` failed or a confirmed open). | Launch a job, or run OpenROAD here. |
+
+`--submit-only` and `--attach` take the **same request** and `--backend batch`
+(`--pdk` too, when the submit used it); `--job-status` takes the request for
+the bucket, region and profile it resolves.
+
+**`--submit-only` payload** (`--format json`, a new document at
+`schema_version` 1):
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `"submitted"`. |
+| `job_id`, `job_uri` | The fleet job; read it with `--job-status`. |
+| `bucket`, `region`, `jobs_prefix` | Where it was submitted. |
+| `launched_at` | UTC launch time. |
+| `request_sha256` | Digest of the flow-defining request (below). |
+| `manifest_path` | The `par-submit.json` to pass to `--attach`. |
+| `target_stage` | The stage the job runs through. |
+
+**The manifest** is the only state the two sessions share, so a new session
+needs nothing but it and the request file. It holds `schema_version`, `job_id`,
+`bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
+name), `request_sha256`, `hdl_toplevel` and `target_stage`. It lives under
+`.klt/place-and-route/`, which the upload excludes, and is left in place after
+a collect (attaching again re-collects the same job). A submit that cannot
+write it fails with `par_manifest_write_failed`, naming the launched job id
+(`--job-status` reads it; `klt sim --cancel JOB_ID` stops it).
+
+`--attach` refuses to install a job's artifacts next to a request that did not
+produce them. `request_sha256` is the sha256 of the staged unit request
+(sorted-key JSON) **without** the submit-side keys `batch` and `threads`, so a
+different `--threads`, `--wait-for-capacity`, poll interval or job timeout
+never makes a finished job uncollectable, while any change to the flow itself
+(`seed`, `netlist`, `floorplan`, `pdk`, ...) does. A manifest's bucket, region
+and jobs prefix must also equal what this host's fleet config resolves.
+
+| `error.code` | When |
+| --- | --- |
+| `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a field, or names a job id outside `[A-Za-z0-9._-]`. |
+| `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
+| `par_manifest_write_failed` | The job launched but its manifest could not be written. |
+| `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |
+
+Every other batch failure (`batch_job_failed`, `batch_deck_mismatch`,
+`batch_no_capacity`, ...) carries its usual code, from `--submit-only` or
+`--attach` alike, and nothing ever falls back to a local OpenROAD run.
+
+Not covered: a checkpoint *inside* the route stage that `--resume` continues,
+an upload root wider than the request directory (`batch_input_outside_tree`),
+and the asynchronous form of a multi-corner `pdk.rebuild_corners` request.
 
 #### Runner support for `--backend` (`batch_runner_lacks_place_and_route_backend`, issue #4124)
 
